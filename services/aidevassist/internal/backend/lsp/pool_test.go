@@ -1,0 +1,304 @@
+package lsp_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp/lsptest"
+)
+
+// newPool returns a pool of scripted servers; every root gets its own directory.
+func newPool(t *testing.T, script map[string]any, mutate func(*lsp.PoolConfig)) (*lsp.Pool, func() string) {
+	t.Helper()
+
+	bin := lsptest.Binary(t)
+	env, _ := lsptest.Script(t, script)
+
+	cfg := lsp.PoolConfig{
+		Spec: func(root string) lsp.Spec {
+			return lsp.Spec{Bin: bin, Root: root, Env: env, StopGrace: time.Second, Label: "label of " + root}
+		},
+		Max:              3,
+		IdleShutdown:     time.Hour,
+		SweepInterval:    10 * time.Millisecond,
+		ColdStartTimeout: 10 * time.Second,
+	}
+
+	if mutate != nil {
+		mutate(&cfg)
+	}
+
+	p := lsp.NewPool(cfg)
+
+	t.Cleanup(p.Close)
+
+	return p, func() string { return t.TempDir() }
+}
+
+func acquire(t *testing.T, p *lsp.Pool, root string) (*lsp.Lease, bool) {
+	t.Helper()
+
+	l, warm, err := p.Acquire(context.Background(), root)
+	if err != nil {
+		t.Fatalf("Acquire(%s): %v", root, err)
+	}
+
+	return l, warm
+}
+
+func TestSecondAcquireOfARootIsWarmAndShared(t *testing.T) {
+	p, dir := newPool(t, nil, nil)
+	root := dir()
+
+	a, warm := acquire(t, p, root)
+	if warm {
+		t.Error("first acquire was warm")
+	}
+
+	pid := a.PID()
+	a.Release()
+
+	b, warm := acquire(t, p, root)
+	if !warm || b.PID() != pid || p.Count() != 1 {
+		t.Errorf("warm %v, pid %d vs %d, count %d; want a warm reuse of one instance", warm, b.PID(), pid, p.Count())
+	}
+
+	b.Release()
+}
+
+func TestDifferentRootsGetDifferentInstances(t *testing.T) {
+	p, dir := newPool(t, nil, nil)
+
+	a, _ := acquire(t, p, dir())
+	b, _ := acquire(t, p, dir())
+
+	if a.PID() == b.PID() || p.Count() != 2 {
+		t.Errorf("pids %d %d, count %d", a.PID(), b.PID(), p.Count())
+	}
+
+	a.Release()
+	b.Release()
+}
+
+func TestCapEvictsTheLeastRecentlyUsedIdleInstance(t *testing.T) {
+	p, dir := newPool(t, nil, func(c *lsp.PoolConfig) { c.Max = 2 })
+
+	r1, r2, r3 := dir(), dir(), dir()
+
+	a, _ := acquire(t, p, r1)
+	first := a.Client
+	a.Release()
+
+	time.Sleep(5 * time.Millisecond)
+
+	b, _ := acquire(t, p, r2)
+	b.Release()
+
+	c, _ := acquire(t, p, r3)
+	c.Release()
+
+	if p.Count() != 2 {
+		t.Errorf("count = %d, want 2", p.Count())
+	}
+
+	select {
+	case <-first.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the least recently used instance was not stopped")
+	}
+
+	if _, warm := acquire2(t, p, r2); !warm {
+		t.Error("the more recent instance must have survived")
+	}
+}
+
+func acquire2(t *testing.T, p *lsp.Pool, root string) (*lsp.Lease, bool) {
+	t.Helper()
+
+	l, warm := acquire(t, p, root)
+	l.Release()
+
+	return l, warm
+}
+
+func TestCapWithAllInstancesLeasedIsBusy(t *testing.T) {
+	p, dir := newPool(t, nil, func(c *lsp.PoolConfig) { c.Max = 1 })
+
+	a, _ := acquire(t, p, dir())
+	defer a.Release()
+
+	if _, _, err := p.Acquire(context.Background(), dir()); !errors.Is(err, lsp.ErrBusy) {
+		t.Errorf("err = %v, want ErrBusy", err)
+	}
+}
+
+func TestIdleInstancesAreShutDown(t *testing.T) {
+	p, dir := newPool(t, nil, func(c *lsp.PoolConfig) { c.IdleShutdown = 100 * time.Millisecond })
+
+	leased, _ := acquire(t, p, dir())
+	idle, _ := acquire(t, p, dir())
+	idleClient := idle.Client
+	idle.Release()
+
+	select {
+	case <-idleClient.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle instance was not shut down")
+	}
+
+	if p.Count() != 1 {
+		t.Errorf("count = %d, want only the leased instance", p.Count())
+	}
+
+	select {
+	case <-leased.Done():
+		t.Error("an instance in use was shut down")
+	default:
+	}
+
+	leased.Release()
+}
+
+func TestColdStartContinuesAfterTheCallerGivesUp(t *testing.T) {
+	p, dir := newPool(t, map[string]any{"initDelayMs": 400}, nil)
+	root := dir()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	if _, _, err := p.Acquire(ctx, root); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the caller's deadline", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for p.Ready() != 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	l, warm := acquire(t, p, root)
+	if !warm {
+		t.Error("the start that outlived the first caller must serve the next one warm")
+	}
+
+	l.Release()
+}
+
+func TestConcurrentAcquiresStartOneServer(t *testing.T) {
+	p, dir := newPool(t, map[string]any{"initDelayMs": 200}, nil)
+	root := dir()
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		pids = map[int]bool{}
+	)
+
+	for range 6 {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			l, _, err := p.Acquire(context.Background(), root)
+			if err != nil {
+				t.Error(err)
+
+				return
+			}
+
+			mu.Lock()
+			pids[l.PID()] = true
+			mu.Unlock()
+			l.Release()
+		}()
+	}
+
+	wg.Wait()
+
+	if len(pids) != 1 || p.Count() != 1 {
+		t.Errorf("%d distinct servers, count %d; want 1", len(pids), p.Count())
+	}
+}
+
+func TestADeadServerIsReplaced(t *testing.T) {
+	p, dir := newPool(t, nil, nil)
+	root := dir()
+
+	a, _ := acquire(t, p, root)
+	pid := a.PID()
+	a.Release()
+
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+
+	<-a.Done()
+
+	b, warm := acquire(t, p, root)
+	defer b.Release()
+
+	if warm || b.PID() == pid {
+		t.Errorf("warm %v, pid %d (old %d); want a cold start of a new server", warm, b.PID(), pid)
+	}
+}
+
+func TestFailedStartLeavesNothingBehind(t *testing.T) {
+	p, dir := newPool(t, map[string]any{"failInit": true}, nil)
+
+	if _, _, err := p.Acquire(context.Background(), dir()); err == nil {
+		t.Fatal("want the start error")
+	}
+
+	if p.Count() != 0 {
+		t.Errorf("count = %d after a failed start", p.Count())
+	}
+}
+
+func TestCloseStopsEverythingAndRefusesNewWork(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	p, dir := newPool(t, map[string]any{"childPidFile": pidFile}, nil)
+
+	a, _ := acquire(t, p, dir())
+	a.Release()
+
+	data, err := os.ReadFile(pidFile)
+	if err != nil || len(data) == 0 {
+		t.Fatalf("no child pid: %v", err)
+	}
+
+	p.Close()
+
+	select {
+	case <-a.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close left a server running")
+	}
+
+	if p.Count() != 0 {
+		t.Errorf("count = %d", p.Count())
+	}
+
+	if _, _, err := p.Acquire(context.Background(), dir()); err == nil {
+		t.Error("Acquire after Close succeeded")
+	}
+}
+
+func TestSnapshotDescribesInstances(t *testing.T) {
+	p, dir := newPool(t, nil, nil)
+	root := dir()
+
+	l, _ := acquire(t, p, root)
+	defer l.Release()
+
+	snap := p.Snapshot()
+	if len(snap) != 1 || snap[0].Root != root || snap[0].PID != l.PID() || snap[0].State != "ready" || snap[0].Leases != 1 || snap[0].RSSKB <= 0 || snap[0].LastUse.IsZero() || snap[0].Detail != "label of "+root {
+		t.Errorf("snapshot = %+v", snap)
+	}
+}

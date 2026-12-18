@@ -28,6 +28,7 @@ readonly TOOLS=(
   "claude|plugin|yes"
   "node|plugin|yes"
   "gitleaks|optional|yes"
+  "typescript-language-server|optional|yes"
 )
 
 VERSION="latest"

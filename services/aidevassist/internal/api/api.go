@@ -112,4 +112,18 @@ type Status struct {
 	ConfigLoadedAt string   `json:"configLoadedAt"`
 	MissingKeys    []string `json:"missingKeys"`
 	TrustStore     string   `json:"trustStore"`
+	// LSP lists the running language server instances.
+	LSP []LSPInstance `json:"lsp"`
+}
+
+// LSPInstance describes one language server of the daemon.
+type LSPInstance struct {
+	Root    string `json:"root"`
+	PID     int    `json:"pid,omitempty"`
+	State   string `json:"state"`
+	Leases  int    `json:"leases"`
+	LastUse string `json:"lastUse"`
+	RSSKB   int    `json:"rssKb,omitempty"`
+	// Detail says which tsserver the instance uses.
+	Detail string `json:"detail,omitempty"`
 }

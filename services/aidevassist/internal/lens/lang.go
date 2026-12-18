@@ -1,0 +1,337 @@
+package lens
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+)
+
+const backendLSP = "lsp"
+
+// Language is a running language server for one root.
+type Language interface {
+	anchor.Language
+	Definition(ctx context.Context, pos lsp.Position) ([]lsp.Location, error)
+	References(ctx context.Context, pos lsp.Position) ([]lsp.Location, error)
+	Implementation(ctx context.Context, pos lsp.Position) ([]lsp.Location, error)
+	Incoming(ctx context.Context, pos lsp.Position) ([]lsp.Call, error)
+	Outgoing(ctx context.Context, pos lsp.Position) ([]lsp.Call, error)
+}
+
+// Provider hands out the language server of a root. release must be called when the lens is done;
+// warm is false if the server had to be started for this request.
+type Provider interface {
+	Acquire(ctx context.Context, root string) (lang Language, release func(), warm bool, err error)
+}
+
+// PoolProvider serves language servers from a pool.
+type PoolProvider struct{ Pool *lsp.Pool }
+
+// Acquire implements Provider.
+func (p PoolProvider) Acquire(ctx context.Context, root string) (Language, func(), bool, error) {
+	l, warm, err := p.Pool.Acquire(ctx, root)
+	if err != nil {
+		return nil, nil, false, err
+	}
+
+	return l.Client, l.Release, warm, nil
+}
+
+func languageKind(k api.Kind) bool {
+	switch k {
+	case api.KindDefinition, api.KindReferences, api.KindImplementations, api.KindOutline, api.KindCallers, api.KindCallees:
+		return true
+	}
+
+	return false
+}
+
+// tsMarkers say that a root holds a TypeScript or JavaScript project.
+var tsMarkers = []string{"tsconfig.json", "jsconfig.json", "package.json"}
+
+func hasTSProject(root string) bool {
+	for _, m := range tsMarkers {
+		if _, err := os.Stat(filepath.Join(root, m)); err == nil {
+			return true
+		}
+	}
+
+	return false
+}
+
+// searchSlot runs a text search under a slot, for backends that need one as a helper.
+type searchSlot struct {
+	e    *Env
+	used bool
+}
+
+func (s *searchSlot) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
+	select {
+	case s.e.Slots <- struct{}{}:
+		defer func() { <-s.e.Slots }()
+	case <-ctx.Done():
+		return rg.Result{}, ctx.Err()
+	}
+
+	s.used = true
+
+	return s.e.Search.Search(ctx, q)
+}
+
+// runLanguage answers a lens that needs a language server.
+func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats) (out api.LensResult) {
+	if !hasTSProject(p.Root) {
+		res.Gaps = append(res.Gaps, "no TypeScript project at the root (tsconfig.json, jsconfig.json or package.json)")
+
+		return res
+	}
+
+	lang, release, warm, err := e.LSP.Acquire(ctx, p.Root)
+	if err != nil {
+		return e.fallback(ctx, p, l, kind, res, err)
+	}
+	defer release()
+
+	st.LSP, st.Cold = true, !warm
+	res.Backends = append(res.Backends, backendLSP)
+
+	helper := &searchSlot{e: e}
+	defer func() {
+		if helper.used {
+			out.Backends = append(out.Backends, backendRG)
+		}
+	}()
+
+	if kind == api.KindOutline {
+		return e.outline(ctx, p, l, lang, res)
+	}
+
+	a, gaps, err := (&anchor.Resolver{Lang: lang, Search: helper}).Resolve(ctx, p.Root, l)
+	if err != nil {
+		if ctx.Err() != nil {
+			res.Status = api.LensError
+			res.Gaps = append(res.Gaps, clip(reason(ctx.Err(), p.Timeout)))
+
+			return res
+		}
+
+		res.Gaps = append(res.Gaps, clip(err.Error()))
+
+		return res
+	}
+
+	res.Gaps = append(res.Gaps, gaps...)
+	pos := lsp.Position{Path: a.Path, Line: a.Line, Char: a.Char}
+
+	var (
+		locs  []lsp.Location
+		calls []lsp.Call
+		role  string
+	)
+
+	switch kind {
+	case api.KindDefinition:
+		locs, err = lang.Definition(ctx, pos)
+		role = "definition"
+	case api.KindReferences:
+		locs, err = lang.References(ctx, pos)
+		role = "reference"
+	case api.KindImplementations:
+		locs, err = lang.Implementation(ctx, pos)
+		role = "implementation"
+	case api.KindCallers:
+		calls, err = lang.Incoming(ctx, pos)
+		role = "caller"
+	case api.KindCallees:
+		calls, err = lang.Outgoing(ctx, pos)
+		role = "callee"
+	}
+
+	if err != nil {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
+
+		return res
+	}
+
+	var found []api.Evidence
+
+	for _, loc := range locs {
+		found = append(found, api.Evidence{Path: loc.Path, Line: loc.Line + 1, EndLine: endLine(loc), Role: role, Via: backendLSP})
+	}
+
+	for _, c := range calls {
+		found = append(found, api.Evidence{Path: c.Path, Line: c.Line + 1, Symbol: c.Name, Role: role, Via: backendLSP, Hop: 1})
+	}
+
+	if (kind == api.KindCallers || kind == api.KindCallees) && l.Depth > 1 {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("depth %d needs the code graph backend; depth 1 is shown", l.Depth))
+	}
+
+	return finishEvidence(res, p, found, "no result from the language server")
+}
+
+func endLine(loc lsp.Location) int {
+	if loc.EndLine > loc.Line {
+		return loc.EndLine + 1
+	}
+
+	return 0
+}
+
+func (e *Env) outline(ctx context.Context, p Params, l api.Lens, lang Language, res api.LensResult) api.LensResult {
+	rel, ok := anchor.OutlineFile(l)
+	if !ok {
+		res.Gaps = append(res.Gaps, "an outline lens needs at.path or a file name in scope")
+
+		return res
+	}
+
+	syms, err := lang.DocumentSymbols(ctx, filepath.Join(p.Root, rel))
+	if err != nil {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
+
+		return res
+	}
+
+	var found []api.Evidence
+
+	for _, s := range syms {
+		found = append(found, api.Evidence{Path: filepath.Join(p.Root, rel), Line: s.Line + 1, EndLine: endLine(lsp.Location{Line: s.Line, EndLine: s.EndLine}), Symbol: s.Name, Role: "symbol", Via: backendLSP})
+	}
+
+	return finishEvidence(res, p, found, "no symbols in "+rel, keepOrder)
+}
+
+type option int
+
+const keepOrder option = 1
+
+// finishEvidence makes paths relative, drops what lies outside the root, orders, removes duplicates,
+// applies the evidence limit and sets the status.
+func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap string, opts ...option) api.LensResult {
+	var (
+		kept    []api.Evidence
+		dropped int
+	)
+
+	for _, ev := range found {
+		rel, err := filepath.Rel(p.Root, ev.Path)
+		if err != nil || !filepath.IsLocal(rel) {
+			dropped++
+
+			continue
+		}
+
+		ev.Path = rel
+		kept = append(kept, ev)
+	}
+
+	if len(opts) == 0 {
+		sort.SliceStable(kept, func(i, j int) bool {
+			if kept[i].Path != kept[j].Path {
+				return kept[i].Path < kept[j].Path
+			}
+
+			return kept[i].Line < kept[j].Line
+		})
+	}
+
+	uniq := kept[:0]
+
+	for i, ev := range kept {
+		if i > 0 && ev.Path == kept[i-1].Path && ev.Line == kept[i-1].Line && ev.Symbol == kept[i-1].Symbol {
+			continue
+		}
+
+		uniq = append(uniq, ev)
+	}
+
+	res.Total = len(uniq)
+
+	if len(uniq) > p.EvidenceLimit {
+		uniq = uniq[:p.EvidenceLimit]
+		res.Truncated, res.Next = true, "refine"
+	}
+
+	res.Evidence = append(res.Evidence[:0], uniq...)
+
+	if dropped > 0 {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%d results outside the root were dropped", dropped))
+	}
+
+	switch {
+	case len(res.Evidence) > 0:
+		res.Status = api.LensResolved
+	case dropped == 0:
+		res.Gaps = append(res.Gaps, emptyGap)
+	}
+
+	return res
+}
+
+// fallback answers definition and references lenses with a text search when no language server can
+// be had. The answer is partial: it finds mentions, not the exact relation.
+func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, cause error) api.LensResult {
+	why := "language server unavailable: " + shortCause(cause, p.Timeout)
+	name := anchor.Name(l)
+
+	if (kind != api.KindDefinition && kind != api.KindReferences) || name == "" {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why))
+
+		return res
+	}
+
+	helper := &searchSlot{e: e}
+
+	out, err := helper.Search(ctx, rg.Query{Root: p.Root, Pattern: name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit})
+	if err != nil {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why), clip(reason(err, p.Timeout)))
+
+		return res
+	}
+
+	res.Backends = append(res.Backends, backendRG)
+	res.Gaps = append(res.Gaps, clip(why+"; showing text matches"))
+
+	for _, h := range out.Hits {
+		if filepath.IsLocal(h.Path) {
+			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Symbol: name, Role: "mention", Via: backendRG})
+		}
+	}
+
+	res.Total, res.Truncated = out.Total, out.Truncated
+
+	if res.Truncated {
+		res.Next = "refine"
+	}
+
+	if len(res.Evidence) > 0 {
+		res.Status = api.LensPartial
+	}
+
+	return res
+}
+
+func shortCause(err error, timeout interface{ Milliseconds() int64 }) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Sprintf("still starting after %d ms", timeout.Milliseconds())
+	case errors.Is(err, lsp.ErrBusy):
+		return "all instances are in use"
+	}
+
+	return strings.TrimSpace(err.Error())
+}

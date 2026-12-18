@@ -23,9 +23,20 @@ type Searcher interface {
 	Search(ctx context.Context, q rg.Query) (rg.Result, error)
 }
 
+// Stats describe how a lens run went, for the journal and the output's daemon info.
+type Stats struct {
+	// QueueMs is the time spent waiting for a search slot.
+	QueueMs int64
+	// LSP is true if a language server took part; Cold if it had to be started for this call.
+	LSP  bool
+	Cold bool
+}
+
 // Env holds what lenses share across calls.
 type Env struct {
 	Search Searcher
+	// LSP answers the kinds that need a language server. Nil means none is available.
+	LSP Provider
 	// Slots limits concurrent searches over all calls: a search holds one slot while it runs.
 	Slots chan struct{}
 }
@@ -42,7 +53,7 @@ type Params struct {
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
 // milliseconds. A lens never fails the call: every problem becomes a status and a gap.
-func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensResult, queueWait int64) {
+func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensResult, stats Stats) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("lens %s: panic: %v\n%s", l.ID, r, debug.Stack())
@@ -55,16 +66,26 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	kind := resolve(l)
 	res := api.LensResult{ID: l.ID, Kind: kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
 
-	finish := func(queueMs int64) (api.LensResult, int64) {
+	finish := func(queueMs int64) (api.LensResult, Stats) {
 		res.Ms = time.Since(start).Milliseconds()
+		stats.QueueMs = queueMs
 
-		return res, queueMs
+		return res, stats
 	}
 
 	if kind != api.KindText && kind != api.KindSymbol {
-		res.Gaps = append(res.Gaps, fmt.Sprintf("kind %s needs a language server or code graph backend, not available yet", kind))
+		if e.LSP == nil || !languageKind(kind) {
+			res.Gaps = append(res.Gaps, fmt.Sprintf("kind %s needs a language server or code graph backend, not available yet", kind))
 
-		return finish(0)
+			return finish(0)
+		}
+
+		ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+		defer cancel()
+
+		res = e.runLanguage(ctx, p, l, kind, res, &stats)
+
+		return finish(stats.QueueMs)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)

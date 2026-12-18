@@ -1,0 +1,405 @@
+package lsp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ErrBusy means the cap is reached and every instance is in use.
+var ErrBusy = errors.New("all language server instances are in use")
+
+// ErrClosed means the pool was shut down.
+var ErrClosed = errors.New("language server pool is closed")
+
+// PoolConfig configures a Pool.
+type PoolConfig struct {
+	// Spec returns the server process for a root.
+	Spec func(root string) Spec
+	// Max caps the instances of the pool.
+	Max int
+	// IdleShutdown stops an instance that nobody used for this long.
+	IdleShutdown time.Duration
+	// SweepInterval is how often idle instances are looked for. Default: IdleShutdown/4, at most 10 s.
+	SweepInterval time.Duration
+	// ColdStartTimeout bounds a server start, independent of the caller that triggered it.
+	ColdStartTimeout time.Duration
+}
+
+// Info describes one instance.
+type Info struct {
+	Root    string
+	PID     int
+	State   string // "starting" or "ready"
+	Leases  int
+	LastUse time.Time
+	RSSKB   int
+	Detail  string
+}
+
+type entry struct {
+	root    string
+	ready   chan struct{} // closed when the start finished
+	client  *Client
+	err     error
+	leases  int
+	lastUse time.Time
+	label   string
+}
+
+// Pool keeps one server per root, shared by all sessions.
+type Pool struct {
+	cfg PoolConfig
+
+	mu      sync.Mutex
+	entries map[string]*entry
+	closed  bool
+	stop    chan struct{}
+	wg      sync.WaitGroup
+}
+
+// NewPool returns a pool and starts its idle sweeper.
+func NewPool(cfg PoolConfig) *Pool {
+	if cfg.SweepInterval <= 0 {
+		cfg.SweepInterval = min(max(cfg.IdleShutdown/4, 10*time.Millisecond), 10*time.Second)
+	}
+
+	if cfg.ColdStartTimeout <= 0 {
+		cfg.ColdStartTimeout = time.Minute
+	}
+
+	p := &Pool{cfg: cfg, entries: map[string]*entry{}, stop: make(chan struct{})}
+
+	p.wg.Add(1)
+
+	go p.sweeper()
+
+	return p
+}
+
+// Lease is a server in use. Release it when done; the server stays in the pool.
+type Lease struct {
+	*Client
+	once    sync.Once
+	release func()
+}
+
+// Release gives the server back.
+func (l *Lease) Release() { l.once.Do(l.release) }
+
+// Acquire returns the server of a root and whether it was already running. A server that is not
+// running is started; the start continues in the background if ctx ends first, so that a later call
+// finds it ready.
+func (p *Pool) Acquire(ctx context.Context, root string) (*Lease, bool, error) {
+	warm := true
+
+	for {
+		p.mu.Lock()
+
+		if p.closed {
+			p.mu.Unlock()
+
+			return nil, false, ErrClosed
+		}
+
+		e, ok := p.entries[root]
+		if ok && e.client != nil {
+			select {
+			case <-e.client.Done():
+				// The server died: replace it.
+				delete(p.entries, root)
+				p.mu.Unlock()
+				e.client.Stop()
+
+				warm = false
+
+				continue
+			default:
+			}
+		}
+
+		if !ok {
+			victim, err := p.makeRoom()
+			if err != nil {
+				p.mu.Unlock()
+
+				return nil, false, err
+			}
+
+			e = &entry{root: root, ready: make(chan struct{}), lastUse: time.Now()}
+			p.entries[root] = e
+			p.wg.Add(1)
+
+			go p.start(e)
+
+			warm = false
+
+			p.mu.Unlock()
+
+			if victim != nil {
+				victim.Stop()
+			}
+
+			if l, err := p.wait(ctx, e); err != nil || l != nil {
+				return l, false, err
+			}
+
+			continue
+		}
+
+		select {
+		case <-e.ready:
+			if e.err != nil {
+				err := e.err
+				p.mu.Unlock()
+
+				return nil, false, err
+			}
+
+			e.leases++
+			e.lastUse = time.Now()
+			p.mu.Unlock()
+
+			return p.lease(e), warm, nil
+		default:
+			p.mu.Unlock()
+
+			warm = false
+
+			if l, err := p.wait(ctx, e); err != nil || l != nil {
+				return l, false, err
+			}
+		}
+	}
+}
+
+// wait blocks until e is started or ctx ends. A nil lease and a nil error mean: look again.
+func (p *Pool) wait(ctx context.Context, e *entry) (*Lease, error) {
+	select {
+	case <-e.ready:
+		// e.err is written before ready is closed.
+		return nil, e.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *Pool) lease(e *entry) *Lease {
+	return &Lease{Client: e.client, release: func() {
+		p.mu.Lock()
+		e.leases--
+		e.lastUse = time.Now()
+		p.mu.Unlock()
+	}}
+}
+
+// makeRoom removes the least recently used idle instance if the cap is reached and returns it, to be
+// stopped outside the lock. p.mu is held.
+func (p *Pool) makeRoom() (*Client, error) {
+	if len(p.entries) < p.cfg.Max {
+		return nil, nil
+	}
+
+	var victim *entry
+
+	for _, e := range p.entries {
+		if e.leases == 0 && e.client != nil && (victim == nil || e.lastUse.Before(victim.lastUse)) {
+			victim = e
+		}
+	}
+
+	if victim == nil {
+		return nil, ErrBusy
+	}
+
+	delete(p.entries, victim.root)
+
+	return victim.client, nil
+}
+
+// start launches the server of e. It does not depend on any caller's context.
+func (p *Pool) start(e *entry) {
+	defer p.wg.Done()
+
+	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.ColdStartTimeout)
+	defer cancel()
+
+	c, err := Start(ctx, p.cfg.Spec(e.root))
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err != nil || p.closed {
+		if err == nil {
+			c.Stop()
+
+			err = ErrClosed
+		}
+
+		e.err = err
+		delete(p.entries, e.root)
+		close(e.ready)
+
+		if !errors.Is(err, ErrClosed) {
+			log.Printf("language server for %s: %v", e.root, err)
+		}
+
+		return
+	}
+
+	e.client, e.lastUse, e.label = c, time.Now(), c.spec.Label
+	close(e.ready)
+}
+
+func (p *Pool) sweeper() {
+	defer p.wg.Done()
+
+	t := time.NewTicker(p.cfg.SweepInterval)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-p.stop:
+			return
+		case <-t.C:
+			p.sweep(time.Now())
+		}
+	}
+}
+
+func (p *Pool) sweep(now time.Time) {
+	var stale []*Client
+
+	p.mu.Lock()
+
+	for root, e := range p.entries {
+		if e.client == nil || e.leases > 0 {
+			continue
+		}
+
+		select {
+		case <-e.client.Done():
+		default:
+			if now.Sub(e.lastUse) < p.cfg.IdleShutdown {
+				continue
+			}
+		}
+
+		delete(p.entries, root)
+
+		stale = append(stale, e.client)
+	}
+
+	p.mu.Unlock()
+
+	for _, c := range stale {
+		c.Stop()
+	}
+}
+
+// Count is the number of instances, running or starting. The daemon does not exit while it is above zero.
+func (p *Pool) Count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return len(p.entries)
+}
+
+// Ready is the number of instances that finished starting.
+func (p *Pool) Ready() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	n := 0
+
+	for _, e := range p.entries {
+		if e.client != nil {
+			n++
+		}
+	}
+
+	return n
+}
+
+// Snapshot describes the instances, ordered by root.
+func (p *Pool) Snapshot() []Info {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	out := make([]Info, 0, len(p.entries))
+
+	for _, e := range p.entries {
+		info := Info{Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse, Detail: e.label}
+		if e.client != nil {
+			info.State, info.PID = "ready", e.client.PID()
+			info.RSSKB = rssKB(info.PID)
+		}
+
+		out = append(out, info)
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
+
+	return out
+}
+
+// rssKB reads the resident set size of a process from /proc, 0 if unknown.
+func rssKB(pid int) int {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", pid))
+	if err != nil {
+		return 0
+	}
+
+	fields := strings.Fields(string(data))
+	if len(fields) < 2 {
+		return 0
+	}
+
+	pages, _ := strconv.Atoi(fields[1])
+
+	return pages * os.Getpagesize() / 1024
+}
+
+// Close stops every instance and the sweeper. Starts in progress are stopped when they finish.
+func (p *Pool) Close() {
+	p.mu.Lock()
+
+	if p.closed {
+		p.mu.Unlock()
+
+		return
+	}
+
+	p.closed = true
+	close(p.stop)
+
+	var all []*Client
+
+	for root, e := range p.entries {
+		if e.client != nil {
+			all = append(all, e.client)
+
+			delete(p.entries, root)
+		}
+	}
+
+	p.mu.Unlock()
+
+	var wg sync.WaitGroup
+
+	for _, c := range all {
+		wg.Add(1)
+
+		go func() { defer wg.Done(); c.Stop() }()
+	}
+
+	wg.Wait()
+	p.wg.Wait()
+}

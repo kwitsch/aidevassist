@@ -1,0 +1,287 @@
+package lens
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+)
+
+type fakeLanguage struct {
+	syms     []lsp.Symbol
+	locs     []lsp.Location
+	calls    []lsp.Call
+	err      error
+	lastPos  lsp.Position
+	released int
+}
+
+func (f *fakeLanguage) DocumentSymbols(context.Context, string) ([]lsp.Symbol, error) {
+	return f.syms, f.err
+}
+func (f *fakeLanguage) Definition(_ context.Context, p lsp.Position) ([]lsp.Location, error) {
+	f.lastPos = p
+
+	return f.locs, f.err
+}
+func (f *fakeLanguage) References(_ context.Context, p lsp.Position) ([]lsp.Location, error) {
+	f.lastPos = p
+
+	return f.locs, f.err
+}
+func (f *fakeLanguage) Implementation(_ context.Context, p lsp.Position) ([]lsp.Location, error) {
+	f.lastPos = p
+
+	return f.locs, f.err
+}
+func (f *fakeLanguage) Incoming(context.Context, lsp.Position) ([]lsp.Call, error) {
+	return f.calls, f.err
+}
+func (f *fakeLanguage) Outgoing(context.Context, lsp.Position) ([]lsp.Call, error) {
+	return f.calls, f.err
+}
+
+type fakeProvider struct {
+	lang *fakeLanguage
+	warm bool
+	err  error
+}
+
+func (f *fakeProvider) Acquire(context.Context, string) (Language, func(), bool, error) {
+	if f.err != nil {
+		return nil, nil, false, f.err
+	}
+
+	return f.lang, func() { f.lang.released++ }, f.warm, nil
+}
+
+// tsRepo creates a root with a package.json and the given files.
+func tsRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	root := t.TempDir()
+	files["package.json"] = "{}"
+
+	for name, content := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return root
+}
+
+func langEnv(f *fakeSearch, prov Provider) *Env {
+	return &Env{Search: f, LSP: prov, Slots: make(chan struct{}, 2)}
+}
+
+func langParams(root string) Params {
+	return Params{Root: root, EvidenceLimit: 8, Timeout: time.Second}
+}
+
+func abs(root, rel string) string { return filepath.Join(root, rel) }
+
+func TestDefinitionBySymbol(t *testing.T) {
+	root := tsRepo(t, map[string]string{"def.ts": "export function run() {}\n", "use.ts": "run();\n"})
+	lang := &fakeLanguage{
+		syms: []lsp.Symbol{{Name: "run", SelLine: 0, SelChar: 16}},
+		locs: []lsp.Location{{Path: abs(root, "def.ts"), Line: 0, EndLine: 0}},
+	}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "def.ts", Line: 1}}, Total: 1}}
+
+	got, st := langEnv(search, &fakeProvider{lang: lang, warm: true}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "where is run", Symbol: "run"})
+
+	if got.Status != api.LensResolved || len(got.Evidence) != 1 || got.Evidence[0].Path != "def.ts" || got.Evidence[0].Line != 1 || got.Evidence[0].Role != "definition" || got.Evidence[0].Via != "lsp" {
+		t.Fatalf("result = %+v", got)
+	}
+
+	if lang.lastPos.Path != abs(root, "def.ts") || lang.lastPos.Line != 0 || lang.lastPos.Char != 16 {
+		t.Errorf("position sent = %+v", lang.lastPos)
+	}
+
+	if !st.LSP || st.Cold || lang.released != 1 {
+		t.Errorf("stats %+v, released %d; want warm lsp use and one release", st, lang.released)
+	}
+
+	if strings.Join(got.Backends, ",") != "lsp,rg" {
+		t.Errorf("backends = %v", got.Backends)
+	}
+}
+
+func TestColdStartIsReported(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	lang := &fakeLanguage{locs: []lsp.Location{{Path: abs(root, "a.ts")}}}
+
+	_, st := langEnv(&fakeSearch{}, &fakeProvider{lang: lang, warm: false}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if !st.LSP || !st.Cold {
+		t.Errorf("stats = %+v, want a cold lsp run", st)
+	}
+}
+
+func TestReferencesAreSortedDedupedAndKeptInsideTheRoot(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	lang := &fakeLanguage{locs: []lsp.Location{
+		{Path: abs(root, "z.ts"), Line: 4}, {Path: abs(root, "a.ts"), Line: 9}, {Path: abs(root, "a.ts"), Line: 9},
+		{Path: "/usr/lib/lib.d.ts", Line: 1}, {Path: abs(root, "a.ts"), Line: 2},
+	}}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: lang}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	var places []string
+	for _, e := range got.Evidence {
+		places = append(places, e.Path+":"+itoa(e.Line)+":"+e.Role)
+	}
+
+	if strings.Join(places, " ") != "a.ts:3:reference a.ts:10:reference z.ts:5:reference" || got.Total != 3 {
+		t.Errorf("evidence %v total %d", places, got.Total)
+	}
+
+	if len(got.Gaps) != 1 || !strings.Contains(got.Gaps[0], "outside the root") {
+		t.Errorf("gaps = %v", got.Gaps)
+	}
+}
+
+func itoa(n int) string {
+	if n < 10 {
+		return string(rune('0' + n))
+	}
+
+	return itoa(n/10) + string(rune('0'+n%10))
+}
+
+func TestReferencesTruncateToTheEvidenceLimit(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+
+	var locs []lsp.Location
+	for i := range 20 {
+		locs = append(locs, lsp.Location{Path: abs(root, "a.ts"), Line: i})
+	}
+
+	p := langParams(root)
+	p.EvidenceLimit = 5
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{locs: locs}}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if len(got.Evidence) != 5 || got.Total != 20 || !got.Truncated || got.Next != "refine" {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+func TestImplementationsRole(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	lang := &fakeLanguage{locs: []lsp.Location{{Path: abs(root, "impl.ts"), Line: 3}}}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: lang}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindImplementations, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if len(got.Evidence) != 1 || got.Evidence[0].Role != "implementation" {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+func TestOutlineListsTheSymbolsOfAFile(t *testing.T) {
+	root := tsRepo(t, map[string]string{"src/a.ts": "x\n"})
+	lang := &fakeLanguage{syms: []lsp.Symbol{
+		{Name: "A", Kind: 5, Line: 0, EndLine: 9, Depth: 0}, {Name: "m", Kind: 6, Line: 2, EndLine: 4, Depth: 1},
+	}}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: lang}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Query: "outline", Scope: []string{"src/a.ts"}})
+
+	if got.Status != api.LensResolved || len(got.Evidence) != 2 || got.Evidence[0].Symbol != "A" || got.Evidence[0].EndLine != 10 || got.Evidence[1].Symbol != "m" || got.Evidence[1].Hop != 0 || got.Evidence[0].Role != "symbol" || got.Evidence[0].Path != "src/a.ts" {
+		t.Errorf("result = %+v", got)
+	}
+
+	noFile, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: lang}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Query: "outline"})
+	if noFile.Status != api.LensUnresolved || !strings.Contains(strings.Join(noFile.Gaps, " "), "file") {
+		t.Errorf("outline without a file = %+v", noFile)
+	}
+}
+
+func TestCallersAndCallees(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	lang := &fakeLanguage{calls: []lsp.Call{{Name: "main", Path: abs(root, "m.ts"), Line: 6}}}
+	env := langEnv(&fakeSearch{}, &fakeProvider{lang: lang})
+
+	for kind, role := range map[api.Kind]string{api.KindCallers: "caller", api.KindCallees: "callee"} {
+		got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: kind, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+		if len(got.Evidence) != 1 || got.Evidence[0].Role != role || got.Evidence[0].Symbol != "main" || got.Evidence[0].Hop != 1 || got.Evidence[0].Line != 7 || got.Evidence[0].Path != "m.ts" {
+			t.Errorf("%s: result = %+v", kind, got)
+		}
+	}
+
+	deep, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", Depth: 2, At: &api.Pos{Path: "a.ts", Line: 1}})
+	if deep.Status != api.LensResolved || len(deep.Gaps) != 1 || !strings.Contains(deep.Gaps[0], "depth") {
+		t.Errorf("depth 2 = %+v, want depth 1 evidence and a gap", deep)
+	}
+}
+
+func TestRootWithoutATypeScriptProjectIsNotAskedTheServer(t *testing.T) {
+	root := t.TempDir()
+	prov := &fakeProvider{lang: &fakeLanguage{}}
+
+	got, st := langEnv(&fakeSearch{}, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", Symbol: "s"})
+
+	if got.Status != api.LensUnresolved || !strings.Contains(strings.Join(got.Gaps, " "), "TypeScript project") || st.LSP {
+		t.Errorf("result %+v stats %+v", got, st)
+	}
+}
+
+func TestUnavailableServerFallsBackToTextSearchForDefinitionAndReferences(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+
+	for _, err := range []error{lsp.ErrBusy, context.DeadlineExceeded, errors.New("spawn failed")} {
+		got, st := langEnv(search, &fakeProvider{err: err}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "target"})
+
+		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
+			t.Errorf("%v: result %+v", err, got)
+		}
+
+		if len(got.Gaps) == 0 || !strings.Contains(got.Gaps[0], "language server unavailable") {
+			t.Errorf("%v: gaps = %v", err, got.Gaps)
+		}
+	}
+
+	callers, _ := langEnv(search, &fakeProvider{err: lsp.ErrBusy}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", Symbol: "target"})
+	if callers.Status != api.LensError {
+		t.Errorf("callers without a server = %+v, want error", callers)
+	}
+}
+
+func TestAnchorProblemsAreUnresolvedNotErrors(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{}}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "ghost", Symbol: "ghost"})
+
+	if got.Status != api.LensUnresolved || len(got.Gaps) != 1 || !strings.Contains(got.Gaps[0], "ghost") {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+func TestEmptyAnswerIsUnresolvedAndServerErrorIsAnError(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	l := api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}}
+
+	empty, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{}}).Run(context.Background(), langParams(root), l)
+	if empty.Status != api.LensUnresolved || len(empty.Gaps) != 1 {
+		t.Errorf("empty answer = %+v", empty)
+	}
+
+	failed, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{err: errors.New("tsserver crashed")}}).Run(context.Background(), langParams(root), l)
+	if failed.Status != api.LensError || !strings.Contains(failed.Gaps[0], "tsserver crashed") {
+		t.Errorf("server error = %+v", failed)
+	}
+}
