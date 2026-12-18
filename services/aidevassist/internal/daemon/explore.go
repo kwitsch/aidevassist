@@ -10,15 +10,21 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
 	maxRequestBody = 1 << 20
-	// gapNoBackend is reported for every valid lens until the first backend exists.
-	gapNoBackend = "no backend is implemented yet"
+	// indexReason says why the index is never fresh: no code graph backend exists yet.
+	indexReason = "no code graph index: only text search is available"
+	// lensesPerCall bounds the lenses of one call that run at the same time.
+	lensesPerCall = 4
 )
 
 func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +45,10 @@ func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := d.explore(r.Context(), req)
+	start := time.Now()
+	out, tr, err := d.explore(r.Context(), req)
+
+	d.journal(req, out, tr, err, time.Since(start))
 
 	var (
 		reqErr *requestError
@@ -67,49 +76,119 @@ func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
 
 // explore answers one call. The order matters: the session's configuration and scope are settled
 // before any lens is looked at, so a rejected project file or a foreign root never reaches a backend.
-func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
+func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, *trace, error) {
 	if !filepath.IsAbs(req.Scope.ProjectDir) {
-		return nil, badRequest("scope.projectDir must be an absolute path")
+		return nil, nil, badRequest("scope.projectDir must be an absolute path")
 	}
 
-	cfg := d.config()
+	state := d.state.Load()
+	cfg := state.cfg
 	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 
 	eff, err := projcfg.Resolve(ctx, cfg, d.trust, git, req.Scope.ProjectDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, req.Scope, req.Input.Root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	maxLenses := int(cfg.Int("explore.max_lenses"))
 	if err := checkCall(req.Input, maxLenses); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	head, err := git.Head(ctx, root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+
+	timeoutKey, _ := config.Lookup("explore.timeout_ms")
+	params := lens.Params{
+		Root:          root,
+		EvidenceLimit: effInt(eff, "explore.evidence_per_lens"),
+		Timeout:       time.Duration(budgetTimeoutMs(req.Input.Budget, effInt(eff, "explore.timeout_ms"), int(timeoutKey.Min), int(timeoutKey.Max))) * time.Millisecond,
 	}
 
 	out := &api.ExploreOutput{
 		Root:   root,
 		Head:   head,
-		Index:  api.IndexState{Reason: gapNoBackend},
-		Lenses: make([]api.LensResult, 0, len(req.Input.Lenses)),
+		Index:  api.IndexState{Reason: indexReason},
+		Lenses: make([]api.LensResult, len(req.Input.Lenses)),
 		Daemon: api.DaemonInfo{Version: api.Version},
 	}
+	tr := &trace{root: root, head: head, queueMs: make([]int64, len(req.Input.Lenses)), tuning: tuningOf(eff)}
 
-	seen := map[string]bool{}
+	// Invalid lenses fail alone; the others run side by side, a few at a time.
+	var (
+		wg   sync.WaitGroup
+		slot = make(chan struct{}, lensesPerCall)
+		seen = map[string]bool{}
+	)
 
-	for _, lens := range req.Input.Lenses {
-		out.Lenses = append(out.Lenses, stubResult(lens, seen))
+	for i, l := range req.Input.Lenses {
+		if problem := checkLens(l, seen); problem != "" {
+			out.Lenses[i] = invalidResult(l, problem)
+			seen[l.ID] = true
+
+			continue
+		}
+
+		seen[l.ID] = true
+
+		slot <- struct{}{}
+
+		wg.Add(1)
+
+		go func() {
+			defer func() { <-slot; wg.Done() }()
+
+			out.Lenses[i], tr.queueMs[i] = state.lenses.Run(ctx, params, l)
+		}()
 	}
 
-	return out, nil
+	wg.Wait()
+
+	return out, tr, nil
+}
+
+// effInt reads an integer key of the session's effective configuration.
+func effInt(eff *api.EffectiveConfig, key string) int {
+	e, _ := eff.Entry(key)
+
+	switch v := e.Value.(type) {
+	case int64:
+		return int(v)
+	case int:
+		return v
+	case float64:
+		return int(v)
+	}
+
+	return 0
+}
+
+// budgetTimeoutMs returns the lens timeout of a call: the budget's value if set, else the
+// configured one, within the key's bounds like a value from the project file.
+func budgetTimeoutMs(b *api.Budget, configured, lo, hi int) int {
+	ms := configured
+	if b != nil && b.TimeoutMs != 0 {
+		ms = b.TimeoutMs
+	}
+
+	return min(max(ms, lo), hi)
+}
+
+// invalidResult is the result of a lens that cannot be run.
+func invalidResult(l api.Lens, problem string) api.LensResult {
+	kind := l.Kind
+	if kind == api.KindAuto || !kind.Valid() {
+		kind = api.KindText
+	}
+
+	return api.LensResult{ID: l.ID, Kind: kind, Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(problem, api.MaxGapLength)}}
 }
 
 // checkCall validates what makes the whole call unusable. Problems of a single lens do not fail
@@ -127,25 +206,6 @@ func checkCall(in api.ExploreInput, maxLenses int) error {
 	}
 
 	return nil
-}
-
-// stubResult is the result of a lens while no backend exists: an invalid lens is an error, a valid
-// one is unresolved with the reason in gaps.
-func stubResult(lens api.Lens, seen map[string]bool) api.LensResult {
-	res := api.LensResult{ID: lens.ID, Kind: lens.Kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{gapNoBackend}}
-
-	if problem := checkLens(lens, seen); problem != "" {
-		res.Status, res.Gaps = api.LensError, []string{problem}
-	}
-
-	// Without the decision model an auto lens falls back to a text search.
-	if res.Kind == api.KindAuto || !res.Kind.Valid() {
-		res.Kind = api.KindText
-	}
-
-	seen[lens.ID] = true
-
-	return res
 }
 
 // checkLens returns what is wrong with a lens, or an empty string.

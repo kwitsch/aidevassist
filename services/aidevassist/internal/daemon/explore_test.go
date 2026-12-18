@@ -70,7 +70,7 @@ func (in *instance) post(t *testing.T, path string, body, out any) int {
 
 func request(projectDir, root string, lenses ...api.Lens) api.ExploreRequest {
 	if lenses == nil {
-		lenses = []api.Lens{{ID: "l1", Kind: api.KindText, Query: "where is a defined"}}
+		lenses = []api.Lens{{ID: "l1", Kind: api.KindText, Query: "const a"}}
 	}
 
 	return api.ExploreRequest{
@@ -112,9 +112,13 @@ func TestExploreDefaultsToTheSessionRepository(t *testing.T) {
 		t.Fatalf("lenses = %+v, want one result", out.Lenses)
 	}
 
-	// Until a backend exists a valid lens must not look answered.
-	if l := out.Lenses[0]; l.ID != "l1" || l.Kind != api.KindText || l.Status != api.LensUnresolved || len(l.Gaps) != 1 || len(l.Evidence) != 0 {
-		t.Errorf("lens = %+v, want l1 unresolved with one gap and no evidence", l)
+	l := out.Lenses[0]
+	if l.ID != "l1" || l.Kind != api.KindText || l.Status != api.LensResolved || len(l.Backends) != 1 || l.Backends[0] != "rg" {
+		t.Fatalf("lens = %+v, want l1 resolved through rg", l)
+	}
+
+	if len(l.Evidence) != 1 || l.Evidence[0].Path != "a.ts" || l.Evidence[0].Line != 1 || l.Total != 1 {
+		t.Errorf("evidence = %+v, want a.ts:1", l.Evidence)
 	}
 }
 

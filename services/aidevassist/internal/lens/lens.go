@@ -1,0 +1,176 @@
+// Package lens runs one lens of an explore call: it picks the backend for the lens kind, searches,
+// and turns the answer into evidence and a status. With only the rg backend present, `text` and
+// `symbol` lenses are answered; every other kind stays unresolved and says why.
+package lens
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"runtime/debug"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+)
+
+const backendRG = "rg"
+
+// Searcher is the text search backend.
+type Searcher interface {
+	Search(ctx context.Context, q rg.Query) (rg.Result, error)
+}
+
+// Env holds what lenses share across calls.
+type Env struct {
+	Search Searcher
+	// Slots limits concurrent searches over all calls: a search holds one slot while it runs.
+	Slots chan struct{}
+}
+
+// Params are the settings of one lens run.
+type Params struct {
+	// Root is the absolute working tree.
+	Root string
+	// EvidenceLimit is the number of evidence items per lens.
+	EvidenceLimit int
+	// Timeout covers waiting for a slot and the search itself.
+	Timeout time.Duration
+}
+
+// Run answers one valid lens. It returns the result and the time spent waiting for a slot in
+// milliseconds. A lens never fails the call: every problem becomes a status and a gap.
+func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensResult, queueWait int64) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("lens %s: panic: %v\n%s", l.ID, r, debug.Stack())
+
+			result = api.LensResult{ID: l.ID, Kind: resolve(l), Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{"internal error"}}
+		}
+	}()
+
+	start := time.Now()
+	kind := resolve(l)
+	res := api.LensResult{ID: l.ID, Kind: kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
+
+	finish := func(queueMs int64) (api.LensResult, int64) {
+		res.Ms = time.Since(start).Milliseconds()
+
+		return res, queueMs
+	}
+
+	if kind != api.KindText && kind != api.KindSymbol {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("kind %s needs a language server or code graph backend, not available yet", kind))
+
+		return finish(0)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+
+	queued := time.Now()
+
+	select {
+	case e.Slots <- struct{}{}:
+		defer func() { <-e.Slots }()
+	case <-ctx.Done():
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, "gave up waiting for a search slot: "+reason(ctx.Err(), p.Timeout))
+
+		return finish(time.Since(queued).Milliseconds())
+	}
+
+	queueMs := time.Since(queued).Milliseconds()
+	q := rg.Query{Root: p.Root, Pattern: l.Query, Globs: l.Scope, Limit: p.EvidenceLimit}
+
+	role := "match"
+	if kind == api.KindSymbol {
+		q.Pattern, q.Word, role = symbolOf(l), true, "mention"
+	}
+
+	out, err := e.Search.Search(ctx, q)
+	if err != nil {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
+
+		return finish(queueMs)
+	}
+
+	res.Backends = append(res.Backends, backendRG)
+
+	dropped := 0
+
+	for _, h := range out.Hits {
+		if !filepath.IsLocal(h.Path) {
+			dropped++
+
+			continue
+		}
+
+		ev := api.Evidence{Path: h.Path, Line: h.Line, Role: role, Via: backendRG}
+		if kind == api.KindSymbol {
+			ev.Symbol = q.Pattern
+		}
+
+		res.Evidence = append(res.Evidence, ev)
+	}
+
+	res.Total = out.Total - dropped
+	res.Truncated = out.Truncated
+
+	if dropped > 0 {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%d hits outside the root were dropped", dropped))
+	}
+
+	switch {
+	case len(res.Evidence) > 0:
+		res.Status = api.LensResolved
+	case dropped == 0:
+		res.Gaps = append(res.Gaps, "no match")
+	}
+
+	if res.Truncated {
+		res.Next = "refine"
+	}
+
+	return finish(queueMs)
+}
+
+// resolve turns auto into the kind the available backends can answer.
+func resolve(l api.Lens) api.Kind {
+	if l.Kind != api.KindAuto {
+		return l.Kind
+	}
+
+	if l.Symbol != "" {
+		return api.KindSymbol
+	}
+
+	return api.KindText
+}
+
+func symbolOf(l api.Lens) string {
+	if l.Symbol != "" {
+		return l.Symbol
+	}
+
+	return l.Query
+}
+
+func reason(err error, timeout time.Duration) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Sprintf("timeout after %d ms", timeout.Milliseconds())
+	}
+
+	return err.Error()
+}
+
+func clip(s string) string {
+	if len(s) > api.MaxGapLength {
+		return s[:api.MaxGapLength]
+	}
+
+	return s
+}

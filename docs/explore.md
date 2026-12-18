@@ -30,7 +30,6 @@ Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod
 
 | Milestone        | Open work                                                                                                                                       | Spec section      |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| M1               | rg backend, status logic, JSONL log, key `explore.limits.rg`                                                                                    | §8.3, §13         |
 | M2               | LSP pool and client, anchor resolution, idle condition "no LSP instance", LSP keys, installing the LSP servers in `install.sh`                  | §7.5, §8.2, §10.2 |
 | M3               | CBM adapter, freshness, cross-check, in-memory caches, CBM keys                                                                                 | §7.7, §8.1        |
 | M4               | d1 client and relevance filter, budget (including `Budget` of the input), scheduling with fairness, limit keys, KPIs                            | §7.6, §10.2       |
@@ -268,8 +267,8 @@ type Lens struct {
 | Enums                    | `Kind` and `LensStatus` are string types; `Role` and `Via` are plain strings for now. Explicit enum schemas come with the MCP tool (schema inference does not know Go constants). | types yes, schemas open     |
 | Limits                   | `task` 1..4000 bytes, `query` 1..2000, `id` 1..64 and unique, `depth` 0..3, `at.line` ≥ 1, body up to 1 MiB, unknown JSON fields rejected                                         | yes                         |
 | Invalid lens             | status `error` with the reason in `gaps`; the other lenses are not affected                                                                                                       | yes                         |
-| Result without a backend | a valid lens is `unresolved` with `gaps: ["no backend is implemented yet"]`; `index.fresh = false`                                                                                | yes (stub)                  |
-| `kind = auto`            | becomes `text` while the decision model is not connected                                                                                                                          | yes                         |
+| Result without a backend | a kind that no available backend answers is `unresolved` with a gap that names the kind; `index.fresh = false` with a reason                                                      | yes                         |
+| `kind = auto`            | becomes `symbol` when the lens has `symbol`, else `text`, while the decision model is not connected                                                                               | yes                         |
 | `Budget`                 | clamped to the min/max of the tuning keys (§10), like a value from the project file                                                                                               | accepted, not evaluated     |
 | Output                   | `ExploreOutput` as in Spec v1 §5.2, plus `daemon: { version, warm }`. `warm = false` when the call had to cold-start an LSP for `root`.                                           | yes; `warm` is always false |
 
@@ -393,7 +392,7 @@ State: open (M3).
 
 ## 8. Backends
 
-State: open (M1–M3, M5).
+State: rg in the repository; LSP, CBM and concept lenses open (M2, M3, M5).
 
 ### 8.1 CBM
 
@@ -421,7 +420,22 @@ State: open (M1–M3, M5).
 
 ### 8.3 rg
 
-As Spec v1 §9.3, called through `exec.CommandContext` with an argument slice, binary from `explore.bin.rg`.
+As Spec v1 §9.3 (not available when this section was written; the rules below are the implemented ones), in `internal/backend/rg`. Called through `exec.CommandContext` with an argument slice, binary from `explore.bin.rg`, working directory = root, search path `.`, fixed environment, `--no-config`.
+
+| Item             | Decision                                                                                                                                                                                                                      |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pattern          | literal (`--fixed-strings`), smart case; never a regular expression                                                                                                                                                           |
+| `text` lens      | `query` as the pattern, role `match`                                                                                                                                                                                          |
+| `symbol` lens    | `symbol` (else `query`) as a whole word, role `mention`, `evidence.symbol` set. rg cannot tell a definition from a use.                                                                                                       |
+| `scope`          | each glob becomes `--glob`; `at` is ignored by rg                                                                                                                                                                             |
+| Output           | `--json`, `--sort path`: hits ordered by path and line, so equal calls give equal answers                                                                                                                                     |
+| Files            | .gitignore is respected, hidden files and symlinks are not followed, files above 2 MiB are skipped                                                                                                                            |
+| Hits             | at most `explore.evidence_per_lens` become evidence; `total` counts all matches up to a scan limit of 5000 (then a lower bound)                                                                                               |
+| Outside the root | a hit with a non-local path is dropped and counted in `gaps`                                                                                                                                                                  |
+| Status           | evidence → `resolved`; none → `unresolved` with the gap `no match`; rg failure, timeout, cancellation → `error` with the reason (at most 120 bytes) in `gaps`; more matches than evidence → `truncated` and `next = "refine"` |
+| Limits           | `explore.limits.rg` searches run at once over all calls; waiting for a slot counts against the lens timeout and is logged as `queueMs`. At most 4 lenses of one call run at once.                                             |
+| Timeout          | `explore.timeout_ms` (tuning key), overridden by `budget.timeoutMs`, clamped to the key's bounds                                                                                                                              |
+| Panic            | `recover` per lens: the lens is `error` with the gap `internal error`, the daemon lives on                                                                                                                                    |
 
 ### 8.4 Concept lenses
 
@@ -461,6 +475,9 @@ timeout_ms = 20000                      # tuning, 1000..120000
 [explore.concept]
 mode = "off"                            # policy: off | claude_p
 
+[explore.limits]
+rg = 4                                  # strict, 1..32: searches at once over all calls
+
 [explore.bin]                           # strict; name or absolute path
 git = "git"
 rg = "rg"
@@ -480,7 +497,7 @@ gitleaks = "gitleaks"
 | Written                                    | `aidevassist config set <key> <value>`; the file is rewritten and comments are lost                                                      |
 | Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                     |
 
-Of these keys the explore stub currently uses `explore.max_lenses` and `explore.bin.git`.
+Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.rg`, `explore.evidence_per_lens` and `explore.timeout_ms`.
 
 ### 10.2 Planned keys (not in the schema)
 
@@ -492,7 +509,6 @@ All strict. Each arrives with the milestone that needs it; until then the defaul
 | `explore.limits.lenses_global`                  | 8                      | M4        |
 | `explore.limits.calls_per_conn`                 | 2                      | M4        |
 | `explore.limits.d1`                             | 8                      | M4        |
-| `explore.limits.rg`                             | 4                      | M1        |
 | `explore.limits.lsp_instances`                  | 3                      | M2        |
 | `explore.cbm.mode`                              | `mcp` (`mcp` \| `cli`) | M3        |
 | `explore.cbm.max_output_tokens`                 | 1500                   | M3        |
@@ -529,9 +545,9 @@ In addition to Spec v1 §13:
 
 ## 13. Observability
 
-State: open except for the journal.
+State: the journal is in the repository; `doctor` and the extra KPIs are open.
 
-- JSONL as in Spec v1 §15 under `~/.local/state/aidevassist/explore.jsonl`, plus per entry: `conn`, `client`, `queueMs`, `cached`, `warm`, source of the effective tuning values.
+- JSONL under `~/.local/state/aidevassist/explore.jsonl` (in the repository), one line per call, written by the daemon only (`internal/obs`, file `0600`). Per call: `ts`, `client`, `pid`, `depth`, `root`, `head`, `taskBytes`, `ms`, `cached`, `warm`, `error` (the error code of a refused call), `tuning` (value and source of the tuning keys) and per lens `id`, `kind`, `status`, `backends`, `evidence`, `total`, `truncated`, `ms`, `queueMs`. It holds no task and no query text. Spec v1 §15 was not available; `conn` is not logged.
 - Daemon log (start, stop, reload, rejected connections, scope violations, child crashes) in the journal: `journalctl --user -u aidevassist`.
 - `aidevassist doctor`: binaries and versions, socket permissions, `health`, `status`, CBM contract (`listTools`), a `text` test lens on a fixture.
 - Additional KPIs: LSP cold starts per day, share of `warm`, hit rate per cache, p95 `queueMs`, RSS of the daemon and its children.
@@ -569,7 +585,7 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------- |
 | M0a | daemon skeleton: Daemon spec D0 and D1                                                                                                                                        | lifecycle, config, project file, trust                                                | done (PR 3) |
 | M0b | MCP Go SDK; `internal/rpc`, `internal/front`; `aidevassist mcp` and `cli`; `api.Scope`; scope check and code `scope`; `POST /v1/explore` with an empty result; depguard rules | an empty `explore` answers from a Claude Code session                                 | done        |
-| M1  | schema, rg backend, status logic, JSONL log                                                                                                                                   | `text` and `symbol` lenses                                                            | open        |
+| M1  | schema, rg backend, status logic, JSONL log                                                                                                                                   | `text` and `symbol` lenses                                                            | done        |
 | M2  | LSP pool, anchor resolution, idle condition, LSP keys, installation of the LSP servers                                                                                        | `definition`, `references`, `implementations`, `outline`, `callers`/`callees` depth 1 | open        |
 | M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | open        |
 | M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs                                                                                                               | compact output, several sessions at once                                              | open        |
@@ -629,7 +645,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 | Binary    | ``version``, ``daemon``, ``config``, ``trust``, `cli health                                                              | explore``, ``mcp`                                        | `doctor` |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
-| Config    | schema with classes, 13 `explore.*` keys, project file, trust                                                            | 13 planned keys (§10.2)                                  |
+| Config    | schema with classes, 14 `explore.*` keys, project file, trust                                                            | 12 planned keys (§10.2)                                  |
 | git       | `Toplevel`, `CommonDir`, `Head` with a fixed environment                                                                 | dirty hash                                               |
 | Packages  | `api`, `config`, `daemon`, `projcfg`, `trust`, `rpc`, `front` (scope, MCP server)                                        | pipeline, backends, `s1`, `cache`, `obs`                 |
 | Plugin    | MCP entry `aidevassist`                                                                                                  | –                                                        |

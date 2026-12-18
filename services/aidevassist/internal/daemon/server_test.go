@@ -20,6 +20,7 @@ import (
 type instance struct {
 	socket     string
 	configPath string
+	logPath    string
 	client     *http.Client
 	reload     chan struct{}
 	done       chan error
@@ -34,13 +35,14 @@ func start(t *testing.T, configTOML string) *instance {
 	in := &instance{
 		socket:     filepath.Join(dir, "run", "daemon.sock"),
 		configPath: filepath.Join(dir, "config.toml"),
+		logPath:    filepath.Join(dir, "state", "explore.jsonl"),
 		reload:     make(chan struct{}, 1),
 		done:       make(chan error, 1),
 	}
 
 	writeFile(t, in.configPath, configTOML)
 
-	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), Reload: in.reload})
+	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, Reload: in.reload})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

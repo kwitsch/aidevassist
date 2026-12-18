@@ -1,0 +1,173 @@
+// Package rg is the text search backend: it runs ripgrep and returns places in files, never source text.
+package rg
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// maxScan bounds how many matches one search reads. Beyond it the search stops and Total is a lower bound.
+const maxScan = 5000
+
+// maxFileSize skips generated blobs.
+const maxFileSize = "2M"
+
+// Searcher runs the rg binary.
+type Searcher struct {
+	// Bin is the rg binary: an absolute path or a name resolved through PATH.
+	Bin string
+}
+
+// Query is one search. The pattern is a literal string, never a regular expression.
+type Query struct {
+	// Root is the absolute directory to search; paths of hits are relative to it.
+	Root    string
+	Pattern string
+	// Word only accepts matches that are whole words.
+	Word bool
+	// Globs narrow the search to files that match one of them (rg glob syntax, relative to Root).
+	Globs []string
+	// Limit is the number of hits to return; further hits are only counted.
+	Limit int
+}
+
+// Hit is one matching line.
+type Hit struct {
+	Path string
+	Line int
+}
+
+// Result of a search. Hits are ordered by path and line.
+type Result struct {
+	Hits []Hit
+	// Total counts all matches seen; it is a lower bound when Truncated and the scan limit was reached.
+	Total     int
+	Truncated bool
+}
+
+type event struct {
+	Type string `json:"type"`
+	Data struct {
+		Path struct {
+			Text string `json:"text"`
+		} `json:"path"`
+		LineNumber int `json:"line_number"`
+	} `json:"data"`
+}
+
+// Search runs q. A search without matches is a result, not an error.
+func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
+	switch {
+	case q.Pattern == "":
+		return Result{}, errors.New("rg: empty pattern")
+	case !filepath.IsAbs(q.Root):
+		return Result{}, fmt.Errorf("rg: root %q is not absolute", q.Root)
+	}
+
+	args := []string{"--json", "--no-config", "--sort", "path", "--fixed-strings", "--smart-case", "--max-filesize", maxFileSize}
+	if q.Word {
+		args = append(args, "--word-regexp")
+	}
+
+	for _, g := range q.Globs {
+		args = append(args, "--glob", g)
+	}
+
+	args = append(args, "--regexp", q.Pattern, "--", ".")
+
+	// scanCtx lets us stop rg once enough matches are read without calling that a failure.
+	scanCtx, stopScan := context.WithCancel(ctx)
+	defer stopScan()
+
+	cmd := exec.CommandContext(scanCtx, s.Bin, args...)
+	cmd.Dir = q.Root
+	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return Result{}, fmt.Errorf("rg: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return Result{}, fmt.Errorf("rg: start %s: %w", s.Bin, err)
+	}
+
+	res, readErr := read(stdout, q.Limit, stopScan)
+
+	waitErr := cmd.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return Result{}, fmt.Errorf("rg: %w", err)
+	}
+
+	if readErr != nil {
+		return Result{}, fmt.Errorf("rg: read output: %w", readErr)
+	}
+
+	var exit *exec.ExitError
+	// Exit 1 means no match. Exit 2 with matches means some files could not be read: keep the matches.
+	if errors.As(waitErr, &exit) && exit.ExitCode() != 1 && scanCtx.Err() == nil && res.Total == 0 {
+		return Result{}, fmt.Errorf("rg: %s", strings.TrimSpace(stderr.String()))
+	}
+
+	if waitErr != nil && !errors.As(waitErr, &exit) {
+		return Result{}, fmt.Errorf("rg: %w", waitErr)
+	}
+
+	return res, nil
+}
+
+func read(r io.Reader, limit int, stop context.CancelFunc) (Result, error) {
+	var res Result
+
+	dec := json.NewDecoder(r)
+
+	for {
+		var ev event
+		if err := dec.Decode(&ev); err != nil {
+			if errors.Is(err, io.EOF) {
+				return res, nil
+			}
+
+			// Killing rg at the scan limit cuts the stream; that is not a failure.
+			if res.Total >= maxScan {
+				return res, nil
+			}
+
+			return res, err
+		}
+
+		if ev.Type != "match" || ev.Data.Path.Text == "" {
+			continue
+		}
+
+		res.Total++
+
+		if len(res.Hits) < limit {
+			res.Hits = append(res.Hits, Hit{Path: filepath.Clean(ev.Data.Path.Text), Line: ev.Data.LineNumber})
+		} else {
+			res.Truncated = true
+		}
+
+		if res.Total >= maxScan {
+			res.Truncated = res.Truncated || res.Total > limit
+			stop()
+
+			// Drain what rg already wrote so Wait does not block.
+			_, _ = io.Copy(io.Discard, r)
+
+			return res, nil
+		}
+	}
+}

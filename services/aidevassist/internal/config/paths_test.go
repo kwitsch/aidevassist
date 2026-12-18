@@ -99,3 +99,14 @@ func TestFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestRgLimitKey(t *testing.T) {
+	k, ok := Lookup("explore.limits.rg")
+	if !ok || k.Class != Strict || k.Default != int64(4) || k.Min != 1 || k.Max != 32 {
+		t.Errorf("explore.limits.rg = %+v, %v; want a strict key, default 4, range 1..32", k, ok)
+	}
+
+	if err := InRange(k, int64(0)); err == nil {
+		t.Error("0 must be refused")
+	}
+}

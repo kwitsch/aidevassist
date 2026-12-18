@@ -89,6 +89,7 @@ var schema = []Key{
 	{Name: "explore.tokens_per_lens", Class: Tuning, Kind: KindInt, Default: int64(300), Min: 50, Max: 2000},
 	{Name: "explore.evidence_per_lens", Class: Tuning, Kind: KindInt, Default: int64(8), Min: 1, Max: 32},
 	{Name: "explore.timeout_ms", Class: Tuning, Kind: KindInt, Default: int64(20000), Min: 1000, Max: 120000},
+	{Name: "explore.limits.rg", Class: Strict, Kind: KindInt, Default: int64(4), Min: 1, Max: 32},
 	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
 	{Name: "explore.bin.git", Class: Strict, Default: "git"},
 	{Name: "explore.bin.rg", Class: Strict, Default: "rg"},

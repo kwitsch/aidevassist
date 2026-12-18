@@ -94,6 +94,8 @@ jobs:
         with:
           go-version-file: services/aidevassist/go.mod
           cache-dependency-path: services/aidevassist/go.mod
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
       - name: Vet
         run: go vet ./...
       - uses: golangci/golangci-lint-action@v9

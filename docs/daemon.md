@@ -52,6 +52,7 @@ The daemon decides what a session may look at, in this order:
 2. The root is checked. Without `root` it is the repository of the project directory. Another root must be the top level of a working tree and either belong to the same repository (same git common directory, so worktrees are in scope) or lie below one of the session's extra directories. Anything else ends the call with `scope`.
 3. The call is checked: a task and 1 to `explore.max_lenses` lenses.
 4. Each lens is checked on its own. An invalid lens (unknown kind, missing query, a path that leaves the root) gets the status `error`; the other lenses of the call are not affected.
+5. Valid lenses run, a few at a time. `text` and `symbol` lenses are answered by ripgrep (`explore.bin.rg`, `explore.limits.rg` searches at once); other kinds are `unresolved` until their backends exist. The call is written to `~/.local/state/aidevassist/explore.jsonl`: one line with ids, kinds, statuses and timings, never the task or query text.
 
 ## Configuration
 
