@@ -164,3 +164,19 @@ func TestCBMKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitKeys(t *testing.T) {
+	want := map[string]struct{ def, lo, hi int64 }{
+		"explore.limits.lenses_per_call": {4, 1, 12},
+		"explore.limits.lenses_global":   {8, 1, 64},
+		"explore.limits.calls_per_conn":  {2, 1, 16},
+		"explore.limits.d1":              {8, 1, 64},
+	}
+
+	for name, w := range want {
+		k, ok := Lookup(name)
+		if !ok || k.Class != Strict || k.Kind != KindInt || k.Default != w.def || k.Min != w.lo || k.Max != w.hi {
+			t.Errorf("%s = %+v, %v; want a strict int, default %d, range %d..%d", name, k, ok, w.def, w.lo, w.hi)
+		}
+	}
+}

@@ -24,8 +24,6 @@ const (
 	maxRequestBody = 1 << 20
 	// indexReason says why the index is never fresh: no code graph backend exists yet.
 	indexReason = "no code graph index: only text search is available"
-	// lensesPerCall bounds the lenses of one call that run at the same time.
-	lensesPerCall = 4
 )
 
 func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
@@ -107,11 +105,25 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	}
 
 	timeoutKey, _ := config.Lookup("explore.timeout_ms")
+	tokensKey, _ := config.Lookup("explore.tokens_per_lens")
 	params := lens.Params{
 		Root:          root,
 		EvidenceLimit: effInt(eff, "explore.evidence_per_lens"),
 		Timeout:       time.Duration(budgetTimeoutMs(req.Input.Budget, effInt(eff, "explore.timeout_ms"), int(timeoutKey.Min), int(timeoutKey.Max))) * time.Millisecond,
+		Task:          req.Input.Task,
+		Accept:        cfg.Float("gates.accept"),
+		Reject:        cfg.Float("gates.reject"),
+		TokensPerLens: budgetTokens(req.Input.Budget, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
 	}
+
+	conn := connOf(ctx)
+
+	release, err := d.calls.Acquire(ctx, conn)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	defer release()
 
 	out := &api.ExploreOutput{
 		Root:   root,
@@ -127,7 +139,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	// Invalid lenses fail alone; the others run side by side, a few at a time.
 	var (
 		wg   sync.WaitGroup
-		slot = make(chan struct{}, lensesPerCall)
+		slot = make(chan struct{}, cfg.Int("explore.limits.lenses_per_call"))
 		seen = map[string]bool{}
 	)
 
@@ -150,7 +162,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 			var st lens.Stats
 
-			out.Lenses[i], st = state.lenses.Run(ctx, params, l)
+			out.Lenses[i], st = d.runLens(ctx, state.lenses, conn, params, l)
 			tr.queueMs[i] = st.QueueMs
 
 			if st.LSP {
@@ -185,6 +197,17 @@ func effInt(eff *api.EffectiveConfig, key string) int {
 	}
 
 	return 0
+}
+
+// budgetTokens returns the evidence budget of a lens: the call's value if set, else the configured
+// one, within the key's bounds.
+func budgetTokens(b *api.Budget, configured, lo, hi int) int {
+	n := configured
+	if b != nil && b.TokensPerLens != 0 {
+		n = b.TokensPerLens
+	}
+
+	return min(max(n, lo), hi)
 }
 
 // budgetTimeoutMs returns the lens timeout of a call: the budget's value if set, else the

@@ -1,0 +1,215 @@
+package lens
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+)
+
+type fakeJudge struct {
+	mu     sync.Mutex
+	scores map[string]float64 // by item text prefix "path:line"
+	err    error
+	asked  [][]string
+	task   string
+	query  string
+}
+
+func (f *fakeJudge) Score(_ context.Context, task, query string, items []string) ([]float64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.task, f.query = task, query
+	f.asked = append(f.asked, items)
+
+	if f.err != nil {
+		return nil, f.err
+	}
+
+	out := make([]float64, len(items))
+
+	for i, it := range items {
+		out[i] = 0.5
+
+		for k, v := range f.scores {
+			if strings.HasPrefix(it, k) {
+				out[i] = v
+			}
+		}
+	}
+
+	return out, nil
+}
+
+func judged(f *fakeSearch, j *fakeJudge) (*Env, Params) {
+	e := newEnv(f, 1)
+	e.Judge = j
+	p := params
+	p.Task, p.Accept, p.Reject = "fix the parser", 0.85, 0.35
+
+	return e, p
+}
+
+func TestFilterKeepsAcceptedDropsRejected(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}, Total: 3}}
+	j := &fakeJudge{scores: map[string]float64{"a.go:1": 0.95, "b.go:2": 0.1}}
+	e, p := judged(f, j)
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "parse"})
+
+	if !got.Filtered {
+		t.Error("Filtered must be true when the decision model took part")
+	}
+
+	if len(got.Evidence) != 2 || got.Evidence[0].Path != "a.go" || got.Evidence[1].Path != "c.go" {
+		t.Fatalf("evidence %+v, want a.go and c.go (b.go rejected)", got.Evidence)
+	}
+
+	if got.Evidence[0].P != 0.95 || got.Evidence[1].P != 0.5 {
+		t.Errorf("p = %v, %v", got.Evidence[0].P, got.Evidence[1].P)
+	}
+
+	if !hasGap(got.Gaps, "1 hit judged irrelevant") {
+		t.Errorf("gaps %v", got.Gaps)
+	}
+
+	if j.task != "fix the parser" || j.query != "parse" {
+		t.Errorf("judge saw task %q query %q", j.task, j.query)
+	}
+}
+
+func TestFilterSendsNoCode(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	j := &fakeJudge{}
+	e, p := judged(f, j)
+
+	e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindSymbol, Symbol: "Handle", Query: "q"})
+
+	item := j.asked[0][0]
+	if item != "a.go:1 mention Handle" {
+		t.Errorf("item %q: only path, line, role and symbol may leave the daemon", item)
+	}
+}
+
+func TestFilterAllRejectedIsUnresolved(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	j := &fakeJudge{scores: map[string]float64{"a.go": 0.0}}
+	e, p := judged(f, j)
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if got.Status != api.LensUnresolved || len(got.Evidence) != 0 || !got.Filtered {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestFilterFailureKeepsEvidenceAndSaysSo(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	j := &fakeJudge{err: errors.New("decision model: status 500")}
+	e, p := judged(f, j)
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if got.Status != api.LensResolved || len(got.Evidence) != 1 || got.Filtered {
+		t.Fatalf("%+v", got)
+	}
+
+	if !hasGap(got.Gaps, "not filtered: decision model: status 500") {
+		t.Errorf("gaps %v", got.Gaps)
+	}
+}
+
+func TestFilterSkipsStructuralEvidenceAndMissingJudge(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+
+	// No judge: nothing changes, no gap.
+	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	if got.Filtered || len(got.Gaps) != 0 {
+		t.Errorf("%+v", got)
+	}
+
+	// A judge with no hits is not called.
+	empty := &fakeSearch{}
+	j := &fakeJudge{}
+	e, p := judged(empty, j)
+	e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(j.asked) != 0 {
+		t.Error("judge called without evidence")
+	}
+}
+
+func TestFilterNeedsATask(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	j := &fakeJudge{}
+	e, p := judged(f, j)
+	p.Task = ""
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if got.Filtered || len(j.asked) != 0 {
+		t.Error("no task, no filter")
+	}
+}
+
+func TestTokenBudgetTruncates(t *testing.T) {
+	hits := make([]rg.Hit, 8)
+	for i := range hits {
+		hits[i] = rg.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
+	}
+
+	f := &fakeSearch{res: rg.Result{Hits: hits, Total: 8}}
+	p := params
+	p.TokensPerLens = 60
+
+	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(got.Evidence) == 0 || len(got.Evidence) >= 8 {
+		t.Fatalf("%d evidence items, want some but not all", len(got.Evidence))
+	}
+
+	if !got.Truncated || got.Next != "refine" || got.Total != 8 || got.Status != api.LensResolved {
+		t.Errorf("%+v", got)
+	}
+
+	if tokens := evidenceTokens(got.Evidence); tokens > 60 {
+		t.Errorf("%d tokens over the budget of 60", tokens)
+	}
+}
+
+func TestTokenBudgetKeepsAtLeastOne(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+	p := params
+	p.TokensPerLens = 1
+
+	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(got.Evidence) != 1 || !got.Truncated {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestZeroTokenBudgetMeansNoLimit(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+
+	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(got.Evidence) != 2 || got.Truncated {
+		t.Errorf("%+v", got)
+	}
+}
+
+func hasGap(gaps []string, want string) bool {
+	for _, g := range gaps {
+		if strings.Contains(g, want) {
+			return true
+		}
+	}
+
+	return false
+}

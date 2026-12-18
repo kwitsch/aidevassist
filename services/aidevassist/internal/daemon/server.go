@@ -17,12 +17,14 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
@@ -54,6 +56,10 @@ type Daemon struct {
 	pool  *lsp.Pool
 	cbm   *cbm.Frontends // nil in cli mode
 	graph *cbm.Service
+	// lenses and calls schedule work over all connections. Their sizes are read at start: a
+	// reload does not resize them, so that the limits stay global while old and new calls overlap.
+	lenses *sched.Sched
+	calls  *sched.Keyed
 }
 
 type loadedConfig struct {
@@ -61,13 +67,22 @@ type loadedConfig struct {
 	at  time.Time
 	// lenses holds the backends of this configuration, so that a call keeps the one it started with.
 	lenses *lens.Env
+	// d1 is the decision model client; its verdict cache lives as long as the configuration.
+	d1 *d1.Client
 }
 
 func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service) *loadedConfig {
-	return &loadedConfig{cfg: cfg, at: at, lenses: &lens.Env{
+	judge := &d1.Client{
+		URL:     cfg.String("s1.url"),
+		Timeout: time.Duration(cfg.Int("s1.timeout_ms")) * time.Millisecond,
+		Limit:   int(cfg.Int("explore.limits.d1")),
+	}
+
+	return &loadedConfig{cfg: cfg, at: at, d1: judge, lenses: &lens.Env{
 		Search: rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:    lens.PoolProvider{Pool: pool},
 		Graph:  graph,
+		Judge:  judge,
 		Slots:  make(chan struct{}, cfg.Int("explore.limits.rg")),
 	}}
 }
@@ -139,6 +154,8 @@ func New(opts Options) (*Daemon, error) {
 	now := time.Now()
 	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath), pool: newPool(cfg)}
 	d.graph, d.cbm = newGraph(cfg)
+	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
+	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph))
 	d.idle.since = now
 
@@ -223,6 +240,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		LSP:            d.instances(),
 		CBM:            d.frontends(),
 		CBMCache:       d.graph.CacheSize(),
+		D1:             d1Stats(state.d1),
+		LensesWaiting:  d.lenses.Waiting(),
 	})
 }
 
@@ -309,7 +328,7 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 		defer d.cbm.Close()
 	}
 
-	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: readHeaderTimeout, ConnState: d.idle.track}
+	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: readHeaderTimeout, ConnState: d.idle.track, ConnContext: tagConn}
 	failed := make(chan error, 1)
 
 	go func() { failed <- srv.Serve(&peerListener{Listener: ln, check: sameUser}) }()

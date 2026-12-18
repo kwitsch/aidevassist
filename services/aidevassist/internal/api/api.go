@@ -117,6 +117,18 @@ type Status struct {
 	// CBM lists the running code graph frontends (mode `mcp`); CBMCache counts cached graph answers.
 	CBM      []CBMInstance `json:"cbm"`
 	CBMCache int           `json:"cbmCache"`
+	// D1 counts the decision model's requests and verdict cache hits since the configuration was loaded.
+	D1 D1Stats `json:"d1"`
+	// LensesWaiting is the number of lenses queued for a slot.
+	LensesWaiting int `json:"lensesWaiting"`
+}
+
+// D1Stats are the counters of the decision model client.
+type D1Stats struct {
+	Requests int64 `json:"requests"`
+	Failures int64 `json:"failures"`
+	Hits     int64 `json:"hits"`
+	Misses   int64 `json:"misses"`
 }
 
 // CBMInstance describes one code graph frontend of the daemon.
