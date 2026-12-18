@@ -1,0 +1,8 @@
+node_modules/
+.pnpm-store/
+plugins/*/plugin/
+*.tsbuildinfo
+
+# Go build output
+/services/aidevassist/aidevassist
+/dist/

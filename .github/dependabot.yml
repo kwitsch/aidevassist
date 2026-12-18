@@ -1,0 +1,63 @@
+version: 2
+updates:
+  # pnpm workspace: the root lockfile and the `catalog:` of pnpm-workspace.yaml cover every package.json
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 10
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(deps)"
+    # pnpm's minimumReleaseAge applies too; @kwitsch/* is excluded there (own packages are installed minutes after release)
+    cooldown:
+      default-days: 3
+      exclude:
+        - "@kwitsch/*"
+    groups:
+      # oxlint, tsgolint and the two rule presets are peer-coupled: they move together
+      lint:
+        patterns:
+          - oxlint
+          - oxlint-tsgolint
+          - "@cloudflare/oxlint-config"
+          - "@interfere/landmines"
+      # the preset wraps tsdown at an exact range, the test plugin comes from the same repository
+      claude-code-plugin-tooling:
+        patterns:
+          - tsdown
+          - "@kwitsch/*"
+      test:
+        patterns:
+          - vitest
+          - "@types/node"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directory: /services/aidevassist
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "chore(deps)"

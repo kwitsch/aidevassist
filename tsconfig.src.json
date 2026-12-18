@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "plugins/*/src/**/*.ts",
+    "plugins/*/src/**/*.mts",
+    "plugins/*/tsdown.config.ts",
+    "development/scripts/*.ts",
+    "vitest.config.mts",
+    "node_modules/@kwitsch/vitest-plugin-claude-code-mod/dist/claude-code.d.ts"
+  ],
+  "exclude": [
+    "plugins/*/src/**/*.test.ts"
+  ]
+}

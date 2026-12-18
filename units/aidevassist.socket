@@ -1,0 +1,10 @@
+[Unit]
+Description=aidevassist daemon socket
+
+[Socket]
+ListenStream=%t/aidevassist/daemon.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

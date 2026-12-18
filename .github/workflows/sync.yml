@@ -1,0 +1,131 @@
+name: Sync
+
+on:
+  push:
+    tags: ["aidevassist-*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag <name>-<version> to sync
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+
+      - name: Publishing must be enabled
+        if: vars.PLUGIN_RELEASE != 'true'
+        run: |
+          echo "::error::plugin publishing is off; set the repository variable PLUGIN_RELEASE to true"
+          exit 1
+
+      - name: Resolve plugin
+        id: resolve
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          p=""
+          for d in plugins/*/; do
+            d=${d%/}
+            d=${d##*/}
+            bash .github/scripts/is-plugin.sh "plugins/$d" || continue
+            case "$TAG" in "$d"-*) [ ${#d} -gt ${#p} ] && p=$d ;; esac
+          done
+          if [ -z "$p" ]; then
+            echo "::notice::tag $TAG matches no plugin, skipping"
+            echo "plugin=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          v=$(jq -r .version "plugins/$p/package.json")
+          if [ "$TAG" != "$p-$v" ]; then
+            echo "::error::tag $TAG does not match $p version $v (expected $p-$v)"
+            exit 1
+          fi
+          echo "plugin=$p" >> "$GITHUB_OUTPUT"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Tag must be on main
+        if: steps.resolve.outputs.plugin != ''
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::$TAG is not on main"; exit 1; }
+
+      # pnpm from packageManager, Node from devEngines.runtime, cached store; the install below is filtered to the plugin
+      - name: Setup pnpm
+        if: steps.resolve.outputs.plugin != ''
+        uses: pnpm/setup@v3
+        with:
+          cache: true
+          require-lockfile: true
+          install: false
+
+      - name: Install
+        if: steps.resolve.outputs.plugin != ''
+        env:
+          P: ${{ steps.resolve.outputs.plugin }}
+        run: pnpm install --frozen-lockfile --filter "$P..."
+
+      - name: Build, test and check layout
+        if: steps.resolve.outputs.plugin != ''
+        env:
+          P: ${{ steps.resolve.outputs.plugin }}
+        run: |
+          pnpm --filter "$P" build
+          pnpm --filter "$P" test
+          node development/scripts/check-plugin-layout.ts "plugins/$P"
+
+      - uses: actions/checkout@v7
+        if: steps.resolve.outputs.plugin != ''
+        with:
+          repository: kwitsch/claude-plugins
+          token: ${{ secrets.RELEASE_TOKEN }}
+          path: target
+          fetch-depth: 0 # full history, so the rebase in the retry loop below has the merge base
+
+      # Pushes straight to main. RELEASE_TOKEN is a fine-grained PAT (Contents:
+      # read/write on kwitsch/claude-plugins) acting as the repo admin; the main
+      # branch protection there does not apply to administrators.
+      - name: Mirror, commit and push to main
+        if: steps.resolve.outputs.plugin != ''
+        working-directory: target
+        env:
+          P: ${{ steps.resolve.outputs.plugin }}
+          V: ${{ steps.resolve.outputs.version }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          mkdir -p "plugins/$P"
+          rsync -a --delete "../plugins/$P/plugin/" "plugins/$P/"
+          git add -A "plugins/$P"
+          if git diff --cached --quiet; then
+            echo "::notice::plugins/$P already up to date"
+            exit 0
+          fi
+          jq -e --arg n "$P" 'any(.plugins[]; .name == $n)' .claude-plugin/marketplace.json > /dev/null \
+            || echo "::warning::$P has no entry in marketplace.json; add it manually"
+          git config user.name "Kwitsch"
+          git config user.email "kwitsch@gmail.com"
+          git commit -m "Sync $P $V" -m "Synced from $GITHUB_REPOSITORY@$GITHUB_SHA (tag $TAG)."
+          # Other repositories sync to the same main: a push rejected because another sync
+          # landed first is rebased (each commit touches only plugins/<name>, so it applies cleanly) and retried
+          for i in 1 2 3 4 5; do
+            git push origin HEAD:main && exit 0
+            echo "::notice::push rejected (attempt $i), rebasing onto origin/main"
+            sleep $((i * 3))
+            git pull --rebase origin main
+          done
+          echo "::error::could not push Sync $P $V to kwitsch/claude-plugins main"
+          exit 1

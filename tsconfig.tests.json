@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noImplicitAny": false,
+    "allowJs": true
+  },
+  "include": [
+    "plugins/*/test/**/*.ts",
+    "plugins/*/src/**/*.test.ts",
+    "plugins/*/src/types/*.d.ts",
+    "plugins/*/vitest.config.ts",
+    "node_modules/@kwitsch/vitest-plugin-claude-code-mod/dist/claude-code.d.ts"
+  ]
+}

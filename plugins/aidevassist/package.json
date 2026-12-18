@@ -1,0 +1,26 @@
+{
+  "name": "aidevassist",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Connects Claude Code to the local aidevassist daemon for code exploration and delegated work.",
+  "keywords": [
+    "delegation",
+    "exploration",
+    "mcp"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "Kwitsch"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "tsdown",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@kwitsch/tsdown-preset-claude-code": "catalog:",
+    "@kwitsch/vitest-plugin-claude-code-mod": "catalog:",
+    "tsdown": "catalog:"
+  },
+  "claudePlugin": {}
+}

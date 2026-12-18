@@ -1,0 +1,55 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+)
+
+func TestVersionJSON(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	if code := run([]string{"version", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+
+	var build api.BuildInfo
+	if err := json.Unmarshal(stdout.Bytes(), &build); err != nil {
+		t.Fatalf("output is not JSON: %v", err)
+	}
+
+	if build.Protocol != api.Protocol || build.Version == "" {
+		t.Errorf("build = %+v", build)
+	}
+}
+
+func TestExitCodes(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"no command", nil, exitUsage, "Usage:"},
+		{"unknown command", []string{"nope"}, exitUsage, `unknown command "nope"`},
+		{"planned command", []string{"mcp"}, exitFailure, "not implemented yet"},
+		{"foreground without socket", []string{"daemon", "--foreground", "--socket", ""}, exitUsage, "--foreground needs --socket"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+
+			if code := run(c.args, &stdout, &stderr); code != c.code {
+				t.Errorf("exit code = %d, want %d", code, c.code)
+			}
+
+			if !strings.Contains(stderr.String(), c.want) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), c.want)
+			}
+		})
+	}
+}

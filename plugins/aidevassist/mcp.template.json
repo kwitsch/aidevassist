@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "aidevassist": {
+      "command": "${HOME}/.local/bin/aidevassist",
+      "args": ["mcp"]
+    }
+  }
+}

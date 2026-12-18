@@ -1,0 +1,27 @@
+{
+  "name": "aidevassist-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "lint": "oxlint && pnpm -r --if-present lint"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "catalog:",
+    "@interfere/landmines": "catalog:",
+    "@kwitsch/vitest-plugin-claude-code-mod": "catalog:",
+    "@types/node": "catalog:",
+    "oxlint": "catalog:",
+    "oxlint-tsgolint": "catalog:",
+    "vitest": "catalog:"
+  },
+  "packageManager": "pnpm@11.20.0",
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^26.14.0",
+      "onFail": "download"
+    }
+  }
+}

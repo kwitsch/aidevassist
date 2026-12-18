@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Off until the repository variable PLUGIN_RELEASE is "true": the first pushes must not publish a stub to the marketplace.
+  tag:
+    if: vars.PLUGIN_RELEASE == 'true'
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write
+    outputs:
+      tags: ${{ steps.tag.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tag changed plugins
+        id: tag
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # shortcut: BEFORE is all zeros (first push) or missing (force push); fall back to the parent commit, or the empty tree, so only the last commit of a force push is diffed
+          git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+            || BEFORE=$(git rev-parse -q --verify "$GITHUB_SHA^" || git hash-object -t tree /dev/null)
+          tags=""
+          for p in $(bash .github/scripts/changed-plugins.sh "$BEFORE" "$GITHUB_SHA"); do
+            # ships only when build inputs and version both changed; checked here too, since an admin merge can bypass the PR check
+            s=$(bash .github/scripts/ships.sh "$p" "$BEFORE" "$GITHUB_SHA")
+            if [ "$s" != ship ]; then bash .github/scripts/ships-notice.sh "$p" "$s"; continue; fi
+            t="${p##*/}-$(jq -r .version "$p/package.json")"
+            if git ls-remote --exit-code --tags origin "refs/tags/$t" > /dev/null; then
+              echo "::notice::$t already exists, not re-tagging"
+            else
+              git tag "$t" "$GITHUB_SHA"
+              git push origin "refs/tags/$t"
+            fi
+            tags="$tags $t"
+          done
+          echo "tags=$(jq -cn '$ARGS.positional' --args $tags)" >> "$GITHUB_OUTPUT"
+          echo "tags:${tags:- none}"
+
+  sync:
+    needs: tag
+    if: needs.tag.outputs.tags != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.tag.outputs.tags) }}
+    uses: ./.github/workflows/sync.yml
+    with:
+      tag: ${{ matrix.tag }}
+    secrets: inherit

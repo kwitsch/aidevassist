@@ -1,0 +1,37 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (net.Conn).Close
+    depguard:
+      rules:
+        # The session wrapper stays thin: it talks to the daemon and holds no domain logic.
+        wrapper:
+          files:
+            - "**/internal/front/**"
+            - "**/internal/rpc/**"
+          deny:
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon
+              desc: the session wrapper must not import daemon packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/backend
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/loop
+              desc: the session wrapper must not import domain packages
+        # internal/llm is the only way out of the machine; only internal/loop may use it.
+        egress:
+          files:
+            - "!**/internal/loop/**"
+          deny:
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/llm
+              desc: only internal/loop may import internal/llm

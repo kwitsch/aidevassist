@@ -1,0 +1,8 @@
+# Generated files: GitHub collapses them in PR diffs and leaves them out of language stats.
+pnpm-lock.yaml                    linguist-generated
+
+# LF everywhere, so a Windows/WSL checkout produces the same files as CI.
+* text=auto eol=lf
+
+# Images: never EOL-translated or diffed as text, whatever the auto-detection thinks.
+*.png                             binary

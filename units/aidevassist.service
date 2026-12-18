@@ -1,0 +1,11 @@
+[Unit]
+Description=aidevassist daemon
+Requires=aidevassist.socket
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/aidevassist daemon
+ExecReload=/bin/kill -HUP $MAINPID
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+TimeoutStopSec=40

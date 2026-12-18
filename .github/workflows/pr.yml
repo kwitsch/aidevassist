@@ -1,0 +1,130 @@
+name: PR
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  changed-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed plugins
+        id: changed
+        run: |
+          plugins=$(bash .github/scripts/changed-plugins.sh "$(git merge-base "origin/${{ github.base_ref }}" HEAD)" HEAD | tr '\n' ' ')
+          echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
+          echo "changed: ${plugins:-none}"
+
+      - name: Version must be bumped and not yet tagged
+        if: steps.changed.outputs.plugins != '' && github.base_ref == 'main'
+        env:
+          PLUGINS: ${{ steps.changed.outputs.plugins }}
+          BASE: ${{ github.base_ref }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          rc=0
+          from=$(git merge-base "origin/$BASE" HEAD)
+          for p in $PLUGINS; do
+            n=${p##*/}
+            s=$(bash .github/scripts/ships.sh "$p" "$from" HEAD) # build inputs and version, see ships.sh
+            case $s in
+              none | version) bash .github/scripts/ships-notice.sh "$p" "$s"; continue ;;
+              content)
+                # Dependabot only touches dev tooling and pinned build tools; the change ships with the plugin's next version bump
+                if [ "$AUTHOR" = "dependabot[bot]" ]; then
+                  echo "::notice::$p: dependabot update, no version bump required"; continue
+                fi ;;
+            esac
+            v=$(jq -r .version "$p/package.json")
+            # sort -V is not semver-aware for pre-release suffixes, so only plain X.Y.Z is allowed
+            if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::$p: version '$v' must be X.Y.Z"; rc=1; continue
+            fi
+            if git cat-file -e "origin/$BASE:$p/package.json" 2>/dev/null; then
+              old=$(git show "origin/$BASE:$p/package.json" | jq -r .version)
+              if [ "$v" = "$old" ] || ! printf '%s\n%s\n' "$old" "$v" | sort -V -C; then
+                echo "::error::$p changed but version $v is not higher than $old on $BASE"; rc=1
+              fi
+            fi
+            for repo in origin https://github.com/kwitsch/claude-plugins.git; do
+              s=0; git ls-remote --exit-code --tags "$repo" "refs/tags/$n-$v" > /dev/null || s=$?
+              if [ "$s" -eq 0 ]; then echo "::error::$p: tag $n-$v already exists in $repo; bump the version"; rc=1
+              elif [ "$s" -ne 2 ]; then echo "::error::$p: could not list tags of $repo (git exit $s)"; rc=1; fi
+            done
+          done
+          exit $rc
+
+      # pnpm from packageManager, Node from devEngines.runtime, cached store, frozen install
+      - name: Setup pnpm
+        uses: pnpm/setup@v3
+        with:
+          cache: true
+          require-lockfile: true
+
+      # one workspace-wide oxlint run (root oxlint.config.ts): lint + type check of every hand-written .ts
+      - name: Lint
+        run: pnpm exec oxlint
+
+      - name: Build, test and check the layout of every plugin
+        run: |
+          for d in plugins/*/; do
+            d=${d%/}
+            bash .github/scripts/is-plugin.sh "$d" || continue
+            n=$(jq -r .name "$d/package.json")
+            pnpm --filter "$n" run --if-present lint
+            pnpm --filter "$n" build
+            pnpm --filter "$n" test
+            node development/scripts/check-plugin-layout.ts "$d"
+          done
+
+  go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/aidevassist
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: services/aidevassist/go.mod
+          cache-dependency-path: services/aidevassist/go.mod
+      - name: Vet
+        run: go vet ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          working-directory: services/aidevassist
+      - name: Test
+        run: go test -race ./...
+      - name: Build both release targets
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch go build -trimpath -o "/tmp/aidevassist_$arch" ./cmd/aidevassist
+          done
+
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install bats
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bats
+      - name: Shellcheck
+        run: shellcheck install/install.sh .github/scripts/*.sh
+      - name: Bats
+        run: bats install/test
+
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dprint
+        run: curl -fsSL https://dprint.dev/install.sh | sh -s 0.67.1
+      - name: Check formatting
+        run: "$HOME/.dprint/bin/dprint check"
