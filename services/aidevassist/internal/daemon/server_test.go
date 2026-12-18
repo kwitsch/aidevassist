@@ -67,7 +67,10 @@ func start(t *testing.T, configTOML string) *instance {
 		stop()
 
 		select {
-		case <-in.done:
+		case err := <-in.done:
+			if err != nil {
+				t.Errorf("Serve: %v", err)
+			}
 		case <-time.After(5 * time.Second):
 			t.Error("daemon did not stop")
 		}
