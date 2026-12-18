@@ -106,7 +106,7 @@ Node.js stays a runtime dependency, but only for third-party processes (`typescr
 
 ## 4. Architecture
 
-```
+```text
 Claude Code session A          Claude Code session B          shell / hooks
  └─ aidevassist mcp (stdio)     └─ aidevassist mcp (stdio)     └─ aidevassist cli
         │ scope A                       │ scope B                     │
@@ -655,13 +655,13 @@ Open points are listed in "Open items" at the top; the numbers there refer to th
 
 ## 18. Sources
 
-- Repository: https://github.com/kwitsch/aidevassist (`docs/daemon.md`, `services/aidevassist/`, `units/`, `.github/workflows/pr.yml`)
-- PR 4: https://github.com/kwitsch/aidevassist/pull/4
-- MCP Go SDK, quick start and `AddTool` (schema inference, `StructuredContent`): https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/server.md
-- MCP Go SDK, roots and the removal of `roots/list` from protocol `2026-07-28`: https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/client.md
-- MCP Go SDK, minimum Go version: https://github.com/modelcontextprotocol/go-sdk/blob/main/go.mod
-- Claude Code, `CLAUDE_PROJECT_DIR` for stdio servers and `roots/list`: https://code.claude.com/docs/en/mcp
-- codebase-memory-mcp, daemon, admission barrier, CLI, config keys: https://github.com/DeusData/codebase-memory-mcp/blob/main/README.md
+- Repository: <https://github.com/kwitsch/aidevassist> (`docs/daemon.md`, `services/aidevassist/`, `units/`, `.github/workflows/pr.yml`)
+- PR 4: <https://github.com/kwitsch/aidevassist/pull/4>
+- MCP Go SDK, quick start and `AddTool` (schema inference, `StructuredContent`): <https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/server.md>
+- MCP Go SDK, roots and the removal of `roots/list` from protocol `2026-07-28`: <https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/client.md>
+- MCP Go SDK, minimum Go version: <https://github.com/modelcontextprotocol/go-sdk/blob/main/go.mod>
+- Claude Code, `CLAUDE_PROJECT_DIR` for stdio servers and `roots/list`: <https://code.claude.com/docs/en/mcp>
+- codebase-memory-mcp, daemon, admission barrier, CLI, config keys: <https://github.com/DeusData/codebase-memory-mcp/blob/main/README.md>
 - Other sources: Spec v1 §20
 
 ## 19. Implementation state (2026-12-18)
@@ -670,7 +670,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 
 | Area      | In the repository                                                                                                        | Missing for `explore`                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Binary    | ``version``, ``daemon``, ``config``, ``trust``, `cli health                                                              | explore``, ``mcp`                                        | `doctor` |
+| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `mcp`                                               | `doctor`                                                 |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
 | Config    | schema with classes, 20 `explore.*` keys, project file, trust                                                            | 7 planned keys (§10.2)                                   |
