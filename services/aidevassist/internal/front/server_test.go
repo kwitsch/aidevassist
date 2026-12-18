@@ -1,0 +1,332 @@
+package front
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
+)
+
+// fakeDaemon records the requests it gets and answers with a fixed result.
+type fakeDaemon struct {
+	mu   sync.Mutex
+	reqs []api.ExploreRequest
+	out  *api.ExploreOutput
+	err  error
+	// block makes Explore wait for the context.
+	block   bool
+	started chan struct{}
+	ctxErr  chan error
+}
+
+func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
+	f.mu.Lock()
+	f.reqs = append(f.reqs, req)
+	f.mu.Unlock()
+
+	if f.block {
+		close(f.started)
+		<-ctx.Done()
+		f.ctxErr <- ctx.Err()
+
+		return nil, ctx.Err()
+	}
+
+	return f.out, f.err
+}
+
+func (f *fakeDaemon) requests() []api.ExploreRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]api.ExploreRequest(nil), f.reqs...)
+}
+
+func sampleOutput() *api.ExploreOutput {
+	return &api.ExploreOutput{
+		Root:  "/repo",
+		Head:  "abc",
+		Index: api.IndexState{Reason: "none"},
+		Lenses: []api.LensResult{{
+			ID: "a", Kind: api.KindText, Status: api.LensUnresolved, Backends: []string{},
+			Evidence: []api.Evidence{}, Gaps: []string{"no backend"},
+		}},
+		Daemon: api.DaemonInfo{Version: "test"},
+	}
+}
+
+// legacyProtocol is the last protocol version with a standalone roots/list request.
+const legacyProtocol = "2025-11-25"
+
+func connect(t *testing.T, ex Explorer, scope api.Scope, roots ...string) *mcp.ClientSession {
+	t.Helper()
+
+	return connectVersion(t, ex, scope, legacyProtocol, roots...)
+}
+
+func connectVersion(t *testing.T, ex Explorer, scope api.Scope, version string, roots ...string) *mcp.ClientSession {
+	t.Helper()
+
+	ctx := context.Background()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+
+	server := NewServer(ex, scope)
+
+	go func() { _ = server.Run(ctx, serverTransport) }()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	for _, r := range roots {
+		client.AddRoots(&mcp.Root{URI: r}) //nolint:staticcheck // the wrapper reads roots from clients of the older protocol era
+	}
+
+	session, err := client.Connect(ctx, clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	t.Cleanup(func() { _ = session.Close() })
+
+	return session
+}
+
+func call(t *testing.T, s *mcp.ClientSession, args any) *mcp.CallToolResult {
+	t.Helper()
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "explore", Arguments: args})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+
+	return res
+}
+
+var validArgs = map[string]any{
+	"task":   "find it",
+	"lenses": []any{map[string]any{"id": "a", "kind": "text", "query": "x"}},
+}
+
+func TestToolListing(t *testing.T) {
+	s := connect(t, &fakeDaemon{out: sampleOutput()}, api.Scope{ProjectDir: "/repo"})
+
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(list.Tools) != 1 || list.Tools[0].Name != "explore" {
+		t.Fatalf("tools = %+v, want exactly explore", list.Tools)
+	}
+
+	tool := list.Tools[0]
+	if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint {
+		t.Errorf("annotations = %+v, want readOnly and idempotent", tool.Annotations)
+	}
+
+	in, _ := json.Marshal(tool.InputSchema)
+	for _, kind := range api.Kinds() {
+		if !strings.Contains(string(in), `"`+string(kind)+`"`) {
+			t.Errorf("input schema lacks kind %q: %s", kind, in)
+		}
+	}
+
+	out, _ := json.Marshal(tool.OutputSchema)
+	for _, status := range []api.LensStatus{api.LensResolved, api.LensPartial, api.LensUnresolved, api.LensError} {
+		if !strings.Contains(string(out), `"`+string(status)+`"`) {
+			t.Errorf("output schema lacks status %q: %s", status, out)
+		}
+	}
+}
+
+func TestCallForwardsScopeAndInputAndReturnsStructuredContent(t *testing.T) {
+	d := &fakeDaemon{out: sampleOutput()}
+	scope := api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, Depth: 1}
+	s := connect(t, d, scope)
+
+	res := call(t, s, validArgs)
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %+v", res.Content)
+	}
+
+	reqs := d.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("daemon got %d requests, want 1", len(reqs))
+	}
+
+	got := reqs[0]
+	if got.Scope.ProjectDir != "/repo" || got.Scope.PID != 7 || got.Scope.Depth != 1 || got.Scope.Client != api.ClientMCP {
+		t.Errorf("scope = %+v, want %+v", got.Scope, scope)
+	}
+
+	if got.Input.Task != "find it" || len(got.Input.Lenses) != 1 || got.Input.Lenses[0].Kind != api.KindText {
+		t.Errorf("input = %+v", got.Input)
+	}
+
+	var out api.ExploreOutput
+
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if out.Root != "/repo" || len(out.Lenses) != 1 || out.Lenses[0].ID != "a" {
+		t.Errorf("structured content = %s", raw)
+	}
+}
+
+func TestDaemonErrorsBecomeToolErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{"scope", &rpc.Error{Status: 403, Code: api.CodeScope, Message: "root is outside the session"}, []string{"scope", "root is outside the session"}},
+		{"protocol", &rpc.Error{Status: 409, Code: api.CodeProtocol, Message: "restart the session"}, []string{"protocol", "restart the session"}},
+		{"unreachable", fmt.Errorf("%w at /x: no such file; check `systemctl --user status aidevassist.socket`", rpc.ErrUnavailable), []string{"daemon not reachable", "systemctl --user status aidevassist.socket"}},
+		{"other", errors.New("boom"), []string{"boom"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := connect(t, &fakeDaemon{err: tc.err}, api.Scope{ProjectDir: "/repo"})
+
+			res := call(t, s, validArgs)
+			if !res.IsError {
+				t.Fatal("want a tool error")
+			}
+
+			text := res.Content[0].(*mcp.TextContent).Text
+			for _, w := range tc.want {
+				if got := strings.Count(text, w); got != 1 {
+					t.Errorf("error text %q has %q %d times, want once", text, w, got)
+				}
+			}
+		})
+	}
+}
+
+func TestInvalidInputNeverReachesTheDaemon(t *testing.T) {
+	d := &fakeDaemon{out: sampleOutput()}
+	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
+
+	for name, args := range map[string]any{
+		"missing task":  map[string]any{"lenses": validArgs["lenses"]},
+		"unknown kind":  map[string]any{"task": "t", "lenses": []any{map[string]any{"id": "a", "kind": "bogus", "query": "x"}}},
+		"unknown field": map[string]any{"task": "t", "lenses": validArgs["lenses"], "extra": 1},
+	} {
+		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "explore", Arguments: args})
+		if err == nil && !res.IsError {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	if n := len(d.requests()); n != 0 {
+		t.Errorf("daemon got %d requests, want 0", n)
+	}
+}
+
+func TestRootsBecomeExtraDirsOnce(t *testing.T) {
+	d := &fakeDaemon{out: sampleOutput()}
+	s := connect(t, d, api.Scope{ProjectDir: "/repo"}, "file:///work/a", "file:///work/b%20c", "https://example.com/x", "file:///repo/../w/rel")
+
+	call(t, s, validArgs)
+	call(t, s, validArgs)
+
+	reqs := d.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("want 2 requests, got %d", len(reqs))
+	}
+
+	want := []string{"/w/rel", "/work/a", "/work/b c"} // the client lists roots in its own order, sorted here
+	for i, r := range reqs {
+		if got := slices.Sorted(slices.Values(r.Scope.ExtraDirs)); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("request %d ExtraDirs = %v, want %v", i, r.Scope.ExtraDirs, want)
+		}
+	}
+}
+
+func TestNewProtocolEraSkipsRootsButStillWorks(t *testing.T) {
+	d := &fakeDaemon{out: sampleOutput()}
+	s := connectVersion(t, d, api.Scope{ProjectDir: "/repo"}, "2026-07-28", "file:///work/a")
+
+	if res := call(t, s, validArgs); res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	if dirs := d.requests()[0].Scope.ExtraDirs; len(dirs) != 0 {
+		t.Errorf("ExtraDirs = %v, want none", dirs)
+	}
+}
+
+func TestNoRootsCapabilityMeansNoExtraDirs(t *testing.T) {
+	d := &fakeDaemon{out: sampleOutput()}
+	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
+
+	if res := call(t, s, validArgs); res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	if dirs := d.requests()[0].Scope.ExtraDirs; len(dirs) != 0 {
+		t.Errorf("ExtraDirs = %v, want none", dirs)
+	}
+}
+
+func TestCancellingTheCallCancelsTheDaemonRequest(t *testing.T) {
+	d := &fakeDaemon{block: true, started: make(chan struct{}), ctxErr: make(chan error, 1)}
+	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		_, _ = s.CallTool(ctx, &mcp.CallToolParams{Name: "explore", Arguments: validArgs})
+	}()
+
+	<-d.started
+	cancel()
+
+	select {
+	case err := <-d.ctxErr:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("daemon context error = %v, want canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the daemon request was not cancelled")
+	}
+
+	<-done
+}
+
+func TestFileURIPaths(t *testing.T) {
+	cases := map[string]string{
+		"file:///a/b":       "/a/b",
+		"file:///a/b%20c":   "/a/b c",
+		"file:///a/../b":    "/b",
+		"file://host/a":     "",
+		"https://x/a":       "",
+		"file:relative":     "",
+		"::not a uri":       "",
+		"":                  "",
+		"file:///":          "/",
+		"file:///a/b/":      "/a/b",
+		"FILE:///upper/a":   "/upper/a",
+		"file:///a?query=1": "/a",
+	}
+
+	for uri, want := range cases {
+		if got := fileURIPath(uri); got != want {
+			t.Errorf("fileURIPath(%q) = %q, want %q", uri, got, want)
+		}
+	}
+}

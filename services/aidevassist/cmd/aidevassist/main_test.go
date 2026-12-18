@@ -35,7 +35,7 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{"no command", nil, exitUsage, "Usage:"},
 		{"unknown command", []string{"nope"}, exitUsage, `unknown command "nope"`},
-		{"planned command", []string{"mcp"}, exitFailure, "not implemented yet"},
+		{"planned command", []string{"doctor"}, exitFailure, "not implemented yet"},
 		{"foreground without socket", []string{"daemon", "--foreground", "--socket", ""}, exitUsage, "--foreground needs --socket"},
 	}
 
@@ -51,5 +51,19 @@ func TestExitCodes(t *testing.T) {
 				t.Errorf("stderr = %q, want it to contain %q", stderr.String(), c.want)
 			}
 		})
+	}
+}
+
+func TestDaemonOptionsUseTheXDGPaths(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "/xdg/config")
+	t.Setenv("XDG_STATE_HOME", "/xdg/state")
+
+	opts, err := daemonOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if opts.ConfigPath != "/xdg/config/aidevassist/config.toml" || opts.TrustPath != "/xdg/state/aidevassist/trust.json" {
+		t.Errorf("options = %+v", opts)
 	}
 }

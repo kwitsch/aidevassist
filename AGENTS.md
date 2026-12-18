@@ -8,6 +8,7 @@ Keep this repository entirely in English: all text, code, identifiers, comments,
 
 - Never work in the main checkout. Start every task by creating a new worktree with `EnterWorktree` and make all changes there.
 - Finish every task with a pull request: commit, push the worktree branch, and open a PR against `main`.
+- Before the PR, confirm the result with a live test: run the real binary or plugin the way a user does (for example a real stdio MCP session against a foreground daemon) and check that the outcome matches the expectation. Unit tests and CI do not replace it. State in the PR description what the live test did and what it showed; if a live test is impossible, say why.
 
 ## Repository layout and commands
 
@@ -79,5 +80,7 @@ claude plugin validate plugins/<name>/plugin
 
 ## Tests and commits
 
+- Design the unit test first wherever possible: write the test that states the expected behavior before the logic, watch it fail for the right reason, then implement. This applies to new features and to bug fixes (the regression test comes first).
+- Logic that has no unit tests yet is covered by unit tests when you touch it or its neighborhood; do not leave untested logic behind in code you change.
 - Add focused tests for behavior changed or introduced. Regression tests must fail without the fix and cover relevant boundaries.
 - Do not add a `Co-authored-by:` trailer or a `Generated with` footer to commit messages.

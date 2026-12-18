@@ -1,0 +1,114 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+)
+
+// mcpSession serves the wrapper for a project on an in-memory transport and returns the client side.
+func mcpSession(t *testing.T, socket, project string) *mcp.ClientSession {
+	t.Helper()
+
+	t.Setenv("CLAUDE_PROJECT_DIR", project)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	done := make(chan error, 1)
+
+	go func() { done <- serveMCP(ctx, socket, serverSide) }()
+
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = session.Close()
+
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("serveMCP: %v", err)
+		}
+	})
+
+	return session
+}
+
+func callExplore(t *testing.T, s *mcp.ClientSession, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "explore", Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return res
+}
+
+func lensArgs(extra map[string]any) map[string]any {
+	args := map[string]any{"task": "t", "lenses": []any{map[string]any{"id": "l1", "kind": "text", "query": "a"}}}
+	for k, v := range extra {
+		args[k] = v
+	}
+
+	return args
+}
+
+func TestMCPExploreThroughTheDaemon(t *testing.T) {
+	socket := startDaemon(t)
+	repo := gitRepo(t, "")
+
+	real, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := callExplore(t, mcpSession(t, socket, repo), lensArgs(nil))
+	if res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	var out api.ExploreOutput
+
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if out.Root != real || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
+		t.Errorf("output = %s, want root %s and a result for l1", raw, real)
+	}
+}
+
+func TestMCPForeignRootIsAScopeError(t *testing.T) {
+	socket := startDaemon(t)
+	repo, foreign := gitRepo(t, ""), gitRepo(t, "")
+
+	res := callExplore(t, mcpSession(t, socket, repo), lensArgs(map[string]any{"root": foreign}))
+	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "scope") {
+		t.Errorf("result = %+v, want a tool error with code scope", res)
+	}
+}
+
+func TestMCPWithoutDaemonIsAToolErrorWithAHint(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "none.sock")
+
+	res := callExplore(t, mcpSession(t, socket, gitRepo(t, "")), lensArgs(nil))
+	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "systemctl --user status aidevassist.socket") {
+		t.Errorf("result = %+v, want a tool error with the systemd hint", res)
+	}
+}
+
+func TestMCPUsage(t *testing.T) {
+	if code, _, _ := exec1(t, "mcp", "extra"); code != exitUsage {
+		t.Errorf("exit %d, want %d", code, exitUsage)
+	}
+}

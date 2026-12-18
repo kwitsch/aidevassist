@@ -158,3 +158,10 @@ func TestDefaultSocket(t *testing.T) {
 		t.Error("DefaultSocket without XDG_RUNTIME_DIR returned no error")
 	}
 }
+
+func TestErrorTextHasCodeAndMessage(t *testing.T) {
+	err := &Error{Status: 403, Code: "scope", Message: "outside"}
+	if err.Error() != "scope: outside" {
+		t.Errorf("Error() = %q", err.Error())
+	}
+}
