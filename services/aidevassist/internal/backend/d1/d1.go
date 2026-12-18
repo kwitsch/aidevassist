@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +44,8 @@ type Client struct {
 	TTL  time.Duration
 	Keep int
 	HTTP *http.Client
+	// Model is the model alias sent with each request; empty means "jev-latest".
+	Model string
 
 	once sync.Once
 	sem  chan struct{}
@@ -65,25 +69,51 @@ type verdict struct {
 	until time.Time
 }
 
-type wireItem struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
-}
+// defaultModel is the model alias of the System One route; the endpoint maps it to its current model.
+const defaultModel = "jev-latest"
 
+// The wire format is the one of the System One route (`POST /v1/systemone`): a model alias, one
+// state text and a set of `noul` (yes/no) questions keyed q0, q1, ...; the answer holds the
+// probability of "yes" per key.
 type wireRequest struct {
-	Task  string     `json:"task"`
-	Query string     `json:"query"`
-	Items []wireItem `json:"items"`
+	Model     string                  `json:"model"`
+	State     string                  `json:"state"`
+	Questions map[string]wireQuestion `json:"questions"`
 }
 
-type wireScore struct {
-	ID    string  `json:"id"`
-	Score float64 `json:"score"`
+type wireQuestion struct {
+	Type         string `json:"type"`
+	Instructions string `json:"instructions"`
+}
+
+type wireAnswer struct {
+	Type string   `json:"type"`
+	Noul *float64 `json:"noul"`
 }
 
 type wireResponse struct {
-	Model  string      `json:"model"`
-	Scores []wireScore `json:"scores"`
+	Model   string                `json:"model"`
+	Answers map[string]wireAnswer `json:"answers"`
+}
+
+// buildRequest states task and query once and asks one question per hit.
+func buildRequest(model, task, query string, hits map[int]string) wireRequest {
+	var state strings.Builder
+
+	state.WriteString("Task: " + task + "\nQuery: " + query + "\n\nHits:\n")
+
+	qs := make(map[string]wireQuestion, len(hits))
+
+	for _, i := range slices.Sorted(maps.Keys(hits)) {
+		fmt.Fprintf(&state, "h%d: %s\n", i, hits[i])
+
+		qs["q"+strconv.Itoa(i)] = wireQuestion{
+			Type:         "noul",
+			Instructions: fmt.Sprintf("Is hit h%d relevant to the task, given the query?", i),
+		}
+	}
+
+	return wireRequest{Model: model, State: state.String(), Questions: qs}
 }
 
 func (c *Client) init() {
@@ -110,13 +140,13 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 	scores := make([]float64, len(items))
 	keys := make([]string, len(items))
 
-	var ask []wireItem
+	ask := map[int]string{}
 
 	c.mu.Lock()
-	model := c.model
+	answered := c.model
 
 	for i, text := range items {
-		keys[i] = cacheKey(task, query, text, model)
+		keys[i] = cacheKey(task, query, text, answered)
 
 		if v, ok := c.cached(keys[i]); ok {
 			scores[i] = v
@@ -126,7 +156,7 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 		}
 
 		c.stats.Misses++
-		ask = append(ask, wireItem{ID: strconv.Itoa(i), Text: text})
+		ask[i] = text
 	}
 
 	c.mu.Unlock()
@@ -135,7 +165,12 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 		return scores, nil
 	}
 
-	resp, err := c.request(ctx, wireRequest{Task: task, Query: query, Items: ask})
+	model := c.Model
+	if model == "" {
+		model = defaultModel
+	}
+
+	resp, err := c.request(ctx, buildRequest(model, task, query, ask))
 	if err != nil {
 		return nil, err
 	}
@@ -145,11 +180,11 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 
 	c.model = resp.Model
 
-	for _, s := range resp.Scores {
-		i, _ := strconv.Atoi(s.ID)
-		scores[i] = s.Score
+	for id, a := range resp.Answers {
+		i, _ := strconv.Atoi(strings.TrimPrefix(id, "q"))
+		scores[i] = *a.Noul
 		// Keyed with the model that answered, so a model change starts a new set of verdicts.
-		c.store(cacheKey(task, query, items[i], resp.Model), s.Score)
+		c.store(cacheKey(task, query, items[i], resp.Model), *a.Noul)
 	}
 
 	return scores, nil
@@ -248,21 +283,25 @@ func validate(out *wireResponse, body wireRequest) (*wireResponse, error) {
 		return nil, errors.New("decision model: answer names no model")
 	}
 
-	asked := make(map[string]bool, len(body.Items))
-	for _, it := range body.Items {
-		asked[it.ID] = true
+	asked := make(map[string]bool, len(body.Questions))
+	for id := range body.Questions {
+		asked[id] = true
 	}
 
-	for _, s := range out.Scores {
-		if !asked[s.ID] {
-			return nil, fmt.Errorf("decision model: score for unknown item %q", s.ID)
+	for id, a := range out.Answers {
+		if !asked[id] {
+			return nil, fmt.Errorf("decision model: answer to unknown question %q", id)
 		}
 
-		if s.Score < 0 || s.Score > 1 {
-			return nil, errors.New("decision model: score outside 0..1")
+		if a.Type != "noul" || a.Noul == nil {
+			return nil, fmt.Errorf("decision model: answer %q is not a yes/no probability", id)
 		}
 
-		delete(asked, s.ID)
+		if *a.Noul < 0 || *a.Noul > 1 {
+			return nil, errors.New("decision model: probability outside 0..1")
+		}
+
+		delete(asked, id)
 	}
 
 	if len(asked) > 0 {
