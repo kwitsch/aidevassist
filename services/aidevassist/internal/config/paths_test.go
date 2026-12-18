@@ -198,3 +198,18 @@ func TestConceptTimeoutKey(t *testing.T) {
 		t.Fatalf("key = %+v, %v", k, ok)
 	}
 }
+
+func TestLLMTokenFileKey(t *testing.T) {
+	k, ok := Lookup("llm.token_file")
+	if !ok || k.Class != Strict || k.Default != "" {
+		t.Fatalf("key = %+v, %v", k, ok)
+	}
+
+	if _, err := Load(write(t, "[llm]\ntoken_file = \"relative/token\"\n")); err == nil {
+		t.Error("a relative path must be refused")
+	}
+
+	if _, err := Load(write(t, "[llm]\ntoken_file = \"/home/u/.config/aidevassist/llm-token\"\n")); err != nil {
+		t.Errorf("an absolute path is valid: %v", err)
+	}
+}

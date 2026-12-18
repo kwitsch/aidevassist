@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -71,6 +72,7 @@ var schema = []Key{
 	{Name: "s1.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
 	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Required: true, Prompt: "Embedding endpoint (OpenAI-compatible base URL)", check: checkURL},
 	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
+	{Name: "llm.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
 	{Name: "llm.models", Class: Strict, Kind: KindStrings, Default: []string{}},
 	{Name: "llm.strict_public_remote", Class: Strict, Kind: KindBool, Default: false},
 	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}, External: []string{backendExternal}},
@@ -327,6 +329,15 @@ func checkURL(v any) error {
 	u, err := url.Parse(v.(string))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("%q is not an http(s) URL", v)
+	}
+
+	return nil
+}
+
+// checkAbsPathOrEmpty accepts an empty value or an absolute path.
+func checkAbsPathOrEmpty(v any) error {
+	if p := v.(string); p != "" && !filepath.IsAbs(p) {
+		return fmt.Errorf("%q is not an absolute path", p)
 	}
 
 	return nil
