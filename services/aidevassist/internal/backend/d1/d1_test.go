@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,19 +32,71 @@ func server(t *testing.T, scores map[string]float64, calls *atomic.Int32) *httpt
 			return
 		}
 
-		resp := wireResponse{Model: "m1"}
+		resp := wireResponse{Model: "m1", Answers: map[string]wireAnswer{}}
 
-		for _, it := range req.Items {
-			sc, ok := scores[it.Text]
+		for id := range req.Questions {
+			sc, ok := scores[hitText(req, id)]
 			if !ok {
 				sc = 0.5
 			}
 
-			resp.Scores = append(resp.Scores, wireScore{ID: it.ID, Score: sc})
+			resp.Answers[id] = wireAnswer{Type: "noul", Noul: &sc}
 		}
 
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
+}
+
+// hitText returns the text of the hit that question id (q<i>) asks about: the state lists each hit
+// as a line `h<i>: <text>`.
+func hitText(req wireRequest, id string) string {
+	prefix := "h" + strings.TrimPrefix(id, "q") + ": "
+
+	for line := range strings.SplitSeq(req.State, "\n") {
+		if text, ok := strings.CutPrefix(line, prefix); ok {
+			return text
+		}
+	}
+
+	return ""
+}
+
+// The wire format is the one of the real System One route (`POST /v1/systemone` of a llama.cpp
+// router, checked against the live endpoint): a model alias, one state text and one `noul`
+// question per hit, answered as `answers.q<i>.noul`.
+func TestWireFormat(t *testing.T) {
+	var got wireRequest
+
+	var raw map[string]json.RawMessage
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &raw)
+		_ = json.Unmarshal(body, &got)
+		_, _ = w.Write([]byte(`{"model":"d1-3b","answers":{"q0":{"type":"noul","noul":0.9},"q1":{"type":"noul","noul":0.1}},"usage":{"input_tokens":1,"output_tokens":0}}`))
+	}))
+	defer srv.Close()
+
+	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 1}
+
+	scores, err := c.Score(context.Background(), "find login", "login", []string{"auth.go:1 definition", "doc.md:3 mention"})
+	if err != nil || scores[0] != 0.9 || scores[1] != 0.1 {
+		t.Fatalf("scores %v, err %v", scores, err)
+	}
+
+	if len(raw) != 3 || got.Model != "jev-latest" {
+		t.Errorf("fields %v, model %q: want exactly model, state, questions with the default alias", raw, got.Model)
+	}
+
+	for _, want := range []string{"find login", "login", "h0: auth.go:1 definition", "h1: doc.md:3 mention"} {
+		if !strings.Contains(got.State, want) {
+			t.Errorf("state lacks %q: %q", want, got.State)
+		}
+	}
+
+	if len(got.Questions) != 2 || got.Questions["q0"].Type != "noul" || got.Questions["q1"].Instructions == "" {
+		t.Errorf("questions = %+v", got.Questions)
+	}
 }
 
 func TestScore(t *testing.T) {
@@ -128,12 +181,14 @@ func TestScoreErrorsAndBreaker(t *testing.T) {
 
 func TestScoreRejectsMalformedAnswers(t *testing.T) {
 	cases := map[string]string{
-		"short":    `{"model":"m","scores":[]}`,
-		"range":    `{"model":"m","scores":[{"id":"0","score":1.5}]}`,
-		"unknown":  `{"model":"m","scores":[{"id":"9","score":0.5}]}`,
-		"notjson":  `nope`,
-		"nomodel":  `{"scores":[{"id":"0","score":0.5}]}`,
-		"negative": `{"model":"m","scores":[{"id":"0","score":-0.1}]}`,
+		"short":     `{"model":"m","answers":{}}`,
+		"range":     `{"model":"m","answers":{"q0":{"type":"noul","noul":1.5}}}`,
+		"unknown":   `{"model":"m","answers":{"q9":{"type":"noul","noul":0.5}}}`,
+		"notjson":   `nope`,
+		"nomodel":   `{"answers":{"q0":{"type":"noul","noul":0.5}}}`,
+		"negative":  `{"model":"m","answers":{"q0":{"type":"noul","noul":-0.1}}}`,
+		"wrongtype": `{"model":"m","answers":{"q0":{"type":"score","noul":0.5}}}`,
+		"nonoul":    `{"model":"m","answers":{"q0":{"type":"noul"}}}`,
 	}
 
 	for name, body := range cases {
@@ -188,10 +243,11 @@ func TestLimitBoundsConcurrency(t *testing.T) {
 		var req wireRequest
 
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		resp := wireResponse{Model: "m"}
+		resp := wireResponse{Model: "m", Answers: map[string]wireAnswer{}}
 
-		for _, it := range req.Items {
-			resp.Scores = append(resp.Scores, wireScore{ID: it.ID, Score: 0.5})
+		for id := range req.Questions {
+			half := 0.5
+			resp.Answers[id] = wireAnswer{Type: "noul", Noul: &half}
 		}
 
 		_ = json.NewEncoder(w).Encode(resp)

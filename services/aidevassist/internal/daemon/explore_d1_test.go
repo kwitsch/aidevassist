@@ -14,7 +14,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
-// fakeD1 scores an item 0.05 when its text names a path that contains "noise", else 0.9.
+// fakeD1 speaks the System One wire format and scores a hit 0.05 when its text names a path that contains "noise", else 0.9.
 func fakeD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 
@@ -22,24 +22,32 @@ func fakeD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 		calls.Add(1)
 
 		var req struct {
-			Task, Query string
-			Items       []struct{ ID, Text string }
+			State     string
+			Questions map[string]json.RawMessage
 		}
 
 		_ = json.NewDecoder(r.Body).Decode(&req)
 
-		scores := []map[string]any{}
+		hits := map[string]string{}
 
-		for _, it := range req.Items {
+		for line := range strings.SplitSeq(req.State, "\n") {
+			if id, text, ok := strings.Cut(line, ": "); ok && strings.HasPrefix(id, "h") {
+				hits["q"+strings.TrimPrefix(id, "h")] = text
+			}
+		}
+
+		answers := map[string]any{}
+
+		for id := range req.Questions {
 			s := 0.9
-			if strings.Contains(it.Text, "noise") {
+			if strings.Contains(hits[id], "noise") {
 				s = 0.05
 			}
 
-			scores = append(scores, map[string]any{"id": it.ID, "score": s})
+			answers[id] = map[string]any{"type": "noul", "noul": s}
 		}
 
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "scores": scores})
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "answers": answers})
 	}))
 }
 
