@@ -648,7 +648,7 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 | M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs (counters in `status`, `filtered` in the journal)                                                             | compact output, several sessions at once                                              | done (PR 10) |
 | M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | done (PR 11) |
 | M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | done (PR 12) |
-| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | done (PR 13)         |
+| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | done (PR 13) |
 
 Binary release, units and `install.sh` belong to the Repo spec (R1, R3).
 
@@ -699,7 +699,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 
 | Area      | In the repository                                                                                                        | Missing for `explore`                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `cli measure`, `doctor`, `mcp`                       | –                                                 |
+| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `cli measure`, `doctor`, `mcp`                      | –                                                        |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
 | Config    | schema with classes, 25 `explore.*` keys, project file, trust                                                            | –                                                        |
