@@ -4,12 +4,12 @@ Lets Claude Code hand work to cheaper local executors: a per-user Go daemon for 
 
 **Status: scaffold.** The three parts build, test and release stubs; the functionality follows.
 
-| Part                                 | Path                    | State                                                                                                        |
-| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Daemon, session wrapper and CLI (Go) | `services/aidevassist/` | `version`, `daemon` with `GET /v1/health`; `mcp`, `cli`, `trust`, `config`, `doctor` are not implemented yet |
-| Claude Code plugin (TypeScript)      | `plugins/aidevassist/`  | MCP entry for `aidevassist mcp`, empty mod                                                                   |
-| Install script (Bash)                | `install/install.sh`    | option parsing, preflight and tool check; it installs nothing yet                                            |
-| systemd user units                   | `units/`                | socket-activated service                                                                                     |
+| Part                                 | Path                    | State                                                                                                                            |
+| ------------------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Daemon, session wrapper and CLI (Go) | `services/aidevassist/` | `version`, `daemon`, `config`, `trust`, `cli` (`health`, `explore` without backends); `mcp` and `doctor` are not implemented yet |
+| Claude Code plugin (TypeScript)      | `plugins/aidevassist/`  | MCP entry for `aidevassist mcp`, empty mod                                                                                       |
+| Install script (Bash)                | `install/install.sh`    | option parsing, preflight and tool check; it installs nothing yet                                                                |
+| systemd user units                   | `units/`                | socket-activated service                                                                                                         |
 
 Linux with systemd only.
 

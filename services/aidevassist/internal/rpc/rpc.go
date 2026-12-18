@@ -1,0 +1,145 @@
+// Package rpc is the client side of the wrapper-to-daemon protocol: HTTP with JSON bodies over the
+// daemon's unix socket. It holds no domain logic.
+package rpc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+)
+
+// EnvSocket overrides the socket path, for tests and for containers without systemd.
+const EnvSocket = "AIDEVASSIST_SOCKET"
+
+// maxResponseBody bounds what the client reads from the daemon.
+const maxResponseBody = 8 << 20
+
+// ErrUnavailable means the daemon's socket cannot be reached. The client never starts a daemon;
+// systemd does, when the socket unit is active.
+var ErrUnavailable = errors.New("daemon not reachable")
+
+// Error is an error answer of the daemon.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
+
+// DefaultSocket returns the socket path: $AIDEVASSIST_SOCKET, else the path of the systemd socket unit.
+func DefaultSocket() (string, error) {
+	if path := os.Getenv(EnvSocket); path != "" {
+		return path, nil
+	}
+
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("XDG_RUNTIME_DIR is not set: run inside a user session or set %s", EnvSocket)
+	}
+
+	return filepath.Join(dir, "aidevassist", "daemon.sock"), nil
+}
+
+// Client talks to the daemon behind one socket.
+type Client struct {
+	socket string
+	http   *http.Client
+}
+
+// New returns a client for the daemon at the given socket path.
+func New(socket string) *Client {
+	return &Client{socket: socket, http: &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		},
+	}}}
+}
+
+// Close releases idle connections. An open connection keeps the daemon from its idle exit.
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+// Health returns the daemon's health.
+func (c *Client) Health(ctx context.Context) (*api.Health, error) {
+	var out api.Health
+
+	return &out, c.do(ctx, http.MethodGet, "/v1/health", nil, &out)
+}
+
+// Explore runs one explore call. Cancelling ctx cancels the call in the daemon.
+func (c *Client) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
+	var out api.ExploreOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/explore", req, &out)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+
+		body = bytes.NewReader(data)
+	}
+
+	// The host is a placeholder; the transport always dials the socket.
+	req, err := http.NewRequestWithContext(ctx, method, "http://daemon"+path, body)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+
+	req.Header.Set(api.HeaderProtocol, strconv.Itoa(api.Protocol))
+	req.Header.Set(api.HeaderBuild, api.Commit)
+
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "dial" {
+			return fmt.Errorf("%w at %s: %v; check `systemctl --user status aidevassist.socket`", ErrUnavailable, c.socket, opErr.Err)
+		}
+
+		return fmt.Errorf("%s %s: %w; see `journalctl --user -u aidevassist`", method, path, err)
+	}
+	defer resp.Body.Close()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if err != nil {
+		return fmt.Errorf("%s %s: read response: %w", method, path, err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var failed api.ErrorBody
+		if err := json.Unmarshal(data, &failed); err != nil || failed.Error.Code == "" {
+			return &Error{Status: resp.StatusCode, Code: api.CodeInternal, Message: fmt.Sprintf("unexpected answer with status %d", resp.StatusCode)}
+		}
+
+		return &Error{Status: resp.StatusCode, Code: failed.Error.Code, Message: failed.Error.Message}
+	}
+
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
+	}
+
+	return nil
+}

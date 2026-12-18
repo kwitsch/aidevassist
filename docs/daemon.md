@@ -29,8 +29,29 @@ HTTP/1.1 with JSON bodies over the unix socket, for example `curl --unix-socket 
 | `GET /v1/health`                  | version, build, pid, uptime, protocol number                                        |
 | `GET /v1/status`                  | health plus open connections, configuration path and required keys that are not set |
 | `GET /v1/config?projectDir=<abs>` | effective configuration of a session with the source of every key                   |
+| `POST /v1/explore`                | the explore tool: body `{scope, input}`, see [Explore](#explore)                    |
 
 Errors are `{"error": {"code", "message"}}`. A client that sends `X-Aidevassist-Protocol` with a number other than the daemon's gets `409` with code `protocol`: the binary was updated and the session has to be restarted.
+
+The error codes are `bad_request` (400), `scope` (403), `protocol` (409), `config` (422) and `internal` (500).
+
+## Explore
+
+`POST /v1/explore` takes the scope of the calling session and the tool input. No backend exists yet: a valid lens comes back as `unresolved` with the reason in `gaps`, never as an answer.
+
+```bash
+echo '{"task":"find the parser","lenses":[{"id":"l1","kind":"text","query":"where is the parser"}]}' | aidevassist cli explore
+aidevassist cli health
+```
+
+`aidevassist cli` is a thin client: it reports the scope (`CLAUDE_PROJECT_DIR`, else the working directory, or `--project`) and passes the input on. It never starts a daemon; without the socket it fails with a hint at the socket unit. `AIDEVASSIST_SOCKET` or `--socket` select another socket.
+
+The daemon decides what a session may look at, in this order:
+
+1. The project file of the session's repository is merged. A rejected file ends the call with `config`.
+2. The root is checked. Without `root` it is the repository of the project directory. Another root must be the top level of a working tree and either belong to the same repository (same git common directory, so worktrees are in scope) or lie below one of the session's extra directories. Anything else ends the call with `scope`.
+3. The call is checked: a task and 1 to `explore.max_lenses` lenses.
+4. Each lens is checked on its own. An invalid lens (unknown kind, missing query, a path that leaves the root) gets the status `error`; the other lenses of the call are not affected.
 
 ## Configuration
 

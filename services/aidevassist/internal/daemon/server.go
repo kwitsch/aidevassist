@@ -88,6 +88,7 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/health", d.handleHealth)
 	mux.HandleFunc("GET /v1/status", d.handleStatus)
 	mux.HandleFunc("GET /v1/config", d.handleConfig)
+	mux.HandleFunc("POST /v1/explore", d.handleExplore)
 
 	return checkProtocol(mux)
 }

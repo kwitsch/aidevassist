@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+)
+
+// startDaemon runs a foreground daemon with defaults and returns its socket path.
+func startDaemon(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "daemon.sock")
+
+	d, err := daemon.New(daemon.Options{ConfigPath: filepath.Join(dir, "config.toml"), TrustPath: filepath.Join(dir, "trust.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := daemon.Listen(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	go func() { done <- d.Serve(ctx, ln) }()
+
+	t.Cleanup(func() {
+		stop()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Serve: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("daemon did not stop")
+		}
+	})
+
+	return socket
+}
+
+func withStdin(t *testing.T, content string) {
+	t.Helper()
+
+	old := stdin
+	stdin = strings.NewReader(content)
+
+	t.Cleanup(func() { stdin = old })
+}
+
+const oneLens = `{"task":"find a","lenses":[{"id":"l1","kind":"text","query":"a"}]}`
+
+func TestCLIHealth(t *testing.T) {
+	t.Setenv("AIDEVASSIST_SOCKET", startDaemon(t))
+
+	var health api.Health
+	if err := json.Unmarshal([]byte(mustRun(t, "cli", "health")), &health); err != nil || health.Protocol != api.Protocol {
+		t.Errorf("health = %+v, %v", health, err)
+	}
+}
+
+func TestCLIExploreUsesTheProjectOfTheSession(t *testing.T) {
+	socket := startDaemon(t)
+	repo := gitRepo(t, "")
+
+	real, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	withStdin(t, oneLens)
+
+	var out api.ExploreOutput
+	if err := json.Unmarshal([]byte(mustRun(t, "cli", "explore", "--socket", socket)), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if out.Root != real || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
+		t.Errorf("output = %+v, want root %s and the result of l1", out, real)
+	}
+
+	// --project wins over the session's directory, and --input replaces stdin.
+	other := gitRepo(t, "")
+	input := filepath.Join(t.TempDir(), "in.json")
+
+	if err := os.WriteFile(input, []byte(oneLens), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	withStdin(t, "not read")
+
+	if err := json.Unmarshal([]byte(mustRun(t, "cli", "explore", "--socket", socket, "--project", other, "--input", input)), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if want, _ := filepath.EvalSymlinks(other); out.Root != want {
+		t.Errorf("root = %s, want %s", out.Root, want)
+	}
+}
+
+func TestCLIReportsDaemonErrors(t *testing.T) {
+	socket := startDaemon(t)
+	repo := gitRepo(t, "")
+	foreign := gitRepo(t, "")
+
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	withStdin(t, `{"root":"`+foreign+`","task":"t","lenses":[{"id":"a","kind":"text","query":"q"}]}`)
+
+	code, stdout, stderr := exec1(t, "cli", "explore", "--socket", socket)
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "scope:") {
+		t.Errorf("foreign root: exit %d, stdout %q, stderr %q; want exit 1 with the scope error", code, stdout, stderr)
+	}
+
+	withStdin(t, `{"task":`)
+
+	if code, _, stderr := exec1(t, "cli", "explore", "--socket", socket); code != exitFailure || !strings.Contains(stderr, "not valid JSON") {
+		t.Errorf("broken input: exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestCLIWithoutDaemon(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "none.sock")
+
+	code, _, stderr := exec1(t, "cli", "health", "--socket", socket)
+	if code != exitFailure || !strings.Contains(stderr, "systemctl --user status aidevassist.socket") {
+		t.Errorf("exit %d, stderr %q; want exit 1 with the systemd hint", code, stderr)
+	}
+}
+
+func TestCLIUsage(t *testing.T) {
+	for _, args := range [][]string{{"cli"}, {"cli", "nonsense"}, {"cli", "health", "extra"}, {"cli", "explore", "--nope"}} {
+		if code, _, _ := exec1(t, args...); code != exitUsage {
+			t.Errorf("aidevassist %s: exit %d, want %d", strings.Join(args, " "), code, exitUsage)
+		}
+	}
+}
