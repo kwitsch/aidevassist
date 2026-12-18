@@ -299,3 +299,32 @@ func (c sessionCaller) Call(ctx context.Context, tool string, args map[string]an
 
 	return json.RawMessage(text.String()), nil
 }
+
+// RequiredTools are the CBM tools the adapter calls; a binary without them breaks the graph lenses.
+var RequiredTools = []string{"index_status", "index_repository", "trace_path", "get_code_snippet"}
+
+// Tools starts a frontend in root, lists the tools it offers and closes it again.
+func (f *Frontends) Tools(ctx context.Context, root string) ([]string, error) {
+	f.mu.Lock()
+	fe, err := f.start(ctx, root)
+	f.mu.Unlock()
+
+	if err != nil {
+		return nil, err
+	}
+	defer f.stop(fe)
+
+	var names []string
+
+	for tool, err := range fe.session.Tools(ctx, nil) {
+		if err != nil {
+			return nil, fmt.Errorf("list tools of %s: %w", f.Bin, err)
+		}
+
+		names = append(names, tool.Name)
+	}
+
+	sort.Strings(names)
+
+	return names, nil
+}

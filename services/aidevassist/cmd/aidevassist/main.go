@@ -26,9 +26,6 @@ const (
 	exitIncomplete = 3
 )
 
-// planned lists the subcommands of the design that this scaffold does not implement yet.
-var planned = map[string]bool{"doctor": true}
-
 const usage = `Usage: aidevassist <command> [flags]
 
 Commands:
@@ -42,9 +39,9 @@ Commands:
   cli health                              ask the daemon for its health
   cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
   cli measure [--journal <file>]           summarize the journal: error rate, warm share, latency, savings estimate
+  doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   mcp [--socket <path>]                   serve the explore tool to one Claude Code session over stdio
 
-Not implemented yet: doctor
 `
 
 func main() {
@@ -58,27 +55,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	switch cmd, rest := args[0], args[1:]; {
-	case cmd == "version":
+	switch cmd, rest := args[0], args[1:]; cmd {
+	case "version":
 		return runVersion(rest, stdout, stderr)
-	case cmd == "daemon":
+	case "daemon":
 		return runDaemon(rest, stderr)
-	case cmd == "config":
+	case "config":
 		return runConfig(rest, stdout, stderr)
-	case cmd == "trust":
+	case "trust":
 		return runTrust(rest, stdout, stderr)
-	case cmd == "cli":
+	case "cli":
 		return runCLI(rest, stdout, stderr)
-	case cmd == "mcp":
+	case "mcp":
 		return runMCP(rest, stderr)
-	case cmd == "help" || cmd == "-h" || cmd == "--help":
+	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 
 		return 0
-	case planned[cmd]:
-		fmt.Fprintf(stderr, "aidevassist %s: not implemented yet\n", cmd)
-
-		return exitFailure
+	case "doctor":
+		return runDoctor(rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "aidevassist: unknown command %q\n\n%s", cmd, usage)
 

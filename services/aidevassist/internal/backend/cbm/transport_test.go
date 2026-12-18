@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -415,5 +416,22 @@ func TestGitStampOutsideARepositoryStillWorks(t *testing.T) {
 
 	if st.Key == "" {
 		t.Fatal("key must not be empty")
+	}
+}
+
+func TestFrontendsToolsListsAndClosesTheFrontend(t *testing.T) {
+	f := newFrontends(t, time.Minute)
+
+	tools, err := f.Tools(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(tools) == 0 || !slices.IsSorted(tools) {
+		t.Errorf("tools = %v", tools)
+	}
+
+	if f.Count() != 0 {
+		t.Error("Tools must not leave a frontend running")
 	}
 }
