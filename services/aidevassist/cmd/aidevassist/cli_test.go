@@ -147,3 +147,35 @@ func TestCLIUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIMeasureReadsTheJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "explore.jsonl")
+	if err := os.WriteFile(path, []byte(`{"ms":100,"warm":true}`+"\n"+`{"ms":300,"warm":false}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut strings.Builder
+	if code := runCLI([]string{"measure", "--journal", path, "--subagent-ms", "1000", "--cold-start-ms", "500"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+
+	var got struct {
+		Calls     int
+		WarmShare float64
+		Savings   struct{ VsSubagentMs, VsColdStartMs int64 }
+	}
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Calls != 2 || got.WarmShare != 0.5 || got.Savings.VsSubagentMs != 1600 || got.Savings.VsColdStartMs != 500 {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestCLIMeasureMissingJournal(t *testing.T) {
+	var out, errOut strings.Builder
+	if code := runCLI([]string{"measure", "--journal", filepath.Join(t.TempDir(), "none")}, &out, &errOut); code == 0 {
+		t.Fatal("want failure")
+	}
+}

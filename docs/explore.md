@@ -32,7 +32,6 @@ Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
 | no milestone yet | extended `/v1/status`: roots, caches and running calls (LSP instances, CBM frontends, d1 counters and queue length are in); KPIs from the journal: LSP cold starts per day, hit rates of the other caches, RSS | §7.1, §13    |
 | M5               | concept lenses through `claude -p`                                                                                                                                                                             | §8.4         |
-| M6               | measurement against explore subagents and against a cold start per session                                                                                                                                     | §15          |
 | M7               | `aidevassist doctor`                                                                                                                                                                                           | §13          |
 
 ### C. Questions to verify
@@ -128,7 +127,7 @@ Claude Code session A          Claude Code session B          shell / hooks
 
 Principles (in addition to Spec v1 §4):
 
-- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore`. Open: `doctor` (prints "not implemented yet"). `mcp` is in the repository.
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`. Open: `doctor` (prints "not implemented yet"). `mcp` is in the repository.
 - Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
 - The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
 - The daemon starts with the environment of the systemd unit, never with that of a session.
@@ -184,12 +183,13 @@ Note on roots: from MCP protocol version `2026-07-28` the standalone `roots/list
 
 In the repository. A thin client like the wrapper.
 
-| Command                                                            | Behavior                                                                                                   |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `cli health [--socket <path>]`                                     | prints `GET /v1/health` as JSON                                                                            |
-| `cli explore [--project <dir>] [--input <file>] [--socket <path>]` | reads the tool input as JSON from stdin (or `--input`), sends it with the scope, prints the output as JSON |
-| Scope                                                              | `--project`, else `CLAUDE_PROJECT_DIR`, else the working directory; client `cli`                           |
-| Exit codes                                                         | 0 success, 1 daemon error or unreachable socket (code and message on stderr), 2 usage                      |
+| Command                                                                    | Behavior                                                                                                   |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `cli health [--socket <path>]`                                             | prints `GET /v1/health` as JSON                                                                            |
+| `cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]` | reads the journal, no daemon; see §13                                                                      |
+| `cli explore [--project <dir>] [--input <file>] [--socket <path>]`         | reads the tool input as JSON from stdin (or `--input`), sends it with the scope, prints the output as JSON |
+| Scope                                                                      | `--project`, else `CLAUDE_PROJECT_DIR`, else the working directory; client `cli`                           |
+| Exit codes                                                                 | 0 success, 1 daemon error or unreachable socket (code and message on stderr), 2 usage                      |
 
 ## 6. Scope and tool contract
 
@@ -476,16 +476,16 @@ As Spec v1 §11 with three changes:
 
 The text of Spec v1 §11 was not available; the rest is defined from the Go side (`internal/backend/claudep`, `internal/lens/concept.go`):
 
-| Item            | Decision                                                                                                                                                                                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command         | `claude -p --output-format json --no-session-persistence --strict-mcp-config --permission-mode dontAsk --tools Read,Grep,Glob [--model M] [--max-budget-usd N]`. The child reads code but cannot write, run commands or reach MCP servers.                          |
-| Input           | The prompt goes through stdin, never the command line, so the task and query do not show in the process list.                                                                                                                                                       |
-| Answer          | One JSON object `{"findings": [{"path", "line", "role", "symbol"}]}` inside the `result` field. Prose around the object is tolerated; a missing object, `is_error` or a non-zero exit is an error (status `error`, gap with the first 120 bytes of the reason).     |
-| Evidence        | Locations only, `via = claude_p`, no `p`. A finding with a path outside the root or a line below 1 is dropped and counted in a gap. At most `explore.evidence_per_lens` are kept (`truncated`, `next = refine`). A gap tells the caller that the agent's reading is unverified. |
-| Recursion       | A request with `Scope.Depth > 0` gets `unresolved` and a gap, and no child starts. The daemon's own environment is not consulted. Children get `EXPLORE_DEPTH=1`, which the wrapper reports as `Scope.Depth`.                                                         |
-| Limits          | One `sched.Sched` of `loop.claude_p.max_children` slots (default 2), built once at start and meant to be shared with `delegate`. The wait comes off `explore.concept.timeout_ms` (default 90000, strict, 5000..600000). A child that outlives its context is killed (SIGTERM, then SIGKILL after 2 s) with its process group. |
-| Spend           | `loop.claude_p.max_budget_usd` (strict, default 0.25, above 0 up to 20) per child.                                                                                                                                                                                  |
-| Not filtered    | d1 does not score concept evidence: the agent already judged relevance, and `filterable` accepts only `rg` evidence.                                                                                                                                                |
+| Item         | Decision                                                                                                                                                                                                                                                                                                                      |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command      | `claude -p --output-format json --no-session-persistence --strict-mcp-config --permission-mode dontAsk --tools Read,Grep,Glob [--model M] [--max-budget-usd N]`. The child reads code but cannot write, run commands or reach MCP servers.                                                                                    |
+| Input        | The prompt goes through stdin, never the command line, so the task and query do not show in the process list.                                                                                                                                                                                                                 |
+| Answer       | One JSON object `{"findings": [{"path", "line", "role", "symbol"}]}` inside the `result` field. Prose around the object is tolerated; a missing object, `is_error` or a non-zero exit is an error (status `error`, gap with the first 120 bytes of the reason).                                                               |
+| Evidence     | Locations only, `via = claude_p`, no `p`. A finding with a path outside the root or a line below 1 is dropped and counted in a gap. At most `explore.evidence_per_lens` are kept (`truncated`, `next = refine`). A gap tells the caller that the agent's reading is unverified.                                               |
+| Recursion    | A request with `Scope.Depth > 0` gets `unresolved` and a gap, and no child starts. The daemon's own environment is not consulted. Children get `EXPLORE_DEPTH=1`, which the wrapper reports as `Scope.Depth`.                                                                                                                 |
+| Limits       | One `sched.Sched` of `loop.claude_p.max_children` slots (default 2), built once at start and meant to be shared with `delegate`. The wait comes off `explore.concept.timeout_ms` (default 90000, strict, 5000..600000). A child that outlives its context is killed (SIGTERM, then SIGKILL after 2 s) with its process group. |
+| Spend        | `loop.claude_p.max_budget_usd` (strict, default 0.25, above 0 up to 20) per child.                                                                                                                                                                                                                                            |
+| Not filtered | d1 does not score concept evidence: the agent already judged relevance, and `filterable` accepts only `rg` evidence.                                                                                                                                                                                                          |
 
 ### 8.5 Decision model (d1)
 
@@ -602,11 +602,12 @@ In addition to Spec v1 §13:
 
 ## 13. Observability
 
-State: the journal and the d1 and queue counters are in the repository; `doctor` and the remaining KPIs are open.
+State: the journal, the d1 and queue counters and `cli measure` are in the repository; `doctor` and the remaining KPIs are open.
 
 - JSONL under `~/.local/state/aidevassist/explore.jsonl` (in the repository), one line per call, written by the daemon only (`internal/obs`, file `0600`). Per call: `ts`, `client`, `pid`, `depth`, `root`, `head`, `taskBytes`, `ms`, `cached`, `warm`, `error` (the error code of a refused call), `tuning` (value and source of the tuning keys) and per lens `id`, `kind`, `status`, `backends`, `evidence`, `total`, `truncated`, `ms`, `queueMs`. It holds no task and no query text. Spec v1 §15 was not available; `conn` is not logged.
 - Daemon log (start, stop, reload, rejected connections, scope violations, child crashes) in the journal: `journalctl --user -u aidevassist`.
 - `aidevassist doctor`: binaries and versions, socket permissions, `health`, `status`, CBM contract (`listTools`), a `text` test lens on a fixture.
+- `aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]` reads the journal without the daemon and prints JSON: calls, errors, `errorRate`, `warmShare` and `cachedShare` (over answered calls), p50 and p95 of `ms`, p95 of `queueMs`, and, when a baseline is given, `savings`. The savings are estimates from baselines you measure yourself: `vsSubagentMs` is answered calls times the subagent time minus the time the daemon spent; `vsColdStartMs` is warm calls times the cold start each avoided. `warm` is set only by lenses that use a pooled backend (LSP, graph), so a journal of `text` lenses shows a warm share of 0. Lines that are not valid entries are counted in `skipped`.
 - KPIs: the share of `warm`, p95 `queueMs` and the `filtered` share come from the journal; the d1 verdict cache hit rate and the queue length are in `/v1/status`. Open: LSP cold starts per day, hit rates of the other caches, RSS of the daemon and its children.
 
 ## 14. Tests and acceptance criteria
@@ -647,7 +648,7 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 | M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | done         |
 | M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs (counters in `status`, `filtered` in the journal)                                                             | compact output, several sessions at once                                              | done (PR 10) |
 | M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | done (PR 11) |
-| M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | open         |
+| M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | done (PR 12) |
 | M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | open         |
 
 Binary release, units and `install.sh` belong to the Repo spec (R1, R3).
@@ -699,7 +700,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 
 | Area      | In the repository                                                                                                        | Missing for `explore`                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `mcp`                                               | `doctor`                                                 |
+| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `cli measure`, `mcp`                                | `doctor`                                                 |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
 | Config    | schema with classes, 25 `explore.*` keys, project file, trust                                                            | –                                                        |

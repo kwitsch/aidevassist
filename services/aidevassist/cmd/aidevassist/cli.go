@@ -13,12 +13,15 @@ import (
 	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/front"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
 const cliUsage = `usage: aidevassist cli health [--socket <path>]
-       aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)`
+       aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
+       aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -42,7 +45,11 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	project := flags.String("project", "", "project directory of the call (default: $CLAUDE_PROJECT_DIR, else the working directory)")
 	input := flags.String("input", "-", "file with the tool input as JSON, - for stdin")
 
-	if (args[0] != "health" && args[0] != "explore") || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
+	journal := flags.String("journal", "", "explore journal (default: the daemon's state directory)")
+	subagentMs := flags.Int64("subagent-ms", 0, "measured wall time of one explore subagent, for the savings estimate")
+	coldMs := flags.Int64("cold-start-ms", 0, "measured cold start of a session without the daemon, for the savings estimate")
+
+	if (args[0] != "health" && args[0] != "explore" && args[0] != "measure") || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, cliUsage)
 
 		return exitUsage
@@ -56,9 +63,12 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		err error
 	)
 
-	if args[0] == "health" {
+	switch args[0] {
+	case "health":
 		out, err = cliHealth(ctx, *socket)
-	} else {
+	case "measure":
+		out, err = cliMeasure(*journal, obs.Baseline{SubagentMs: *subagentMs, ColdStartMs: *coldMs})
+	default:
 		out, err = cliExplore(ctx, *socket, *project, *input)
 	}
 
@@ -73,6 +83,25 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return 0
+}
+
+func cliMeasure(path string, base obs.Baseline) (any, error) {
+	if path == "" {
+		dir, err := config.StateDir()
+		if err != nil {
+			return nil, err
+		}
+
+		path = filepath.Join(dir, "explore.jsonl")
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open the journal: %w", err)
+	}
+	defer f.Close()
+
+	return obs.Summarize(f, base)
 }
 
 func client(socket string) (*rpc.Client, error) {
