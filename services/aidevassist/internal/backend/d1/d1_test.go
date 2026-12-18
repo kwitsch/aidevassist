@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -271,5 +273,58 @@ func TestLimitBoundsConcurrency(t *testing.T) {
 
 	if peak.Load() > 2 {
 		t.Fatalf("peak %d concurrent requests, limit 2", peak.Load())
+	}
+}
+
+func TestBearerTokenOnlyWhenConfigured(t *testing.T) {
+	var auth []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization")+"|"+strings.Join(r.Header.Values("Authorization"), ","))
+
+		var req wireRequest
+
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		resp := wireResponse{Model: "m", Answers: map[string]wireAnswer{}}
+
+		for id := range req.Questions {
+			half := 0.5
+			resp.Answers[id] = wireAnswer{Type: "noul", Noul: &half}
+		}
+
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	file := filepath.Join(t.TempDir(), "s1-token")
+	if err := os.WriteFile(file, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	with := &Client{URL: srv.URL, Timeout: time.Second, TokenFile: file}
+	without := &Client{URL: srv.URL, Timeout: time.Second}
+
+	if _, err := with.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := without.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(auth) != 2 || auth[0] != "Bearer tok|Bearer tok" || auth[1] != "|" {
+		t.Errorf("Authorization headers = %q", auth)
+	}
+}
+
+func TestUnreadableTokenFileFailsTheRequest(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := server(t, nil, &calls)
+	defer srv.Close()
+
+	c := &Client{URL: srv.URL, Timeout: time.Second, TokenFile: filepath.Join(t.TempDir(), "none")}
+	if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil || calls.Load() != 0 {
+		t.Fatalf("err %v, requests %d: want an error without a request", err, calls.Load())
 	}
 }

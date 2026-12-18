@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/secret"
 )
 
 const (
@@ -44,6 +46,9 @@ type Client struct {
 	TTL  time.Duration
 	Keep int
 	HTTP *http.Client
+	// TokenFile (`s1.token_file`) holds an optional bearer token, read on every request so that a
+	// rotated token applies without a reload. Empty means no Authorization header.
+	TokenFile string
 	// Model is the model alias sent with each request; empty means "jev-latest".
 	Model string
 
@@ -241,6 +246,11 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 		defer cancel()
 	}
 
+	token, err := secret.Read(c.TokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("decision model: %w", err)
+	}
+
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -252,6 +262,10 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	hc := c.HTTP
 	if hc == nil {

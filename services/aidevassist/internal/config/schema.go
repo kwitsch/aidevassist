@@ -69,6 +69,7 @@ const (
 
 var schema = []Key{
 	{Name: "s1.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
+	{Name: "s1.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
 	{Name: "s1.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
 	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Required: true, Prompt: "Embedding endpoint (OpenAI-compatible base URL)", check: checkURL},
 	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
