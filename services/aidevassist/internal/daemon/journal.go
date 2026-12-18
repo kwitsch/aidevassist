@@ -60,6 +60,7 @@ type journalLens struct {
 	Evidence  int      `json:"evidence"`
 	Total     int      `json:"total"`
 	Truncated bool     `json:"truncated"`
+	Filtered  bool     `json:"filtered"`
 	Ms        int64    `json:"ms"`
 	QueueMs   int64    `json:"queueMs"`
 }
@@ -81,7 +82,7 @@ func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *tra
 		for i, l := range out.Lenses {
 			e.Lenses = append(e.Lenses, journalLens{
 				ID: l.ID, Kind: string(l.Kind), Status: string(l.Status), Backends: l.Backends, Evidence: len(l.Evidence),
-				Total: l.Total, Truncated: l.Truncated, Ms: l.Ms, QueueMs: tr.queueMs[i],
+				Total: l.Total, Truncated: l.Truncated, Filtered: l.Filtered, Ms: l.Ms, QueueMs: tr.queueMs[i],
 			})
 		}
 	}

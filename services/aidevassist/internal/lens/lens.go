@@ -39,6 +39,8 @@ type Env struct {
 	LSP Provider
 	// Graph answers impact and deep caller or callee lenses. Nil means no code graph.
 	Graph Graph
+	// Judge scores how relevant text and symbol hits are for the task. Nil means no filter.
+	Judge Judge
 	// Slots limits concurrent searches over all calls: a search holds one slot while it runs.
 	Slots chan struct{}
 }
@@ -51,11 +53,27 @@ type Params struct {
 	EvidenceLimit int
 	// Timeout covers waiting for a slot and the search itself.
 	Timeout time.Duration
+	// Task is the caller's task, for the relevance filter; empty disables the filter.
+	Task string
+	// Accept and Reject are the score thresholds: at or above Accept a hit is kept as certain,
+	// at or below Reject it is dropped, in between it is kept with its score.
+	Accept, Reject float64
+	// TokensPerLens bounds the evidence of one lens; 0 means no bound.
+	TokensPerLens int
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
 // milliseconds. A lens never fails the call: every problem becomes a status and a gap.
-func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensResult, stats Stats) {
+func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
+	res, stats := e.run(ctx, p, l)
+	start := time.Now()
+	res = e.refine(ctx, p, l, res)
+	res.Ms += time.Since(start).Milliseconds()
+
+	return res, stats
+}
+
+func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensResult, stats Stats) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("lens %s: panic: %v\n%s", l.ID, r, debug.Stack())

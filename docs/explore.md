@@ -28,13 +28,12 @@ Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod
 
 ### B. Not implemented yet
 
-| Milestone        | Open work                                                                                                            | Spec section     |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| M4               | d1 client and relevance filter, budget (including `Budget` of the input), scheduling with fairness, limit keys, KPIs | §7.6, §10.2      |
-| M5               | concept lenses through `claude -p`                                                                                   | §8.4             |
-| M6               | measurement against explore subagents and against a cold start per session                                           | §15              |
-| M7               | `aidevassist doctor`                                                                                                 | §13              |
-| no milestone yet | extended `/v1/status`: roots, caches and running calls (LSP instances and CBM frontends are in)                      | §7.1, §7.4, §7.5 |
+| Milestone        | Open work                                                                                                                                                                                                      | Spec section |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| no milestone yet | extended `/v1/status`: roots, caches and running calls (LSP instances, CBM frontends, d1 counters and queue length are in); KPIs from the journal: LSP cold starts per day, hit rates of the other caches, RSS | §7.1, §13    |
+| M5               | concept lenses through `claude -p`                                                                                                                                                                             | §8.4         |
+| M6               | measurement against explore subagents and against a cold start per session                                                                                                                                     | §15          |
+| M7               | `aidevassist doctor`                                                                                                                                                                                           | §13          |
 
 ### C. Questions to verify
 
@@ -44,6 +43,7 @@ Numbers are those of §16 in the German version.
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
 | 1   | closed by the M3 spike: CBM 0.13.0 takes the project name as a parameter (the root path with `/` turned into `-`); a frontend needs no root derivation. `mcp` stays the default: a first call took 2.3 s through a frontend and 10 s through `cli`, and `cli` answers repeated misses at 1 s a call. | done                                                                                                                                                                                                                            | M3                       |
 | 2   | closed: we start `codebase-memory-mcp` ourselves per root (not its `daemon`), so there is no CBM daemon whose lifetime or version barrier matters; update order stays as in Repo spec §7.6                                                                                                           | done                                                                                                                                                                                                                            | M3                       |
+| 16  | d1 wire contract: Spec v1 and the Daemon spec were not available, so §8.5 defines the request and answer of `/v1/systemone` from the Go side. Check them against the real endpoint; only `internal/backend/d1` changes.                                                                              | open                                                                                                                                                                                                                            |                          |
 | 4   | Claude Code: does it answer `roots/list` on stdio servers, and which protocol version does it negotiate? The wrapper asks only below protocol `2026-07-28` and does not use multi round-trip.                                                                                                        | test with a real session; the design does not depend on it                                                                                                                                                                      | –                        |
 | 5   | Subagents with `isolation: worktree`: do they use the parent session's MCP server with its `CLAUDE_PROJECT_DIR`?                                                                                                                                                                                     | test with a real session; this assumption is the reason for the worktree rule in §6.2                                                                                                                                           | –                        |
 | 7   | Closed (§7.4): the language server does not bring TypeScript; the daemon passes `tsserver.path`.                                                                                                                                                                                                     | –                                                                                                                                                                                                                               | –                        |
@@ -56,7 +56,7 @@ Numbers are those of §16 in the German version.
 | #   | Decision                                                                                                                                                                                           | Current state                                                                                   |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | 11  | Second d1 client in TypeScript next to the Go client                                                                                                                                               | not needed if the mod and hooks use `/v1/decide` (Daemon spec §9 item 3); that endpoint is open |
-| 12  | Mod `reflex` uses `aidevassist cli explore` instead of its own CBM calls                                                                                                                           | decide after M4                                                                                 |
+| 12  | Mod `reflex` uses `aidevassist cli explore` instead of its own CBM calls                                                                                                                           | open; M4 is in, so it can be decided now                                                        |
 | 13  | Relation to repo-explorer-mcp: replace it or take over its core                                                                                                                                    | open since Spec v1                                                                              |
 | 14  | Open items 1, 2, 5–8, 11, 12 of Spec v1 §19                                                                                                                                                        | still apply                                                                                     |
 | –   | Stub conventions introduced with PR 4: `root` must be absolute and the top level of a working tree; unknown JSON fields are `bad_request`; `kind = auto` becomes `text` without the decision model | implemented; kept unless Jan objects                                                            |
@@ -357,40 +357,45 @@ CBM rule: all CBM processes need the same version. Update order per Repo spec §
 
 ### 7.6 Scheduling
 
-State: open (M4).
+State: in the repository (M4), except the shared `claude -p` limit (M5).
 
-| Resource                         | Limit (default)                                                  |
-| -------------------------------- | ---------------------------------------------------------------- |
-| Lenses per call in parallel      | 4                                                                |
-| Lenses globally in parallel      | 8                                                                |
-| Calls per connection in parallel | 2                                                                |
-| d1 requests globally             | 8                                                                |
-| rg processes globally            | 4                                                                |
-| LSP instances globally           | 3, the least recently used one is evicted                        |
-| `claude -p` children globally    | `loop.claude_p.max_children` (default 2), shared with `delegate` |
+| Resource                         | Limit (default)                                                            |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| Lenses per call in parallel      | `explore.limits.lenses_per_call` (4)                                       |
+| Lenses globally in parallel      | `explore.limits.lenses_global` (8)                                         |
+| Calls per connection in parallel | `explore.limits.calls_per_conn` (2)                                        |
+| d1 requests globally             | `explore.limits.d1` (8)                                                    |
+| rg processes globally            | `explore.limits.rg` (4)                                                    |
+| LSP instances globally           | `explore.limits.lsp_instances` (3), the least recently used one is evicted |
+| `claude -p` children globally    | `loop.claude_p.max_children` (default 2), shared with `delegate`           |
 
-Waiting calls are served round-robin per connection so that one session cannot starve the others. Waiting time counts against the lens timeout and is logged as `queueMs`.
+Implemented in `internal/sched` and `internal/daemon/schedule.go`:
+
+- A connection is one session wrapper (the server tags every request with its `net.Conn`). A call first takes one of the connection's `calls_per_conn` slots, so a third call of one session waits while other sessions are not held up.
+- Every lens then takes one of the `lenses_global` slots. Waiting lenses are served round-robin per connection: a session that queued ten lenses does not keep a session with one lens behind all ten.
+- The wait comes off the lens timeout and is added to `queueMs` in the journal. A lens that waits for its whole timeout ends as `error` with the gap `gave up waiting for a lens slot`.
+- The sizes of the lens and call schedulers are read when the daemon starts; a reload does not resize them (a reload during running calls would otherwise let old and new calls together exceed the limit). The d1 limit follows the configuration of the call.
 
 ### 7.7 Caches (in memory)
 
-State: in the repository (M3).
+State: in the repository (M3, M4); the rg, scope, anchor and repository-state caches are open.
 
-| Cache                             | Key                                                           | Invalid on                                             |
-| --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------ |
-| Scope resolution                  | `ProjectDir`                                                  | TTL 30 s                                               |
-| Repository state                  | `root` → HEAD + hash of `git status --porcelain=v2`           | TTL 2 s                                                |
-| Backend answers                   | `root`, HEAD, dirty hash, backend, normalized request         | key change, TTL 5 min, LRU                             |
-| Anchors                           | `root`, HEAD, dirty hash, `symbol`, `scope`                   | as above                                               |
-| d1 verdicts                       | hash of `task`, `query`, hit, model id                        | TTL 30 min, LRU                                        |
-| Graph answers and index freshness | root, stamp key, symbol, anchor path, direction, depth, limit | a new stamp (HEAD or file change); at most 256 answers |
-| LSP documents                     | per instance, mtime per file                                  | as Spec v1 §9.2                                        |
+| Cache                             | Key                                                           | Invalid on                                                        |
+| --------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Scope resolution                  | `ProjectDir`                                                  | TTL 30 s                                                          |
+| Repository state                  | `root` → HEAD + hash of `git status --porcelain=v2`           | TTL 2 s                                                           |
+| Backend answers                   | `root`, HEAD, dirty hash, backend, normalized request         | key change, TTL 5 min, LRU                                        |
+| Anchors                           | `root`, HEAD, dirty hash, `symbol`, `scope`                   | as above                                                          |
+| d1 verdicts                       | hash of `task`, `query`, item text, model id                  | TTL 30 min, at most 2048, LRU; lives as long as the configuration |
+| Graph answers and index freshness | root, stamp key, symbol, anchor path, direction, depth, limit | a new stamp (HEAD or file change); at most 256 answers            |
+| LSP documents                     | per instance, mtime per file                                  | as Spec v1 §9.2                                                   |
 
 - The dirty hash in the key prevents stale hits with uncommitted changes. Cache hits carry `cached: true` in the log, not in the output.
 - The project file is not cached; `projcfg.Resolve` reads it per call (up to 64 KiB).
 
 ## 8. Backends
 
-State: rg, LSP and CBM in the repository; concept lenses open (M5).
+State: rg, LSP, CBM and d1 in the repository; concept lenses open (M5).
 
 ### 8.1 CBM
 
@@ -457,7 +462,7 @@ As Spec v1 §9.3 (not available when this section was written; the rules below a
 | Hits             | at most `explore.evidence_per_lens` become evidence; `total` counts all matches up to a scan limit of 5000 (then a lower bound)                                                                                               |
 | Outside the root | a hit with a non-local path is dropped and counted in `gaps`                                                                                                                                                                  |
 | Status           | evidence → `resolved`; none → `unresolved` with the gap `no match`; rg failure, timeout, cancellation → `error` with the reason (at most 120 bytes) in `gaps`; more matches than evidence → `truncated` and `next = "refine"` |
-| Limits           | `explore.limits.rg` searches run at once over all calls; waiting for a slot counts against the lens timeout and is logged as `queueMs`. At most 4 lenses of one call run at once.                                             |
+| Limits           | `explore.limits.rg` searches run at once over all calls; waiting for a slot counts against the lens timeout and is logged as `queueMs`. At most `explore.limits.lenses_per_call` lenses of one call run at once.              |
 | Timeout          | `explore.timeout_ms` (tuning key), overridden by `budget.timeoutMs`, clamped to the key's bounds                                                                                                                              |
 | Panic            | `recover` per lens: the lens is `error` with the gap `internal error`, the daemon lives on                                                                                                                                    |
 
@@ -469,13 +474,30 @@ As Spec v1 §11 with three changes:
 - The recursion guard checks `Scope.Depth` from the request, not the daemon's environment.
 - The switch is the policy key `explore.concept.mode` (`off` | `claude_p`), settable from the project file. Model and caps come from `[loop.claude_p]`.
 
+### 8.5 Decision model (d1)
+
+In `internal/backend/d1` (client) and `internal/lens/filter.go` (use). The text of Spec v1 §8 and of the Daemon spec was not available; the contract below is defined from the Go side and is open item 16.
+
+| Item           | Decision                                                                                                                                                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request        | `POST {s1.url}/v1/systemone`, JSON `{"task", "query", "items": [{"id", "text"}]}`                                                                                                                                                                                                        |
+| Answer         | `{"model", "scores": [{"id", "score"}]}`: one score in 0..1 for every item sent. A missing or unknown id, a score outside 0..1, a missing model or a status other than 200 makes the whole answer invalid.                                                                               |
+| Item text      | `path:line role [symbol]`. Never file content: nothing of the working tree leaves the daemon except locations and symbol names, and `s1.url` is a strict key.                                                                                                                            |
+| Which evidence | only the hits of `text` and `symbol` lenses that come from rg. Language server and code graph evidence is exact and is never judged away. A lens without `task` text or without hits does not call d1.                                                                                   |
+| Thresholds     | score ≤ `gates.reject`: dropped, counted in the gap `N hits judged irrelevant`. Otherwise kept with `p = score`; at or above `gates.accept` the hit counts as certain. All dropped: `unresolved`. `filtered` is true whenever d1 took part.                                              |
+| Failure        | timeout (`s1.timeout_ms`), connection error or an invalid answer leaves the evidence as it was, `filtered = false`, gap `not filtered: <reason>`. The endpoint is then left alone for 15 s (cooldown), so a missing model costs one request.                                             |
+| Cache          | verdicts per `task`, `query`, item text and model id (§7.7); items with a verdict are not sent again, so a repeat call makes no request.                                                                                                                                                 |
+| Concurrency    | `explore.limits.d1` requests at once over all calls                                                                                                                                                                                                                                      |
+| Token budget   | `explore.tokens_per_lens` (tuning, 50..2000) or `budget.tokensPerLens` of the call, clamped to the same bounds. The evidence of a lens is cut to the estimate (a quarter of the JSON bytes per item, rounded up); at least one item stays. A cut sets `truncated` and `next = "refine"`. |
+| Status         | `/v1/status` has `d1` (`requests`, `failures`, `hits`, `misses` since the configuration was loaded) and `lensesWaiting`; the journal has `filtered` per lens                                                                                                                             |
+
 ## 9. Deviations from the pipeline of Spec v1
 
 | Step      | Change                                                                               |
 | --------- | ------------------------------------------------------------------------------------ |
 | before 1  | effective config through `projcfg.Resolve`; `scope`: root check per §6.2             |
 | 5 execute | semaphores are global instead of per process; cache lookup before every backend call |
-| 8 filter  | d1 cache before the request; thresholds from `gates.accept`, `gates.reject`          |
+| 8 filter  | d1 cache before the request; thresholds from `gates.accept`, `gates.reject` (§8.5)   |
 | after 10  | the daemon writes the log entry, a single writer                                     |
 
 ## 10. Configuration
@@ -501,6 +523,10 @@ mode = "off"                            # policy: off | claude_p
 
 [explore.limits]
 rg = 4                                  # strict, 1..32: searches at once over all calls
+lenses_per_call = 4                     # strict, 1..12: lenses of one call at once
+lenses_global = 8                       # strict, 1..64: lenses at once over all calls, fair per connection
+calls_per_conn = 2                      # strict, 1..16: calls of one session at once
+d1 = 8                                  # strict, 1..64: decision model requests at once
 lsp_instances = 3                       # strict, 1..16: language servers at once, one per root
 
 [explore.lsp.typescript]                # strict
@@ -529,22 +555,11 @@ gitleaks = "gitleaks"
 | Written                                    | `aidevassist config set <key> <value>`; the file is rewritten and comments are lost                                                      |
 | Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                     |
 
-Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.rg`, `explore.limits.lsp_instances`, `explore.lsp.typescript.*`, `explore.bin.tsls`, `explore.evidence_per_lens` and `explore.timeout_ms`.
+Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.*`, `explore.lsp.typescript.*`, `explore.bin.tsls`, `explore.evidence_per_lens` and `explore.timeout_ms`.
 
 ### 10.2 Planned keys (not in the schema)
 
-All strict. Each arrives with the milestone that needs it; until then the defaults are constants.
-
-| Key                              | Default                                                                    | Milestone |
-| -------------------------------- | -------------------------------------------------------------------------- | --------- |
-| `explore.limits.lenses_per_call` | 4                                                                          | M4        |
-| `explore.limits.lenses_global`   | 8                                                                          | M4        |
-| `explore.limits.calls_per_conn`  | 2                                                                          | M4        |
-| `explore.limits.d1`              | 8                                                                          | M4        |
-| `explore.cbm.mode`               | `mcp` (`mcp` \| `cli`), strict                                             | yes       |
-| `explore.cbm.max_output_tokens`  | 1500 (100..20000), strict                                                  | yes       |
-| `explore.cbm.reindex_on_stale`   | `true`, strict                                                             | yes       |
-| `explore.cbm.idle_shutdown_ms`   | 600000 (1000..86400000), strict; a frontend unused for this long is closed | yes       |
+None. Every key the milestones M0 to M4 need is in §10.1; M5 adds `explore.concept.*` only if the existing keys do not suffice.
 
 ## 11. Failure behavior
 
@@ -573,12 +588,12 @@ In addition to Spec v1 §13:
 
 ## 13. Observability
 
-State: the journal is in the repository; `doctor` and the extra KPIs are open.
+State: the journal and the d1 and queue counters are in the repository; `doctor` and the remaining KPIs are open.
 
 - JSONL under `~/.local/state/aidevassist/explore.jsonl` (in the repository), one line per call, written by the daemon only (`internal/obs`, file `0600`). Per call: `ts`, `client`, `pid`, `depth`, `root`, `head`, `taskBytes`, `ms`, `cached`, `warm`, `error` (the error code of a refused call), `tuning` (value and source of the tuning keys) and per lens `id`, `kind`, `status`, `backends`, `evidence`, `total`, `truncated`, `ms`, `queueMs`. It holds no task and no query text. Spec v1 §15 was not available; `conn` is not logged.
 - Daemon log (start, stop, reload, rejected connections, scope violations, child crashes) in the journal: `journalctl --user -u aidevassist`.
 - `aidevassist doctor`: binaries and versions, socket permissions, `health`, `status`, CBM contract (`listTools`), a `text` test lens on a fixture.
-- Additional KPIs: LSP cold starts per day, share of `warm`, hit rate per cache, p95 `queueMs`, RSS of the daemon and its children.
+- KPIs: the share of `warm`, p95 `queueMs` and the `filtered` share come from the journal; the d1 verdict cache hit rate and the queue length are in `/v1/status`. Open: LSP cold starts per day, hit rates of the other caches, RSS of the daemon and its children.
 
 ## 14. Tests and acceptance criteria
 
@@ -609,17 +624,17 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 
 ## 15. Milestones
 
-| M   | Content                                                                                                                                                                       | Result                                                                                | State       |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------- |
-| M0a | daemon skeleton: Daemon spec D0 and D1                                                                                                                                        | lifecycle, config, project file, trust                                                | done (PR 3) |
-| M0b | MCP Go SDK; `internal/rpc`, `internal/front`; `aidevassist mcp` and `cli`; `api.Scope`; scope check and code `scope`; `POST /v1/explore` with an empty result; depguard rules | an empty `explore` answers from a Claude Code session                                 | done        |
-| M1  | schema, rg backend, status logic, JSONL log                                                                                                                                   | `text` and `symbol` lenses                                                            | done        |
-| M2  | LSP pool, anchor resolution, idle condition, LSP keys, installation of the LSP servers                                                                                        | `definition`, `references`, `implementations`, `outline`, `callers`/`callees` depth 1 | done        |
-| M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | done        |
-| M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs                                                                                                               | compact output, several sessions at once                                              | open        |
-| M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | open        |
-| M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | open        |
-| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | open        |
+| M   | Content                                                                                                                                                                       | Result                                                                                | State        |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------ |
+| M0a | daemon skeleton: Daemon spec D0 and D1                                                                                                                                        | lifecycle, config, project file, trust                                                | done (PR 3)  |
+| M0b | MCP Go SDK; `internal/rpc`, `internal/front`; `aidevassist mcp` and `cli`; `api.Scope`; scope check and code `scope`; `POST /v1/explore` with an empty result; depguard rules | an empty `explore` answers from a Claude Code session                                 | done         |
+| M1  | schema, rg backend, status logic, JSONL log                                                                                                                                   | `text` and `symbol` lenses                                                            | done         |
+| M2  | LSP pool, anchor resolution, idle condition, LSP keys, installation of the LSP servers                                                                                        | `definition`, `references`, `implementations`, `outline`, `callers`/`callees` depth 1 | done         |
+| M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | done         |
+| M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs (counters in `status`, `filtered` in the journal)                                                             | compact output, several sessions at once                                              | done (PR 10) |
+| M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | open         |
+| M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | open         |
+| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | open         |
 
 Binary release, units and `install.sh` belong to the Repo spec (R1, R3).
 
@@ -673,7 +688,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 | Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `mcp`                                               | `doctor`                                                 |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
-| Config    | schema with classes, 20 `explore.*` keys, project file, trust                                                            | 7 planned keys (§10.2)                                   |
+| Config    | schema with classes, 24 `explore.*` keys, project file, trust                                                            | –                                                        |
 | git       | `Toplevel`, `CommonDir`, `Head` with a fixed environment                                                                 | dirty hash                                               |
 | Packages  | `api`, `config`, `daemon`, `projcfg`, `trust`, `rpc`, `front` (scope, MCP server)                                        | pipeline, backends, `s1`, `cache`, `obs`                 |
 | Plugin    | MCP entry `aidevassist`                                                                                                  | –                                                        |

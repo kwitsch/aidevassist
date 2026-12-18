@@ -1,0 +1,179 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+)
+
+// fakeD1 scores an item 0.05 when its text names a path that contains "noise", else 0.9.
+func fakeD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
+	t.Helper()
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+
+		var req struct {
+			Task, Query string
+			Items       []struct{ ID, Text string }
+		}
+
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		scores := []map[string]any{}
+
+		for _, it := range req.Items {
+			s := 0.9
+			if strings.Contains(it.Text, "noise") {
+				s = 0.05
+			}
+
+			scores = append(scores, map[string]any{"id": it.ID, "score": s})
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "scores": scores})
+	}))
+}
+
+func d1Repo(t *testing.T) string {
+	t.Helper()
+
+	repo := repoWithCommit(t)
+	writeFile(t, filepath.Join(repo, "keep.txt"), "needle\n")
+	writeFile(t, filepath.Join(repo, "noise.txt"), "needle\n")
+	git(t, repo, "add", ".")
+
+	return repo
+}
+
+func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := fakeD1(t, &calls)
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[s1]\nurl = %q\n", srv.URL))
+	repo := d1Repo(t)
+
+	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+
+	if !l.Filtered {
+		t.Fatalf("lens = %+v, want filtered", l)
+	}
+
+	for _, ev := range l.Evidence {
+		if strings.Contains(ev.Path, "noise") {
+			t.Errorf("noise.txt survived the filter: %+v", l.Evidence)
+		}
+
+		if ev.P == 0 {
+			t.Errorf("evidence without a score: %+v", ev)
+		}
+	}
+
+	if len(l.Evidence) == 0 {
+		t.Fatalf("everything was dropped: %+v", l)
+	}
+
+	// The second call is answered from the verdict cache.
+	before := calls.Load()
+	exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"}))
+
+	if calls.Load() != before {
+		t.Errorf("%d new d1 requests, want none (verdict cache)", calls.Load()-before)
+	}
+
+	var st api.Status
+	if code := in.get(t, "/v1/status", nil, &st); code != http.StatusOK || st.D1.Requests != 1 || st.D1.Hits == 0 {
+		t.Errorf("status d1 = %+v (%d)", st.D1, code)
+	}
+}
+
+func TestExploreWorksWithoutD1(t *testing.T) {
+	in := start(t, "[s1]\nurl = \"http://127.0.0.1:1\"\ntimeout_ms = 200\n")
+	repo := d1Repo(t)
+
+	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+
+	if l.Status != api.LensResolved || len(l.Evidence) != 2 || l.Filtered {
+		t.Fatalf("lens = %+v, want both hits unfiltered", l)
+	}
+
+	if !strings.Contains(strings.Join(l.Gaps, "|"), "not filtered") {
+		t.Errorf("gaps %v, want the reason", l.Gaps)
+	}
+}
+
+func TestExploreTokenBudgetFromTheCall(t *testing.T) {
+	in := start(t, "")
+	repo := repoWithCommit(t)
+	writeFile(t, filepath.Join(repo, "many.txt"), strings.Repeat("needle\n", 20))
+	git(t, repo, "add", ".")
+
+	req := request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req.Input.Budget = &api.Budget{TokensPerLens: 60}
+
+	l := exploreOK(t, in, req).Lenses[0]
+	if len(l.Evidence) >= 8 || !l.Truncated || l.Next != "refine" {
+		t.Errorf("budget 60: evidence %d truncated %v next %q", len(l.Evidence), l.Truncated, l.Next)
+	}
+
+	// A budget below the key's minimum is clamped, not rejected.
+	req.Input.Budget = &api.Budget{TokensPerLens: 1}
+	if l := exploreOK(t, in, req).Lenses[0]; len(l.Evidence) < 1 {
+		t.Errorf("clamped budget left %d evidence items", len(l.Evidence))
+	}
+}
+
+func TestExploreRespectsLensesPerCall(t *testing.T) {
+	in := start(t, "[explore.limits]\nlenses_per_call = 1\nlenses_global = 1\n")
+	repo := d1Repo(t)
+
+	out := exploreOK(t, in, request(repo, "",
+		api.Lens{ID: "a", Kind: api.KindText, Query: "needle"},
+		api.Lens{ID: "b", Kind: api.KindText, Query: "needle"},
+		api.Lens{ID: "c", Kind: api.KindText, Query: "needle"},
+	))
+
+	for _, l := range out.Lenses {
+		if l.Status != api.LensResolved {
+			t.Errorf("lens %s = %+v", l.ID, l)
+		}
+	}
+}
+
+func TestJournalRecordsFilteredWithoutText(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := fakeD1(t, &calls)
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[s1]\nurl = %q\n", srv.URL))
+	repo := d1Repo(t)
+	req := request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req.Input.Task = "confidential-task-words"
+	exploreOK(t, in, req)
+
+	raw, err := os.ReadFile(in.logPath)
+	if err != nil || strings.Contains(string(raw), "confidential") {
+		t.Fatalf("journal must not hold the task text (err %v)", err)
+	}
+
+	entries := logLines(t, in.logPath)
+	if len(entries) == 0 {
+		t.Fatal("no journal entry")
+	}
+
+	lens := entries[0]["lenses"].([]any)[0].(map[string]any)
+	if lens["filtered"] != true {
+		t.Errorf("journal lens %v, want filtered true", lens)
+	}
+}
