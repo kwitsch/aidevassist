@@ -179,3 +179,33 @@ func TestCLIMeasureMissingJournal(t *testing.T) {
 		t.Fatal("want failure")
 	}
 }
+
+func TestDoctorReportsAndExitsNonzeroOnFailure(t *testing.T) {
+	var out, errOut strings.Builder
+
+	code := runDoctor([]string{"--socket", filepath.Join(t.TempDir(), "none.sock"), "--json"}, &out, &errOut)
+	if code != exitFailure {
+		t.Fatalf("exit %d, want %d; %s", code, exitFailure, errOut.String())
+	}
+
+	var rep struct {
+		Checks []struct{ Name, Status string }
+	}
+	if err := json.Unmarshal([]byte(out.String()), &rep); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(rep.Checks) == 0 || rep.Checks[0].Name != "socket" || rep.Checks[0].Status != "fail" {
+		t.Errorf("%+v", rep)
+	}
+}
+
+func TestDoctorTextOutput(t *testing.T) {
+	var out, errOut strings.Builder
+
+	runDoctor([]string{"--socket", filepath.Join(t.TempDir(), "none.sock")}, &out, &errOut)
+
+	if !strings.Contains(out.String(), "fail  socket") {
+		t.Errorf("%q", out.String())
+	}
+}

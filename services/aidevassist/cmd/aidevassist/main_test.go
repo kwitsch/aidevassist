@@ -35,7 +35,7 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{"no command", nil, exitUsage, "Usage:"},
 		{"unknown command", []string{"nope"}, exitUsage, `unknown command "nope"`},
-		{"planned command", []string{"doctor"}, exitFailure, "not implemented yet"},
+		{"doctor rejects stray arguments", []string{"doctor", "extra"}, exitUsage, "usage: aidevassist doctor"},
 		{"foreground without socket", []string{"daemon", "--foreground", "--socket", ""}, exitUsage, "--foreground needs --socket"},
 	}
 

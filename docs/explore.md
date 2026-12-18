@@ -32,7 +32,6 @@ Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
 | no milestone yet | extended `/v1/status`: roots, caches and running calls (LSP instances, CBM frontends, d1 counters and queue length are in); KPIs from the journal: LSP cold starts per day, hit rates of the other caches, RSS | §7.1, §13    |
 | M5               | concept lenses through `claude -p`                                                                                                                                                                             | §8.4         |
-| M7               | `aidevassist doctor`                                                                                                                                                                                           | §13          |
 
 ### C. Questions to verify
 
@@ -127,7 +126,7 @@ Claude Code session A          Claude Code session B          shell / hooks
 
 Principles (in addition to Spec v1 §4):
 
-- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`. Open: `doctor` (prints "not implemented yet"). `mcp` is in the repository.
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`, `doctor`. `mcp` is in the repository.
 - Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
 - The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
 - The daemon starts with the environment of the systemd unit, never with that of a session.
@@ -602,11 +601,11 @@ In addition to Spec v1 §13:
 
 ## 13. Observability
 
-State: the journal, the d1 and queue counters and `cli measure` are in the repository; `doctor` and the remaining KPIs are open.
+State: the journal, the d1 and queue counters and `cli measure` are in the repository; `doctor` is in; the remaining KPIs are open.
 
 - JSONL under `~/.local/state/aidevassist/explore.jsonl` (in the repository), one line per call, written by the daemon only (`internal/obs`, file `0600`). Per call: `ts`, `client`, `pid`, `depth`, `root`, `head`, `taskBytes`, `ms`, `cached`, `warm`, `error` (the error code of a refused call), `tuning` (value and source of the tuning keys) and per lens `id`, `kind`, `status`, `backends`, `evidence`, `total`, `truncated`, `ms`, `queueMs`. It holds no task and no query text. Spec v1 §15 was not available; `conn` is not logged.
 - Daemon log (start, stop, reload, rejected connections, scope violations, child crashes) in the journal: `journalctl --user -u aidevassist`.
-- `aidevassist doctor`: binaries and versions, socket permissions, `health`, `status`, CBM contract (`listTools`), a `text` test lens on a fixture.
+- `aidevassist doctor [--socket <path>] [--json]`: one line per check, exit 1 if any check fails. Checks: `socket` (exists; socket and its directory not accessible to group or others), `health`, `status` (warns about missing required keys), `explore` (a `text` lens on a throwaway git fixture, the whole path from socket to rg), `bin.<name>` for the seven configured binaries (found, first line of `--version`; a binary without `--version` warns), and `cbm contract` (starts the graph binary as an MCP server and compares `listTools` with the tools the adapter calls: `index_status`, `index_repository`, `trace_path`, `get_code_snippet`). Without a socket the daemon checks fail and `status` and `explore` are skipped; binary checks still run. It never starts a daemon.
 - `aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]` reads the journal without the daemon and prints JSON: calls, errors, `errorRate`, `warmShare` and `cachedShare` (over answered calls), p50 and p95 of `ms`, p95 of `queueMs`, and, when a baseline is given, `savings`. The savings are estimates from baselines you measure yourself: `vsSubagentMs` is answered calls times the subagent time minus the time the daemon spent; `vsColdStartMs` is warm calls times the cold start each avoided. `warm` is set only by lenses that use a pooled backend (LSP, graph), so a journal of `text` lenses shows a warm share of 0. Lines that are not valid entries are counted in `skipped`.
 - KPIs: the share of `warm`, p95 `queueMs` and the `filtered` share come from the journal; the d1 verdict cache hit rate and the queue length are in `/v1/status`. Open: LSP cold starts per day, hit rates of the other caches, RSS of the daemon and its children.
 
@@ -649,7 +648,7 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 | M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs (counters in `status`, `filtered` in the journal)                                                             | compact output, several sessions at once                                              | done (PR 10) |
 | M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | done (PR 11) |
 | M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | done (PR 12) |
-| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | open         |
+| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | done (PR 13)         |
 
 Binary release, units and `install.sh` belong to the Repo spec (R1, R3).
 
@@ -700,7 +699,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 
 | Area      | In the repository                                                                                                        | Missing for `explore`                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `cli measure`, `mcp`                                | `doctor`                                                 |
+| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `cli measure`, `doctor`, `mcp`                       | –                                                 |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
 | Config    | schema with classes, 25 `explore.*` keys, project file, trust                                                            | –                                                        |

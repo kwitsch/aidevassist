@@ -76,6 +76,13 @@ func (c *Client) Health(ctx context.Context) (*api.Health, error) {
 	return &out, c.do(ctx, http.MethodGet, "/v1/health", nil, &out)
 }
 
+// Status returns the daemon's status.
+func (c *Client) Status(ctx context.Context) (*api.Status, error) {
+	var out api.Status
+
+	return &out, c.do(ctx, http.MethodGet, "/v1/status", nil, &out)
+}
+
 // Explore runs one explore call. Cancelling ctx cancels the call in the daemon.
 func (c *Client) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
 	var out api.ExploreOutput
