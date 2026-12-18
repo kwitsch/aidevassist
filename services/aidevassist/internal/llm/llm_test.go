@@ -15,50 +15,59 @@ import (
 
 const token = "secret-token-value"
 
-func writeToken(t *testing.T, content string, mode os.FileMode) string {
+func writeToken(t *testing.T, content string) string {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "llm-token")
-	if err := os.WriteFile(path, []byte(content), mode); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Chmod(path, mode); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	return path
 }
 
-func TestFromFileReadsAndTrimsTheToken(t *testing.T) {
-	c, err := FromFile("http://x/", writeToken(t, " "+token+"\n", 0o600))
+func TestFromFileReadsTheToken(t *testing.T) {
+	c, err := FromFile("http://x/", writeToken(t, " "+token+"\n"))
 	if err != nil || c.Token != token || c.URL != "http://x" {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
 
-func TestFromFileRefusals(t *testing.T) {
-	good := writeToken(t, token, 0o600)
+// Without llm.token_file the client sends no Authorization header at all.
+func TestNoTokenFileSendsNoBearer(t *testing.T) {
+	var sawAuth bool
 
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, sawAuth = r.Header["Authorization"]
+		_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	c, err := FromFile(srv.URL, "")
+	if err != nil || c.Token != "" {
+		t.Fatalf("%+v %v", c, err)
+	}
+
+	if _, err := c.Chat(context.Background(), Request{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if sawAuth {
+		t.Fatal("an Authorization header was sent without a token")
+	}
+}
+
+func TestFromFileRefusals(t *testing.T) {
 	cases := map[string]struct{ url, path, want string }{
-		"no path":          {"http://x", "", "llm.token_file"},
-		"missing file":     {"http://x", filepath.Join(t.TempDir(), "none"), "read the token"},
-		"empty file":       {"http://x", writeToken(t, "\n", 0o600), "empty"},
-		"group readable":   {"http://x", writeToken(t, token, 0o640), "0640"},
-		"world readable":   {"http://x", writeToken(t, token, 0o644), "0644"},
-		"non-http url":     {"ftp://x", good, "http"},
-		"url without host": {"http://", good, "host"},
+		"unreadable token file": {"http://x", filepath.Join(t.TempDir(), "none"), "read the token"},
+		"non-http url":          {"ftp://x", "", "http"},
+		"url without host":      {"http://", "", "host"},
 	}
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := FromFile(c.url, c.path)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err = %v, want it to contain %q", err, c.want)
-			}
-
-			if strings.Contains(err.Error(), token) {
-				t.Errorf("error leaks the token: %v", err)
+			if _, err := FromFile(c.url, c.path); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
 	}
@@ -215,4 +224,23 @@ func TestLive(t *testing.T) {
 	}
 
 	t.Logf("%d models; answered by %s", len(models), r.Model)
+}
+
+// Scrubbing an empty token must not touch the endpoint's message.
+func TestErrorTextIsIntactWithoutAToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"Invalid API key"}}`))
+	}))
+	defer srv.Close()
+
+	_, err := (&Client{URL: srv.URL}).Chat(context.Background(), Request{Model: "m"})
+	if err == nil || !strings.Contains(err.Error(), "Invalid API key") {
+		t.Fatalf("err = %v", err)
+	}
+
+	_, err = (&Client{URL: "http://127.0.0.1:1"}).Models(context.Background())
+	if err == nil || strings.Contains(err.Error(), "<token>") {
+		t.Fatalf("err = %v", err)
+	}
 }

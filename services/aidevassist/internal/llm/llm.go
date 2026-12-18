@@ -12,9 +12,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/secret"
 )
 
 const maxAnswer = 4 << 20
@@ -41,14 +42,15 @@ type Reply struct {
 // Client talks to one endpoint.
 type Client struct {
 	// URL is the base URL (`llm.url`) without a trailing slash.
-	URL     string
+	URL string
+	// Token is sent as a bearer token; empty means none.
 	Token   string
 	Timeout time.Duration
 	HTTP    *http.Client
 }
 
-// FromFile builds a client with the token read from path (`llm.token_file`). The file must not be
-// accessible to group or others, like an ssh key; the token itself never appears in an error.
+// FromFile builds a client. The token is read from path (`llm.token_file`); an empty path means
+// the endpoint needs none and no Authorization header is sent. See secret.Read for the file rules.
 func FromFile(baseURL, path string) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -59,27 +61,9 @@ func FromFile(baseURL, path string) (*Client, error) {
 		return nil, fmt.Errorf("llm.url %q has no host", baseURL)
 	}
 
-	if path == "" {
-		return nil, errors.New("llm.token_file is not set: the endpoint needs an access token in a private file")
-	}
-
-	fi, err := os.Stat(path)
+	token, err := secret.Read(path)
 	if err != nil {
-		return nil, fmt.Errorf("read the token file: %w", err)
-	}
-
-	if m := fi.Mode().Perm(); m&0o077 != 0 {
-		return nil, fmt.Errorf("token file %s has mode %04o; it must not be accessible to group or others (chmod 600)", path, m)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read the token file: %w", err)
-	}
-
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		return nil, fmt.Errorf("token file %s is empty", path)
+		return nil, err
 	}
 
 	return &Client{URL: strings.TrimRight(baseURL, "/"), Token: token}, nil
@@ -151,7 +135,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return fmt.Errorf("llm: build request: %w", err)
 	}
 
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -204,7 +190,10 @@ func reason(data []byte, token string) string {
 		return ""
 	}
 
-	msg := strings.ReplaceAll(e.Error.Message, token, "<token>")
+	msg := e.Error.Message
+	if token != "" {
+		msg = strings.ReplaceAll(msg, token, "<token>")
+	}
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
@@ -213,5 +202,9 @@ func reason(data []byte, token string) string {
 }
 
 func scrub(err error, token string) error {
+	if token == "" {
+		return err
+	}
+
 	return errors.New(strings.ReplaceAll(err.Error(), token, "<token>"))
 }

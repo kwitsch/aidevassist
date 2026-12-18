@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -199,10 +200,20 @@ func TestConceptTimeoutKey(t *testing.T) {
 	}
 }
 
-func TestLLMTokenFileKey(t *testing.T) {
-	k, ok := Lookup("llm.token_file")
-	if !ok || k.Class != Strict || k.Default != "" {
-		t.Fatalf("key = %+v, %v", k, ok)
+func TestTokenFileKeysAreOptionalStrictPaths(t *testing.T) {
+	for _, name := range []string{"llm.token_file", "s1.token_file"} {
+		k, ok := Lookup(name)
+		if !ok || k.Class != Strict || k.Default != "" || k.Required {
+			t.Fatalf("%s = %+v, %v", name, k, ok)
+		}
+	}
+
+	if _, err := Load(write(t, "[s1]\ntoken_file = \"rel\"\n")); err == nil {
+		t.Error("a relative s1.token_file must be refused")
+	}
+
+	if cfg, err := Load(write(t, "")); err != nil || len(cfg.Missing()) > 0 && strings.Contains(names(cfg.Missing()), "token_file") {
+		t.Errorf("token files must not be required: %v", err)
 	}
 
 	if _, err := Load(write(t, "[llm]\ntoken_file = \"relative/token\"\n")); err == nil {
