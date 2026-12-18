@@ -1,0 +1,211 @@
+package anchor
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+)
+
+type fakeLang struct {
+	syms  map[string][]lsp.Symbol // by absolute path
+	err   error
+	asked []string
+}
+
+func (f *fakeLang) DocumentSymbols(_ context.Context, path string) ([]lsp.Symbol, error) {
+	f.asked = append(f.asked, filepath.Base(path))
+
+	return f.syms[path], f.err
+}
+
+type fakeSearch struct {
+	res rg.Result
+	err error
+	q   rg.Query
+}
+
+func (f *fakeSearch) Search(_ context.Context, q rg.Query) (rg.Result, error) {
+	f.q = q
+
+	return f.res, f.err
+}
+
+func repo(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	root := t.TempDir()
+
+	for name, content := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return root
+}
+
+func TestExplicitPositionWithColumnInBytes(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "é = foo(1);\n"})
+
+	// 1-based byte column 6 is "f" after "é = " (é takes 2 bytes): UTF-16 column 4.
+	got, gaps, err := (&Resolver{}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, At: &api.Pos{Path: "a.ts", Line: 1, Character: 6}})
+	if err != nil || len(gaps) != 0 || got.Path != filepath.Join(root, "a.ts") || got.Line != 0 || got.Char != 4 {
+		t.Errorf("got %+v, gaps %v, err %v", got, gaps, err)
+	}
+}
+
+func TestPositionWithoutColumnFindsTheNameOnTheLine(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "  const x = helper(call);\n"})
+
+	got, _, err := (&Resolver{}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "helper", At: &api.Pos{Path: "a.ts", Line: 1}})
+	if err != nil || got.Char != 12 {
+		t.Errorf("got %+v, err %v; want the column of helper", got, err)
+	}
+
+	got, _, _ = (&Resolver{}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "absent", At: &api.Pos{Path: "a.ts", Line: 1}})
+	if got.Char != 2 {
+		t.Errorf("without the name on the line the first non-space column is used, got %d", got.Char)
+	}
+}
+
+func TestPositionErrors(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "x\n"})
+	r := &Resolver{}
+
+	for name, l := range map[string]api.Lens{
+		"missing file":  {Kind: api.KindDefinition, At: &api.Pos{Path: "nope.ts", Line: 1}},
+		"line too high": {Kind: api.KindDefinition, At: &api.Pos{Path: "a.ts", Line: 9}},
+		"nothing given": {Kind: api.KindDefinition, Query: "where is the thing used?"},
+	} {
+		if _, _, err := r.Resolve(context.Background(), root, l); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestSymbolIsFoundThroughTheOutlineOfACandidateFile(t *testing.T) {
+	root := repo(t, map[string]string{
+		"use.ts": "import { run } from './def';\nrun();\n",
+		"def.ts": "export function run() {}\n",
+	})
+
+	lang := &fakeLang{syms: map[string][]lsp.Symbol{
+		filepath.Join(root, "def.ts"): {{Name: "run", Kind: 12, Line: 0, EndLine: 0, SelLine: 0, SelChar: 16}},
+	}}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "use.ts", Line: 1}, {Path: "use.ts", Line: 2}, {Path: "def.ts", Line: 1}}, Total: 3}}
+
+	got, gaps, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "run"})
+	if err != nil || len(gaps) != 0 || got.Path != filepath.Join(root, "def.ts") || got.Line != 0 || got.Char != 16 {
+		t.Errorf("got %+v, gaps %v, err %v", got, gaps, err)
+	}
+
+	if !search.q.Word || search.q.Pattern != "run" {
+		t.Errorf("search = %+v, want the symbol as a word", search.q)
+	}
+
+	// Declaration-like lines are tried first, so the outline of use.ts is not even requested.
+	if len(lang.asked) != 1 || lang.asked[0] != "def.ts" {
+		t.Errorf("outlines requested = %v, want only def.ts", lang.asked)
+	}
+}
+
+func TestAmbiguousSymbolReportsTheChoice(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "function dup() {}\n", "b.ts": "function dup() {}\n"})
+
+	lang := &fakeLang{syms: map[string][]lsp.Symbol{
+		filepath.Join(root, "a.ts"): {{Name: "dup", SelLine: 0, SelChar: 9}},
+		filepath.Join(root, "b.ts"): {{Name: "dup", SelLine: 0, SelChar: 9}},
+	}}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}, {Path: "b.ts", Line: 1}}, Total: 2}}
+
+	got, gaps, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "dup"})
+	if err != nil || got.Path != filepath.Join(root, "a.ts") || len(gaps) != 1 || !strings.Contains(gaps[0], "ambiguous") || !strings.Contains(gaps[0], "a.ts:1") {
+		t.Errorf("got %+v, gaps %v, err %v", got, gaps, err)
+	}
+}
+
+func TestShallowestSymbolWins(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "class A { run() {} }\nfunction run() {}\n"})
+
+	lang := &fakeLang{syms: map[string][]lsp.Symbol{filepath.Join(root, "a.ts"): {
+		{Name: "A", SelLine: 0}, {Name: "run", Depth: 1, SelLine: 0, SelChar: 10}, {Name: "run", Depth: 0, SelLine: 1, SelChar: 9},
+	}}}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 2}}, Total: 1}}
+
+	got, _, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"})
+	if err != nil || got.Line != 1 || got.Char != 9 {
+		t.Errorf("got %+v, err %v; want the top-level run", got, err)
+	}
+}
+
+func TestFallsBackToTheTextHitWhenTheOutlineHasNoMatch(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "// nothing\nexport const handler = () => 1;\n"})
+
+	lang := &fakeLang{}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 2}}, Total: 1}}
+
+	got, gaps, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "handler"})
+	if err != nil || got.Line != 1 || got.Char != 13 || len(gaps) != 1 || !strings.Contains(gaps[0], "text search") {
+		t.Errorf("got %+v, gaps %v, err %v", got, gaps, err)
+	}
+}
+
+func TestSymbolWithoutAnyHitIsAnError(t *testing.T) {
+	root := repo(t, nil)
+
+	if _, _, err := (&Resolver{Lang: &fakeLang{}, Search: &fakeSearch{}}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "ghost"}); err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Errorf("err = %v, want a not-found error naming the symbol", err)
+	}
+}
+
+func TestIdentifierQueryServesAsSymbol(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "function go1() {}\n"})
+
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	lang := &fakeLang{syms: map[string][]lsp.Symbol{filepath.Join(root, "a.ts"): {{Name: "go1", SelChar: 9}}}}
+
+	if _, _, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Query: "go1"}); err != nil || search.q.Pattern != "go1" {
+		t.Errorf("err %v, pattern %q", err, search.q.Pattern)
+	}
+}
+
+func TestBackendErrorsPropagate(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "function f() {}\n"})
+	boom := errors.New("boom")
+
+	if _, _, err := (&Resolver{Lang: &fakeLang{}, Search: &fakeSearch{err: boom}}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "f"}); !errors.Is(err, boom) {
+		t.Errorf("search error: %v", err)
+	}
+
+	// An outline that fails for a candidate does not stop the text fallback.
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	if got, gaps, err := (&Resolver{Lang: &fakeLang{err: boom}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "f"}); err != nil || got.Line != 0 || len(gaps) == 0 {
+		t.Errorf("outline error: got %+v, gaps %v, err %v", got, gaps, err)
+	}
+}
+
+func TestOutlineFileFromAtOrScope(t *testing.T) {
+	if p, ok := OutlineFile(api.Lens{At: &api.Pos{Path: "src/a.ts", Line: 1}}); !ok || p != "src/a.ts" {
+		t.Errorf("at: %q %v", p, ok)
+	}
+
+	if p, ok := OutlineFile(api.Lens{Scope: []string{"src/**", "lib/b.ts"}}); !ok || p != "lib/b.ts" {
+		t.Errorf("scope: %q %v", p, ok)
+	}
+
+	if _, ok := OutlineFile(api.Lens{Scope: []string{"src/**"}}); ok {
+		t.Error("a glob is not a file")
+	}
+}

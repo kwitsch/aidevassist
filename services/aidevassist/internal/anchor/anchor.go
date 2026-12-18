@@ -1,0 +1,286 @@
+// Package anchor turns what a lens says about a place (an exact position, or just a symbol name) into
+// the exact position a language server needs.
+//
+// A symbol is found by a literal word search; candidate files are asked for their outline, and the
+// outline entry with that name gives the position. If no outline matches, the best text hit is used
+// and the result says so.
+package anchor
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+)
+
+const (
+	// maxHits is how many text hits are looked at.
+	maxHits = 30
+	// maxOutlines is how many candidate files are asked for their outline.
+	maxOutlines = 5
+)
+
+// Language is the part of a language server the anchor needs.
+type Language interface {
+	DocumentSymbols(ctx context.Context, path string) ([]lsp.Symbol, error)
+}
+
+// Searcher is the text search backend.
+type Searcher interface {
+	Search(ctx context.Context, q rg.Query) (rg.Result, error)
+}
+
+// Anchor is a position in a file: Line and Char are 0-based, Char in UTF-16 units.
+type Anchor struct {
+	Path string
+	Line int
+	Char int
+}
+
+// Resolver resolves anchors. Lang and Search may be nil if the lens needs only a position.
+type Resolver struct {
+	Lang   Language
+	Search Searcher
+}
+
+var identifier = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+
+// Name returns the symbol name a lens is about: its symbol, else its query if that is an identifier.
+func Name(l api.Lens) string {
+	if l.Symbol != "" {
+		return l.Symbol
+	}
+
+	if identifier.MatchString(l.Query) {
+		return l.Query
+	}
+
+	return ""
+}
+
+// OutlineFile returns the file an outline lens is about: at.path, else the first scope entry that is a
+// plain file name.
+func OutlineFile(l api.Lens) (string, bool) {
+	if l.At != nil && l.At.Path != "" {
+		return l.At.Path, true
+	}
+
+	for _, s := range l.Scope {
+		if !strings.ContainsAny(s, "*?[{!") && filepath.Ext(s) != "" {
+			return s, true
+		}
+	}
+
+	return "", false
+}
+
+// Resolve returns the anchor of a lens and notes about how it was found. It returns an error if the
+// lens names no place or the place does not exist.
+func (r *Resolver) Resolve(ctx context.Context, root string, l api.Lens) (Anchor, []string, error) {
+	name := Name(l)
+
+	if l.At != nil {
+		a, err := fromPosition(root, l.At, name)
+
+		return a, nil, err
+	}
+
+	if name == "" {
+		return Anchor{}, nil, fmt.Errorf("the lens needs a symbol or a position (at)")
+	}
+
+	return r.fromSymbol(ctx, root, l, name)
+}
+
+func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
+	path := filepath.Join(root, at.Path)
+
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return Anchor{}, fmt.Errorf("at.path %s cannot be read", at.Path)
+	}
+
+	lines := strings.Split(string(text), "\n")
+	if at.Line < 1 || at.Line > len(lines) {
+		return Anchor{}, fmt.Errorf("at.line %d is outside %s (%d lines)", at.Line, at.Path, len(lines))
+	}
+
+	line := strings.TrimRight(lines[at.Line-1], "\r")
+
+	byteCol := 0
+
+	switch {
+	case at.Character > 0:
+		byteCol = min(at.Character-1, len(line))
+	case name != "" && wordIndex(line, name) >= 0:
+		byteCol = wordIndex(line, name)
+	default:
+		byteCol = len(line) - len(strings.TrimLeft(line, " \t"))
+	}
+
+	return Anchor{Path: path, Line: at.Line - 1, Char: lsp.UTF16Col(line, byteCol)}, nil
+}
+
+// wordIndex returns the byte offset of name as a whole word in line, or -1.
+func wordIndex(line, name string) int {
+	for from := 0; ; {
+		i := strings.Index(line[from:], name)
+		if i < 0 {
+			return -1
+		}
+
+		i += from
+		end := i + len(name)
+
+		if (i == 0 || !isWordByte(line[i-1])) && (end == len(line) || !isWordByte(line[end])) {
+			return i
+		}
+
+		from = i + 1
+	}
+}
+
+func isWordByte(b byte) bool {
+	return b == '_' || b == '$' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+}
+
+type candidate struct {
+	rel  string
+	line int // 1-based
+	decl bool
+}
+
+func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name string) (Anchor, []string, error) {
+	if r.Search == nil {
+		return Anchor{}, nil, fmt.Errorf("no text search available to find %s", name)
+	}
+
+	res, err := r.Search.Search(ctx, rg.Query{Root: root, Pattern: name, Word: true, Globs: l.Scope, Limit: maxHits})
+	if err != nil {
+		return Anchor{}, nil, err
+	}
+
+	if len(res.Hits) == 0 {
+		return Anchor{}, nil, fmt.Errorf("symbol %s was not found", name)
+	}
+
+	decl := declaration(name)
+
+	var cands []candidate
+
+	for _, h := range res.Hits {
+		text := lineOf(root, h.Path, h.Line)
+		cands = append(cands, candidate{rel: h.Path, line: h.Line, decl: decl.MatchString(text)})
+	}
+
+	// Declaration-like lines first, order otherwise kept (rg sorts by path).
+	ordered := make([]candidate, 0, len(cands))
+
+	for _, want := range []bool{true, false} {
+		for _, c := range cands {
+			if c.decl == want {
+				ordered = append(ordered, c)
+			}
+		}
+	}
+
+	var (
+		found []Anchor
+		where []string
+		seen  = map[string]bool{}
+		asked = 0
+		note  []string
+	)
+
+	if r.Lang != nil {
+		for _, c := range ordered {
+			// Declaration-like candidates are enough once one matched: later files only add noise.
+			if len(found) > 0 && !c.decl {
+				break
+			}
+
+			if seen[c.rel] || asked >= maxOutlines {
+				continue
+			}
+
+			seen[c.rel] = true
+			asked++
+
+			path := filepath.Join(root, c.rel)
+
+			syms, err := r.Lang.DocumentSymbols(ctx, path)
+			if err != nil {
+				if ctx.Err() != nil {
+					return Anchor{}, nil, ctx.Err()
+				}
+
+				note = append(note, fmt.Sprintf("outline of %s failed", c.rel))
+
+				continue
+			}
+
+			if s, ok := shallowest(syms, name); ok {
+				found = append(found, Anchor{Path: path, Line: s.SelLine, Char: s.SelChar})
+				where = append(where, fmt.Sprintf("%s:%d", c.rel, s.SelLine+1))
+			}
+		}
+	}
+
+	if len(found) > 0 {
+		var gaps []string
+		if len(found) > 1 {
+			gaps = append(gaps, fmt.Sprintf("ambiguous: %d declarations of %s, using %s", len(found), name, where[0]))
+		}
+
+		return found[0], gaps, nil
+	}
+
+	c := ordered[0]
+	path := filepath.Join(root, c.rel)
+	line := lineOf(root, c.rel, c.line)
+	col := max(wordIndex(line, name), 0)
+
+	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(line, col)}, append(note, "anchor from text search: no outline entry named "+name), nil
+}
+
+func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {
+	best, ok := lsp.Symbol{}, false
+
+	for _, s := range syms {
+		if s.Name == name && (!ok || s.Depth < best.Depth) {
+			best, ok = s, true
+		}
+	}
+
+	return best, ok
+}
+
+func declaration(name string) *regexp.Regexp {
+	n := regexp.QuoteMeta(name)
+
+	// A keyword declaration, a method (name, parameters, body brace) or a property assigned a function.
+	return regexp.MustCompile(`\b(function\*?|class|interface|type|enum|namespace|const|let|var|def|func)\s+` + n + `\b` +
+		`|^\s*((export|default|public|private|protected|static|async|get|set|readonly)\s+)*` + n + `\s*(<[^>]*>)?\(.*\)\s*(:[^=;]*)?\{` +
+		`|^\s*` + n + `\s*[:=]\s*(async\s*)?(\(|function\b|\w+\s*=>)`)
+}
+
+// lineOf returns line number n (1-based) of a file below root, or "".
+func lineOf(root, rel string, n int) string {
+	text, err := os.ReadFile(filepath.Join(root, rel))
+	if err != nil {
+		return ""
+	}
+
+	lines := strings.Split(string(text), "\n")
+	if n < 1 || n > len(lines) {
+		return ""
+	}
+
+	return strings.TrimRight(lines[n-1], "\r")
+}

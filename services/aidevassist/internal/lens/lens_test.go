@@ -173,10 +173,10 @@ func TestWaitingForASlotCountsAgainstTheTimeout(t *testing.T) {
 	p := params
 	p.Timeout = 30 * time.Millisecond
 
-	got, queueMs := env.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, st := env.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
-	if got.Status != api.LensError || !strings.Contains(strings.Join(got.Gaps, " "), "waiting") || queueMs < 20 {
-		t.Errorf("result %+v, queueMs %d", got, queueMs)
+	if got.Status != api.LensError || !strings.Contains(strings.Join(got.Gaps, " "), "waiting") || st.QueueMs < 20 {
+		t.Errorf("result %+v, queueMs %d", got, st.QueueMs)
 	}
 
 	if len(f.calls) != 0 {

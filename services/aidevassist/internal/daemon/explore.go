@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -121,6 +122,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	}
 	tr := &trace{root: root, head: head, queueMs: make([]int64, len(req.Input.Lenses)), tuning: tuningOf(eff)}
 
+	var usedLSP, coldLSP atomic.Int32
+
 	// Invalid lenses fail alone; the others run side by side, a few at a time.
 	var (
 		wg   sync.WaitGroup
@@ -145,11 +148,25 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		go func() {
 			defer func() { <-slot; wg.Done() }()
 
-			out.Lenses[i], tr.queueMs[i] = state.lenses.Run(ctx, params, l)
+			var st lens.Stats
+
+			out.Lenses[i], st = state.lenses.Run(ctx, params, l)
+			tr.queueMs[i] = st.QueueMs
+
+			if st.LSP {
+				usedLSP.Add(1)
+			}
+
+			if st.Cold {
+				coldLSP.Add(1)
+			}
 		}()
 	}
 
 	wg.Wait()
+
+	// Warm means a language server answered and none had to be started for this call.
+	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
 
 	return out, tr, nil
 }

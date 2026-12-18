@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
@@ -49,6 +50,7 @@ type Daemon struct {
 	state atomic.Pointer[loadedConfig]
 	idle  idleTracker
 	log   *obs.Log
+	pool  *lsp.Pool
 }
 
 type loadedConfig struct {
@@ -58,11 +60,44 @@ type loadedConfig struct {
 	lenses *lens.Env
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool) *loadedConfig {
 	return &loadedConfig{cfg: cfg, at: at, lenses: &lens.Env{
 		Search: rg.Searcher{Bin: cfg.String("explore.bin.rg")},
+		LSP:    lens.PoolProvider{Pool: pool},
 		Slots:  make(chan struct{}, cfg.Int("explore.limits.rg")),
 	}}
+}
+
+// newPool builds the language server pool. Its limits and the server command are read once: a
+// reload does not change running servers, and the next start of the daemon applies new values.
+func newPool(cfg *config.Config) *lsp.Pool {
+	ms := func(key string) time.Duration { return time.Duration(cfg.Int(key)) * time.Millisecond }
+
+	return lsp.NewPool(lsp.PoolConfig{
+		Max:              int(cfg.Int("explore.limits.lsp_instances")),
+		IdleShutdown:     ms("explore.lsp.typescript.idle_shutdown_ms"),
+		ColdStartTimeout: ms("explore.lsp.typescript.cold_start_timeout_ms"),
+		Spec: func(root string) lsp.Spec {
+			bin := cfg.String("explore.bin.tsls")
+			tsserver, why := resolveTSServer(cfg.String("explore.lsp.typescript.tsserver_path"), root, bin)
+
+			opts := map[string]any{"maxTsServerMemory": cfg.Int("explore.lsp.typescript.max_tsserver_memory_mb")}
+			label := "tsserver: not found, the language server's default applies"
+
+			if tsserver != "" {
+				opts["path"], label = tsserver, "tsserver: "+tsserver+" ("+why+")"
+			}
+
+			return lsp.Spec{
+				Bin:         bin,
+				Args:        []string{"--stdio"},
+				Root:        root,
+				Label:       label,
+				MaxOpenDocs: int(cfg.Int("explore.lsp.typescript.max_open_documents")),
+				InitOptions: map[string]any{"tsserver": opts},
+			}
+		},
+	})
 }
 
 // New loads the configuration and returns a daemon. An invalid configuration file is an error:
@@ -74,8 +109,8 @@ func New(opts Options) (*Daemon, error) {
 	}
 
 	now := time.Now()
-	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath)}
-	d.state.Store(newLoadedConfig(cfg, now))
+	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath), pool: newPool(cfg)}
+	d.state.Store(newLoadedConfig(cfg, now, d.pool))
 	d.idle.since = now
 
 	return d, nil
@@ -93,7 +128,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now()))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 
@@ -156,7 +191,18 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		ConfigLoadedAt: state.at.UTC().Format(time.RFC3339),
 		MissingKeys:    missing,
 		TrustStore:     d.trust.Path(),
+		LSP:            d.instances(),
 	})
+}
+
+func (d *Daemon) instances() []api.LSPInstance {
+	out := []api.LSPInstance{}
+
+	for _, i := range d.pool.Snapshot() {
+		out = append(out, api.LSPInstance{Root: i.Root, PID: i.PID, State: i.State, Leases: i.Leases, LastUse: i.LastUse.UTC().Format(time.RFC3339), RSSKB: i.RSSKB, Detail: i.Detail})
+	}
+
+	return out
 }
 
 func (d *Daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +249,9 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 // daemon.idle_exit_ms, then drains running requests. It reports readiness to systemd once the
 // listener is active.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
+	// Language servers end with the daemon, however it ends.
+	defer d.pool.Close()
+
 	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: readHeaderTimeout, ConnState: d.idle.track}
 	failed := make(chan error, 1)
 
@@ -250,7 +299,8 @@ func (d *Daemon) wait(ctx context.Context, failed <-chan error) error {
 			d.reload()
 		case now := <-ticker.C:
 			limit := time.Duration(d.config().Int("daemon.idle_exit_ms")) * time.Millisecond
-			if limit > 0 && d.idle.idleFor(now) >= limit {
+			// A running language server is warm state worth keeping: its own idle shutdown comes first.
+			if limit > 0 && d.idle.idleFor(now) >= limit && d.pool.Count() == 0 {
 				log.Printf("stopping: no connection for %s", limit)
 
 				return nil

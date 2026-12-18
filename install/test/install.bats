@@ -7,7 +7,7 @@ setup() {
   mkdir -p "$BIN"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
   stub id 'echo 1000'
-  for tool in curl tar sha256sum mktemp systemctl git rg codebase-memory-mcp claude gitleaks; do stub "$tool" 'exit 0'; done
+  for tool in curl tar sha256sum mktemp systemctl git rg codebase-memory-mcp claude gitleaks typescript-language-server; do stub "$tool" 'exit 0'; done
   stub node 'echo v26.1.0'
   ln -s "$(command -v cat)" "$BIN/cat"
 }
@@ -80,6 +80,14 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
   install
   [ "$status" -eq 70 ]
   [[ "$output" == *"warning: gitleaks is missing"* ]]
+}
+
+@test "a missing typescript-language-server only warns: definition and references fall back to text search" {
+  rm "$BIN/typescript-language-server"
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"typescript-language-server"*"missing"* ]]
+  [[ "$output" == *"warning: typescript-language-server is missing"* ]]
 }
 
 @test "--no-tools never offers an installation" {

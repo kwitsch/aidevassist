@@ -110,3 +110,27 @@ func TestRgLimitKey(t *testing.T) {
 		t.Error("0 must be refused")
 	}
 }
+
+func TestLanguageServerKeys(t *testing.T) {
+	cases := map[string]struct{ def, lo, hi int64 }{
+		"explore.limits.lsp_instances":                  {3, 1, 16},
+		"explore.lsp.typescript.max_tsserver_memory_mb": {4096, 256, 65536},
+		"explore.lsp.typescript.cold_start_timeout_ms":  {60000, 1000, 600000},
+		"explore.lsp.typescript.idle_shutdown_ms":       {600000, 1000, 86400000},
+		"explore.lsp.typescript.max_open_documents":     {64, 1, 1024},
+	}
+
+	for name, want := range cases {
+		k, ok := Lookup(name)
+		if !ok || k.Class != Strict || k.Default != want.def || k.Min != want.lo || k.Max != want.hi {
+			t.Errorf("%s = %+v, %v; want a strict key, default %d, range %d..%d", name, k, ok, want.def, want.lo, want.hi)
+		}
+	}
+}
+
+func TestTSServerPathKeyDefaultsToAutomatic(t *testing.T) {
+	k, ok := Lookup("explore.lsp.typescript.tsserver_path")
+	if !ok || k.Class != Strict || k.Default != "" {
+		t.Errorf("key = %+v, %v; want a strict key with an empty default (automatic)", k, ok)
+	}
+}
