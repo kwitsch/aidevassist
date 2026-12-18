@@ -2,7 +2,12 @@
 
 ## Language
 
-Write repository documentation, source comments, commit messages, and pull request titles and descriptions in English.
+Keep this repository entirely in English: all text, code, identifiers, comments, documentation, commit messages, pull request titles and descriptions, issues, and review comments.
+
+## Workflow
+
+- Never work in the main checkout. Start every task by creating a new worktree with `EnterWorktree` and make all changes there.
+- Finish every task with a pull request: commit, push the worktree branch, and open a PR against `main`.
 
 ## Repository layout and commands
 
