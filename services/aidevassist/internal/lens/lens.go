@@ -37,6 +37,8 @@ type Env struct {
 	Search Searcher
 	// LSP answers the kinds that need a language server. Nil means none is available.
 	LSP Provider
+	// Graph answers impact and deep caller or callee lenses. Nil means no code graph.
+	Graph Graph
 	// Slots limits concurrent searches over all calls: a search holds one slot while it runs.
 	Slots chan struct{}
 }
@@ -73,6 +75,15 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		return res, stats
 	}
 
+	if e.wantsGraph(p, l, kind) {
+		ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+		defer cancel()
+
+		res = e.runGraph(ctx, p, l, kind, res, &stats, true)
+
+		return finish(0)
+	}
+
 	if kind != api.KindText && kind != api.KindSymbol {
 		if e.LSP == nil || !languageKind(kind) {
 			res.Gaps = append(res.Gaps, fmt.Sprintf("kind %s needs a language server or code graph backend, not available yet", kind))
@@ -84,6 +95,10 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		defer cancel()
 
 		res = e.runLanguage(ctx, p, l, kind, res, &stats)
+
+		if res.Status == api.LensError && e.Graph != nil && (kind == api.KindCallers || kind == api.KindCallees) {
+			res = e.graphAfterLanguageServer(ctx, p, l, kind, res, &stats)
+		}
 
 		return finish(stats.QueueMs)
 	}

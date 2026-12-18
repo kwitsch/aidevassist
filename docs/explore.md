@@ -28,29 +28,28 @@ Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod
 
 ### B. Not implemented yet
 
-| Milestone        | Open work                                                                                                              | Spec section     |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| M3               | CBM adapter, freshness, cross-check, in-memory caches, CBM keys                                                        | §7.7, §8.1       |
-| M4               | d1 client and relevance filter, budget (including `Budget` of the input), scheduling with fairness, limit keys, KPIs   | §7.6, §10.2      |
-| M5               | concept lenses through `claude -p`                                                                                     | §8.4             |
-| M6               | measurement against explore subagents and against a cold start per session                                             | §15              |
-| M7               | `aidevassist doctor`                                                                                                   | §13              |
-| no milestone yet | extended `/v1/status`: roots, caches and running calls (LSP instances are in), CBM frontends in the process management | §7.1, §7.4, §7.5 |
+| Milestone        | Open work                                                                                                            | Spec section     |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| M4               | d1 client and relevance filter, budget (including `Budget` of the input), scheduling with fairness, limit keys, KPIs | §7.6, §10.2      |
+| M5               | concept lenses through `claude -p`                                                                                   | §8.4             |
+| M6               | measurement against explore subagents and against a cold start per session                                           | §15              |
+| M7               | `aidevassist doctor`                                                                                                 | §13              |
+| no milestone yet | extended `/v1/status`: roots, caches and running calls (LSP instances and CBM frontends are in)                      | §7.1, §7.4, §7.5 |
 
 ### C. Questions to verify
 
 Numbers are those of §16 in the German version.
 
-| #   | Question                                                                                                                                                                                      | How to settle it                                                                                                                                                                                                                | Needed before            |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| 1   | CBM: how a frontend derives its root project, IPC to the CBM daemon, several frontends from one parent process                                                                                | spike; decides `explore.cbm.mode` (`mcp` or `cli`)                                                                                                                                                                              | M3                       |
-| 2   | CBM daemon lifetime while our daemon keeps frontends open; interaction with CBM's exact-version barrier on updates                                                                            | test                                                                                                                                                                                                                            | M3                       |
-| 4   | Claude Code: does it answer `roots/list` on stdio servers, and which protocol version does it negotiate? The wrapper asks only below protocol `2026-07-28` and does not use multi round-trip. | test with a real session; the design does not depend on it                                                                                                                                                                      | –                        |
-| 5   | Subagents with `isolation: worktree`: do they use the parent session's MCP server with its `CLAUDE_PROJECT_DIR`?                                                                              | test with a real session; this assumption is the reason for the worktree rule in §6.2                                                                                                                                           | –                        |
-| 7   | Closed (§7.4): the language server does not bring TypeScript; the daemon passes `tsserver.path`.                                                                                              | –                                                                                                                                                                                                                               | –                        |
-| 8   | RAM with 3 tsserver instances on the monorepo; `MemoryMax=` in the unit                                                                                                                       | measure (Daemon spec §9 item 2); `status` shows the RSS of every instance                                                                                                                                                       | before the first release |
-| 9   | `typescript-go` (native TS port) as an LSP without Node                                                                                                                                       | check maturity. Observed on the development machine: the global `typescript` package is 7.0.2 and has no `tsserver.js`, so the classic `typescript-language-server` cannot use it; a TypeScript 5 was needed for the live test. | after M6                 |
-| 15  | Run under a real systemd user manager                                                                                                                                                         | not verified; so far only simulated with `LISTEN_FDS` and `NOTIFY_SOCKET`                                                                                                                                                       | first release            |
+| #   | Question                                                                                                                                                                                                                                                                                             | How to settle it                                                                                                                                                                                                                | Needed before            |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| 1   | closed by the M3 spike: CBM 0.13.0 takes the project name as a parameter (the root path with `/` turned into `-`); a frontend needs no root derivation. `mcp` stays the default: a first call took 2.3 s through a frontend and 10 s through `cli`, and `cli` answers repeated misses at 1 s a call. | done                                                                                                                                                                                                                            | M3                       |
+| 2   | closed: we start `codebase-memory-mcp` ourselves per root (not its `daemon`), so there is no CBM daemon whose lifetime or version barrier matters; update order stays as in Repo spec §7.6                                                                                                           | done                                                                                                                                                                                                                            | M3                       |
+| 4   | Claude Code: does it answer `roots/list` on stdio servers, and which protocol version does it negotiate? The wrapper asks only below protocol `2026-07-28` and does not use multi round-trip.                                                                                                        | test with a real session; the design does not depend on it                                                                                                                                                                      | –                        |
+| 5   | Subagents with `isolation: worktree`: do they use the parent session's MCP server with its `CLAUDE_PROJECT_DIR`?                                                                                                                                                                                     | test with a real session; this assumption is the reason for the worktree rule in §6.2                                                                                                                                           | –                        |
+| 7   | Closed (§7.4): the language server does not bring TypeScript; the daemon passes `tsserver.path`.                                                                                                                                                                                                     | –                                                                                                                                                                                                                               | –                        |
+| 8   | RAM with 3 tsserver instances on the monorepo; `MemoryMax=` in the unit                                                                                                                                                                                                                              | measure (Daemon spec §9 item 2); `status` shows the RSS of every instance                                                                                                                                                       | before the first release |
+| 9   | `typescript-go` (native TS port) as an LSP without Node                                                                                                                                                                                                                                              | check maturity. Observed on the development machine: the global `typescript` package is 7.0.2 and has no `tsserver.js`, so the classic `typescript-language-server` cannot use it; a TypeScript 5 was needed for the live test. | after M6                 |
+| 15  | Run under a real systemd user manager                                                                                                                                                                                                                                                                | not verified; so far only simulated with `LISTEN_FDS` and `NOTIFY_SOCKET`                                                                                                                                                       | first release            |
 
 ### D. Decisions pending
 
@@ -107,7 +106,7 @@ Node.js stays a runtime dependency, but only for third-party processes (`typescr
 
 ## 4. Architecture
 
-```
+```text
 Claude Code session A          Claude Code session B          shell / hooks
  └─ aidevassist mcp (stdio)     └─ aidevassist mcp (stdio)     └─ aidevassist cli
         │ scope A                       │ scope B                     │
@@ -119,7 +118,7 @@ Claude Code session A          Claude Code session B          shell / hooks
                    ├─ sched     semaphores, global and per connection
                    ├─ lens · anchor · router · check · filter · budget · concept
                    ├─ backends
-                   │   ├─ cbm   MCP client → codebase-memory-mcp (its own daemon)
+                   │   ├─ cbm   MCP client → codebase-memory-mcp (one process per root)
                    │   ├─ lsp   pool: one typescript-language-server per root
                    │   └─ rg    exec → ripgrep
                    ├─ s1        client for /v1/systemone
@@ -277,13 +276,13 @@ type Lens struct {
 
 HTTP/1.1 over a unix socket, JSON bodies.
 
-| Endpoint                          | Purpose                                                                                                                                                                          | In the repository     |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| `GET /v1/health`                  | `{version, build, pid, uptimeS, protocol}`; `build` is the commit                                                                                                                | yes                   |
-| `GET /v1/status`                  | health plus `connections`, `configPath`, `configLoadedAt`, `missingKeys`, `trustStore`; later roots, LSP instances (state, RSS, last use), CBM state, cache sizes, running calls | basic fields yes      |
-| `GET /v1/config?projectDir=<abs>` | effective config of a session with the source of every key                                                                                                                       | yes                   |
-| `POST /v1/explore`                | body `{scope, input}` → `ExploreOutput`                                                                                                                                          | yes, without backends |
-| `POST /v1/shutdown`               | dropped; stop and drain go through the unit's `SIGTERM`                                                                                                                          | –                     |
+| Endpoint                          | Purpose                                                                                                                                                                                                                                                  | In the repository     |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `GET /v1/health`                  | `{version, build, pid, uptimeS, protocol}`; `build` is the commit                                                                                                                                                                                        | yes                   |
+| `GET /v1/status`                  | health plus `connections`, `configPath`, `configLoadedAt`, `missingKeys`, `trustStore`; later roots, LSP instances (state, RSS, last use), CBM frontends and the size of the graph cache (both in); later cache sizes of the other caches, running calls | basic fields yes      |
+| `GET /v1/config?projectDir=<abs>` | effective config of a session with the source of every key                                                                                                                                                                                               | yes                   |
+| `POST /v1/explore`                | body `{scope, input}` → `ExploreOutput`                                                                                                                                                                                                                  | yes, without backends |
+| `POST /v1/shutdown`               | dropped; stop and drain go through the unit's `SIGTERM`                                                                                                                                                                                                  | –                     |
 
 | Item            | Decision                                                                                                                                |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -346,15 +345,15 @@ CBM rule: all CBM processes need the same version. Update order per Repo spec §
 
 ### 7.5 Lifetime
 
-| Event                                                                        | Behavior                                                                                                    | In the repository      |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------- |
-| Last connection closed                                                       | the daemon keeps running (warm state is the point)                                                          | yes                    |
-| No connection for `daemon.idle_exit_ms` (default 30 min, `0` turns it off)   | exit 0; the socket unit stays active and the next connection starts it again                                | yes                    |
-| Extra condition for the idle exit: no LSP instance and no CBM frontend alive | the daemon stays while an instance lives                                                                    | LSP yes, CBM open (M3) |
-| LSP instance unused for `explore.lsp.typescript.idle_shutdown_ms` (10 min)   | `shutdown`/`exit` of the instance                                                                           | yes                    |
-| `SIGTERM`, `SIGINT`                                                          | `STOPPING=1`, no new requests, drain up to `daemon.drain_timeout_ms` (default 30 s, max 35 s), end children | yes, without children  |
-| `SIGHUP`                                                                     | reload the config; running requests keep theirs; an invalid file leaves the old one in force                | yes                    |
-| Panic in a call                                                              | `recover` per lens, lens `error`, the daemon lives on                                                       | yes                    |
+| Event                                                                        | Behavior                                                                                                    | In the repository     |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------- |
+| Last connection closed                                                       | the daemon keeps running (warm state is the point)                                                          | yes                   |
+| No connection for `daemon.idle_exit_ms` (default 30 min, `0` turns it off)   | exit 0; the socket unit stays active and the next connection starts it again                                | yes                   |
+| Extra condition for the idle exit: no LSP instance and no CBM frontend alive | the daemon stays while an instance lives                                                                    | yes                   |
+| LSP instance unused for `explore.lsp.typescript.idle_shutdown_ms` (10 min)   | `shutdown`/`exit` of the instance                                                                           | yes                   |
+| `SIGTERM`, `SIGINT`                                                          | `STOPPING=1`, no new requests, drain up to `daemon.drain_timeout_ms` (default 30 s, max 35 s), end children | yes, without children |
+| `SIGHUP`                                                                     | reload the config; running requests keep theirs; an invalid file leaves the old one in force                | yes                   |
+| Panic in a call                                                              | `recover` per lens, lens `error`, the daemon lives on                                                       | yes                   |
 
 ### 7.6 Scheduling
 
@@ -374,36 +373,52 @@ Waiting calls are served round-robin per connection so that one session cannot s
 
 ### 7.7 Caches (in memory)
 
-State: open (M3).
+State: in the repository (M3).
 
-| Cache               | Key                                                   | Invalid on                                 |
-| ------------------- | ----------------------------------------------------- | ------------------------------------------ |
-| Scope resolution    | `ProjectDir`                                          | TTL 30 s                                   |
-| Repository state    | `root` → HEAD + hash of `git status --porcelain=v2`   | TTL 2 s                                    |
-| Backend answers     | `root`, HEAD, dirty hash, backend, normalized request | key change, TTL 5 min, LRU                 |
-| Anchors             | `root`, HEAD, dirty hash, `symbol`, `scope`           | as above                                   |
-| d1 verdicts         | hash of `task`, `query`, hit, model id                | TTL 30 min, LRU                            |
-| CBM project mapping | `root`                                                | daemon exit or CBM error "project unknown" |
-| LSP documents       | per instance, mtime per file                          | as Spec v1 §9.2                            |
+| Cache                             | Key                                                           | Invalid on                                             |
+| --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------ |
+| Scope resolution                  | `ProjectDir`                                                  | TTL 30 s                                               |
+| Repository state                  | `root` → HEAD + hash of `git status --porcelain=v2`           | TTL 2 s                                                |
+| Backend answers                   | `root`, HEAD, dirty hash, backend, normalized request         | key change, TTL 5 min, LRU                             |
+| Anchors                           | `root`, HEAD, dirty hash, `symbol`, `scope`                   | as above                                               |
+| d1 verdicts                       | hash of `task`, `query`, hit, model id                        | TTL 30 min, LRU                                        |
+| Graph answers and index freshness | root, stamp key, symbol, anchor path, direction, depth, limit | a new stamp (HEAD or file change); at most 256 answers |
+| LSP documents                     | per instance, mtime per file                                  | as Spec v1 §9.2                                        |
 
 - The dirty hash in the key prevents stale hits with uncommitted changes. Cache hits carry `cached: true` in the log, not in the output.
 - The project file is not cached; `projcfg.Resolve` reads it per call (up to 64 KiB).
 
 ## 8. Backends
 
-State: rg and LSP in the repository; CBM and concept lenses open (M3, M5).
+State: rg, LSP and CBM in the repository; concept lenses open (M5).
 
 ### 8.1 CBM
 
-| Item                                      | Decision                                                                                                                             |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Connection                                | MCP client from the Go SDK over a child process (stdio), **one frontend per root**, `cwd = root`, lazy                               |
-| Reason                                    | CBM registers one root project per session; how it derives the root is not documented. One frontend per root is the safe assumption. |
-| Alternative                               | `codebase-memory-mcp cli <tool> --format json` per call; chosen after the spike ("Open items" C, #1)                                 |
-| Lifetime                                  | a frontend closes by the LSP rule (10 min unused). Otherwise our daemon would keep the CBM daemon alive forever.                     |
-| Watcher                                   | `auto_index` stays off (CBM default); reindex only through our own git hooks or asynchronously as in Spec v1 §9.1                    |
-| Binary                                    | `explore.bin.cbm`; exactly the version pinned in `install.sh`                                                                        |
-| Handshake, format, size, freshness, tools | as Spec v1 §9.1                                                                                                                      |
+In `internal/backend/cbm`. Spec v1 §9.1 was not available; the implemented rules are:
+
+| Item       | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Transport  | `mcp` (default): the Go SDK's MCP client over a child process (stdio), **one frontend per root**, `cwd = root`, started lazily from the shared spawner (`internal/proc`: own process group, `Pdeathsig`). `cli`: `codebase-memory-mcp cli --quiet <tool> <json>` per call, no state.                                                                                                                                                                                                                                                              |
+| Project    | CBM's name for a root is the absolute path with `/` turned into `-` (`cbm.ProjectName`); every tool call passes it explicitly                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Lifetime   | a frontend with no lease for `explore.cbm.idle_shutdown_ms` is closed; the daemon does not exit while one lives; `Close` ends all of them (the process group gets SIGTERM, then SIGKILL after the grace); a dead frontend is replaced on the next call                                                                                                                                                                                                                                                                                            |
+| Tools used | `index_status`, `index_repository` (`mode: fast`), `trace_path` (`format: json`, `max_output_tokens`), `get_code_snippet` (`max_lines: 1`, for the file and line of a symbol). `auto_index` stays off.                                                                                                                                                                                                                                                                                                                                            |
+| Freshness  | a stamp per call: HEAD plus the modified and untracked files (path, mtime) from git, hashed to a key, and the newest change time. The index is stale if its `indexed_at` is older than the newest change, or the project is unknown. With `reindex_on_stale` the index is rebuilt synchronously (once per root and stamp, serialized per root); without it the answer carries the gap "code graph index is stale" (an unknown project is then `ErrNotIndexed`). Outside a git repository the stamp is constant: nothing can say the tree changed. |
+| Cache      | in memory, keyed by root, stamp key, symbol, anchor path, direction, depth and limit; at most 256 answers, the oldest goes first; a new stamp makes old entries unreachable; the status shows the count                                                                                                                                                                                                                                                                                                                                           |
+| Names      | `trace_path` takes a name; if it is ambiguous, `at.path` picks the candidates in that file, else the first three candidates are merged (by qualified name, smallest hop) and a gap says so                                                                                                                                                                                                                                                                                                                                                        |
+| Locations  | `trace_path` rows carry no file or line; each kept row costs one `get_code_snippet`. Only rows within the evidence limit are looked up; `total` counts all                                                                                                                                                                                                                                                                                                                                                                                        |
+| Errors     | CBM reports tool errors as JSON `{"error": …}` (as an MCP error result, and on stderr in `cli` mode); the adapter passes the payload on and the service maps "project not found" to `ErrNotIndexed` and other "not found" to `ErrNotFound`                                                                                                                                                                                                                                                                                                        |
+| Binary     | `explore.bin.cbm`; exactly the version pinned in `install.sh` (verified with 0.13.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+Routing in `internal/lens`:
+
+| Lens                                                                                                         | Answered by                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `impact`                                                                                                     | graph only: inbound `trace_path`, depth from the lens (default 3)                                                                                                                                   |
+| `callers`/`callees` with `depth` > 1, or without a usable language server (no TypeScript project, no server) | graph, hop-ordered; if a language server is usable the first hop is asked there too, and graph hits it finds as well get `confirmedBy: ["lsp"]`; hits only the server found stay, with `via: "lsp"` |
+| `callers`/`callees` with `depth` ≤ 1 and a language server                                                   | language server; if it fails (initialize error, busy, timeout) the graph answers and the failure stays in the gaps                                                                                  |
+| graph failure                                                                                                | `callers`/`callees` fall back to the language server (`partial`); `impact` is `unresolved` for an unknown symbol or an unindexed project and `error` otherwise                                      |
+
+A graph lens needs a symbol name (`symbol`, or a `query` that is one identifier); an anchor given only as a position is not resolved through the graph.
 
 ### 8.2 LSP
 
@@ -520,32 +535,33 @@ Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, 
 
 All strict. Each arrives with the milestone that needs it; until then the defaults are constants.
 
-| Key                              | Default                | Milestone |
-| -------------------------------- | ---------------------- | --------- |
-| `explore.limits.lenses_per_call` | 4                      | M4        |
-| `explore.limits.lenses_global`   | 8                      | M4        |
-| `explore.limits.calls_per_conn`  | 2                      | M4        |
-| `explore.limits.d1`              | 8                      | M4        |
-| `explore.cbm.mode`               | `mcp` (`mcp` \| `cli`) | M3        |
-| `explore.cbm.max_output_tokens`  | 1500                   | M3        |
-| `explore.cbm.reindex_on_stale`   | `true`                 | M3        |
+| Key                              | Default                                                                    | Milestone |
+| -------------------------------- | -------------------------------------------------------------------------- | --------- |
+| `explore.limits.lenses_per_call` | 4                                                                          | M4        |
+| `explore.limits.lenses_global`   | 8                                                                          | M4        |
+| `explore.limits.calls_per_conn`  | 2                                                                          | M4        |
+| `explore.limits.d1`              | 8                                                                          | M4        |
+| `explore.cbm.mode`               | `mcp` (`mcp` \| `cli`), strict                                             | yes       |
+| `explore.cbm.max_output_tokens`  | 1500 (100..20000), strict                                                  | yes       |
+| `explore.cbm.reindex_on_stale`   | `true`, strict                                                             | yes       |
+| `explore.cbm.idle_shutdown_ms`   | 600000 (1000..86400000), strict; a frontend unused for this long is closed | yes       |
 
 ## 11. Failure behavior
 
 In addition to Spec v1 §13:
 
-| Failure                                                                                                               | Reaction                                                                                                        | In the repository                     |
-| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| Socket unreachable or the service fails to start                                                                      | error with the hints `systemctl --user status aidevassist.socket` and `journalctl --user -u aidevassist`        | yes (`rpc`, `cli`, `mcp`)             |
-| Invalid daemon config at start                                                                                        | the daemon does not start; error in the journal                                                                 | yes                                   |
-| Invalid daemon config on reload                                                                                       | the old config stays, entry in the journal                                                                      | yes                                   |
-| Error in `.aidevassist.toml` (strict or unknown key, value outside its enum, TOML error, path outside the repository) | code `config`, the file is rejected as a whole, no backend is touched                                           | yes                                   |
-| The daemon dies during a call                                                                                         | the client reports an error; the next call starts it again                                                      | client yes, not tested with `kill -9` |
-| Two wrappers start at once                                                                                            | exactly one daemon (unit), both connect                                                                         | yes                                   |
-| Protocol mismatch                                                                                                     | §7.3                                                                                                            | yes                                   |
-| `root` outside the scope                                                                                              | code `scope`, entry in the log                                                                                  | yes                                   |
-| LSP cap reached                                                                                                       | the least recently used idle instance yields; if none is free, fallback to rg and `partial` (CBM joins with M3) | rg yes                                |
-| Peer with another UID                                                                                                 | the connection is closed, entry in the log                                                                      | yes                                   |
+| Failure                                                                                                               | Reaction                                                                                                 | In the repository                     |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Socket unreachable or the service fails to start                                                                      | error with the hints `systemctl --user status aidevassist.socket` and `journalctl --user -u aidevassist` | yes (`rpc`, `cli`, `mcp`)             |
+| Invalid daemon config at start                                                                                        | the daemon does not start; error in the journal                                                          | yes                                   |
+| Invalid daemon config on reload                                                                                       | the old config stays, entry in the journal                                                               | yes                                   |
+| Error in `.aidevassist.toml` (strict or unknown key, value outside its enum, TOML error, path outside the repository) | code `config`, the file is rejected as a whole, no backend is touched                                    | yes                                   |
+| The daemon dies during a call                                                                                         | the client reports an error; the next call starts it again                                               | client yes, not tested with `kill -9` |
+| Two wrappers start at once                                                                                            | exactly one daemon (unit), both connect                                                                  | yes                                   |
+| Protocol mismatch                                                                                                     | §7.3                                                                                                     | yes                                   |
+| `root` outside the scope                                                                                              | code `scope`, entry in the log                                                                           | yes                                   |
+| LSP cap reached                                                                                                       | the least recently used idle instance yields; if none is free, fallback to rg and `partial`              | yes                                   |
+| Peer with another UID                                                                                                 | the connection is closed, entry in the log                                                               | yes                                   |
 
 ## 12. Security
 
@@ -569,27 +585,27 @@ State: the journal is in the repository; `doctor` and the extra KPIs are open.
 | Level       | Content                                                                                                                                                               |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Unit        | scope rules, routing, cross-check, budget, status, position conversion, cache keys                                                                                    |
-| Adapter     | CBM against a mock MCP server (the SDK's in-memory transport); LSP against the real server on a fixture; rg on a fixture                                              |
+| Adapter     | CBM against a scripted fake binary (`fakecbm`, both transports) and a scripted `Caller` for the service; LSP against the real server on a fixture; rg on a fixture    |
 | Lifecycle   | 10 wrappers started in parallel; `kill -9` of the daemon during a call; socket activation after an idle exit; protocol change; drain; foreground mode without systemd |
 | Integration | fixture monorepo of Spec v1 §16, two roots, two wrappers at once                                                                                                      |
 | Contract    | CBM's `listTools` against the expected names and required parameters                                                                                                  |
 
 CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the whole module, build for `linux/amd64` and `linux/arm64`. Without a GPU: d1 as an HTTP mock, CBM mocked or the pinned binary.
 
-| #   | Criterion                                                                                                                                           | State                                                                     |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| 1   | Criteria 1–7, 9 and 10 of Spec v1 §17 hold unchanged against the daemon.                                                                            | open; "an invalid lens does not fail the call" (7) is met                 |
-| 2   | Ten wrappers started at once lead to exactly one daemon process.                                                                                    | open (needs a real systemd user manager)                                  |
-| 3   | Two sessions on the same root share one LSP instance; the second call reports `warm: true`.                                                         | met (daemon test and live test; the sharing is per root, not per session) |
-| 4   | A session with root A gets the code `scope` for `root = B` (another repository); no backend is started.                                             | met                                                                       |
-| 5   | `root` as a worktree of the same repository is accepted.                                                                                            | met, in both directions                                                   |
-| 6   | After `kill -9` of the daemon the running call returns an error and the next call a valid result.                                                   | open                                                                      |
-| 7   | After the daemon exits no child process is left (`typescript-language-server`, tsserver, CBM frontend).                                             | met for the language server (test with a grandchild, live test); CBM open |
-| 8   | After an update with a new build the next call of an existing session succeeds (same protocol number) or ends with the code `protocol` (different). | met on the daemon side                                                    |
-| 9   | The wrapper writes no byte outside the MCP protocol to stdout.                                                                                      | met (live test)                                                           |
-| 10  | The daemon takes nothing from a session's environment (test: wrapper with a manipulated `PATH`, with `GIT_DIR` set).                                | met for git                                                               |
-| 11  | Without a connection, an LSP instance or a CBM frontend the daemon exits after `daemon.idle_exit_ms`.                                               | met for connections and LSP instances                                     |
-| 12  | `internal/front` and `internal/rpc` import no domain packages (lint in CI).                                                                         | met                                                                       |
+| #   | Criterion                                                                                                                                           | State                                                                                                      |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 1   | Criteria 1–7, 9 and 10 of Spec v1 §17 hold unchanged against the daemon.                                                                            | open; "an invalid lens does not fail the call" (7) is met                                                  |
+| 2   | Ten wrappers started at once lead to exactly one daemon process.                                                                                    | open (needs a real systemd user manager)                                                                   |
+| 3   | Two sessions on the same root share one LSP instance; the second call reports `warm: true`.                                                         | met (daemon test and live test; the sharing is per root, not per session)                                  |
+| 4   | A session with root A gets the code `scope` for `root = B` (another repository); no backend is started.                                             | met                                                                                                        |
+| 5   | `root` as a worktree of the same repository is accepted.                                                                                            | met, in both directions                                                                                    |
+| 6   | After `kill -9` of the daemon the running call returns an error and the next call a valid result.                                                   | open                                                                                                       |
+| 7   | After the daemon exits no child process is left (`typescript-language-server`, tsserver, CBM frontend).                                             | met for the language server and for CBM frontends (live test: the frontend is gone after the daemon stops) |
+| 8   | After an update with a new build the next call of an existing session succeeds (same protocol number) or ends with the code `protocol` (different). | met on the daemon side                                                                                     |
+| 9   | The wrapper writes no byte outside the MCP protocol to stdout.                                                                                      | met (live test)                                                                                            |
+| 10  | The daemon takes nothing from a session's environment (test: wrapper with a manipulated `PATH`, with `GIT_DIR` set).                                | met for git                                                                                                |
+| 11  | Without a connection, an LSP instance or a CBM frontend the daemon exits after `daemon.idle_exit_ms`.                                               | met                                                                                                        |
+| 12  | `internal/front` and `internal/rpc` import no domain packages (lint in CI).                                                                         | met                                                                                                        |
 
 ## 15. Milestones
 
@@ -599,7 +615,7 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 | M0b | MCP Go SDK; `internal/rpc`, `internal/front`; `aidevassist mcp` and `cli`; `api.Scope`; scope check and code `scope`; `POST /v1/explore` with an empty result; depguard rules | an empty `explore` answers from a Claude Code session                                 | done        |
 | M1  | schema, rg backend, status logic, JSONL log                                                                                                                                   | `text` and `symbol` lenses                                                            | done        |
 | M2  | LSP pool, anchor resolution, idle condition, LSP keys, installation of the LSP servers                                                                                        | `definition`, `references`, `implementations`, `outline`, `callers`/`callees` depth 1 | done        |
-| M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | open        |
+| M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | done        |
 | M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs                                                                                                               | compact output, several sessions at once                                              | open        |
 | M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | open        |
 | M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | open        |
@@ -622,30 +638,30 @@ Open points are listed in "Open items" at the top; the numbers there refer to th
 
 ## 17. Decisions
 
-| Decision                                                  | Alternative                                   | Reason                                                                                                              |
-| --------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Daemon + thin wrapper                                     | logic in the session process (Spec v1)        | warm LSP across sessions, one tsserver per root, global limits, a single log writer                                 |
-| Go                                                        | Node.js, Rust                                 | requirement; static binary; concurrency and process management in the standard library                              |
-| HTTP over a unix socket                                   | passing MCP through, gRPC, own framing        | standard library only, cancellation through the request context, testable with `curl`, the CLI uses the same client |
-| Scope check in the daemon                                 | filtering in the wrapper                      | saves backend work, one place for the rule, the wrapper stays free of logic                                         |
-| Worktrees allowed by `git-common-dir`                     | exact `pwd` only                              | subagents in worktrees share the parent session's MCP server; the same key as in the trust store                    |
-| One CBM frontend per root                                 | one frontend for all                          | CBM's root derivation is undocumented                                                                               |
-| Start only through systemd socket activation              | auto-spawn, also as a fallback                | Linux only; less code, a defined environment, logs in the journal                                                   |
-| Stack daemon `aidevassist` with `explore` and `delegate`  | a separate `explore` daemon, `delegate` in TS | one config, one d1 client, one way out                                                                              |
-| No `POST /v1/shutdown`                                    | drain over HTTP                               | its only user was the auto-spawn path; stopping belongs to systemd                                                  |
-| Protocol number instead of a build comparison as the gate | restart on every build change                 | running sessions survive updates that do not change the protocol                                                    |
-| Binary paths as names with the unit's `PATH`              | absolute paths only                           | system packages work without config; the installer sets absolute paths only for `~/.local`                          |
-| No persistent cache                                       | SQLite                                        | keep v1 small; measure the benefit first                                                                            |
+| Decision                                                  | Alternative                                   | Reason                                                                                                                                                                                                       |
+| --------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Daemon + thin wrapper                                     | logic in the session process (Spec v1)        | warm LSP across sessions, one tsserver per root, global limits, a single log writer                                                                                                                          |
+| Go                                                        | Node.js, Rust                                 | requirement; static binary; concurrency and process management in the standard library                                                                                                                       |
+| HTTP over a unix socket                                   | passing MCP through, gRPC, own framing        | standard library only, cancellation through the request context, testable with `curl`, the CLI uses the same client                                                                                          |
+| Scope check in the daemon                                 | filtering in the wrapper                      | saves backend work, one place for the rule, the wrapper stays free of logic                                                                                                                                  |
+| Worktrees allowed by `git-common-dir`                     | exact `pwd` only                              | subagents in worktrees share the parent session's MCP server; the same key as in the trust store                                                                                                             |
+| One CBM frontend per root                                 | one frontend for all                          | the project is an explicit call parameter, so a shared frontend would work too; one per root keeps the working directory of each process aligned with its project and lets an idle root be closed on its own |
+| Start only through systemd socket activation              | auto-spawn, also as a fallback                | Linux only; less code, a defined environment, logs in the journal                                                                                                                                            |
+| Stack daemon `aidevassist` with `explore` and `delegate`  | a separate `explore` daemon, `delegate` in TS | one config, one d1 client, one way out                                                                                                                                                                       |
+| No `POST /v1/shutdown`                                    | drain over HTTP                               | its only user was the auto-spawn path; stopping belongs to systemd                                                                                                                                           |
+| Protocol number instead of a build comparison as the gate | restart on every build change                 | running sessions survive updates that do not change the protocol                                                                                                                                             |
+| Binary paths as names with the unit's `PATH`              | absolute paths only                           | system packages work without config; the installer sets absolute paths only for `~/.local`                                                                                                                   |
+| No persistent cache                                       | SQLite                                        | keep v1 small; measure the benefit first                                                                                                                                                                     |
 
 ## 18. Sources
 
-- Repository: https://github.com/kwitsch/aidevassist (`docs/daemon.md`, `services/aidevassist/`, `units/`, `.github/workflows/pr.yml`)
-- PR 4: https://github.com/kwitsch/aidevassist/pull/4
-- MCP Go SDK, quick start and `AddTool` (schema inference, `StructuredContent`): https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/server.md
-- MCP Go SDK, roots and the removal of `roots/list` from protocol `2026-07-28`: https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/client.md
-- MCP Go SDK, minimum Go version: https://github.com/modelcontextprotocol/go-sdk/blob/main/go.mod
-- Claude Code, `CLAUDE_PROJECT_DIR` for stdio servers and `roots/list`: https://code.claude.com/docs/en/mcp
-- codebase-memory-mcp, daemon, admission barrier, CLI, config keys: https://github.com/DeusData/codebase-memory-mcp/blob/main/README.md
+- Repository: <https://github.com/kwitsch/aidevassist> (`docs/daemon.md`, `services/aidevassist/`, `units/`, `.github/workflows/pr.yml`)
+- PR 4: <https://github.com/kwitsch/aidevassist/pull/4>
+- MCP Go SDK, quick start and `AddTool` (schema inference, `StructuredContent`): <https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/server.md>
+- MCP Go SDK, roots and the removal of `roots/list` from protocol `2026-07-28`: <https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/client.md>
+- MCP Go SDK, minimum Go version: <https://github.com/modelcontextprotocol/go-sdk/blob/main/go.mod>
+- Claude Code, `CLAUDE_PROJECT_DIR` for stdio servers and `roots/list`: <https://code.claude.com/docs/en/mcp>
+- codebase-memory-mcp, daemon, admission barrier, CLI, config keys: <https://github.com/DeusData/codebase-memory-mcp/blob/main/README.md>
 - Other sources: Spec v1 §20
 
 ## 19. Implementation state (2026-12-18)
@@ -654,7 +670,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 
 | Area      | In the repository                                                                                                        | Missing for `explore`                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| Binary    | ``version``, ``daemon``, ``config``, ``trust``, `cli health                                                              | explore``, ``mcp`                                        | `doctor` |
+| Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `mcp`                                               | `doctor`                                                 |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
 | Config    | schema with classes, 20 `explore.*` keys, project file, trust                                                            | 7 planned keys (§10.2)                                   |

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
@@ -51,6 +52,8 @@ type Daemon struct {
 	idle  idleTracker
 	log   *obs.Log
 	pool  *lsp.Pool
+	cbm   *cbm.Frontends // nil in cli mode
+	graph *cbm.Service
 }
 
 type loadedConfig struct {
@@ -60,10 +63,11 @@ type loadedConfig struct {
 	lenses *lens.Env
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service) *loadedConfig {
 	return &loadedConfig{cfg: cfg, at: at, lenses: &lens.Env{
 		Search: rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:    lens.PoolProvider{Pool: pool},
+		Graph:  graph,
 		Slots:  make(chan struct{}, cfg.Int("explore.limits.rg")),
 	}}
 }
@@ -100,6 +104,30 @@ func newPool(cfg *config.Config) *lsp.Pool {
 	})
 }
 
+// newGraph builds the code graph service. Like the language server pool it reads its settings once.
+// In mode `mcp` it keeps one CBM process per root, in mode `cli` it starts one per call and holds
+// no state; the returned Frontends is nil then.
+func newGraph(cfg *config.Config) (*cbm.Service, *cbm.Frontends) {
+	bin := cfg.String("explore.bin.cbm")
+	svc := &cbm.Service{
+		Stamper:   cbm.GitStamper{Bin: cfg.String("explore.bin.git")},
+		Reindex:   cfg.Bool("explore.cbm.reindex_on_stale"),
+		MaxTokens: int(cfg.Int("explore.cbm.max_output_tokens")),
+	}
+
+	if cfg.String("explore.cbm.mode") == "cli" {
+		cli := &cbm.CLI{Bin: bin}
+		svc.Open = func(context.Context, string) (cbm.Caller, func(), error) { return cli, func() {}, nil }
+
+		return svc, nil
+	}
+
+	fronts := &cbm.Frontends{Bin: bin, IdleShutdown: time.Duration(cfg.Int("explore.cbm.idle_shutdown_ms")) * time.Millisecond}
+	svc.Open = fronts.Open
+
+	return svc, fronts
+}
+
 // New loads the configuration and returns a daemon. An invalid configuration file is an error:
 // the daemon does not start with settings it would have to guess.
 func New(opts Options) (*Daemon, error) {
@@ -110,7 +138,8 @@ func New(opts Options) (*Daemon, error) {
 
 	now := time.Now()
 	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath), pool: newPool(cfg)}
-	d.state.Store(newLoadedConfig(cfg, now, d.pool))
+	d.graph, d.cbm = newGraph(cfg)
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph))
 	d.idle.since = now
 
 	return d, nil
@@ -128,7 +157,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 
@@ -192,6 +221,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		MissingKeys:    missing,
 		TrustStore:     d.trust.Path(),
 		LSP:            d.instances(),
+		CBM:            d.frontends(),
+		CBMCache:       d.graph.CacheSize(),
 	})
 }
 
@@ -200,6 +231,28 @@ func (d *Daemon) instances() []api.LSPInstance {
 
 	for _, i := range d.pool.Snapshot() {
 		out = append(out, api.LSPInstance{Root: i.Root, PID: i.PID, State: i.State, Leases: i.Leases, LastUse: i.LastUse.UTC().Format(time.RFC3339), RSSKB: i.RSSKB, Detail: i.Detail})
+	}
+
+	return out
+}
+
+func (d *Daemon) cbmCount() int {
+	if d.cbm == nil {
+		return 0
+	}
+
+	return d.cbm.Count()
+}
+
+func (d *Daemon) frontends() []api.CBMInstance {
+	out := []api.CBMInstance{}
+
+	if d.cbm == nil {
+		return out
+	}
+
+	for _, i := range d.cbm.Snapshot() {
+		out = append(out, api.CBMInstance{Root: i.Root, PID: i.PID, Leases: i.Leases, LastUse: i.LastUse.UTC().Format(time.RFC3339)})
 	}
 
 	return out
@@ -252,6 +305,10 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	// Language servers end with the daemon, however it ends.
 	defer d.pool.Close()
 
+	if d.cbm != nil {
+		defer d.cbm.Close()
+	}
+
 	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: readHeaderTimeout, ConnState: d.idle.track}
 	failed := make(chan error, 1)
 
@@ -299,8 +356,9 @@ func (d *Daemon) wait(ctx context.Context, failed <-chan error) error {
 			d.reload()
 		case now := <-ticker.C:
 			limit := time.Duration(d.config().Int("daemon.idle_exit_ms")) * time.Millisecond
-			// A running language server is warm state worth keeping: its own idle shutdown comes first.
-			if limit > 0 && d.idle.idleFor(now) >= limit && d.pool.Count() == 0 {
+			// A running language server or code graph frontend is warm state worth keeping: their own
+			// idle shutdowns come first.
+			if limit > 0 && d.idle.idleFor(now) >= limit && d.pool.Count() == 0 && d.cbmCount() == 0 {
 				log.Printf("stopping: no connection for %s", limit)
 
 				return nil

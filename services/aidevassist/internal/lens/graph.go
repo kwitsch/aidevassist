@@ -1,0 +1,200 @@
+package lens
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+)
+
+const (
+	backendCBM         = "cbm"
+	defaultImpactDepth = 3
+)
+
+// Graph is the code graph backend.
+type Graph interface {
+	Trace(ctx context.Context, root string, r cbm.Request) (cbm.Result, error)
+}
+
+// wantsGraph says whether the code graph answers the lens. Impact is the graph's alone. Callers and
+// callees go to the graph when they are deeper than one hop, or when no language server can help.
+func (e *Env) wantsGraph(p Params, l api.Lens, kind api.Kind) bool {
+	if e.Graph == nil {
+		return false
+	}
+
+	switch kind {
+	case api.KindImpact:
+		return true
+	case api.KindCallers, api.KindCallees:
+		return l.Depth > 1 || !e.canUseLSP(p)
+	}
+
+	return false
+}
+
+func (e *Env) canUseLSP(p Params) bool { return e.LSP != nil && hasTSProject(p.Root) }
+
+// runGraph answers a lens from the code graph. withLSP lets it ask the language server too: for the
+// first hop to cross-check, and as the fallback if the graph fails.
+func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats, withLSP bool) api.LensResult {
+	name := anchor.Name(l)
+	if name == "" {
+		res.Gaps = append(res.Gaps, "a graph lens needs a symbol name: set symbol, or a query that is one identifier")
+
+		return res
+	}
+
+	req := cbm.Request{Name: name, Dir: cbm.Inbound, Depth: l.Depth, Limit: p.EvidenceLimit}
+	role := "impact"
+
+	switch kind {
+	case api.KindCallers:
+		role = "caller"
+	case api.KindCallees:
+		req.Dir, role = cbm.Outbound, "callee"
+	}
+
+	if req.Depth < 1 {
+		req.Depth = 1
+
+		if kind == api.KindImpact {
+			req.Depth = defaultImpactDepth
+		}
+	}
+
+	if l.At != nil {
+		req.Path = l.At.Path
+	}
+
+	graph, err := e.Graph.Trace(ctx, p.Root, req)
+	if err != nil {
+		return e.graphFailed(ctx, p, l, kind, res, st, err, name, withLSP)
+	}
+
+	res.Backends = append(res.Backends, backendCBM)
+	res.Gaps = append(res.Gaps, graph.Gaps...)
+
+	found := make([]api.Evidence, 0, len(graph.Hits))
+
+	for _, h := range graph.Hits {
+		ev := api.Evidence{Path: h.Path, Line: h.Line, EndLine: h.EndLine, Symbol: h.Name, Role: role, Via: backendCBM, Hop: h.Hop}
+		found = append(found, ev)
+	}
+
+	if withLSP && kind != api.KindImpact && e.canUseLSP(p) {
+		found, res = e.crossCheck(ctx, p, l, kind, res, st, found)
+	}
+
+	sort.SliceStable(found, func(i, j int) bool { return found[i].Hop < found[j].Hop })
+
+	res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
+
+	if graph.Total > res.Total {
+		res.Total = graph.Total
+	}
+
+	if graph.Truncated {
+		res.Truncated, res.Next = true, "refine"
+	}
+
+	return res
+}
+
+// crossCheck asks the language server for the first hop and marks the graph's hits that it
+// confirms; hits only the server found are kept with their own source.
+func (e *Env) crossCheck(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats, found []api.Evidence) ([]api.Evidence, api.LensResult) {
+	first := l
+	first.Depth = 1
+
+	probe := api.LensResult{ID: res.ID, Kind: res.Kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
+	lspRes := e.runLanguage(ctx, p, first, kind, probe, st)
+
+	res.Backends = append(res.Backends, lspRes.Backends...)
+
+	if lspRes.Status == api.LensError {
+		res.Gaps = append(res.Gaps, "language server cross-check failed: "+firstGap(lspRes))
+
+		return found, res
+	}
+
+	for _, ev := range lspRes.Evidence {
+		ev.Path = filepath.Join(p.Root, ev.Path)
+
+		if i := matching(found, ev); i >= 0 {
+			found[i].ConfirmedBy = append(found[i].ConfirmedBy, backendLSP)
+
+			continue
+		}
+
+		found = append(found, ev)
+	}
+
+	return found, res
+}
+
+func matching(found []api.Evidence, ev api.Evidence) int {
+	for i, f := range found {
+		if f.Hop == 1 && f.Path == ev.Path && baseName(f.Symbol) == baseName(ev.Symbol) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func baseName(s string) string { return s[strings.LastIndex(s, ".")+1:] }
+
+func firstGap(r api.LensResult) string {
+	if len(r.Gaps) == 0 {
+		return "unknown error"
+	}
+
+	return r.Gaps[len(r.Gaps)-1]
+}
+
+// graphFailed answers a lens whose graph call failed: callers and callees fall back to the
+// language server, everything else reports the cause.
+func (e *Env) graphFailed(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats, cause error, name string, withLSP bool) api.LensResult {
+	why := "code graph unavailable: " + shortCause(cause, p.Timeout)
+
+	if withLSP && (kind == api.KindCallers || kind == api.KindCallees) && e.canUseLSP(p) {
+		out := e.runLanguage(ctx, p, l, kind, res, st)
+		out.Gaps = append([]string{clip(why)}, out.Gaps...)
+
+		if out.Status == api.LensResolved {
+			out.Status = api.LensPartial
+		}
+
+		return out
+	}
+
+	switch {
+	case errors.Is(cause, cbm.ErrNotFound):
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%q not found in the code graph", name))
+	case errors.Is(cause, cbm.ErrNotIndexed):
+		res.Gaps = append(res.Gaps, "the project is not indexed in the code graph and reindexing is off")
+	default:
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why))
+	}
+
+	return res
+}
+
+// graphAfterLanguageServer answers a shallow callers or callees lens whose language server failed:
+// the graph takes over, and the language server's failure stays in the gaps.
+func (e *Env) graphAfterLanguageServer(ctx context.Context, p Params, l api.Lens, kind api.Kind, failed api.LensResult, st *Stats) api.LensResult {
+	blank := api.LensResult{ID: failed.ID, Kind: failed.Kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
+	out := e.runGraph(ctx, p, l, kind, blank, st, false)
+	out.Gaps = append(append([]string{}, failed.Gaps...), out.Gaps...)
+
+	return out
+}

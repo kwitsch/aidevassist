@@ -1,4 +1,5 @@
-package lsp
+// Package proc starts child processes so that they end with the daemon.
+package proc
 
 import (
 	"os/exec"
@@ -25,7 +26,7 @@ var spawn = func() *spawner {
 	return s
 }()
 
-// start runs cmd in its own process group, to be ended with the daemon: SIGTERM if the daemon dies.
+// Start runs cmd in its own process group, to be ended with the daemon: SIGTERM if the daemon dies.
 func (s *spawner) start(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
 
@@ -50,4 +51,12 @@ func killGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
 
 	// Children that ignored SIGTERM and outlived their parent.
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+}
+
+// Start runs cmd in its own process group with Pdeathsig, from the thread that never exits.
+func Start(cmd *exec.Cmd) error { return spawn.start(cmd) }
+
+// KillGroup ends the process group of a started cmd: SIGTERM, then SIGKILL after grace.
+func KillGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
+	killGroup(cmd, exited, grace)
 }
