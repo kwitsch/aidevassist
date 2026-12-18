@@ -1,6 +1,6 @@
-@AGENTS.md
+# Claude Code instructions
 
-# Claude Code workflow
+@AGENTS.md
 
 ## Language
 
