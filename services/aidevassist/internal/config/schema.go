@@ -1,0 +1,332 @@
+// Package config holds the daemon configuration: its schema with a class per key, the loader for
+// ~/.config/aidevassist/config.toml and the writer behind `aidevassist config set`.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// Class says who may set a key.
+type Class string
+
+const (
+	// Strict keys come from the daemon configuration only. A project file that sets one is an error.
+	Strict Class = "strict"
+	// Policy keys decide where data may go. A project may set them; loosening needs trust.
+	Policy Class = "policy"
+	// Tuning keys are budgets and timeouts. A project may set them within the daemon's bounds.
+	Tuning Class = "tuning"
+)
+
+// Kind is the value type of a key.
+type Kind int
+
+// Value types. Loaded values are string, int64, float64, bool or []string.
+const (
+	KindString Kind = iota
+	KindInt
+	KindFloat
+	KindBool
+	KindStrings
+)
+
+// Key describes one configuration key.
+type Key struct {
+	Name    string
+	Class   Class
+	Kind    Kind
+	Default any
+	// Enum lists the allowed values of a string key or the allowed elements of a list key.
+	Enum []string
+	// Min and Max bound an integer key, inclusive. Both zero means unbounded.
+	Min, Max int64
+	// Required keys must be set explicitly; `config check` reports them with Prompt.
+	Required bool
+	Prompt   string
+	// External lists the values that send data to a recipient other than this machine and Claude.
+	// A project that selects one of them needs trust.
+	External []string
+
+	check func(any) error
+}
+
+// IsExternal reports whether value activates a recipient outside this machine and Claude.
+func (k Key) IsExternal(value any) bool {
+	s, ok := value.(string)
+
+	return ok && contains(k.External, s)
+}
+
+const (
+	backendClaudeP  = "claude_p"
+	backendExternal = "external"
+)
+
+var schema = []Key{
+	{Name: "s1.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
+	{Name: "s1.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
+	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Required: true, Prompt: "Embedding endpoint (OpenAI-compatible base URL)", check: checkURL},
+	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
+	{Name: "llm.models", Class: Strict, Kind: KindStrings, Default: []string{}},
+	{Name: "llm.strict_public_remote", Class: Strict, Kind: KindBool, Default: false},
+	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}, External: []string{backendExternal}},
+	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal}, Enum: []string{backendClaudeP, backendExternal}},
+	{Name: "loop.claude_p.model", Class: Strict, Default: "haiku"},
+	{Name: "loop.claude_p.max_children", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
+	{Name: "egress.tracked_only", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "egress.gitleaks", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "project.file", Class: Strict, Default: ".aidevassist.toml", check: checkFileName},
+	{Name: "project.require_trust", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "gates.accept", Class: Strict, Kind: KindFloat, Default: 0.85, check: checkUnitInterval},
+	{Name: "gates.reject", Class: Strict, Kind: KindFloat, Default: 0.35, check: checkUnitInterval},
+	{Name: "daemon.idle_exit_ms", Class: Strict, Kind: KindInt, Default: int64(1800000), Min: 0, Max: 86400000},
+	{Name: "daemon.drain_timeout_ms", Class: Strict, Kind: KindInt, Default: int64(30000), Min: 1000, Max: 35000},
+	{Name: "explore.max_lenses", Class: Strict, Kind: KindInt, Default: int64(12), Min: 1, Max: 12},
+	{Name: "explore.tokens_per_lens", Class: Tuning, Kind: KindInt, Default: int64(300), Min: 50, Max: 2000},
+	{Name: "explore.evidence_per_lens", Class: Tuning, Kind: KindInt, Default: int64(8), Min: 1, Max: 32},
+	{Name: "explore.timeout_ms", Class: Tuning, Kind: KindInt, Default: int64(20000), Min: 1000, Max: 120000},
+	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
+	{Name: "explore.bin.git", Class: Strict, Default: "git"},
+	{Name: "explore.bin.rg", Class: Strict, Default: "rg"},
+	{Name: "explore.bin.cbm", Class: Strict, Default: "codebase-memory-mcp"},
+	{Name: "explore.bin.tsls", Class: Strict, Default: "typescript-language-server"},
+	{Name: "explore.bin.node", Class: Strict, Default: "node"},
+	{Name: "explore.bin.claude", Class: Strict, Default: "claude"},
+	{Name: "explore.bin.gitleaks", Class: Strict, Default: "gitleaks"},
+}
+
+var byName = func() map[string]Key {
+	m := make(map[string]Key, len(schema))
+	for _, k := range schema {
+		m[k.Name] = k
+	}
+
+	return m
+}()
+
+// Keys returns the schema in its documented order.
+func Keys() []Key {
+	return append([]Key(nil), schema...)
+}
+
+// Lookup returns the key with the given dotted name.
+func Lookup(name string) (Key, bool) {
+	k, ok := byName[name]
+
+	return k, ok
+}
+
+// Coerce converts a decoded TOML value to the key's type and checks its enum and format.
+// It does not check integer bounds; see InRange and Clamp.
+func Coerce(k Key, raw any) (any, error) {
+	v, err := convert(k, raw)
+	if err != nil {
+		return nil, err
+	}
+
+	if k.check != nil {
+		if err := k.check(v); err != nil {
+			return nil, err
+		}
+	}
+
+	return v, nil
+}
+
+func convert(k Key, raw any) (any, error) {
+	switch k.Kind {
+	case KindString:
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected a string, got %T", raw)
+		}
+
+		return s, checkEnum(k, s)
+	case KindInt:
+		switch n := raw.(type) {
+		case int64:
+			return n, nil
+		case int:
+			return int64(n), nil
+		}
+
+		return nil, fmt.Errorf("expected an integer, got %T", raw)
+	case KindFloat:
+		switch n := raw.(type) {
+		case float64:
+			return n, nil
+		case int64:
+			return float64(n), nil
+		}
+
+		return nil, fmt.Errorf("expected a number, got %T", raw)
+	case KindBool:
+		b, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("expected true or false, got %T", raw)
+		}
+
+		return b, nil
+	case KindStrings:
+		return convertStrings(k, raw)
+	}
+
+	return nil, fmt.Errorf("unsupported kind %d", k.Kind)
+}
+
+func convertStrings(k Key, raw any) (any, error) {
+	var items []any
+
+	switch list := raw.(type) {
+	case []any:
+		items = list
+	case []string:
+		for _, s := range list {
+			items = append(items, s)
+		}
+	default:
+		return nil, fmt.Errorf("expected a list of strings, got %T", raw)
+	}
+
+	out := make([]string, 0, len(items))
+
+	for _, item := range items {
+		s, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected a list of strings, got an element of type %T", item)
+		}
+
+		if err := checkEnum(k, s); err != nil {
+			return nil, err
+		}
+
+		out = append(out, s)
+	}
+
+	return out, nil
+}
+
+func checkEnum(k Key, s string) error {
+	if len(k.Enum) > 0 && !contains(k.Enum, s) {
+		return fmt.Errorf("%q is not one of %s", s, strings.Join(k.Enum, ", "))
+	}
+
+	return nil
+}
+
+// InRange reports an integer value outside the key's bounds.
+func InRange(k Key, v any) error {
+	n, ok := v.(int64)
+	if !ok || (k.Min == 0 && k.Max == 0) || (n >= k.Min && n <= k.Max) {
+		return nil
+	}
+
+	return fmt.Errorf("%d is outside %d..%d", n, k.Min, k.Max)
+}
+
+// Clamp limits an integer value to the key's bounds and reports whether it changed.
+func Clamp(k Key, v any) (any, bool) {
+	n, ok := v.(int64)
+	if !ok || InRange(k, v) == nil {
+		return v, false
+	}
+
+	return min(max(n, k.Min), k.Max), true
+}
+
+// ParseValue converts a command-line string to the key's type. Lists are comma-separated.
+func ParseValue(k Key, s string) (any, error) {
+	switch k.Kind {
+	case KindInt:
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected an integer, got %q", s)
+		}
+
+		return n, nil
+	case KindFloat:
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return nil, fmt.Errorf("expected a number, got %q", s)
+		}
+
+		return f, nil
+	case KindBool:
+		b, err := strconv.ParseBool(s)
+		if err != nil {
+			return nil, fmt.Errorf("expected true or false, got %q", s)
+		}
+
+		return b, nil
+	case KindStrings:
+		out := []string{}
+
+		for _, part := range strings.Split(s, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				out = append(out, part)
+			}
+		}
+
+		return out, nil
+	}
+
+	return s, nil
+}
+
+// Format renders a value for tab-separated output.
+func Format(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case float64:
+		return strconv.FormatFloat(x, 'g', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	case []string:
+		return strings.Join(x, ",")
+	}
+
+	return fmt.Sprint(v)
+}
+
+func contains(list []string, s string) bool {
+	for _, item := range list {
+		if item == s {
+			return true
+		}
+	}
+
+	return false
+}
+
+func checkURL(v any) error {
+	u, err := url.Parse(v.(string))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%q is not an http(s) URL", v)
+	}
+
+	return nil
+}
+
+func checkFileName(v any) error {
+	name := v.(string)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("%q is not a plain file name", name)
+	}
+
+	return nil
+}
+
+func checkUnitInterval(v any) error {
+	if f := v.(float64); f < 0 || f > 1 {
+		return errors.New("must be between 0 and 1")
+	}
+
+	return nil
+}

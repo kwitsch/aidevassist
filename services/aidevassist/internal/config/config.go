@@ -1,0 +1,242 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/BurntSushi/toml"
+)
+
+// Sources of an effective value in the daemon configuration.
+const (
+	SourceDefault = "default"
+	SourceDaemon  = "daemon"
+)
+
+// Problem is one rejected key of a configuration file.
+type Problem struct {
+	Key string
+	Err error
+}
+
+func (p Problem) Error() string { return fmt.Sprintf("%s: %v", p.Key, p.Err) }
+
+// Config is the daemon configuration: the values set in the file on top of the schema defaults.
+type Config struct {
+	path string
+	set  map[string]any
+}
+
+// DefaultPath returns the path of the daemon configuration file.
+func DefaultPath() (string, error) {
+	dir, err := xdgDir("XDG_CONFIG_HOME", ".config")
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(dir, "aidevassist", "config.toml"), nil
+}
+
+// StateDir returns the directory for the daemon's state, such as the trust store.
+func StateDir() (string, error) {
+	dir, err := xdgDir("XDG_STATE_HOME", filepath.Join(".local", "state"))
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(dir, "aidevassist"), nil
+}
+
+func xdgDir(env, fallback string) (string, error) {
+	if dir := os.Getenv(env); filepath.IsAbs(dir) {
+		return dir, nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the home directory: %w", err)
+	}
+
+	return filepath.Join(home, fallback), nil
+}
+
+// Defaults returns the configuration of a machine without a configuration file.
+func Defaults() *Config {
+	return &Config{set: map[string]any{}}
+}
+
+// Load reads the configuration file and rejects it if any key is unknown or invalid.
+// A missing file yields the defaults.
+func Load(path string) (*Config, error) {
+	cfg, problems, err := LoadLenient(path)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(problems) > 0 {
+		errs := make([]error, 0, len(problems))
+		for _, p := range problems {
+			errs = append(errs, p)
+		}
+
+		return nil, fmt.Errorf("%s: %w", path, errors.Join(errs...))
+	}
+
+	return cfg, nil
+}
+
+// LoadLenient reads the configuration file and returns the valid keys together with the rejected
+// ones. Only an unreadable file or a TOML syntax error is an error.
+func LoadLenient(path string) (*Config, []Problem, error) {
+	cfg := &Config{path: path, set: map[string]any{}}
+
+	tree, err := readTree(path)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	flat := Flatten(tree)
+
+	var problems []Problem
+
+	for _, name := range sortedKeys(flat) {
+		k, ok := Lookup(name)
+		if !ok {
+			problems = append(problems, Problem{Key: name, Err: errors.New("unknown key")})
+
+			continue
+		}
+
+		v, err := Coerce(k, flat[name])
+		if err == nil {
+			err = InRange(k, v)
+		}
+
+		if err != nil {
+			problems = append(problems, Problem{Key: name, Err: err})
+
+			continue
+		}
+
+		cfg.set[name] = v
+	}
+
+	return cfg, problems, nil
+}
+
+func readTree(path string) (map[string]any, error) {
+	tree := map[string]any{}
+
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return tree, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read configuration: %w", err)
+	}
+
+	if err := toml.Unmarshal(data, &tree); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return tree, nil
+}
+
+// Flatten turns nested TOML tables into dotted keys.
+func Flatten(tree map[string]any) map[string]any {
+	flat := map[string]any{}
+	flatten("", tree, flat)
+
+	return flat
+}
+
+func flatten(prefix string, tree, flat map[string]any) {
+	for name, v := range tree {
+		if sub, ok := v.(map[string]any); ok {
+			flatten(prefix+name+".", sub, flat)
+
+			continue
+		}
+
+		flat[prefix+name] = v
+	}
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+
+	sort.Strings(keys)
+
+	return keys
+}
+
+// Path returns the file this configuration was loaded from.
+func (c *Config) Path() string { return c.path }
+
+// IsSet reports whether the file sets the key explicitly.
+func (c *Config) IsSet(name string) bool {
+	_, ok := c.set[name]
+
+	return ok
+}
+
+// Source returns where the effective value of the key comes from.
+func (c *Config) Source(name string) string {
+	if c.IsSet(name) {
+		return SourceDaemon
+	}
+
+	return SourceDefault
+}
+
+// Get returns the effective value of a schema key. It panics on a name that is not in the schema.
+func (c *Config) Get(name string) any {
+	if v, ok := c.set[name]; ok {
+		return v
+	}
+
+	k, ok := Lookup(name)
+	if !ok {
+		panic("config: unknown key " + name)
+	}
+
+	return k.Default
+}
+
+// String returns a string key.
+func (c *Config) String(name string) string { return c.Get(name).(string) }
+
+// Int returns an integer key.
+func (c *Config) Int(name string) int64 { return c.Get(name).(int64) }
+
+// Float returns a float key.
+func (c *Config) Float(name string) float64 { return c.Get(name).(float64) }
+
+// Bool returns a boolean key.
+func (c *Config) Bool(name string) bool { return c.Get(name).(bool) }
+
+// Strings returns a list key.
+func (c *Config) Strings(name string) []string { return c.Get(name).([]string) }
+
+// Missing returns the keys that must be set explicitly and are not: the required keys, and
+// llm.url once loop.backend selects the external endpoint.
+func (c *Config) Missing() []Key {
+	var missing []Key
+
+	for _, k := range schema {
+		needed := k.Required || (k.Name == "llm.url" && c.String("loop.backend") == backendExternal)
+		if needed && !c.IsSet(k.Name) {
+			missing = append(missing, k)
+		}
+	}
+
+	return missing
+}
