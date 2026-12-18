@@ -16,7 +16,10 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
@@ -32,6 +35,8 @@ type Options struct {
 	ConfigPath string
 	// TrustPath is the trust store file.
 	TrustPath string
+	// LogPath is the explore journal (JSONL). Empty disables it.
+	LogPath string
 	// Reload asks for a configuration reload with every value received (SIGHUP).
 	Reload <-chan struct{}
 }
@@ -43,11 +48,21 @@ type Daemon struct {
 	trust *trust.Store
 	state atomic.Pointer[loadedConfig]
 	idle  idleTracker
+	log   *obs.Log
 }
 
 type loadedConfig struct {
 	cfg *config.Config
 	at  time.Time
+	// lenses holds the backends of this configuration, so that a call keeps the one it started with.
+	lenses *lens.Env
+}
+
+func newLoadedConfig(cfg *config.Config, at time.Time) *loadedConfig {
+	return &loadedConfig{cfg: cfg, at: at, lenses: &lens.Env{
+		Search: rg.Searcher{Bin: cfg.String("explore.bin.rg")},
+		Slots:  make(chan struct{}, cfg.Int("explore.limits.rg")),
+	}}
 }
 
 // New loads the configuration and returns a daemon. An invalid configuration file is an error:
@@ -59,8 +74,8 @@ func New(opts Options) (*Daemon, error) {
 	}
 
 	now := time.Now()
-	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath)}
-	d.state.Store(&loadedConfig{cfg: cfg, at: now})
+	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath)}
+	d.state.Store(newLoadedConfig(cfg, now))
 	d.idle.since = now
 
 	return d, nil
@@ -78,7 +93,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(&loadedConfig{cfg: cfg, at: time.Now()})
+	d.state.Store(newLoadedConfig(cfg, time.Now()))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 

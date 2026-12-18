@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -161,7 +162,12 @@ func daemonOptions() (daemon.Options, error) {
 		return daemon.Options{}, err
 	}
 
-	return daemon.Options{ConfigPath: configPath, TrustPath: trustPath}, nil
+	stateDir, err := config.StateDir()
+	if err != nil {
+		return daemon.Options{}, err
+	}
+
+	return daemon.Options{ConfigPath: configPath, TrustPath: trustPath, LogPath: filepath.Join(stateDir, "explore.jsonl")}, nil
 }
 
 // serve runs the daemon until SIGTERM or SIGINT; SIGHUP reloads the configuration.

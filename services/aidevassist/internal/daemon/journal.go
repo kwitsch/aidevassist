@@ -1,0 +1,110 @@
+package daemon
+
+import (
+	"errors"
+	"log"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+)
+
+// tuningKeys are the effective values whose source the journal records.
+var tuningKeys = []string{"explore.tokens_per_lens", "explore.evidence_per_lens", "explore.timeout_ms"}
+
+// trace is what a call knows beyond its output, for the journal.
+type trace struct {
+	root, head string
+	queueMs    []int64
+	tuning     map[string]tuningEntry
+}
+
+type tuningEntry struct {
+	Value  any    `json:"value"`
+	Source string `json:"source"`
+}
+
+func tuningOf(eff *api.EffectiveConfig) map[string]tuningEntry {
+	out := make(map[string]tuningEntry, len(tuningKeys))
+
+	for _, k := range tuningKeys {
+		e, _ := eff.Entry(k)
+		out[k] = tuningEntry{Value: e.Value, Source: e.Source}
+	}
+
+	return out
+}
+
+type journalEntry struct {
+	Time      string                 `json:"ts"`
+	Client    string                 `json:"client,omitempty"`
+	PID       int                    `json:"pid,omitempty"`
+	Depth     int                    `json:"depth,omitempty"`
+	Root      string                 `json:"root,omitempty"`
+	Head      string                 `json:"head,omitempty"`
+	TaskBytes int                    `json:"taskBytes"`
+	Ms        int64                  `json:"ms"`
+	Cached    bool                   `json:"cached"`
+	Warm      bool                   `json:"warm"`
+	Error     string                 `json:"error,omitempty"`
+	Tuning    map[string]tuningEntry `json:"tuning,omitempty"`
+	Lenses    []journalLens          `json:"lenses,omitempty"`
+}
+
+// journalLens describes a lens without its query: the journal holds no task or query text.
+type journalLens struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Status    string   `json:"status"`
+	Backends  []string `json:"backends"`
+	Evidence  int      `json:"evidence"`
+	Total     int      `json:"total"`
+	Truncated bool     `json:"truncated"`
+	Ms        int64    `json:"ms"`
+	QueueMs   int64    `json:"queueMs"`
+}
+
+// journal writes the entry of one call. A failing journal never fails the call.
+func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *trace, err error, took time.Duration) {
+	e := journalEntry{
+		Time: time.Now().UTC().Format(time.RFC3339Nano), Client: req.Scope.Client, PID: req.Scope.PID, Depth: req.Scope.Depth,
+		TaskBytes: len(req.Input.Task), Ms: took.Milliseconds(),
+	}
+
+	if err != nil {
+		e.Error = errorCode(err)
+	}
+
+	if out != nil && tr != nil {
+		e.Root, e.Head, e.Tuning, e.Warm = tr.root, tr.head, tr.tuning, out.Daemon.Warm
+
+		for i, l := range out.Lenses {
+			e.Lenses = append(e.Lenses, journalLens{
+				ID: l.ID, Kind: string(l.Kind), Status: string(l.Status), Backends: l.Backends, Evidence: len(l.Evidence),
+				Total: l.Total, Truncated: l.Truncated, Ms: l.Ms, QueueMs: tr.queueMs[i],
+			})
+		}
+	}
+
+	if err := d.log.Write(e); err != nil {
+		log.Printf("journal: %v", err)
+	}
+}
+
+func errorCode(err error) string {
+	var (
+		reqErr *requestError
+		cfgErr *projcfg.Error
+	)
+
+	switch {
+	case errors.As(err, &reqErr):
+		return reqErr.code
+	case errors.As(err, &cfgErr):
+		return api.CodeConfig
+	case errors.Is(err, projcfg.ErrNotRepo):
+		return api.CodeBadRequest
+	}
+
+	return api.CodeInternal
+}
