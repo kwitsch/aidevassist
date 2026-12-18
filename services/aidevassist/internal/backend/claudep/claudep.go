@@ -1,0 +1,161 @@
+// Package claudep answers concept questions by starting `claude -p` in the working tree. The
+// agent reads code with read-only tools and returns locations; nothing it quotes is passed on.
+package claudep
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
+)
+
+// EnvDepth marks a child so that its own explore calls start no further agents.
+const EnvDepth = "EXPLORE_DEPTH"
+
+const maxOutput = 1 << 20
+
+// Finding is one location the agent named.
+type Finding struct {
+	Path   string `json:"path"`
+	Line   int    `json:"line"`
+	Role   string `json:"role,omitempty"`
+	Symbol string `json:"symbol,omitempty"`
+}
+
+// Runner starts claude children, at most Limit at a time over everything that shares the limit.
+type Runner struct {
+	// Bin is the absolute path of claude, or a name found on PATH.
+	Bin   string
+	Model string
+	// BudgetUSD caps the spend of one child; 0 sets no cap.
+	BudgetUSD float64
+	// Limit is shared with every other user of claude children.
+	Limit *sched.Sched
+	// Grace is the time between SIGTERM and SIGKILL when a child must stop.
+	Grace time.Duration
+}
+
+// Ask runs one question with cwd = root and returns the findings. The wait for a child slot and
+// the run share ctx.
+func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, error) {
+	release, err := r.Limit.Acquire(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("waiting for a claude child: %w", err)
+	}
+
+	defer release()
+
+	args := []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
+		"--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob"}
+	if r.Model != "" {
+		args = append(args, "--model", r.Model)
+	}
+
+	if r.BudgetUSD > 0 {
+		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
+	}
+
+	var out, errb limited
+
+	cmd := exec.Command(r.Bin, args...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), EnvDepth+"=1")
+	cmd.Stdin = strings.NewReader(prompt(task, query))
+	cmd.Stdout, cmd.Stderr = &out, &errb
+
+	if err := proc.Start(cmd); err != nil {
+		return nil, fmt.Errorf("starting claude: %w", err)
+	}
+
+	exited := make(chan struct{})
+	waited := make(chan error, 1)
+
+	go func() { waited <- cmd.Wait(); close(exited) }()
+
+	select {
+	case err = <-waited:
+	case <-ctx.Done():
+		proc.KillGroup(cmd, exited, r.Grace)
+
+		return nil, ctx.Err()
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("claude: %w%s", err, tail(errb.String()))
+	}
+
+	return parse(out.Bytes())
+}
+
+func prompt(task, query string) string {
+	return "You explore the code in the current directory. Answer the question with locations only.\n" +
+		"Use Read, Grep and Glob. Never quote source or write prose: reply with one JSON object\n" +
+		`{"findings":[{"path":"relative/path","line":1,"role":"entry|definition|caller|related","symbol":"Name"}]}` + "\n" +
+		"and nothing else. Paths are relative to the current directory; lines are 1-based; at most 12 findings.\n\n" +
+		"task: " + task + "\nquestion: " + query + "\n"
+}
+
+type envelope struct {
+	IsError bool   `json:"is_error"`
+	Result  string `json:"result"`
+}
+
+func parse(raw []byte) ([]Finding, error) {
+	var env envelope
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
+		return nil, errors.New("claude answered something other than JSON")
+	}
+
+	if env.IsError {
+		return nil, errors.New("claude reported an error:" + tail(env.Result))
+	}
+
+	start, end := strings.Index(env.Result, "{"), strings.LastIndex(env.Result, "}")
+	if start < 0 || end < start {
+		return nil, errors.New("claude's answer holds no findings object")
+	}
+
+	var body struct {
+		Findings *[]Finding `json:"findings"`
+	}
+
+	if err := json.Unmarshal([]byte(env.Result[start:end+1]), &body); err != nil || body.Findings == nil {
+		return nil, errors.New("claude's answer holds no findings object")
+	}
+
+	return *body.Findings, nil
+}
+
+// tail returns a short, single-line excerpt for an error message.
+func tail(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 120 {
+		s = s[:120]
+	}
+
+	if s == "" {
+		return ""
+	}
+
+	return ": " + s
+}
+
+// limited keeps at most maxOutput bytes and drops the rest.
+type limited struct{ bytes.Buffer }
+
+func (l *limited) Write(p []byte) (int, error) {
+	if room := maxOutput - l.Len(); room > 0 {
+		l.Buffer.Write(p[:min(room, len(p))])
+	}
+
+	return len(p), nil
+}

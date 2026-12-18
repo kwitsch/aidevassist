@@ -39,6 +39,8 @@ type Env struct {
 	LSP Provider
 	// Graph answers impact and deep caller or callee lenses. Nil means no code graph.
 	Graph Graph
+	// Concept answers concept lenses. Nil means the mode is off.
+	Concept Concept
 	// Judge scores how relevant text and symbol hits are for the task. Nil means no filter.
 	Judge Judge
 	// Slots limits concurrent searches over all calls: a search holds one slot while it runs.
@@ -60,6 +62,10 @@ type Params struct {
 	Accept, Reject float64
 	// TokensPerLens bounds the evidence of one lens; 0 means no bound.
 	TokensPerLens int
+	// ConceptTimeout bounds a concept lens, which starts an agent; 0 means Timeout.
+	ConceptTimeout time.Duration
+	// Depth is the nesting level of the calling session (EXPLORE_DEPTH); above zero no agent starts.
+	Depth int
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
@@ -98,6 +104,12 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		defer cancel()
 
 		res = e.runGraph(ctx, p, l, kind, res, &stats, true)
+
+		return finish(0)
+	}
+
+	if kind == api.KindConcept {
+		res = e.runConcept(ctx, p, l, res)
 
 		return finish(0)
 	}
