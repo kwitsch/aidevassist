@@ -107,16 +107,24 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	timeoutKey, _ := config.Lookup("explore.timeout_ms")
 	tokensKey, _ := config.Lookup("explore.tokens_per_lens")
 	params := lens.Params{
-		Root:          root,
-		EvidenceLimit: effInt(eff, "explore.evidence_per_lens"),
-		Timeout:       time.Duration(budgetTimeoutMs(req.Input.Budget, effInt(eff, "explore.timeout_ms"), int(timeoutKey.Min), int(timeoutKey.Max))) * time.Millisecond,
-		Task:          req.Input.Task,
-		Accept:        cfg.Float("gates.accept"),
-		Reject:        cfg.Float("gates.reject"),
-		TokensPerLens: budgetTokens(req.Input.Budget, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
+		Root:           root,
+		EvidenceLimit:  effInt(eff, "explore.evidence_per_lens"),
+		Timeout:        time.Duration(budgetTimeoutMs(req.Input.Budget, effInt(eff, "explore.timeout_ms"), int(timeoutKey.Min), int(timeoutKey.Max))) * time.Millisecond,
+		Task:           req.Input.Task,
+		Accept:         cfg.Float("gates.accept"),
+		Reject:         cfg.Float("gates.reject"),
+		Depth:          req.Scope.Depth,
+		ConceptTimeout: time.Duration(cfg.Int("explore.concept.timeout_ms")) * time.Millisecond,
+		TokensPerLens:  budgetTokens(req.Input.Budget, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
 	}
 
 	conn := connOf(ctx)
+
+	env := state.lenses
+	if effString(eff, "explore.concept.mode") != "claude_p" {
+		off := *env
+		off.Concept, env = nil, &off
+	}
 
 	release, err := d.calls.Acquire(ctx, conn)
 	if err != nil {
@@ -162,7 +170,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 			var st lens.Stats
 
-			out.Lenses[i], st = d.runLens(ctx, state.lenses, conn, params, l)
+			out.Lenses[i], st = d.runLens(ctx, env, conn, params, l)
 			tr.queueMs[i] = st.QueueMs
 
 			if st.LSP {
@@ -181,6 +189,14 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
 
 	return out, tr, nil
+}
+
+// effString reads a string key of the session's effective configuration.
+func effString(eff *api.EffectiveConfig, key string) string {
+	e, _ := eff.Entry(key)
+	s, _ := e.Value.(string)
+
+	return s
 }
 
 // effInt reads an integer key of the session's effective configuration.

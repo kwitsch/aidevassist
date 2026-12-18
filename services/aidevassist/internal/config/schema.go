@@ -76,6 +76,7 @@ var schema = []Key{
 	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}, External: []string{backendExternal}},
 	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal}, Enum: []string{backendClaudeP, backendExternal}},
 	{Name: "loop.claude_p.model", Class: Strict, Default: "haiku"},
+	{Name: "loop.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 0.25, check: checkBudget},
 	{Name: "loop.claude_p.max_children", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
 	{Name: "egress.tracked_only", Class: Strict, Kind: KindBool, Default: true},
 	{Name: "egress.gitleaks", Class: Strict, Kind: KindBool, Default: true},
@@ -101,6 +102,7 @@ var schema = []Key{
 	{Name: "explore.lsp.typescript.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 	{Name: "explore.lsp.typescript.max_open_documents", Class: Strict, Kind: KindInt, Default: int64(64), Min: 1, Max: 1024},
 	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
+	{Name: "explore.concept.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(90000), Min: 5000, Max: 600000},
 	{Name: "explore.cbm.mode", Class: Strict, Default: "mcp", Enum: []string{"mcp", "cli"}},
 	{Name: "explore.cbm.max_output_tokens", Class: Strict, Kind: KindInt, Default: int64(1500), Min: 100, Max: 20000},
 	{Name: "explore.cbm.reindex_on_stale", Class: Strict, Kind: KindBool, Default: true},
@@ -342,6 +344,14 @@ func checkFileName(v any) error {
 func checkUnitInterval(v any) error {
 	if f := v.(float64); f < 0 || f > 1 {
 		return errors.New("must be between 0 and 1")
+	}
+
+	return nil
+}
+
+func checkBudget(v any) error {
+	if f := v.(float64); f <= 0 || f > 20 {
+		return errors.New("must be above 0 and at most 20")
 	}
 
 	return nil

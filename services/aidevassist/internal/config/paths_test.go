@@ -180,3 +180,21 @@ func TestLimitKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudePBudgetKey(t *testing.T) {
+	k, ok := Lookup("loop.claude_p.max_budget_usd")
+	if !ok || k.Class != Strict || k.Kind != KindFloat || k.Default != 0.25 {
+		t.Fatalf("key = %+v, %v", k, ok)
+	}
+
+	if _, err := Load(write(t, "[loop.claude_p]\nmax_budget_usd = 0\n")); err == nil {
+		t.Error("a zero budget must be refused")
+	}
+}
+
+func TestConceptTimeoutKey(t *testing.T) {
+	k, ok := Lookup("explore.concept.timeout_ms")
+	if !ok || k.Class != Strict || k.Kind != KindInt || k.Default != int64(90000) || k.Min != 5000 || k.Max != 600000 {
+		t.Fatalf("key = %+v, %v", k, ok)
+	}
+}

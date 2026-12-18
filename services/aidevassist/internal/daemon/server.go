@@ -17,6 +17,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
@@ -60,6 +61,8 @@ type Daemon struct {
 	// reload does not resize them, so that the limits stay global while old and new calls overlap.
 	lenses *sched.Sched
 	calls  *sched.Keyed
+	// children limits claude children over everything that starts them (loop.claude_p.max_children).
+	children *sched.Sched
 }
 
 type loadedConfig struct {
@@ -71,7 +74,7 @@ type loadedConfig struct {
 	d1 *d1.Client
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children *sched.Sched) *loadedConfig {
 	judge := &d1.Client{
 		URL:     cfg.String("s1.url"),
 		Timeout: time.Duration(cfg.Int("s1.timeout_ms")) * time.Millisecond,
@@ -83,7 +86,14 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		LSP:    lens.PoolProvider{Pool: pool},
 		Graph:  graph,
 		Judge:  judge,
-		Slots:  make(chan struct{}, cfg.Int("explore.limits.rg")),
+		Concept: &claudep.Runner{
+			Bin:       cfg.String("explore.bin.claude"),
+			Model:     cfg.String("loop.claude_p.model"),
+			BudgetUSD: cfg.Float("loop.claude_p.max_budget_usd"),
+			Limit:     children,
+			Grace:     2 * time.Second,
+		},
+		Slots: make(chan struct{}, cfg.Int("explore.limits.rg")),
 	}}
 }
 
@@ -156,7 +166,8 @@ func New(opts Options) (*Daemon, error) {
 	d.graph, d.cbm = newGraph(cfg)
 	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph))
+	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children))
 	d.idle.since = now
 
 	return d, nil
@@ -174,7 +185,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 

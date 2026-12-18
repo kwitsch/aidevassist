@@ -357,7 +357,7 @@ CBM rule: all CBM processes need the same version. Update order per Repo spec §
 
 ### 7.6 Scheduling
 
-State: in the repository (M4), except the shared `claude -p` limit (M5).
+State: in the repository (M4); the shared `claude -p` limit is in §8.4 (M5).
 
 | Resource                         | Limit (default)                                                            |
 | -------------------------------- | -------------------------------------------------------------------------- |
@@ -395,7 +395,7 @@ State: in the repository (M3, M4); the rg, scope, anchor and repository-state ca
 
 ## 8. Backends
 
-State: rg, LSP, CBM and d1 in the repository; concept lenses open (M5).
+State: rg, LSP, CBM, d1 and concept lenses in the repository.
 
 ### 8.1 CBM
 
@@ -474,6 +474,19 @@ As Spec v1 §11 with three changes:
 - The recursion guard checks `Scope.Depth` from the request, not the daemon's environment.
 - The switch is the policy key `explore.concept.mode` (`off` | `claude_p`), settable from the project file. Model and caps come from `[loop.claude_p]`.
 
+The text of Spec v1 §11 was not available; the rest is defined from the Go side (`internal/backend/claudep`, `internal/lens/concept.go`):
+
+| Item            | Decision                                                                                                                                                                                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command         | `claude -p --output-format json --no-session-persistence --strict-mcp-config --permission-mode dontAsk --tools Read,Grep,Glob [--model M] [--max-budget-usd N]`. The child reads code but cannot write, run commands or reach MCP servers.                          |
+| Input           | The prompt goes through stdin, never the command line, so the task and query do not show in the process list.                                                                                                                                                       |
+| Answer          | One JSON object `{"findings": [{"path", "line", "role", "symbol"}]}` inside the `result` field. Prose around the object is tolerated; a missing object, `is_error` or a non-zero exit is an error (status `error`, gap with the first 120 bytes of the reason).     |
+| Evidence        | Locations only, `via = claude_p`, no `p`. A finding with a path outside the root or a line below 1 is dropped and counted in a gap. At most `explore.evidence_per_lens` are kept (`truncated`, `next = refine`). A gap tells the caller that the agent's reading is unverified. |
+| Recursion       | A request with `Scope.Depth > 0` gets `unresolved` and a gap, and no child starts. The daemon's own environment is not consulted. Children get `EXPLORE_DEPTH=1`, which the wrapper reports as `Scope.Depth`.                                                         |
+| Limits          | One `sched.Sched` of `loop.claude_p.max_children` slots (default 2), built once at start and meant to be shared with `delegate`. The wait comes off `explore.concept.timeout_ms` (default 90000, strict, 5000..600000). A child that outlives its context is killed (SIGTERM, then SIGKILL after 2 s) with its process group. |
+| Spend           | `loop.claude_p.max_budget_usd` (strict, default 0.25, above 0 up to 20) per child.                                                                                                                                                                                  |
+| Not filtered    | d1 does not score concept evidence: the agent already judged relevance, and `filterable` accepts only `rg` evidence.                                                                                                                                                |
+
 ### 8.5 Decision model (d1)
 
 In `internal/backend/d1` (client) and `internal/lens/filter.go` (use). The text of Spec v1 §8 and of the Daemon spec was not available; the contract below is defined from the Go side and is open item 16.
@@ -520,6 +533,7 @@ timeout_ms = 20000                      # tuning, 1000..120000
 
 [explore.concept]
 mode = "off"                            # policy: off | claude_p
+timeout_ms = 90000                      # strict, 5000..600000: one concept lens, including the wait for a child
 
 [explore.limits]
 rg = 4                                  # strict, 1..32: searches at once over all calls
@@ -559,7 +573,7 @@ Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, 
 
 ### 10.2 Planned keys (not in the schema)
 
-None. Every key the milestones M0 to M4 need is in §10.1; M5 adds `explore.concept.*` only if the existing keys do not suffice.
+None. M5 added `explore.concept.timeout_ms` and `loop.claude_p.max_budget_usd`, both strict.
 
 ## 11. Failure behavior
 
@@ -632,7 +646,7 @@ CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the 
 | M2  | LSP pool, anchor resolution, idle condition, LSP keys, installation of the LSP servers                                                                                        | `definition`, `references`, `implementations`, `outline`, `callers`/`callees` depth 1 | done         |
 | M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | done         |
 | M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs (counters in `status`, `filtered` in the journal)                                                             | compact output, several sessions at once                                              | done (PR 10) |
-| M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | open         |
+| M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | done (PR 11) |
 | M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | open         |
 | M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | open         |
 
@@ -688,7 +702,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 | Binary    | `version`, `daemon`, `config`, `trust`, `cli health`, `cli explore`, `mcp`                                               | `doctor`                                                 |
 | Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
 | Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
-| Config    | schema with classes, 24 `explore.*` keys, project file, trust                                                            | –                                                        |
+| Config    | schema with classes, 25 `explore.*` keys, project file, trust                                                            | –                                                        |
 | git       | `Toplevel`, `CommonDir`, `Head` with a fixed environment                                                                 | dirty hash                                               |
 | Packages  | `api`, `config`, `daemon`, `projcfg`, `trust`, `rpc`, `front` (scope, MCP server)                                        | pipeline, backends, `s1`, `cache`, `obs`                 |
 | Plugin    | MCP entry `aidevassist`                                                                                                  | –                                                        |
