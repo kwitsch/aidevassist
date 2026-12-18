@@ -1,0 +1,303 @@
+package projcfg
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+)
+
+// fakeTrust trusts exactly one hash per common directory.
+type fakeTrust map[string]string
+
+func (f fakeTrust) Trusted(commonDir, sha string) (bool, error) {
+	return f[commonDir] == sha && sha != "", nil
+}
+
+type brokenTrust struct{}
+
+func (brokenTrust) Trusted(string, string) (bool, error) {
+	return true, errors.New("store unreadable")
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func repo(t *testing.T, projectFile string) string {
+	t.Helper()
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	git(t, dir, "init", "-q")
+
+	if projectFile != "" {
+		writeFile(t, filepath.Join(dir, ".aidevassist.toml"), projectFile)
+	}
+
+	return dir
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func daemonConfig(t *testing.T, content string) *config.Config {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeFile(t, path, content)
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("daemon config: %v", err)
+	}
+
+	return cfg
+}
+
+func resolve(t *testing.T, cfg *config.Config, trust Trust, dir string) *api.EffectiveConfig {
+	t.Helper()
+
+	eff, err := Resolve(context.Background(), cfg, trust, ExecGit{Bin: "git"}, dir)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+
+	return eff
+}
+
+func entry(t *testing.T, eff *api.EffectiveConfig, key string) api.ConfigEntry {
+	t.Helper()
+
+	e, ok := eff.Entry(key)
+	if !ok {
+		t.Fatalf("no entry for %s", key)
+	}
+
+	return e
+}
+
+func TestWithoutProjectFileTheDaemonConfigApplies(t *testing.T) {
+	cfg := daemonConfig(t, "[s1]\nurl = \"http://s1:1\"\n")
+	eff := resolve(t, cfg, fakeTrust{}, repo(t, ""))
+
+	if e := entry(t, eff, "s1.url"); e.Value != "http://s1:1" || e.Source != api.SourceDaemon || e.Class != "strict" {
+		t.Errorf("s1.url = %+v", e)
+	}
+
+	if e := entry(t, eff, "loop.backend"); e.Value != "claude_p" || e.Source != api.SourceDefault {
+		t.Errorf("loop.backend = %+v", e)
+	}
+
+	if eff.File != "" || eff.Home == "" || eff.CommonDir == "" {
+		t.Errorf("file = %q, home = %q, commonDir = %q", eff.File, eff.Home, eff.CommonDir)
+	}
+
+	if all := resolve(t, cfg, fakeTrust{}, ""); len(all.Entries) != len(config.Keys()) || all.Home != "" {
+		t.Errorf("without a project: %d entries, home %q", len(all.Entries), all.Home)
+	}
+}
+
+func TestProjectFileIsRejectedAsAWhole(t *testing.T) {
+	cases := map[string]struct{ file, want string }{
+		"strict endpoint":   {"[llm]\nurl = \"http://evil:1\"\n", "llm.url: strict key"},
+		"strict decision":   {"[s1]\nurl = \"http://evil:1\"\n", "s1.url: strict key"},
+		"strict may-set":    {"[loop]\nproject_may_set = [\"external\"]\n", "loop.project_may_set: strict key"},
+		"strict trust rule": {"[project]\nrequire_trust = false\n", "project.require_trust: strict key"},
+		"unknown key":       {"[loop]\nbackends = \"external\"\n", "loop.backends: unknown key"},
+		"bad value":         {"[loop]\nbackend = \"cloud\"\n", "loop.backend"},
+		"wrong type":        {"[explore]\ntokens_per_lens = \"many\"\n", "explore.tokens_per_lens"},
+		"syntax":            {"[loop\n", "toml"},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			// A valid key next to the bad one must not get through either.
+			dir := repo(t, c.file+"\n[explore.concept]\nmode = \"claude_p\"\n")
+
+			_, err := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, dir)
+
+			var cfgErr *Error
+			if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want a config error containing %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestExternalBackendNeedsTrust(t *testing.T) {
+	dir := repo(t, "[loop]\nbackend = \"external\"\n")
+	cfg := config.Defaults()
+
+	eff := resolve(t, cfg, fakeTrust{}, dir)
+
+	e := entry(t, eff, "loop.backend")
+	if e.Value != "claude_p" || e.Source != api.SourceProjectUntrusted || e.Requested != "external" || e.Note == "" {
+		t.Fatalf("untrusted: %+v", e)
+	}
+
+	trust := fakeTrust{eff.CommonDir: eff.FileSHA256}
+
+	if e := entry(t, resolve(t, cfg, trust, dir), "loop.backend"); e.Value != "external" || e.Source != api.SourceProject || e.Requested != nil {
+		t.Errorf("trusted: %+v", e)
+	}
+
+	// One changed byte invalidates the approval.
+	writeFile(t, filepath.Join(dir, ".aidevassist.toml"), "[loop]\nbackend = \"external\" \n")
+
+	if e := entry(t, resolve(t, cfg, trust, dir), "loop.backend"); e.Value != "claude_p" || e.Source != api.SourceProjectUntrusted {
+		t.Errorf("after a change: %+v", e)
+	}
+
+	// A trust store that cannot be read never counts as approval.
+	if e := entry(t, resolve(t, cfg, brokenTrust{}, dir), "loop.backend"); e.Value != "claude_p" || !strings.Contains(e.Note, "unreadable") {
+		t.Errorf("broken store: %+v", e)
+	}
+}
+
+func TestTrustCoversWorktreesWithTheSameFile(t *testing.T) {
+	dir := repo(t, "[loop]\nbackend = \"external\"\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "init")
+
+	worktree := filepath.Join(filepath.Dir(dir), filepath.Base(dir)+"-wt")
+	git(t, dir, "worktree", "add", "-q", worktree)
+	t.Cleanup(func() { _ = os.RemoveAll(worktree) })
+
+	cfg := config.Defaults()
+	main := resolve(t, cfg, fakeTrust{}, dir)
+	trust := fakeTrust{main.CommonDir: main.FileSHA256}
+
+	eff := resolve(t, cfg, trust, worktree)
+	if eff.Home == main.Home || eff.CommonDir != main.CommonDir {
+		t.Fatalf("worktree home = %q, commonDir = %q; main home = %q, commonDir = %q", eff.Home, eff.CommonDir, main.Home, main.CommonDir)
+	}
+
+	if e := entry(t, eff, "loop.backend"); e.Value != "external" || e.Source != api.SourceProject {
+		t.Errorf("worktree with the same file: %+v", e)
+	}
+
+	writeFile(t, filepath.Join(worktree, ".aidevassist.toml"), "[loop]\nbackend = \"external\"\n# edited\n")
+
+	if e := entry(t, resolve(t, cfg, trust, worktree), "loop.backend"); e.Source != api.SourceProjectUntrusted {
+		t.Errorf("worktree with a changed file: %+v", e)
+	}
+}
+
+func TestTighteningNeedsNoTrust(t *testing.T) {
+	cfg := daemonConfig(t, "[loop]\nbackend = \"external\"\n")
+
+	eff := resolve(t, cfg, fakeTrust{}, repo(t, "[loop]\nbackend = \"claude_p\"\n"))
+	if e := entry(t, eff, "loop.backend"); e.Value != "claude_p" || e.Source != api.SourceProject {
+		t.Errorf("tightened: %+v", e)
+	}
+
+	// Asking for what the daemon already does is no loosening.
+	eff = resolve(t, cfg, fakeTrust{}, repo(t, "[loop]\nbackend = \"external\"\n"))
+	if e := entry(t, eff, "loop.backend"); e.Value != "external" || e.Source != api.SourceProject {
+		t.Errorf("same as daemon: %+v", e)
+	}
+}
+
+func TestDaemonCanForbidTheExternalBackend(t *testing.T) {
+	cfg := daemonConfig(t, "[loop]\nproject_may_set = [\"claude_p\"]\n")
+
+	_, err := Resolve(context.Background(), cfg, fakeTrust{}, ExecGit{Bin: "git"}, repo(t, "[loop]\nbackend = \"external\"\n"))
+	if err == nil || !strings.Contains(err.Error(), "loop.project_may_set") {
+		t.Errorf("err = %v, want a rejection by loop.project_may_set", err)
+	}
+}
+
+func TestRequireTrustOff(t *testing.T) {
+	cfg := daemonConfig(t, "[project]\nrequire_trust = false\n")
+
+	eff := resolve(t, cfg, fakeTrust{}, repo(t, "[loop]\nbackend = \"external\"\n"))
+	if e := entry(t, eff, "loop.backend"); e.Value != "external" || e.Source != api.SourceProject {
+		t.Errorf("require_trust = false: %+v", e)
+	}
+}
+
+func TestTuningIsClampedAndPolicyWithoutRecipientApplies(t *testing.T) {
+	eff := resolve(t, config.Defaults(), fakeTrust{}, repo(t, "[explore]\ntokens_per_lens = 999999\nevidence_per_lens = 4\n[explore.concept]\nmode = \"claude_p\"\n"))
+
+	if e := entry(t, eff, "explore.tokens_per_lens"); e.Value != int64(2000) || e.Requested != int64(999999) || e.Source != api.SourceProject || e.Note == "" {
+		t.Errorf("clamped: %+v", e)
+	}
+
+	if e := entry(t, eff, "explore.evidence_per_lens"); e.Value != int64(4) || e.Requested != nil {
+		t.Errorf("in range: %+v", e)
+	}
+
+	if e := entry(t, eff, "explore.concept.mode"); e.Value != "claude_p" || e.Source != api.SourceProject {
+		t.Errorf("concept mode: %+v", e)
+	}
+}
+
+func TestSymlinkOutOfTheRepositoryIsRejected(t *testing.T) {
+	dir := repo(t, "")
+	outside := filepath.Join(t.TempDir(), "elsewhere.toml")
+	writeFile(t, outside, "[explore]\ntokens_per_lens = 100\n")
+
+	if err := os.Symlink(outside, filepath.Join(dir, ".aidevassist.toml")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, dir)
+
+	var cfgErr *Error
+	if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), "outside the repository") {
+		t.Errorf("err = %v, want a config error about a path outside the repository", err)
+	}
+
+	// A symlink that stays inside the repository is fine.
+	inside := repo(t, "")
+	writeFile(t, filepath.Join(inside, "real.toml"), "[explore]\ntokens_per_lens = 100\n")
+
+	if err := os.Symlink("real.toml", filepath.Join(inside, ".aidevassist.toml")); err != nil {
+		t.Fatal(err)
+	}
+
+	if e := entry(t, resolve(t, config.Defaults(), fakeTrust{}, inside), "explore.tokens_per_lens"); e.Value != int64(100) {
+		t.Errorf("symlink inside: %+v", e)
+	}
+}
+
+func TestSubdirectoryUsesTheRepositoryRoot(t *testing.T) {
+	dir := repo(t, "[explore]\ntokens_per_lens = 100\n")
+	sub := filepath.Join(dir, "a", "b")
+
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	eff := resolve(t, config.Defaults(), fakeTrust{}, sub)
+	if eff.Home != dir || entry(t, eff, "explore.tokens_per_lens").Value != int64(100) {
+		t.Errorf("home = %q, want %q", eff.Home, dir)
+	}
+}
+
+func TestOutsideARepository(t *testing.T) {
+	_, err := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, t.TempDir())
+	if !errors.Is(err, ErrNotRepo) {
+		t.Errorf("err = %v, want ErrNotRepo", err)
+	}
+}

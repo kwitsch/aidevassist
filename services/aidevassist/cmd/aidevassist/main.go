@@ -13,24 +13,33 @@ import (
 	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
 const (
 	exitFailure = 1
 	exitUsage   = 2
+	// exitIncomplete is the exit code of `config check` when required keys are missing.
+	exitIncomplete = 3
 )
 
 // planned lists the subcommands of the design that this scaffold does not implement yet.
-var planned = map[string]bool{"mcp": true, "cli": true, "trust": true, "config": true, "doctor": true}
+var planned = map[string]bool{"mcp": true, "cli": true, "doctor": true}
 
 const usage = `Usage: aidevassist <command> [flags]
 
 Commands:
   version [--json]                        print build information
   daemon [--foreground --socket <path>]   run the daemon (default: on the socket passed by systemd)
+  config check [--format tsv]             list required keys that are missing (exit 3 if any)
+  config set <key> <value>                validate a value and write it to the daemon configuration
+  config show [--project <dir>] [--json]  print the effective configuration with the source of each key
+  trust [<dir>]                           approve the project file of a repository (needs a terminal)
+  trust --list | --revoke [<dir>]         list approvals, or withdraw one
 
-Not implemented yet: mcp, cli, trust, config, doctor
+Not implemented yet: mcp, cli, doctor
 `
 
 func main() {
@@ -49,6 +58,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runVersion(rest, stdout, stderr)
 	case cmd == "daemon":
 		return runDaemon(rest, stderr)
+	case cmd == "config":
+		return runConfig(rest, stdout, stderr)
+	case cmd == "trust":
+		return runTrust(rest, stdout, stderr)
 	case cmd == "help" || cmd == "-h" || cmd == "--help":
 		fmt.Fprint(stdout, usage)
 
@@ -112,7 +125,11 @@ func runDaemon(args []string, stderr io.Writer) int {
 		*socket = ""
 	}
 
-	ln, err := daemon.Listen(*socket)
+	opts, err := daemonOptions()
+	if err == nil {
+		err = serve(*socket, opts)
+	}
+
 	if err != nil {
 		fmt.Fprintf(stderr, "aidevassist daemon: %v\n", err)
 
@@ -123,14 +140,54 @@ func runDaemon(args []string, stderr io.Writer) int {
 		return exitFailure
 	}
 
+	return 0
+}
+
+func daemonOptions() (daemon.Options, error) {
+	configPath, err := config.DefaultPath()
+	if err != nil {
+		return daemon.Options{}, err
+	}
+
+	trustPath, err := trust.DefaultPath()
+	if err != nil {
+		return daemon.Options{}, err
+	}
+
+	return daemon.Options{ConfigPath: configPath, TrustPath: trustPath}, nil
+}
+
+// serve runs the daemon until SIGTERM or SIGINT; SIGHUP reloads the configuration.
+func serve(socket string, opts daemon.Options) error {
+	reload := make(chan struct{}, 1)
+	opts.Reload = reload
+
+	// The configuration is read before the socket is touched, so a broken file fails fast.
+	d, err := daemon.New(opts)
+	if err != nil {
+		return err
+	}
+
+	ln, err := daemon.Listen(socket)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	if err := daemon.Serve(ctx, ln); err != nil {
-		fmt.Fprintf(stderr, "aidevassist daemon: %v\n", err)
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 
-		return exitFailure
-	}
+	go func() {
+		for range hup {
+			select {
+			case reload <- struct{}{}:
+			default: // a reload is already pending
+			}
+		}
+	}()
 
-	return 0
+	return d.Serve(ctx, ln)
 }

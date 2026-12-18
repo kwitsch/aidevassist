@@ -33,3 +33,81 @@ type BuildInfo struct {
 func Build() BuildInfo {
 	return BuildInfo{Version: Version, Commit: Commit, Date: Date, Protocol: Protocol}
 }
+
+// Header names of the wrapper-to-daemon protocol.
+const (
+	HeaderProtocol = "X-Aidevassist-Protocol"
+	HeaderBuild    = "X-Aidevassist-Build"
+)
+
+// Error codes of the daemon's error body.
+const (
+	CodeBadRequest = "bad_request"
+	CodeConfig     = "config"
+	CodeProtocol   = "protocol"
+	CodeInternal   = "internal"
+)
+
+// Error is the error of a failed daemon request.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ErrorBody is the body of every non-2xx daemon response.
+type ErrorBody struct {
+	Error Error `json:"error"`
+}
+
+// Sources of an effective configuration value.
+const (
+	SourceDefault          = "default"
+	SourceDaemon           = "daemon"
+	SourceProject          = "project"
+	SourceProjectUntrusted = "project-untrusted"
+)
+
+// ConfigEntry is one key of the effective configuration.
+type ConfigEntry struct {
+	Key    string `json:"key"`
+	Value  any    `json:"value"`
+	Source string `json:"source"`
+	Class  string `json:"class"`
+	// Requested is the project's value when it differs from the effective one:
+	// a loosening that is not trusted or a tuning value that was clamped.
+	Requested any    `json:"requested,omitempty"`
+	Note      string `json:"note,omitempty"`
+}
+
+// EffectiveConfig is the body of GET /v1/config: the daemon configuration merged with the
+// project file of one session.
+type EffectiveConfig struct {
+	ProjectDir string `json:"projectDir,omitempty"`
+	Home       string `json:"home,omitempty"`
+	CommonDir  string `json:"commonDir,omitempty"`
+	// File and FileSHA256 are set when the project has a configuration file.
+	File       string        `json:"file,omitempty"`
+	FileSHA256 string        `json:"fileSha256,omitempty"`
+	Entries    []ConfigEntry `json:"entries"`
+}
+
+// Entry returns the entry of a key.
+func (c *EffectiveConfig) Entry(key string) (ConfigEntry, bool) {
+	for _, e := range c.Entries {
+		if e.Key == key {
+			return e, true
+		}
+	}
+
+	return ConfigEntry{}, false
+}
+
+// Status is the body of GET /v1/status.
+type Status struct {
+	Health
+	Connections    int      `json:"connections"`
+	ConfigPath     string   `json:"configPath"`
+	ConfigLoadedAt string   `json:"configLoadedAt"`
+	MissingKeys    []string `json:"missingKeys"`
+	TrustStore     string   `json:"trustStore"`
+}
