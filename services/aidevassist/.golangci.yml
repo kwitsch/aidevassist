@@ -28,6 +28,40 @@ linters:
               desc: the session wrapper must not import domain packages
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/loop
               desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/lens
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/router
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/check
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/filter
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/budget
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/concept
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/s1
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/cache
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/obs
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/llm
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/egress
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/embed
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/gates
+              desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/config
+              desc: the session wrapper must not read configuration, project files or trust; the daemon does
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg
+              desc: the session wrapper must not read configuration, project files or trust; the daemon does
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/trust
+              desc: the session wrapper must not read configuration, project files or trust; the daemon does
         # internal/llm is the only way out of the machine; only internal/loop may use it.
         egress:
           files:

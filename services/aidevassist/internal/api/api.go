@@ -45,7 +45,9 @@ const (
 	CodeBadRequest = "bad_request"
 	CodeConfig     = "config"
 	CodeProtocol   = "protocol"
-	CodeInternal   = "internal"
+	// CodeScope means the requested root lies outside the session's scope.
+	CodeScope    = "scope"
+	CodeInternal = "internal"
 )
 
 // Error is the error of a failed daemon request.

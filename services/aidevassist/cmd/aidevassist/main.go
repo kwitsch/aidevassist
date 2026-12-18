@@ -26,7 +26,7 @@ const (
 )
 
 // planned lists the subcommands of the design that this scaffold does not implement yet.
-var planned = map[string]bool{"mcp": true, "cli": true, "doctor": true}
+var planned = map[string]bool{"mcp": true, "doctor": true}
 
 const usage = `Usage: aidevassist <command> [flags]
 
@@ -38,8 +38,10 @@ Commands:
   config show [--project <dir>] [--json]  print the effective configuration with the source of each key
   trust [<dir>]                           approve the project file of a repository (needs a terminal)
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
+  cli health                              ask the daemon for its health
+  cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
 
-Not implemented yet: mcp, cli, doctor
+Not implemented yet: mcp, doctor
 `
 
 func main() {
@@ -62,6 +64,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runConfig(rest, stdout, stderr)
 	case cmd == "trust":
 		return runTrust(rest, stdout, stderr)
+	case cmd == "cli":
+		return runCLI(rest, stdout, stderr)
 	case cmd == "help" || cmd == "-h" || cmd == "--help":
 		fmt.Fprint(stdout, usage)
 

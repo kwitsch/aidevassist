@@ -40,13 +40,46 @@ func (g ExecGit) CommonDir(ctx context.Context, dir string) (string, error) {
 	return g.revParse(ctx, dir, "--path-format=absolute", "--git-common-dir")
 }
 
+// Head returns the commit that HEAD of the working tree containing dir points to. It is empty in a
+// repository without commits.
+func (g ExecGit) Head(ctx context.Context, dir string) (string, error) {
+	out, err := g.run(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
+
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return "", nil
+	}
+
+	return out, err
+}
+
+// run executes git in dir and returns its trimmed output.
+func (g ExecGit) run(ctx context.Context, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir}, args...)...)
+	cmd.Env = gitEnv()
+
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("run %s %s: %w", g.Bin, strings.Join(args, " "), err)
+	}
+
+	return strings.TrimRight(string(out), "\n"), nil
+}
+
+// gitEnv is a fixed environment: GIT_DIR and friends of a calling session must not redirect a lookup.
+func gitEnv() []string {
+	return []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+}
+
 func (g ExecGit) revParse(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir, "rev-parse"}, args...)...)
-	// A fixed environment: GIT_DIR and friends of a calling session must not redirect the lookup.
-	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	cmd.Env = gitEnv()
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
