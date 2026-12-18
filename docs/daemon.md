@@ -42,6 +42,7 @@ The error codes are `bad_request` (400), `scope` (403), `protocol` (409), `confi
 ```bash
 echo '{"task":"find the parser","lenses":[{"id":"l1","kind":"text","query":"where is the parser"}]}' | aidevassist cli explore
 aidevassist cli health
+aidevassist cli measure --subagent-ms 20000 --cold-start-ms 8000   # journal report, no daemon needed
 ```
 
 `aidevassist cli` is a thin client: it reports the scope (`CLAUDE_PROJECT_DIR`, else the working directory, or `--project`) and passes the input on. It never starts a daemon; without the socket it fails with a hint at the socket unit. `AIDEVASSIST_SOCKET` or `--socket` select another socket.

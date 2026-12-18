@@ -41,6 +41,7 @@ Commands:
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
   cli health                              ask the daemon for its health
   cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
+  cli measure [--journal <file>]           summarize the journal: error rate, warm share, latency, savings estimate
   mcp [--socket <path>]                   serve the explore tool to one Claude Code session over stdio
 
 Not implemented yet: doctor
