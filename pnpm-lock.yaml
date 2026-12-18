@@ -13,8 +13,8 @@ catalogs:
       specifier: 0.4.0
       version: 0.4.0
     '@kwitsch/tsdown-preset-claude-code':
-      specifier: 0.14.0
-      version: 0.14.0
+      specifier: 0.15.0
+      version: 0.15.0
     '@kwitsch/vitest-plugin-claude-code-mod':
       specifier: 0.53.2
       version: 0.53.2
@@ -69,7 +69,7 @@ importers:
     devDependencies:
       '@kwitsch/tsdown-preset-claude-code':
         specifier: 'catalog:'
-        version: 0.14.0(rolldown@1.5.1)(tsdown@0.23.10)
+        version: 0.15.0(rolldown@1.5.1)(tsdown@0.23.10)
       '@kwitsch/vitest-plugin-claude-code-mod':
         specifier: 'catalog:'
         version: 0.53.2(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))
@@ -136,22 +136,18 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kwitsch/claude-code-plugin-core@0.18.0':
-    resolution: {integrity: sha512-+zEBvTDHCwcXUo2kdyQkP87xZVxU9gagsAb43COrRskePSqX/xS62DqbmnX6NMW8VCJV6CjZY8xnMDP4BMvcJA==}
-    engines: {node: '>=26'}
-
   '@kwitsch/claude-code-plugin-core@0.19.0':
     resolution: {integrity: sha512-Pw+qZBx5TWoTxUhnbez6h40+mVUg3KpGj9olPU3JS9nzPAcB5NH+zwPeDLeccmOPlt9nrEb/IeyYF31bZUr2Ag==}
     engines: {node: '>=26'}
 
-  '@kwitsch/rolldown-plugin-claude-code@0.15.0':
-    resolution: {integrity: sha512-TorU+L7uewUlGXs5pXP1+owlO6DzwqHPCkVt3jMqtwEbuU4zQH3emcIGPmVpz6/H+nQ6aoy50m7UlcBsTtipWA==}
+  '@kwitsch/rolldown-plugin-claude-code@0.15.1':
+    resolution: {integrity: sha512-5O3qRbLj3uXDhaMYjwF/+RdhNIAb55CUA96Aq44ElLZx9xRyCSQvJe5ARSLrccN4jAlkoDhpPVauJT7xllbALQ==}
     engines: {node: '>=26'}
     peerDependencies:
       rolldown: ^1.3.0
 
-  '@kwitsch/tsdown-preset-claude-code@0.14.0':
-    resolution: {integrity: sha512-HMyQmghpf+UdIjZKtwKWy5PGMKn4+LdLB7kho83MVqwgFQlemqj5lR6zhRX+x5fUpbJHMxDuFcq61I44wUGbXg==}
+  '@kwitsch/tsdown-preset-claude-code@0.15.0':
+    resolution: {integrity: sha512-8eshC8Q1ocHAWYfhAaKK+x225y670jfaZMhtEmGfDyJlOO0doA2cP9rWPV3AqwhdtQLnmMRcamZ7XtmO5xIL+Q==}
     engines: {node: '>=26'}
     peerDependencies:
       tsdown: ~0.23.7
@@ -1432,23 +1428,19 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kwitsch/claude-code-plugin-core@0.18.0':
-    dependencies:
-      oxc-parser: 0.161.0
-
   '@kwitsch/claude-code-plugin-core@0.19.0':
     dependencies:
       oxc-parser: 0.161.0
 
-  '@kwitsch/rolldown-plugin-claude-code@0.15.0(rolldown@1.5.1)':
+  '@kwitsch/rolldown-plugin-claude-code@0.15.1(rolldown@1.5.1)':
     dependencies:
-      '@kwitsch/claude-code-plugin-core': 0.18.0
+      '@kwitsch/claude-code-plugin-core': 0.19.0
       rolldown: 1.5.1
 
-  '@kwitsch/tsdown-preset-claude-code@0.14.0(rolldown@1.5.1)(tsdown@0.23.10)':
+  '@kwitsch/tsdown-preset-claude-code@0.15.0(rolldown@1.5.1)(tsdown@0.23.10)':
     dependencies:
-      '@kwitsch/claude-code-plugin-core': 0.18.0
-      '@kwitsch/rolldown-plugin-claude-code': 0.15.0(rolldown@1.5.1)
+      '@kwitsch/claude-code-plugin-core': 0.19.0
+      '@kwitsch/rolldown-plugin-claude-code': 0.15.1(rolldown@1.5.1)
       tsdown: 0.23.10
     transitivePeerDependencies:
       - rolldown
