@@ -5,7 +5,7 @@ packages:
 catalog:
   "@cloudflare/oxlint-config": 0.2.0
   "@interfere/landmines": 0.4.0
-  "@kwitsch/tsdown-preset-claude-code": 0.14.0
+  "@kwitsch/tsdown-preset-claude-code": 0.15.0
   "@kwitsch/vitest-plugin-claude-code-mod": 0.53.2
   "@types/node": 26.6.12
   oxlint: 1.97.0
