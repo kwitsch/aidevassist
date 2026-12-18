@@ -1,0 +1,520 @@
+// Package cbm is the adapter to codebase-memory-mcp (CBM), the code graph. It answers transitive
+// caller and callee questions that a language server cannot, keeps the index in step with the
+// working tree and caches answers in memory.
+package cbm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Errors a caller can tell apart.
+var (
+	ErrNotIndexed = errors.New("project is not indexed")
+	ErrNotFound   = errors.New("symbol not found in the code graph")
+)
+
+const (
+	defaultMaxCache = 256
+	maxCandidates   = 3
+)
+
+// Caller runs one CBM tool and returns its JSON payload.
+type Caller interface {
+	Call(ctx context.Context, tool string, args map[string]any) (json.RawMessage, error)
+}
+
+// Stamp identifies the state of a working tree.
+type Stamp struct {
+	// Key changes whenever HEAD or a modified file changes.
+	Key string
+	// Newest is the latest change time of HEAD or of a modified file.
+	Newest time.Time
+}
+
+// Stamper reads the stamp of a root.
+type Stamper interface {
+	Stamp(ctx context.Context, root string) (Stamp, error)
+}
+
+// Direction of a trace.
+type Direction string
+
+// The two directions CBM knows.
+const (
+	Inbound  Direction = "inbound"
+	Outbound Direction = "outbound"
+)
+
+// Request is one trace.
+type Request struct {
+	// Name is a symbol name; Path (relative to the root, optional) narrows an ambiguous name.
+	Name  string
+	Path  string
+	Dir   Direction
+	Depth int
+	Limit int
+}
+
+// Hit is one symbol of the trace. Path is absolute as CBM reports it.
+type Hit struct {
+	Name    string
+	Path    string
+	Line    int
+	EndLine int
+	Hop     int
+}
+
+// Result of a trace.
+type Result struct {
+	Hits      []Hit
+	Total     int
+	Truncated bool
+	Gaps      []string
+}
+
+// Service answers graph questions for any root.
+type Service struct {
+	// Open hands out a Caller for a root; release must be called when done.
+	Open    func(ctx context.Context, root string) (Caller, func(), error)
+	Stamper Stamper
+	// Reindex lets the service rebuild a missing or stale index.
+	Reindex   bool
+	MaxTokens int
+	// MaxCache bounds the answer cache; zero means 256.
+	MaxCache int
+
+	mu    sync.Mutex
+	cache map[string]Result
+	order []string
+	fresh map[string]freshness
+	locks map[string]*sync.Mutex
+}
+
+type freshness struct {
+	key string
+	gap string
+}
+
+// ProjectName is the CBM project name of a root: the absolute path with `/` turned into `-`.
+func ProjectName(root string) string {
+	return strings.TrimPrefix(strings.ReplaceAll(filepath.Clean(root), "/", "-"), "-")
+}
+
+// CacheSize is the number of cached answers.
+func (s *Service) CacheSize() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return len(s.cache)
+}
+
+// Trace returns the callers or callees of a symbol with their hop distance.
+func (s *Service) Trace(ctx context.Context, root string, r Request) (Result, error) {
+	stamp, err := s.Stamper.Stamp(ctx, root)
+	if err != nil {
+		return Result{}, fmt.Errorf("working tree state: %w", err)
+	}
+
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d", root, stamp.Key, r.Name, r.Path, r.Dir, r.Depth, r.Limit)
+	if res, ok := s.cached(key); ok {
+		return res, nil
+	}
+
+	c, release, err := s.Open(ctx, root)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
+
+	project := ProjectName(root)
+
+	gap, err := s.ensureFresh(ctx, c, root, project, stamp)
+	if err != nil {
+		return Result{}, err
+	}
+
+	res, err := s.trace(ctx, c, project, root, r)
+	if err != nil {
+		return Result{}, err
+	}
+
+	if gap != "" {
+		res.Gaps = append(res.Gaps, gap)
+	}
+
+	s.store(key, res)
+
+	return res, nil
+}
+
+func (s *Service) cached(key string) (Result, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	res, ok := s.cache[key]
+
+	return res, ok
+}
+
+func (s *Service) store(key string, res Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	limit := s.MaxCache
+	if limit <= 0 {
+		limit = defaultMaxCache
+	}
+
+	if s.cache == nil {
+		s.cache = map[string]Result{}
+	}
+
+	if _, ok := s.cache[key]; !ok {
+		for len(s.order) >= limit {
+			delete(s.cache, s.order[0])
+			s.order = s.order[1:]
+		}
+
+		s.order = append(s.order, key)
+	}
+
+	s.cache[key] = res
+}
+
+func (s *Service) rootLock(root string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.locks == nil {
+		s.locks = map[string]*sync.Mutex{}
+	}
+
+	if s.locks[root] == nil {
+		s.locks[root] = &sync.Mutex{}
+	}
+
+	return s.locks[root]
+}
+
+// ensureFresh makes sure the index matches the stamp, or says why not. One check per root and stamp.
+func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project string, st Stamp) (string, error) {
+	l := s.rootLock(root)
+	l.Lock()
+	defer l.Unlock()
+
+	s.mu.Lock()
+	f, ok := s.fresh[root]
+	s.mu.Unlock()
+
+	if ok && f.key == st.Key {
+		return f.gap, nil
+	}
+
+	var status struct {
+		Status    string `json:"status"`
+		IndexedAt string `json:"indexed_at"`
+	}
+
+	gap := ""
+	needIndex := false
+
+	switch err := s.call(ctx, c, "index_status", map[string]any{"project": project, "format": "json"}, &status); {
+	case errors.Is(err, ErrNotIndexed):
+		if !s.Reindex {
+			return "", err
+		}
+
+		needIndex = true
+	case err != nil:
+		return "", err
+	default:
+		at, perr := time.Parse(time.RFC3339, status.IndexedAt)
+		if status.Status != "ready" || perr != nil || at.Before(st.Newest) {
+			if s.Reindex {
+				needIndex = true
+			} else {
+				gap = "code graph index is stale: the working tree changed after it was built"
+			}
+		}
+	}
+
+	if needIndex {
+		if err := s.call(ctx, c, "index_repository", map[string]any{"repo_path": root, "mode": "fast"}, nil); err != nil {
+			return "", fmt.Errorf("reindex: %w", err)
+		}
+	}
+
+	s.mu.Lock()
+	if s.fresh == nil {
+		s.fresh = map[string]freshness{}
+	}
+
+	s.fresh[root] = freshness{key: st.Key, gap: gap}
+	s.mu.Unlock()
+
+	return gap, nil
+}
+
+type table struct {
+	Groups []struct {
+		Prefix string              `json:"qn_prefix"`
+		Rows   [][]json.RawMessage `json:"rows"`
+	} `json:"groups"`
+}
+
+type traceResp struct {
+	Status      string `json:"status"`
+	Suggestions []struct {
+		QN   string `json:"qualified_name"`
+		File string `json:"file_path"`
+	} `json:"suggestions"`
+	Callers *table `json:"callers"`
+	Callees *table `json:"callees"`
+}
+
+type node struct {
+	qn   string
+	name string
+	hop  int
+}
+
+func (s *Service) trace(ctx context.Context, c Caller, project, root string, r Request) (Result, error) {
+	var res Result
+
+	names, gaps, first, err := s.candidates(ctx, c, project, root, r)
+	if err != nil {
+		return res, err
+	}
+
+	res.Gaps = gaps
+
+	best := map[string]node{}
+
+	var order []string
+
+	// An unambiguous name was answered by the probe already.
+	sets := [][]node{}
+	if first != nil {
+		sets = append(sets, nodesOf(first, r.Dir))
+	}
+
+	for _, n := range names {
+		nodes, err := s.traceOne(ctx, c, project, n, r)
+		if err != nil {
+			return res, err
+		}
+
+		sets = append(sets, nodes)
+	}
+
+	for _, nodes := range sets {
+		for _, nd := range nodes {
+			if old, ok := best[nd.qn]; !ok {
+				best[nd.qn] = nd
+				order = append(order, nd.qn)
+			} else if nd.hop < old.hop {
+				best[nd.qn] = nd
+			}
+		}
+	}
+
+	all := make([]node, 0, len(order))
+	for _, qn := range order {
+		all = append(all, best[qn])
+	}
+
+	sort.SliceStable(all, func(i, j int) bool { return all[i].hop < all[j].hop })
+
+	res.Total = len(all)
+
+	if r.Limit > 0 && len(all) > r.Limit {
+		all, res.Truncated = all[:r.Limit], true
+	}
+
+	missing := 0
+
+	for _, nd := range all {
+		h, err := s.locate(ctx, c, project, nd)
+		if err != nil {
+			missing++
+
+			continue
+		}
+
+		res.Hits = append(res.Hits, h)
+	}
+
+	if missing > 0 {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%d graph symbols without a source location were dropped", missing))
+	}
+
+	return res, nil
+}
+
+// candidates turns the requested name into the qualified names to trace.
+func (s *Service) candidates(ctx context.Context, c Caller, project, root string, r Request) (names, gaps []string, first *traceResp, err error) {
+	var resp traceResp
+
+	if err = s.call(ctx, c, "trace_path", s.traceArgs(project, r.Name, r), &resp); err != nil {
+		return nil, nil, nil, err
+	}
+
+	if resp.Status != "ambiguous" {
+		return nil, nil, &resp, nil
+	}
+
+	var all, narrowed []string
+
+	for _, sg := range resp.Suggestions {
+		all = append(all, sg.QN)
+
+		if r.Path != "" && sameFile(sg.File, r.Path, root) {
+			narrowed = append(narrowed, sg.QN)
+		}
+	}
+
+	if len(narrowed) > 0 {
+		return narrowed[:min(len(narrowed), maxCandidates)], nil, nil, nil
+	}
+
+	if len(all) == 0 {
+		return nil, nil, nil, ErrNotFound
+	}
+
+	gap := fmt.Sprintf("%q matches %d symbols; results of the first %d are merged", r.Name, len(all), min(len(all), maxCandidates))
+
+	return all[:min(len(all), maxCandidates)], []string{gap}, nil, nil
+}
+
+func sameFile(graphPath, want, root string) bool {
+	graphPath = strings.TrimPrefix(graphPath, root+"/")
+
+	return filepath.Clean(graphPath) == filepath.Clean(want)
+}
+
+func (s *Service) traceArgs(project, name string, r Request) map[string]any {
+	args := map[string]any{
+		"project":       project,
+		"function_name": name,
+		"direction":     string(r.Dir),
+		"depth":         r.Depth,
+		"format":        "json",
+	}
+	if s.MaxTokens > 0 {
+		args["max_output_tokens"] = s.MaxTokens
+	}
+
+	return args
+}
+
+func (s *Service) traceOne(ctx context.Context, c Caller, project, name string, r Request) ([]node, error) {
+	var resp traceResp
+	if err := s.call(ctx, c, "trace_path", s.traceArgs(project, name, r), &resp); err != nil {
+		return nil, err
+	}
+
+	return nodesOf(&resp, r.Dir), nil
+}
+
+func nodesOf(resp *traceResp, dir Direction) []node {
+	t := resp.Callers
+	if dir == Outbound {
+		t = resp.Callees
+	}
+
+	if t == nil {
+		return nil
+	}
+
+	var out []node
+
+	for _, g := range t.Groups {
+		for _, row := range g.Rows {
+			if len(row) < 2 {
+				continue
+			}
+
+			var (
+				n   string
+				hop int
+			)
+			if json.Unmarshal(row[0], &n) != nil || json.Unmarshal(row[1], &hop) != nil {
+				continue
+			}
+
+			qn := n
+			if g.Prefix != "" {
+				qn = g.Prefix + "." + n
+			}
+
+			out = append(out, node{qn: qn, name: n, hop: hop})
+		}
+	}
+
+	return out
+}
+
+func (s *Service) locate(ctx context.Context, c Caller, project string, n node) (Hit, error) {
+	var sn struct {
+		File    string `json:"file_path"`
+		Start   int    `json:"start_line"`
+		OrigEnd int    `json:"original_end_line"`
+	}
+
+	args := map[string]any{"project": project, "qualified_name": n.qn, "max_lines": 1, "format": "json"}
+	if err := s.call(ctx, c, "get_code_snippet", args, &sn); err != nil {
+		return Hit{}, err
+	}
+
+	if sn.File == "" || sn.Start < 1 {
+		return Hit{}, ErrNotFound
+	}
+
+	h := Hit{Name: n.name, Path: sn.File, Line: sn.Start, Hop: n.hop}
+	if sn.OrigEnd > sn.Start {
+		h.EndLine = sn.OrigEnd
+	}
+
+	return h, nil
+}
+
+// call runs a tool and decodes its payload. A payload with an `error` field becomes an error.
+func (s *Service) call(ctx context.Context, c Caller, tool string, args map[string]any, out any) error {
+	raw, err := c.Call(ctx, tool, args)
+	if err != nil {
+		return fmt.Errorf("cbm %s: %w", tool, err)
+	}
+
+	var e struct {
+		Error string `json:"error"`
+	}
+
+	if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+		switch {
+		case strings.Contains(e.Error, "project not found"):
+			return fmt.Errorf("%w: %s", ErrNotIndexed, e.Error)
+		case strings.Contains(e.Error, "not found"):
+			return fmt.Errorf("%w: %s", ErrNotFound, e.Error)
+		}
+
+		return fmt.Errorf("cbm %s: %s", tool, e.Error)
+	}
+
+	if out == nil {
+		return nil
+	}
+
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("cbm %s: unreadable answer: %w", tool, err)
+	}
+
+	return nil
+}

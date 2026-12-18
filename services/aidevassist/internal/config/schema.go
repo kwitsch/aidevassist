@@ -97,6 +97,11 @@ var schema = []Key{
 	{Name: "explore.lsp.typescript.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 	{Name: "explore.lsp.typescript.max_open_documents", Class: Strict, Kind: KindInt, Default: int64(64), Min: 1, Max: 1024},
 	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
+	{Name: "explore.cbm.mode", Class: Strict, Default: "mcp", Enum: []string{"mcp", "cli"}},
+	{Name: "explore.cbm.max_output_tokens", Class: Strict, Kind: KindInt, Default: int64(1500), Min: 100, Max: 20000},
+	{Name: "explore.cbm.reindex_on_stale", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "explore.cbm.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
+
 	{Name: "explore.bin.git", Class: Strict, Default: "git"},
 	{Name: "explore.bin.rg", Class: Strict, Default: "rg"},
 	{Name: "explore.bin.cbm", Class: Strict, Default: "codebase-memory-mcp"},

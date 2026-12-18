@@ -1,0 +1,172 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm/cbmtest"
+)
+
+func cbmScript(repo string) map[string]any {
+	proj := cbm.ProjectName(repo)
+
+	return map[string]any{
+		// Indexed in the future: never stale.
+		"index_status": map[string]any{"project": proj, "status": "ready", "indexed_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+		"trace_path": map[string]any{"callers": map[string]any{
+			"cols":   []string{"name", "hop"},
+			"groups": []any{map[string]any{"qn_prefix": proj + ".pkg", "rows": [][]any{{"caller", 1}, {"top", 2}}}},
+		}},
+		"get_code_snippet:" + proj + ".pkg.caller": map[string]any{"file_path": repo + "/def.ts", "start_line": 1, "original_end_line": 4},
+		"get_code_snippet:" + proj + ".pkg.top":    map[string]any{"file_path": repo + "/def.ts", "start_line": 9, "original_end_line": 9},
+	}
+}
+
+var impactLens = api.Lens{ID: "i", Kind: api.KindImpact, Query: "who calls run", Symbol: "run"}
+
+func cbmConfig(bin, mode string) string {
+	return fmt.Sprintf("[explore.bin]\ncbm = %q\n[explore.cbm]\nmode = %q\n", bin, mode)
+}
+
+func logLines(t *testing.T, path string) []map[string]any {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out []map[string]any
+
+	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) == nil {
+			out = append(out, m)
+		}
+	}
+
+	return out
+}
+
+func TestExploreImpactThroughCBMInBothModes(t *testing.T) {
+	for _, mode := range []string{"mcp", "cli"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := tsRepoWithCommit(t)
+			bin, logPath := cbmtest.Binary(t, cbmScript(repo))
+			in := start(t, cbmConfig(bin, mode))
+
+			out := exploreOK(t, in, request(repo, "", impactLens))
+			l := out.Lenses[0]
+
+			if l.Status != api.LensResolved || len(l.Evidence) != 2 || l.Evidence[0].Via != "cbm" || l.Evidence[0].Symbol != "caller" || l.Evidence[0].Path != "def.ts" || l.Evidence[1].Hop != 2 || strings.Join(l.Backends, ",") != "cbm" {
+				t.Fatalf("lens = %+v", l)
+			}
+
+			calls := logLines(t, logPath)
+			if len(calls) == 0 || calls[0]["mode"] != mode {
+				t.Fatalf("calls = %v, want the %s transport", calls, mode)
+			}
+
+			// A second call is answered from the cache: no new trace.
+			traces := 0
+
+			for _, c := range calls {
+				if c["tool"] == "trace_path" {
+					traces++
+				}
+			}
+
+			exploreOK(t, in, request(repo, "", impactLens))
+
+			again := 0
+
+			for _, c := range logLines(t, logPath) {
+				if c["tool"] == "trace_path" {
+					again++
+				}
+			}
+
+			if again != traces {
+				t.Errorf("trace_path calls %d -> %d on a repeated lens, want a cache hit", traces, again)
+			}
+		})
+	}
+}
+
+func TestMissingCBMBinaryIsAGapNotAFailure(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	in := start(t, cbmConfig("/nonexistent/cbm", "mcp"))
+
+	out := exploreOK(t, in, request(repo, "", impactLens))
+
+	if l := out.Lenses[0]; l.Status != api.LensError || !strings.Contains(strings.Join(l.Gaps, " "), "code graph unavailable") {
+		t.Errorf("lens = %+v", l)
+	}
+}
+
+func TestStatusListsCBMFrontendsAndDaemonStaysWhileOneLives(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	bin, logPath := cbmtest.Binary(t, cbmScript(repo))
+	in := start(t, "[daemon]\nidle_exit_ms = 300\n"+cbmConfig(bin, "mcp"))
+
+	exploreOK(t, in, request(repo, "", impactLens))
+
+	var st api.Status
+	in.get(t, "/v1/status", nil, &st)
+
+	if len(st.CBM) != 1 || st.CBM[0].Root != repo || st.CBM[0].PID == 0 || st.CBM[0].LastUse == "" || st.CBMCache < 1 {
+		t.Fatalf("status cbm = %+v cache = %d", st.CBM, st.CBMCache)
+	}
+
+	select {
+	case err := <-in.done:
+		t.Fatalf("the daemon exited (%v) while a CBM frontend was alive", err)
+	case <-time.After(1200 * time.Millisecond):
+	}
+
+	pid := int(logLines(t, logPath)[0]["pid"].(float64))
+
+	in.stop()
+
+	select {
+	case err := <-in.done:
+		if err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+
+	in.done <- nil // the cleanup of start reads it again
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && syscall.Kill(pid, 0) == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if syscall.Kill(pid, 0) == nil {
+		t.Errorf("CBM frontend %d outlived the daemon", pid)
+	}
+}
+
+func TestCBMCliModeLeavesNoFrontend(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	bin, _ := cbmtest.Binary(t, cbmScript(repo))
+	in := start(t, cbmConfig(bin, "cli"))
+
+	exploreOK(t, in, request(repo, "", impactLens))
+
+	var st api.Status
+	in.get(t, "/v1/status", nil, &st)
+
+	if len(st.CBM) != 0 {
+		t.Errorf("cli mode listed frontends: %+v", st.CBM)
+	}
+}

@@ -1,0 +1,402 @@
+package cbm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fake is a scripted Caller: handlers by tool name, calls recorded.
+type fake struct {
+	mu       sync.Mutex
+	handlers map[string]func(args map[string]any) (any, error)
+	calls    []string
+}
+
+func (f *fake) Call(_ context.Context, tool string, args map[string]any) (json.RawMessage, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, tool)
+	h := f.handlers[tool]
+	f.mu.Unlock()
+
+	if h == nil {
+		return nil, errors.New("unexpected tool " + tool)
+	}
+
+	v, err := h(args)
+	if err != nil {
+		return nil, err
+	}
+
+	return json.Marshal(v)
+}
+
+func (f *fake) count(tool string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	n := 0
+
+	for _, c := range f.calls {
+		if c == tool {
+			n++
+		}
+	}
+
+	return n
+}
+
+type stamper struct {
+	mu sync.Mutex
+	s  Stamp
+}
+
+func (s *stamper) Stamp(context.Context, string) (Stamp, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.s, nil
+}
+
+func (s *stamper) set(st Stamp) { s.mu.Lock(); s.s = st; s.mu.Unlock() }
+
+const root = "/w/proj"
+
+var proj = ProjectName(root)
+
+var indexedAt = time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+func readyStatus(at time.Time) func(map[string]any) (any, error) {
+	return func(map[string]any) (any, error) {
+		return map[string]any{"project": proj, "status": "ready", "indexed_at": at.Format(time.RFC3339)}, nil
+	}
+}
+
+func trace(rows ...[]any) func(map[string]any) (any, error) {
+	return func(a map[string]any) (any, error) {
+		key := "callers"
+		if a["direction"] == "outbound" {
+			key = "callees"
+		}
+
+		return map[string]any{key: map[string]any{
+			"cols":   []string{"name", "hop"},
+			"groups": []any{map[string]any{"qn_prefix": proj + ".internal.lens.Env", "rows": rows}},
+		}}, nil
+	}
+}
+
+func snippet(a map[string]any) (any, error) {
+	qn, _ := a["qualified_name"].(string)
+	name := qn[strings.LastIndex(qn, ".")+1:]
+	line := map[string]int{"runLanguage": 100, "Run": 50}[name]
+	if line == 0 {
+		line = 7
+	}
+
+	return map[string]any{"qualified_name": qn, "file_path": root + "/internal/lens/" + name + ".go", "start_line": line, "original_end_line": line + 9}, nil
+}
+
+func newService(f *fake, st *stamper) *Service {
+	return &Service{
+		Open:      func(context.Context, string) (Caller, func(), error) { return f, func() {}, nil },
+		Stamper:   st,
+		Reindex:   true,
+		MaxTokens: 1500,
+	}
+}
+
+func baseFake() *fake {
+	return &fake{handlers: map[string]func(map[string]any) (any, error){
+		"index_status":     readyStatus(indexedAt),
+		"trace_path":       trace([]any{"runLanguage", 1}, []any{"Run", 2}),
+		"get_code_snippet": snippet,
+		"index_repository": func(map[string]any) (any, error) { return map[string]any{"project": proj}, nil },
+	}}
+}
+
+func TestProjectNameFollowsCBMRule(t *testing.T) {
+	if got, want := ProjectName("/home/u/repos/a.b/svc"), "home-u-repos-a.b-svc"; got != want {
+		t.Fatalf("ProjectName = %q, want %q", got, want)
+	}
+}
+
+func TestTraceInboundReturnsHitsWithHopAndLocation(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+
+	res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "Resolve", Dir: Inbound, Depth: 2, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Hit{
+		{Name: "runLanguage", Path: root + "/internal/lens/runLanguage.go", Line: 100, EndLine: 109, Hop: 1},
+		{Name: "Run", Path: root + "/internal/lens/Run.go", Line: 50, EndLine: 59, Hop: 2},
+	}
+	if len(res.Hits) != 2 || res.Hits[0] != want[0] || res.Hits[1] != want[1] {
+		t.Fatalf("hits = %+v, want %+v", res.Hits, want)
+	}
+
+	if len(res.Gaps) != 0 || res.Total != 2 {
+		t.Fatalf("gaps = %v total = %d", res.Gaps, res.Total)
+	}
+
+	if f.count("index_repository") != 0 {
+		t.Fatal("a fresh index must not be rebuilt")
+	}
+}
+
+func TestTraceOutboundUsesCalleesAndPassesBudget(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+
+	var got map[string]any
+
+	f.handlers["trace_path"] = func(a map[string]any) (any, error) {
+		got = a
+		return trace([]any{"Run", 1})(a)
+	}
+
+	res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "x", Dir: Outbound, Depth: 3, Limit: 5})
+	if err != nil || len(res.Hits) != 1 {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+
+	if got["direction"] != "outbound" || got["depth"] != 3 || got["max_output_tokens"] != 1500 || got["format"] != "json" || got["project"] != proj {
+		t.Fatalf("trace_path args = %v", got)
+	}
+}
+
+func TestStaleIndexIsRebuiltWhenAllowed(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k2", Newest: indexedAt.Add(time.Minute)}}
+
+	res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if f.count("index_repository") != 1 {
+		t.Fatalf("index_repository calls = %d, want 1", f.count("index_repository"))
+	}
+
+	if len(res.Gaps) != 0 {
+		t.Fatalf("gaps = %v", res.Gaps)
+	}
+}
+
+func TestStaleIndexWithoutReindexIsReportedAsGap(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k2", Newest: indexedAt.Add(time.Minute)}}
+	svc := newService(f, st)
+	svc.Reindex = false
+
+	res, err := svc.Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if f.count("index_repository") != 0 {
+		t.Fatal("reindex is off")
+	}
+
+	if len(res.Gaps) != 1 || !strings.Contains(res.Gaps[0], "stale") {
+		t.Fatalf("gaps = %v, want one stale note", res.Gaps)
+	}
+
+	if len(res.Hits) == 0 {
+		t.Fatal("a stale answer is still returned")
+	}
+}
+
+func TestMissingProjectIsIndexedOnFirstUse(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt}}
+	indexed := false
+
+	f.handlers["index_status"] = func(map[string]any) (any, error) {
+		if indexed {
+			return readyStatus(indexedAt.Add(time.Hour))(nil)
+		}
+
+		return map[string]any{"error": "project not found or not indexed"}, nil
+	}
+	f.handlers["index_repository"] = func(a map[string]any) (any, error) {
+		indexed = true
+
+		if a["repo_path"] != root {
+			t.Errorf("repo_path = %v", a["repo_path"])
+		}
+
+		return map[string]any{"project": proj}, nil
+	}
+
+	if _, err := newService(f, st).Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5}); err != nil {
+		t.Fatal(err)
+	}
+
+	if f.count("index_repository") != 1 {
+		t.Fatal("first use must index")
+	}
+}
+
+func TestMissingProjectWithoutReindexIsNotIndexedError(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k"}}
+	f.handlers["index_status"] = func(map[string]any) (any, error) {
+		return map[string]any{"error": "project not found or not indexed"}, nil
+	}
+
+	svc := newService(f, st)
+	svc.Reindex = false
+
+	if _, err := svc.Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5}); !errors.Is(err, ErrNotIndexed) {
+		t.Fatalf("err = %v, want ErrNotIndexed", err)
+	}
+}
+
+func TestUnknownFunctionIsErrNotFound(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+	f.handlers["trace_path"] = func(map[string]any) (any, error) {
+		return map[string]any{"error": "function not found"}, nil
+	}
+
+	if _, err := newService(f, st).Trace(context.Background(), root, Request{Name: "zzz", Dir: Inbound, Depth: 1, Limit: 5}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func ambiguous(qns ...string) func(map[string]any) (any, error) {
+	return func(a map[string]any) (any, error) {
+		name, _ := a["function_name"].(string)
+		if strings.HasPrefix(name, proj+".") {
+			return trace([]any{"caller-of-" + strings.ReplaceAll(name[len(proj)+1:], ".", "_"), 1})(a)
+		}
+
+		var sug []any
+
+		for _, q := range qns {
+			sug = append(sug, map[string]any{"qualified_name": proj + "." + q, "file_path": "internal/" + q[:strings.Index(q, ".")] + ".go"})
+		}
+
+		return map[string]any{"status": "ambiguous", "suggestions": sug}, nil
+	}
+}
+
+func TestAmbiguousNameIsNarrowedByAnchorPath(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+	f.handlers["trace_path"] = ambiguous("a.Resolve", "b.Resolve")
+	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+		return map[string]any{"file_path": root + "/x.go", "start_line": 1, "original_end_line": 1}, nil
+	}
+
+	res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "Resolve", Path: "internal/b.go", Dir: Inbound, Depth: 1, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Hits) != 1 || res.Hits[0].Name != "caller-of-b_Resolve" || len(res.Gaps) != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+
+	if f.count("trace_path") != 2 {
+		t.Fatalf("trace_path calls = %d, want probe + one trace", f.count("trace_path"))
+	}
+}
+
+func TestAmbiguousNameWithoutAnchorMergesAtMostThreeAndSaysSo(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+	f.handlers["trace_path"] = ambiguous("a.Resolve", "b.Resolve", "c.Resolve", "d.Resolve")
+	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+		return map[string]any{"file_path": root + "/x.go", "start_line": 1, "original_end_line": 1}, nil
+	}
+
+	res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "Resolve", Dir: Inbound, Depth: 1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Hits) != 3 {
+		t.Fatalf("hits = %d, want 3 (one per merged candidate)", len(res.Hits))
+	}
+
+	if len(res.Gaps) != 1 || !strings.Contains(res.Gaps[0], "4") {
+		t.Fatalf("gaps = %v, want a note naming the 4 candidates", res.Gaps)
+	}
+}
+
+func TestLimitCapsHitsAndSnippetLookups(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+	f.handlers["trace_path"] = trace([]any{"a", 1}, []any{"b", 1}, []any{"c", 2})
+
+	res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 2, Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Hits) != 2 || res.Total != 3 || !res.Truncated {
+		t.Fatalf("hits = %d total = %d truncated = %v", len(res.Hits), res.Total, res.Truncated)
+	}
+
+	if f.count("get_code_snippet") != 2 {
+		t.Fatalf("snippet lookups = %d, want 2", f.count("get_code_snippet"))
+	}
+}
+
+func TestAnswersAreCachedPerStampAndDropWhenItChanges(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+	svc := newService(f, st)
+	req := Request{Name: "x", Dir: Inbound, Depth: 2, Limit: 5}
+
+	for range 3 {
+		if _, err := svc.Trace(context.Background(), root, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if f.count("trace_path") != 1 || f.count("index_status") != 1 {
+		t.Fatalf("trace_path = %d, index_status = %d; want 1 each", f.count("trace_path"), f.count("index_status"))
+	}
+
+	st.set(Stamp{Key: "k2", Newest: indexedAt.Add(-time.Hour)})
+
+	if _, err := svc.Trace(context.Background(), root, req); err != nil {
+		t.Fatal(err)
+	}
+
+	if f.count("trace_path") != 2 {
+		t.Fatalf("trace_path = %d after the stamp changed, want 2", f.count("trace_path"))
+	}
+}
+
+func TestCacheIsBounded(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+	svc := newService(f, st)
+	svc.MaxCache = 2
+
+	for _, n := range []string{"a", "b", "c"} {
+		if _, err := svc.Trace(context.Background(), root, Request{Name: n, Dir: Inbound, Depth: 1, Limit: 5}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := svc.CacheSize(); got > 2 {
+		t.Fatalf("cache size = %d, want <= 2", got)
+	}
+}
+
+func TestCallerErrorIsReturned(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k"}}
+	f.handlers["index_status"] = func(map[string]any) (any, error) { return nil, errors.New("boom") }
+
+	if _, err := newService(f, st).Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5}); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestOpenErrorIsReturned(t *testing.T) {
+	svc := &Service{Open: func(context.Context, string) (Caller, func(), error) { return nil, nil, errors.New("no binary") }, Stamper: &stamper{}}
+
+	if _, err := svc.Trace(context.Background(), root, Request{Name: "x", Dir: Inbound}); err == nil || !strings.Contains(err.Error(), "no binary") {
+		t.Fatalf("err = %v", err)
+	}
+}

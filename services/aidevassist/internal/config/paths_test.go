@@ -134,3 +134,33 @@ func TestTSServerPathKeyDefaultsToAutomatic(t *testing.T) {
 		t.Errorf("key = %+v, %v; want a strict key with an empty default (automatic)", k, ok)
 	}
 }
+
+func TestCBMKeys(t *testing.T) {
+	ints := map[string]struct{ def, lo, hi int64 }{
+		"explore.cbm.max_output_tokens": {1500, 100, 20000},
+		"explore.cbm.idle_shutdown_ms":  {600000, 1000, 86400000},
+	}
+
+	for name, want := range ints {
+		k, ok := Lookup(name)
+		if !ok || k.Class != Strict || k.Default != want.def || k.Min != want.lo || k.Max != want.hi {
+			t.Errorf("%s = %+v, %v; want a strict key, default %d, range %d..%d", name, k, ok, want.def, want.lo, want.hi)
+		}
+	}
+
+	if k, ok := Lookup("explore.cbm.reindex_on_stale"); !ok || k.Class != Strict || k.Kind != KindBool || k.Default != true {
+		t.Errorf("reindex_on_stale = %+v, %v; want a strict bool, default true", k, ok)
+	}
+
+	k, ok := Lookup("explore.cbm.mode")
+	if !ok || k.Class != Strict || k.Default != "mcp" || len(k.Enum) != 2 {
+		t.Fatalf("mode = %+v, %v; want a strict enum, default mcp", k, ok)
+	}
+
+	if err := InRange(k, "ssh"); err == nil && len(k.Enum) == 2 {
+		// the enum is enforced by the loader, not by InRange; only check the declared values
+		if k.Enum[0] != "mcp" || k.Enum[1] != "cli" {
+			t.Errorf("enum = %v", k.Enum)
+		}
+	}
+}

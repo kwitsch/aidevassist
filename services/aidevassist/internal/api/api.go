@@ -114,6 +114,17 @@ type Status struct {
 	TrustStore     string   `json:"trustStore"`
 	// LSP lists the running language server instances.
 	LSP []LSPInstance `json:"lsp"`
+	// CBM lists the running code graph frontends (mode `mcp`); CBMCache counts cached graph answers.
+	CBM      []CBMInstance `json:"cbm"`
+	CBMCache int           `json:"cbmCache"`
+}
+
+// CBMInstance describes one code graph frontend of the daemon.
+type CBMInstance struct {
+	Root    string `json:"root"`
+	PID     int    `json:"pid"`
+	Leases  int    `json:"leases"`
+	LastUse string `json:"lastUse"`
 }
 
 // LSPInstance describes one language server of the daemon.

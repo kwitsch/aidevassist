@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"io"
 	"net/url"
 	"os"
@@ -133,7 +134,7 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 		return nil, err
 	}
 
-	if err := spawn.start(cmd); err != nil {
+	if err := proc.Start(cmd); err != nil {
 		return nil, fmt.Errorf("start %s: %w", spec.Bin, err)
 	}
 
@@ -264,7 +265,7 @@ func (c *Client) Stop() {
 			cancel()
 		}
 
-		killGroup(c.cmd, c.exited, c.spec.StopGrace)
+		proc.KillGroup(c.cmd, c.exited, c.spec.StopGrace)
 		_ = c.conn.Close()
 	})
 }
