@@ -301,3 +301,47 @@ func TestOutsideARepository(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotRepo", err)
 	}
 }
+
+func TestExecGitHead(t *testing.T) {
+	dir := t.TempDir()
+	g := ExecGit{Bin: "git"}
+
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+
+	// A repository without commits has no HEAD: empty, not an error.
+	if head, err := g.Head(context.Background(), dir); err != nil || head != "" {
+		t.Errorf("Head() before the first commit = %q, %v", head, err)
+	}
+
+	commit := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "m")
+	if out, err := commit.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+
+	want, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if head, err := g.Head(context.Background(), dir); err != nil || head != strings.TrimSpace(string(want)) {
+		t.Errorf("Head() = %q, %v; want %q", head, err, want)
+	}
+}
+
+func TestExecGitHeadFailsForAMissingBinary(t *testing.T) {
+	if _, err := (ExecGit{Bin: "/nonexistent/git"}).Head(context.Background(), t.TempDir()); err == nil {
+		t.Error("want an error for a missing git binary")
+	}
+}
+
+func TestGitEnvIgnoresTheCallersGitVariables(t *testing.T) {
+	t.Setenv("GIT_DIR", "/elsewhere")
+
+	for _, kv := range gitEnv() {
+		if strings.HasPrefix(kv, "GIT_") {
+			t.Errorf("git environment contains %s", kv)
+		}
+	}
+}

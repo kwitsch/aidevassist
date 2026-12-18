@@ -1,0 +1,638 @@
+# Design spec: tool `explore` in the Go daemon `aidevassist`
+
+As of: 2026-12-18 (created 2026-12-17) · Status: draft · Phase: spec · Author: Jan (with Claude)
+
+This file lives in the repository as `docs/explore.md`. Each pull request of the explore stack (M0b to M7) updates it: items it implements move from "Open items" into the body and are marked as in the repository.
+
+Short name in other documents: "Explore spec".
+
+This is the English version of `specs/2026-12-17-explore-daemon-go-design.md`. Unlike the German text, its body already includes PR 4 and the session wrapper (M0b). Section numbers match the German version. Everything that is still open is collected in "Open items" directly below; §16 keeps only the points that are closed.
+
+Based on: `specs/2026-12-16-explore-mcp-server-design.md` ("Spec v1"), `specs/2026-12-17-aidevassist-daemon-design.md` ("Daemon spec"), `specs/2026-12-17-repo-grundstruktur-design.md` ("Repo spec"), `research/2026-12-16-code-intelligence-alternativen.md`. These documents are in German.
+
+Relation to other documents:
+
+| Document                                                                                                               | Status                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Spec v1 §1 goal, §2 non-goals                                                                                          | still apply; the runtime is Go instead of Node.js                                       |
+| Spec v1 §5 tool contract, §6 pipeline, §7 routing, §7.1 cross-check, §8 anchor, §10 decision model, §11 concept lenses | unchanged in substance; deviations in §6 and §9 of this spec                            |
+| Spec v1 §3, §4, §9, §12–§19                                                                                            | replaced by this spec                                                                   |
+| Daemon spec                                                                                                            | start, config classes, project file, trust, `delegate`; it wins on conflict             |
+| Repo spec                                                                                                              | repository layout, release, `install.sh`; replaces `versions.lock` and the TS installer |
+
+## Open items
+
+### A. Blocked
+
+Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod`; `aidevassist mcp` is in the repository.
+
+### B. Not implemented yet
+
+| Milestone        | Open work                                                                                                                                       | Spec section      |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| M1               | rg backend, status logic, JSONL log, key `explore.limits.rg`                                                                                    | §8.3, §13         |
+| M2               | LSP pool and client, anchor resolution, idle condition "no LSP instance", LSP keys, installing the LSP servers in `install.sh`                  | §7.5, §8.2, §10.2 |
+| M3               | CBM adapter, freshness, cross-check, in-memory caches, CBM keys                                                                                 | §7.7, §8.1        |
+| M4               | d1 client and relevance filter, budget (including `Budget` of the input), scheduling with fairness, limit keys, KPIs                            | §7.6, §10.2       |
+| M5               | concept lenses through `claude -p`                                                                                                              | §8.4              |
+| M6               | measurement against explore subagents and against a cold start per session                                                                      | §15               |
+| M7               | `aidevassist doctor`                                                                                                                            | §13               |
+| no milestone yet | child-process management (process groups, `Pdeathsig`), `recover` per lens, extended `/v1/status` (roots, LSP instances, caches, running calls) | §7.1, §7.4, §7.5  |
+
+### C. Questions to verify
+
+Numbers are those of §16 in the German version.
+
+| #   | Question                                                                                                                                                                                      | How to settle it                                                                      | Needed before |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------- |
+| 1   | CBM: how a frontend derives its root project, IPC to the CBM daemon, several frontends from one parent process                                                                                | spike; decides `explore.cbm.mode` (`mcp` or `cli`)                                    | M3            |
+| 2   | CBM daemon lifetime while our daemon keeps frontends open; interaction with CBM's exact-version barrier on updates                                                                            | test                                                                                  | M3            |
+| 4   | Claude Code: does it answer `roots/list` on stdio servers, and which protocol version does it negotiate? The wrapper asks only below protocol `2026-07-28` and does not use multi round-trip. | test with a real session; the design does not depend on it                            | –             |
+| 5   | Subagents with `isolation: worktree`: do they use the parent session's MCP server with its `CLAUDE_PROJECT_DIR`?                                                                              | test with a real session; this assumption is the reason for the worktree rule in §6.2 | –             |
+| 7   | How `typescript-language-server` selects the TypeScript version per root                                                                                                                      | check its documentation                                                               | M2            |
+| 8   | RAM with 3 tsserver instances on the monorepo; `MemoryMax=` in the unit                                                                                                                       | measure (Daemon spec §9 item 2)                                                       | M2            |
+| 9   | `typescript-go` (native TS port) as an LSP without Node                                                                                                                                       | check maturity                                                                        | after M6      |
+| 15  | Run under a real systemd user manager                                                                                                                                                         | not verified; so far only simulated with `LISTEN_FDS` and `NOTIFY_SOCKET`             | first release |
+
+### D. Decisions pending
+
+| #   | Decision                                                                                                                                                                                           | Current state                                                                                   |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 11  | Second d1 client in TypeScript next to the Go client                                                                                                                                               | not needed if the mod and hooks use `/v1/decide` (Daemon spec §9 item 3); that endpoint is open |
+| 12  | Mod `reflex` uses `aidevassist cli explore` instead of its own CBM calls                                                                                                                           | decide after M4                                                                                 |
+| 13  | Relation to repo-explorer-mcp: replace it or take over its core                                                                                                                                    | open since Spec v1                                                                              |
+| 14  | Open items 1, 2, 5–8, 11, 12 of Spec v1 §19                                                                                                                                                        | still apply                                                                                     |
+| –   | Stub conventions introduced with PR 4: `root` must be absolute and the top level of a working tree; unknown JSON fields are `bad_request`; `kind = auto` becomes `text` without the decision model | implemented; kept unless Jan objects                                                            |
+
+## 1. Goal
+
+`explore` is a tool of the Go binary `aidevassist`. The binary has two roles:
+
+- **Daemon** (`aidevassist daemon`, one per user): all logic, upstream connections (CBM, LSP, rg, d1), caches, scheduling, observability.
+- **Session wrapper** (`aidevassist mcp`, one process per Claude Code session, MCP over stdio): reports the session's scope and passes tool calls to the daemon. No domain logic.
+
+| Goal                       | Measure                                                             |
+| -------------------------- | ------------------------------------------------------------------- |
+| Warm state across sessions | LSP cold starts per day; latency of the first lens of a new session |
+| Bounded RAM                | at most one tsserver per root, global cap on LSP instances          |
+| The wrapper stays thin     | no imports from domain packages, start < 50 ms, RSS < 20 MB         |
+| Hard scope                 | 0 evidence items outside the session's scope (test)                 |
+| Goals of Spec v1 §1        | unchanged                                                           |
+
+## 2. Non-goals
+
+- The non-goals of Spec v1 §2 still apply.
+- No network listener. Unix socket only, own user only.
+- No multi-user operation, no remote access.
+- No persistent cache in v1. A daemon restart means cold.
+- Mods and hooks are not ported to Go. `delegate` runs in the same daemon (Daemon spec §6). The license gate is dropped.
+- No fallback with domain logic in the wrapper when the daemon is missing.
+
+## 3. Constraints
+
+| Item              | Decision                                                                                                                                                                          | In the repository            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Language          | Go `1.26.0` (`go.mod`), the minimum version of the MCP Go SDK                                                                                                                     | yes                          |
+| Build             | `CGO_ENABLED=0`, one static binary; sha256 in `checksums.txt` of the GitHub release (Repo spec §6.2)                                                                              | yes                          |
+| Module            | `github.com/kwitsch/aidevassist/services/aidevassist` under `services/aidevassist/`                                                                                               | yes                          |
+| Dependencies      | `github.com/BurntSushi/toml` v1.6.0; `github.com/modelcontextprotocol/go-sdk` (and its schema package `github.com/google/jsonschema-go`) for the wrapper and the CBM adapter only | yes                          |
+| Wrapper transport | stdio (`mcp.StdioTransport`)                                                                                                                                                      | yes                          |
+| Wrapper ↔ daemon  | HTTP/1.1 + JSON over a unix socket, Go standard library only                                                                                                                      | yes (`internal/rpc`, daemon) |
+| Upstream graph    | `codebase-memory-mcp` (CBM), see §8.1; required tool with an exact pin in `install.sh` (Repo spec §7.6)                                                                           | tool check yes               |
+| Upstream LSP      | `typescript-language-server --stdio` as a child process of the daemon                                                                                                             | open                         |
+| Text search       | `rg --json`                                                                                                                                                                       | open                         |
+| Decision model    | `/v1/systemone` (d1), own Go client, target `s1.url`                                                                                                                              | key yes, client open         |
+| Config            | `~/.config/aidevassist/config.toml`; project overrides per Daemon spec §4                                                                                                         | yes                          |
+| Environment       | Linux with systemd, local; `explore` itself uses no network                                                                                                                       | yes                          |
+
+Node.js stays a runtime dependency, but only for third-party processes (`typescript-language-server`, tsserver) and the plugin. Our own server code does not run on Node.
+
+## 4. Architecture
+
+```
+Claude Code session A          Claude Code session B          shell / hooks
+ └─ aidevassist mcp (stdio)     └─ aidevassist mcp (stdio)     └─ aidevassist cli
+        │ scope A                       │ scope B                     │
+        └────────────────┬──────────────┴─────────────────────────────┘
+                         ▼  HTTP over $XDG_RUNTIME_DIR/aidevassist/daemon.sock
+                  aidevassist daemon (one per user, systemd)
+                   ├─ config · projcfg · trust   effective config per session
+                   ├─ scope     root checked against the session's scope
+                   ├─ sched     semaphores, global and per connection
+                   ├─ lens · anchor · router · check · filter · budget · concept
+                   ├─ backends
+                   │   ├─ cbm   MCP client → codebase-memory-mcp (its own daemon)
+                   │   ├─ lsp   pool: one typescript-language-server per root
+                   │   └─ rg    exec → ripgrep
+                   ├─ s1        client for /v1/systemone
+                   ├─ cache     in memory, keys contain the root
+                   └─ obs       single writer of the JSONL log
+```
+
+Principles (in addition to Spec v1 §4):
+
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore`. Open: `doctor` (prints "not implemented yet"). `mcp` is in the repository.
+- Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
+- The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
+- The daemon starts with the environment of the systemd unit, never with that of a session.
+- The root is part of every cache key and every backend instance. No result moves between roots.
+
+### 4.1 Packages
+
+| Package                                                                     | Content                                                                                                                           | May import               | State                      |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | -------------------------- |
+| `cmd/aidevassist`                                                           | subcommands, flags                                                                                                                | all                      | present                    |
+| `internal/api`                                                              | protocol number, build info, headers, error codes, `Health`, `Status`, `EffectiveConfig`, `Scope`, explore input and output types | –                        | present                    |
+| `internal/config`                                                           | schema with a class per key, loading, writing                                                                                     | –                        | present                    |
+| `internal/projcfg`                                                          | project file, merge, git lookups (`Git`, `ExecGit` with `Toplevel`, `CommonDir`, `Head`)                                          | `api`, `config`          | present                    |
+| `internal/trust`                                                            | trust store                                                                                                                       | –                        | present                    |
+| `internal/daemon`                                                           | listener, lifecycle, HTTP endpoints, scope check, explore stub; later scheduling                                                  | domain packages          | present without scheduling |
+| `internal/rpc`                                                              | HTTP client for the socket, protocol header, error mapping                                                                        | `api`                    | present                    |
+| `internal/front`                                                            | scope of a session, the MCP server and its tool                                                                                   | `rpc`, `api`, MCP SDK    | present                    |
+| `internal/lens`, `anchor`, `router`, `check`, `filter`, `budget`, `concept` | pipeline of Spec v1 §6                                                                                                            | `backend`, `s1`, `cache` | open                       |
+| `internal/backend/{cbm,lsp,rg}`                                             | adapters                                                                                                                          | `api`                    | open                       |
+| `internal/s1`, `cache`, `obs`                                               | cross-cutting                                                                                                                     | –                        | open                       |
+
+Lint (`.golangci.yml`, `depguard`), all in the repository:
+
+| Rule                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `internal/front` and `internal/rpc` do not import `daemon`, `backend`, `delegate`, `loop`, `lens`, `anchor`, `router`, `check`, `filter`, `budget`, `concept`, `s1`, `cache`, `obs`, `llm`, `egress`, `embed`, `gates` |
+| `internal/front` and `internal/rpc` do not import `config`, `projcfg`, `trust`: the daemon reads configuration, project files and trust                                                                                |
+| only `internal/loop` imports `internal/llm`                                                                                                                                                                            |
+
+Note: the git lookups for the scope (`home`, `commonDir`) live in `internal/projcfg`. The scope check uses the same interface `projcfg.Git`; there is no separate package for it.
+
+## 5. Session wrapper (`aidevassist mcp`)
+
+State: in the repository. The plugin registers the MCP entry (`${HOME}/.local/bin/aidevassist mcp`, server name `aidevassist`). Scope detection and the MCP server live in `internal/front`, the client in `internal/rpc`; `aidevassist cli` uses the same client.
+
+| Item               | Decision                                                                                                                                                                                                                                                 | In the repository          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| Start              | by Claude Code as a stdio MCP server from the plugin; `aidevassist mcp [--socket <path>]`                                                                                                                                                                | yes                        |
+| Project directory  | `CLAUDE_PROJECT_DIR` if absolute, else the working directory                                                                                                                                                                                             | yes (`front.Scope`)        |
+| Extra directories  | `roots/list` on the first call if the client offers the capability and negotiated a protocol before `2026-07-28`; the answer is kept for the session. Only `file://` roots, cleaned. Errors, a missing capability or the newer protocol era are ignored. | yes                        |
+| Tool               | `explore`, schema from Go types (`mcp.AddTool`) with explicit enums for `kind` and `status`, `readOnlyHint`, `idempotentHint`; the delegate tools of Daemon spec §6                                                                                      | explore yes, delegate open |
+| Tool call          | `POST /v1/explore` with scope and input; the answer goes out 1:1 as `structuredContent`. The SDK validates the input against the schema first, so invalid input never reaches the daemon.                                                                | yes                        |
+| Header             | every request carries `X-Aidevassist-Protocol` (§7.1)                                                                                                                                                                                                    | yes                        |
+| Cancellation       | cancelling the MCP request ends the HTTP request; the daemon sees it through the request context                                                                                                                                                         | yes                        |
+| Daemon not running | connecting to the socket starts it through systemd (§7.2). Socket unreachable: tool error with the hint `systemctl --user status aidevassist.socket`; the session starts anyway, the daemon is contacted per call. No auto-spawn, no local fallback.     | yes                        |
+| Socket path        | `$XDG_RUNTIME_DIR/aidevassist/daemon.sock`; `AIDEVASSIST_SOCKET` overrides it (tests, containers)                                                                                                                                                        | yes                        |
+| stdout             | MCP only. Logs go to stderr.                                                                                                                                                                                                                             | yes                        |
+| Recursion          | `EXPLORE_DEPTH` is read and sent in the scope; an unreadable value counts as nested                                                                                                                                                                      | yes                        |
+
+Note on roots: from MCP protocol version `2026-07-28` the standalone `roots/list` request is replaced by multi round-trip. `CLAUDE_PROJECT_DIR` is therefore the primary source and roots are an addition.
+
+### 5.1 CLI (`aidevassist cli`)
+
+In the repository. A thin client like the wrapper.
+
+| Command                                                            | Behavior                                                                                                   |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `cli health [--socket <path>]`                                     | prints `GET /v1/health` as JSON                                                                            |
+| `cli explore [--project <dir>] [--input <file>] [--socket <path>]` | reads the tool input as JSON from stdin (or `--input`), sends it with the scope, prints the output as JSON |
+| Scope                                                              | `--project`, else `CLAUDE_PROJECT_DIR`, else the working directory; client `cli`                           |
+| Exit codes                                                         | 0 success, 1 daemon error or unreachable socket (code and message on stderr), 2 usage                      |
+
+## 6. Scope and tool contract
+
+### 6.1 Scope
+
+```go
+// internal/api
+type Scope struct {
+    ProjectDir string   `json:"projectDir"`          // CLAUDE_PROJECT_DIR or cwd, absolute
+    ExtraDirs  []string `json:"extraDirs,omitempty"` // from roots/list, optional
+    Depth      int      `json:"depth,omitempty"`     // EXPLORE_DEPTH
+    Client     string   `json:"client,omitempty"`    // "mcp" | "cli"
+    PID        int      `json:"pid,omitempty"`
+}
+```
+
+The daemon derives per request (all in the repository):
+
+| Value         | Source                                                                                                         |
+| ------------- | -------------------------------------------------------------------------------------------------------------- |
+| `home`        | `projcfg.Git.Toplevel`: `git -C <dir> rev-parse --show-toplevel`, then `EvalSymlinks`                          |
+| `commonDir`   | `projcfg.Git.CommonDir`: `git -C <dir> rev-parse --path-format=absolute --git-common-dir`, then `EvalSymlinks` |
+| allowed roots | `home`, every working tree with the same `commonDir`, every git top level below `ExtraDirs`                    |
+
+- git runs with a fixed environment (`LC_ALL`, `PATH`, `HOME`) and a 5 s timeout; a session's `GIT_DIR` has no effect.
+- The binary comes from `explore.bin.git`.
+- The session's effective config (daemon config plus the project file from `home`) is built in the same step by `projcfg.Resolve`.
+
+### 6.2 Rules for `root` of the input
+
+In the repository (`internal/daemon/scope.go`).
+
+| Case                                                                                             | Behavior                                                                           |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `root` missing                                                                                   | `root = home`                                                                      |
+| `root` is a working tree with the same `commonDir`                                               | allowed (subagents with `isolation: worktree` use the parent session's MCP server) |
+| `root` is a git top level below one of `ExtraDirs`                                               | allowed                                                                            |
+| any other repository                                                                             | error code `scope`, no backend is touched, entry in the log                        |
+| `root` not absolute, not resolvable, no git repository, or not the top level of its working tree | error code `bad_request`                                                           |
+| `ProjectDir` not absolute or no git repository                                                   | error code `bad_request`                                                           |
+| project file rejected                                                                            | error code `config`, no backend is touched                                         |
+
+Order of checks: project file, root, the call (task, 1 to `explore.max_lenses` lenses), then each lens on its own.
+
+All paths in `at`, `scope` and in every evidence item are checked against `root`. A lens whose `at.path` or `scope` glob leaves the root gets the status `error` (in the repository). Evidence outside `root` is dropped and counted in `gaps` (open, needs backends).
+
+### 6.3 Tool contract
+
+Fields and semantics as in Spec v1 §5.1–§5.3, as Go types in `internal/api` (in the repository):
+
+```go
+type ExploreInput struct {
+    Root   string  `json:"root,omitempty"`
+    Task   string  `json:"task"`
+    Lenses []Lens  `json:"lenses"`            // 1..explore.max_lenses
+    Budget *Budget `json:"budget,omitempty"`
+}
+
+type Lens struct {
+    ID     string   `json:"id"`
+    Kind   Kind     `json:"kind"`
+    Query  string   `json:"query"`
+    Symbol string   `json:"symbol,omitempty"`
+    At     *Pos     `json:"at,omitempty"`     // 1-based
+    Scope  []string `json:"scope,omitempty"`  // globs relative to root
+    Depth  int      `json:"depth,omitempty"`  // default 1, max 3
+    Base   string   `json:"base,omitempty"`
+}
+```
+
+| Item                     | Decision                                                                                                                                                                          | In the repository           |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Enums                    | `Kind` and `LensStatus` are string types; `Role` and `Via` are plain strings for now. Explicit enum schemas come with the MCP tool (schema inference does not know Go constants). | types yes, schemas open     |
+| Limits                   | `task` 1..4000 bytes, `query` 1..2000, `id` 1..64 and unique, `depth` 0..3, `at.line` ≥ 1, body up to 1 MiB, unknown JSON fields rejected                                         | yes                         |
+| Invalid lens             | status `error` with the reason in `gaps`; the other lenses are not affected                                                                                                       | yes                         |
+| Result without a backend | a valid lens is `unresolved` with `gaps: ["no backend is implemented yet"]`; `index.fresh = false`                                                                                | yes (stub)                  |
+| `kind = auto`            | becomes `text` while the decision model is not connected                                                                                                                          | yes                         |
+| `Budget`                 | clamped to the min/max of the tuning keys (§10), like a value from the project file                                                                                               | accepted, not evaluated     |
+| Output                   | `ExploreOutput` as in Spec v1 §5.2, plus `daemon: { version, warm }`. `warm = false` when the call had to cold-start an LSP for `root`.                                           | yes; `warm` is always false |
+
+## 7. Daemon
+
+### 7.1 Internal protocol
+
+HTTP/1.1 over a unix socket, JSON bodies.
+
+| Endpoint                          | Purpose                                                                                                                                                                          | In the repository     |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `GET /v1/health`                  | `{version, build, pid, uptimeS, protocol}`; `build` is the commit                                                                                                                | yes                   |
+| `GET /v1/status`                  | health plus `connections`, `configPath`, `configLoadedAt`, `missingKeys`, `trustStore`; later roots, LSP instances (state, RSS, last use), CBM state, cache sizes, running calls | basic fields yes      |
+| `GET /v1/config?projectDir=<abs>` | effective config of a session with the source of every key                                                                                                                       | yes                   |
+| `POST /v1/explore`                | body `{scope, input}` → `ExploreOutput`                                                                                                                                          | yes, without backends |
+| `POST /v1/shutdown`               | dropped; stop and drain go through the unit's `SIGTERM`                                                                                                                          | –                     |
+
+| Item            | Decision                                                                                                                                |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Socket          | `$XDG_RUNTIME_DIR/aidevassist/daemon.sock`, created by `aidevassist.socket`; directory `0700`, socket `0600`                            |
+| Without systemd | `aidevassist daemon --foreground --socket <path>` or `AIDEVASSIST_SOCKET`                                                               |
+| Peer check      | `SO_PEERCRED`: the peer's UID must be the daemon's own, otherwise the connection is closed before it reaches the HTTP server            |
+| Headers         | `X-Aidevassist-Protocol` (number, `api.Protocol`, currently 1) and `X-Aidevassist-Build` (commit); the daemon sets both on every answer |
+| Protocol check  | a request with a different number gets HTTP 409, code `protocol`. A request without the header (curl) is served.                        |
+| Request body    | read to its end before work starts, so that net/http notices a client that went away and cancels the request context                    |
+| Error shape     | `{"error": {"code", "message"}}` on every answer outside 2xx                                                                            |
+| Debug           | `curl --unix-socket "$XDG_RUNTIME_DIR/aidevassist/daemon.sock" http://x/v1/status`                                                      |
+
+Error codes (all in the repository):
+
+| Code          | HTTP | Meaning                                             |
+| ------------- | ---- | --------------------------------------------------- |
+| `bad_request` | 400  | invalid input, path not absolute, no git repository |
+| `scope`       | 403  | `root` outside the session's scope                  |
+| `protocol`    | 409  | protocol number differs, restart the session        |
+| `config`      | 422  | project file rejected                               |
+| `internal`    | 500  | unexpected error                                    |
+
+`internal/rpc` keeps code, status and message in `rpc.Error`. The wrapper turns every error into an MCP tool error; the text is `explore failed (<code>): <message>`.
+
+### 7.2 Start and singleton
+
+Started only by systemd user units with socket activation. Units: `units/aidevassist.socket`, `units/aidevassist.service` (Daemon spec §3). All in the repository.
+
+| Item         | Decision                                                                                                                         |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| Daemon       | reads the config first (an invalid file stops the start), then takes over fd 3 from `LISTEN_FDS`/`LISTEN_PID`, reports `READY=1` |
+| Singleton    | by the unit; in foreground mode `flock` on `<socket>.lock`                                                                       |
+| Stale socket | foreground mode only: with the lock held the old socket file is removed                                                          |
+| Clients      | only `connect()` to the socket, then requests with the protocol header                                                           |
+| Dropped      | auto-spawn, spawn lock, `Setsid`, waiting for the socket                                                                         |
+
+The earlier auto-spawn design is rejected (decision in §17).
+
+### 7.3 Versions
+
+| Case                                  | Behavior                                                                                                                 |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Same build                            | continue                                                                                                                 |
+| Different build, same protocol number | continue (a stderr note of the wrapper is not implemented)                                                               |
+| Different protocol number             | HTTP 409, code `protocol`; error "update in progress, restart the session"                                               |
+| Update                                | `install.sh` replaces the binary and runs `systemctl --user restart aidevassist.service`; drain through `SIGTERM` (§7.5) |
+
+CBM rule: all CBM processes need the same version. Update order per Repo spec §7.6: `systemctl --user stop aidevassist.service`, replace CBM, replace the daemon binary; the socket stays active.
+
+### 7.4 Environment and child processes
+
+| Item               | Decision                                                                                                                                                                                                      | In the repository   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| Daemon environment | from the unit: `PATH=/usr/local/bin:/usr/bin:/bin`; nothing from a session                                                                                                                                    | yes                 |
+| Binaries           | keys `explore.bin.{git,rg,cbm,tsls,node,claude,gitleaks}`. The default is the bare name, resolved through the unit's `PATH`. `install.sh` writes absolute paths for tools it installed, through `config set`. | keys yes            |
+| TypeScript version | tsserver from the root's `node_modules`, else the bundled version; the choice is shown in `status`                                                                                                            | open                |
+| Working directory  | daemon: state directory; child processes: their root                                                                                                                                                          | open                |
+| Cleanup            | children in their own process group, `Pdeathsig = SIGTERM`; on exit `SIGTERM`, after 5 s `SIGKILL` to the group; systemd then ends the rest of the cgroup (`TimeoutStopSec=40`)                               | unit yes, rest open |
+| Crash of a child   | as Spec v1 §13 (one restart, then fallback)                                                                                                                                                                   | open                |
+
+### 7.5 Lifetime
+
+| Event                                                                        | Behavior                                                                                                    | In the repository     |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | --------------------- |
+| Last connection closed                                                       | the daemon keeps running (warm state is the point)                                                          | yes                   |
+| No connection for `daemon.idle_exit_ms` (default 30 min, `0` turns it off)   | exit 0; the socket unit stays active and the next connection starts it again                                | yes                   |
+| Extra condition for the idle exit: no LSP instance and no CBM frontend alive | the daemon stays while an instance lives                                                                    | open (M2)             |
+| LSP instance unused for 10 min                                               | `shutdown`/`exit` of the instance                                                                           | open                  |
+| `SIGTERM`, `SIGINT`                                                          | `STOPPING=1`, no new requests, drain up to `daemon.drain_timeout_ms` (default 30 s, max 35 s), end children | yes, without children |
+| `SIGHUP`                                                                     | reload the config; running requests keep theirs; an invalid file leaves the old one in force                | yes                   |
+| Panic in a call                                                              | `recover` per lens, lens `error`, the daemon lives on                                                       | open                  |
+
+### 7.6 Scheduling
+
+State: open (M4).
+
+| Resource                         | Limit (default)                                                  |
+| -------------------------------- | ---------------------------------------------------------------- |
+| Lenses per call in parallel      | 4                                                                |
+| Lenses globally in parallel      | 8                                                                |
+| Calls per connection in parallel | 2                                                                |
+| d1 requests globally             | 8                                                                |
+| rg processes globally            | 4                                                                |
+| LSP instances globally           | 3, the least recently used one is evicted                        |
+| `claude -p` children globally    | `loop.claude_p.max_children` (default 2), shared with `delegate` |
+
+Waiting calls are served round-robin per connection so that one session cannot starve the others. Waiting time counts against the lens timeout and is logged as `queueMs`.
+
+### 7.7 Caches (in memory)
+
+State: open (M3).
+
+| Cache               | Key                                                   | Invalid on                                 |
+| ------------------- | ----------------------------------------------------- | ------------------------------------------ |
+| Scope resolution    | `ProjectDir`                                          | TTL 30 s                                   |
+| Repository state    | `root` → HEAD + hash of `git status --porcelain=v2`   | TTL 2 s                                    |
+| Backend answers     | `root`, HEAD, dirty hash, backend, normalized request | key change, TTL 5 min, LRU                 |
+| Anchors             | `root`, HEAD, dirty hash, `symbol`, `scope`           | as above                                   |
+| d1 verdicts         | hash of `task`, `query`, hit, model id                | TTL 30 min, LRU                            |
+| CBM project mapping | `root`                                                | daemon exit or CBM error "project unknown" |
+| LSP documents       | per instance, mtime per file                          | as Spec v1 §9.2                            |
+
+- The dirty hash in the key prevents stale hits with uncommitted changes. Cache hits carry `cached: true` in the log, not in the output.
+- The project file is not cached; `projcfg.Resolve` reads it per call (up to 64 KiB).
+
+## 8. Backends
+
+State: open (M1–M3, M5).
+
+### 8.1 CBM
+
+| Item                                      | Decision                                                                                                                             |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Connection                                | MCP client from the Go SDK over a child process (stdio), **one frontend per root**, `cwd = root`, lazy                               |
+| Reason                                    | CBM registers one root project per session; how it derives the root is not documented. One frontend per root is the safe assumption. |
+| Alternative                               | `codebase-memory-mcp cli <tool> --format json` per call; chosen after the spike ("Open items" C, #1)                                 |
+| Lifetime                                  | a frontend closes by the LSP rule (10 min unused). Otherwise our daemon would keep the CBM daemon alive forever.                     |
+| Watcher                                   | `auto_index` stays off (CBM default); reindex only through our own git hooks or asynchronously as in Spec v1 §9.1                    |
+| Binary                                    | `explore.bin.cbm`; exactly the version pinned in `install.sh`                                                                        |
+| Handshake, format, size, freshness, tools | as Spec v1 §9.1                                                                                                                      |
+
+### 8.2 LSP
+
+| Item            | Decision                                                                                                          |
+| --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Pool            | one instance per root, globally capped (§7.6)                                                                     |
+| Client          | our own small JSON-RPC client with `Content-Length` framing; structs only for the requests in use                 |
+| Positions       | UTF-8 ↔ UTF-16 conversion with `unicode/utf16`, in one place in the adapter                                       |
+| Concurrency     | sessions on the same root share the instance; the document LRU belongs to the instance                            |
+| Cold start      | continues in the background even if the triggering call times out; later calls benefit                            |
+| Binaries        | `explore.bin.tsls`, `explore.bin.node`; installation through `install.sh` follows with M2 (Repo spec §11 item 12) |
+| Everything else | as Spec v1 §9.2                                                                                                   |
+
+### 8.3 rg
+
+As Spec v1 §9.3, called through `exec.CommandContext` with an argument slice, binary from `explore.bin.rg`.
+
+### 8.4 Concept lenses
+
+As Spec v1 §11 with three changes:
+
+- The daemon starts `claude -p` (`explore.bin.claude`) with `cwd = root` and the unit's environment plus `EXPLORE_DEPTH=1`.
+- The recursion guard checks `Scope.Depth` from the request, not the daemon's environment.
+- The switch is the policy key `explore.concept.mode` (`off` | `claude_p`), settable from the project file. Model and caps come from `[loop.claude_p]`.
+
+## 9. Deviations from the pipeline of Spec v1
+
+| Step      | Change                                                                               |
+| --------- | ------------------------------------------------------------------------------------ |
+| before 1  | effective config through `projcfg.Resolve`; `scope`: root check per §6.2             |
+| 5 execute | semaphores are global instead of per process; cache lookup before every backend call |
+| 8 filter  | d1 cache before the request; thresholds from `gates.accept`, `gates.reject`          |
+| after 10  | the daemon writes the log entry, a single writer                                     |
+
+## 10. Configuration
+
+The schema lives in `internal/config/schema.go`. The daemon rejects every key that is not in it.
+
+### 10.1 Keys in the repository
+
+```toml
+# ~/.config/aidevassist/config.toml
+[daemon]                                # strict
+idle_exit_ms = 1800000                  # 0..86400000, 0 = no idle exit
+drain_timeout_ms = 30000                # 1000..35000
+
+[explore]
+max_lenses = 12                         # strict, 1..12
+tokens_per_lens = 300                   # tuning, 50..2000
+evidence_per_lens = 8                   # tuning, 1..32
+timeout_ms = 20000                      # tuning, 1000..120000
+
+[explore.concept]
+mode = "off"                            # policy: off | claude_p
+
+[explore.bin]                           # strict; name or absolute path
+git = "git"
+rg = "rg"
+cbm = "codebase-memory-mcp"
+tsls = "typescript-language-server"
+node = "node"
+claude = "claude"
+gitleaks = "gitleaks"
+```
+
+| Item                                       | Decision                                                                                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Keys of other sections that `explore` uses | `s1.url`, `s1.timeout_ms`, `gates.accept`, `gates.reject`, `loop.claude_p.*`, `project.file`, `project.require_trust` (Daemon spec §4.2) |
+| Required keys                              | `s1.url`, `embed.url`; `config check` lists missing ones (exit 3)                                                                        |
+| Settable from `.aidevassist.toml`          | `explore.tokens_per_lens`, `explore.evidence_per_lens`, `explore.timeout_ms` (clamped to min/max), `explore.concept.mode`                |
+| Read                                       | at start and on `systemctl --user reload aidevassist.service`                                                                            |
+| Written                                    | `aidevassist config set <key> <value>`; the file is rewritten and comments are lost                                                      |
+| Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                     |
+
+Of these keys the explore stub currently uses `explore.max_lenses` and `explore.bin.git`.
+
+### 10.2 Planned keys (not in the schema)
+
+All strict. Each arrives with the milestone that needs it; until then the defaults are constants.
+
+| Key                                             | Default                | Milestone |
+| ----------------------------------------------- | ---------------------- | --------- |
+| `explore.limits.lenses_per_call`                | 4                      | M4        |
+| `explore.limits.lenses_global`                  | 8                      | M4        |
+| `explore.limits.calls_per_conn`                 | 2                      | M4        |
+| `explore.limits.d1`                             | 8                      | M4        |
+| `explore.limits.rg`                             | 4                      | M1        |
+| `explore.limits.lsp_instances`                  | 3                      | M2        |
+| `explore.cbm.mode`                              | `mcp` (`mcp` \| `cli`) | M3        |
+| `explore.cbm.max_output_tokens`                 | 1500                   | M3        |
+| `explore.cbm.reindex_on_stale`                  | `true`                 | M3        |
+| `explore.lsp.typescript.max_tsserver_memory_mb` | 4096                   | M2        |
+| `explore.lsp.typescript.cold_start_timeout_ms`  | 60000                  | M2        |
+| `explore.lsp.typescript.idle_shutdown_ms`       | 600000                 | M2        |
+| `explore.lsp.typescript.max_open_documents`     | 64                     | M2        |
+
+## 11. Failure behavior
+
+In addition to Spec v1 §13:
+
+| Failure                                                                                                               | Reaction                                                                                                 | In the repository                     |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| Socket unreachable or the service fails to start                                                                      | error with the hints `systemctl --user status aidevassist.socket` and `journalctl --user -u aidevassist` | yes (`rpc`, `cli`, `mcp`)             |
+| Invalid daemon config at start                                                                                        | the daemon does not start; error in the journal                                                          | yes                                   |
+| Invalid daemon config on reload                                                                                       | the old config stays, entry in the journal                                                               | yes                                   |
+| Error in `.aidevassist.toml` (strict or unknown key, value outside its enum, TOML error, path outside the repository) | code `config`, the file is rejected as a whole, no backend is touched                                    | yes                                   |
+| The daemon dies during a call                                                                                         | the client reports an error; the next call starts it again                                               | client yes, not tested with `kill -9` |
+| Two wrappers start at once                                                                                            | exactly one daemon (unit), both connect                                                                  | yes                                   |
+| Protocol mismatch                                                                                                     | §7.3                                                                                                     | yes                                   |
+| `root` outside the scope                                                                                              | code `scope`, entry in the log                                                                           | yes                                   |
+| LSP cap reached                                                                                                       | the least recently used instance yields; if none is free, fallback to CBM/rg and `partial`               | open                                  |
+| Peer with another UID                                                                                                 | the connection is closed, entry in the log                                                               | yes                                   |
+
+## 12. Security
+
+- The points of Spec v1 §14 still apply.
+- The trust boundary is the unix user. A process of the same user can claim any scope; that matches its file permissions. The scope protects against misuse and mixed contexts, not against the user's own processes.
+- No TCP listener, not even on loopback.
+- `explore` uses `s1.url` as its only HTTP target. The way out of the machine (`llm.url`) belongs to `internal/llm` and is subject to policy and trust (Daemon spec §4, §5).
+- The daemon writes only to `~/.local/state/aidevassist/`, the journal and `.git/aidevassist/` of the root in question.
+
+## 13. Observability
+
+State: open except for the journal.
+
+- JSONL as in Spec v1 §15 under `~/.local/state/aidevassist/explore.jsonl`, plus per entry: `conn`, `client`, `queueMs`, `cached`, `warm`, source of the effective tuning values.
+- Daemon log (start, stop, reload, rejected connections, scope violations, child crashes) in the journal: `journalctl --user -u aidevassist`.
+- `aidevassist doctor`: binaries and versions, socket permissions, `health`, `status`, CBM contract (`listTools`), a `text` test lens on a fixture.
+- Additional KPIs: LSP cold starts per day, share of `warm`, hit rate per cache, p95 `queueMs`, RSS of the daemon and its children.
+
+## 14. Tests and acceptance criteria
+
+| Level       | Content                                                                                                                                                               |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit        | scope rules, routing, cross-check, budget, status, position conversion, cache keys                                                                                    |
+| Adapter     | CBM against a mock MCP server (the SDK's in-memory transport); LSP against the real server on a fixture; rg on a fixture                                              |
+| Lifecycle   | 10 wrappers started in parallel; `kill -9` of the daemon during a call; socket activation after an idle exit; protocol change; drain; foreground mode without systemd |
+| Integration | fixture monorepo of Spec v1 §16, two roots, two wrappers at once                                                                                                      |
+| Contract    | CBM's `listTools` against the expected names and required parameters                                                                                                  |
+
+CI (`pr.yml`, job `go`): `go vet`, golangci-lint, `go test -race ./...` for the whole module, build for `linux/amd64` and `linux/arm64`. Without a GPU: d1 as an HTTP mock, CBM mocked or the pinned binary.
+
+| #   | Criterion                                                                                                                                           | State                                                     |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 1   | Criteria 1–7, 9 and 10 of Spec v1 §17 hold unchanged against the daemon.                                                                            | open; "an invalid lens does not fail the call" (7) is met |
+| 2   | Ten wrappers started at once lead to exactly one daemon process.                                                                                    | open (needs a real systemd user manager)                  |
+| 3   | Two sessions on the same root share one LSP instance; the second call reports `warm: true`.                                                         | open                                                      |
+| 4   | A session with root A gets the code `scope` for `root = B` (another repository); no backend is started.                                             | met                                                       |
+| 5   | `root` as a worktree of the same repository is accepted.                                                                                            | met, in both directions                                   |
+| 6   | After `kill -9` of the daemon the running call returns an error and the next call a valid result.                                                   | open                                                      |
+| 7   | After the daemon exits no child process is left (`typescript-language-server`, tsserver, CBM frontend).                                             | open                                                      |
+| 8   | After an update with a new build the next call of an existing session succeeds (same protocol number) or ends with the code `protocol` (different). | met on the daemon side                                    |
+| 9   | The wrapper writes no byte outside the MCP protocol to stdout.                                                                                      | met (live test)                                           |
+| 10  | The daemon takes nothing from a session's environment (test: wrapper with a manipulated `PATH`, with `GIT_DIR` set).                                | met for git                                               |
+| 11  | Without a connection, an LSP instance or a CBM frontend the daemon exits after `daemon.idle_exit_ms`.                                               | met for connections                                       |
+| 12  | `internal/front` and `internal/rpc` import no domain packages (lint in CI).                                                                         | met                                                       |
+
+## 15. Milestones
+
+| M   | Content                                                                                                                                                                       | Result                                                                                | State       |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------- |
+| M0a | daemon skeleton: Daemon spec D0 and D1                                                                                                                                        | lifecycle, config, project file, trust                                                | done (PR 3) |
+| M0b | MCP Go SDK; `internal/rpc`, `internal/front`; `aidevassist mcp` and `cli`; `api.Scope`; scope check and code `scope`; `POST /v1/explore` with an empty result; depguard rules | an empty `explore` answers from a Claude Code session                                 | done        |
+| M1  | schema, rg backend, status logic, JSONL log                                                                                                                                   | `text` and `symbol` lenses                                                            | open        |
+| M2  | LSP pool, anchor resolution, idle condition, LSP keys, installation of the LSP servers                                                                                        | `definition`, `references`, `implementations`, `outline`, `callers`/`callees` depth 1 | open        |
+| M3  | CBM adapter, freshness, cross-check, caches, CBM keys                                                                                                                         | transitive chains, `impact`, `confirmedBy`                                            | open        |
+| M4  | d1 client and filter, budget, fair scheduling, limit keys, KPIs                                                                                                               | compact output, several sessions at once                                              | open        |
+| M5  | `concept` through `claude -p`                                                                                                                                                 | `explore.concept.mode = "claude_p"` usable                                            | open        |
+| M6  | measurement against explore subagents and against a cold start per session                                                                                                    | savings, error rate and warm share shown                                              | open        |
+| M7  | `aidevassist doctor`                                                                                                                                                          | checks of §13                                                                         | open        |
+
+Binary release, units and `install.sh` belong to the Repo spec (R1, R3).
+
+## 16. Closed points
+
+Open points are listed in "Open items" at the top; the numbers there refer to this list.
+
+| #   | Point                                                                                              | Outcome                                                                |
+| --- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 3   | Go libraries                                                                                       | TOML: `BurntSushi/toml` v1.6.0. LSP JSON-RPC framing: written by hand. |
+| 6   | Lifetime of a daemon started by auto-spawn                                                         | moot: started only through systemd                                     |
+| 10  | Location of the Go module                                                                          | `services/aidevassist/` in `kwitsch/aidevassist`                       |
+| 16  | HTTP status for the code `scope`                                                                   | 403, implemented                                                       |
+| 17  | `explore.max_lenses` is strict with a maximum of 12                                                | kept while the 10,000-token limit for MCP output applies               |
+| 18  | `daemon.drain_timeout_ms` (max 35 s) against `TimeoutStopSec=40` and a lens timeout of up to 120 s | accepted: a call longer than 35 s is cut off on stop                   |
+
+## 17. Decisions
+
+| Decision                                                  | Alternative                                   | Reason                                                                                                              |
+| --------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Daemon + thin wrapper                                     | logic in the session process (Spec v1)        | warm LSP across sessions, one tsserver per root, global limits, a single log writer                                 |
+| Go                                                        | Node.js, Rust                                 | requirement; static binary; concurrency and process management in the standard library                              |
+| HTTP over a unix socket                                   | passing MCP through, gRPC, own framing        | standard library only, cancellation through the request context, testable with `curl`, the CLI uses the same client |
+| Scope check in the daemon                                 | filtering in the wrapper                      | saves backend work, one place for the rule, the wrapper stays free of logic                                         |
+| Worktrees allowed by `git-common-dir`                     | exact `pwd` only                              | subagents in worktrees share the parent session's MCP server; the same key as in the trust store                    |
+| One CBM frontend per root                                 | one frontend for all                          | CBM's root derivation is undocumented                                                                               |
+| Start only through systemd socket activation              | auto-spawn, also as a fallback                | Linux only; less code, a defined environment, logs in the journal                                                   |
+| Stack daemon `aidevassist` with `explore` and `delegate`  | a separate `explore` daemon, `delegate` in TS | one config, one d1 client, one way out                                                                              |
+| No `POST /v1/shutdown`                                    | drain over HTTP                               | its only user was the auto-spawn path; stopping belongs to systemd                                                  |
+| Protocol number instead of a build comparison as the gate | restart on every build change                 | running sessions survive updates that do not change the protocol                                                    |
+| Binary paths as names with the unit's `PATH`              | absolute paths only                           | system packages work without config; the installer sets absolute paths only for `~/.local`                          |
+| No persistent cache                                       | SQLite                                        | keep v1 small; measure the benefit first                                                                            |
+
+## 18. Sources
+
+- Repository: https://github.com/kwitsch/aidevassist (`docs/daemon.md`, `services/aidevassist/`, `units/`, `.github/workflows/pr.yml`)
+- PR 4: https://github.com/kwitsch/aidevassist/pull/4
+- MCP Go SDK, quick start and `AddTool` (schema inference, `StructuredContent`): https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/server.md
+- MCP Go SDK, roots and the removal of `roots/list` from protocol `2026-07-28`: https://github.com/modelcontextprotocol/go-sdk/blob/main/docs/client.md
+- MCP Go SDK, minimum Go version: https://github.com/modelcontextprotocol/go-sdk/blob/main/go.mod
+- Claude Code, `CLAUDE_PROJECT_DIR` for stdio servers and `roots/list`: https://code.claude.com/docs/en/mcp
+- codebase-memory-mcp, daemon, admission barrier, CLI, config keys: https://github.com/DeusData/codebase-memory-mcp/blob/main/README.md
+- Other sources: Spec v1 §20
+
+## 19. Implementation state (2026-12-18)
+
+Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wrapper PR for M0b).
+
+| Area      | In the repository                                                                                                        | Missing for `explore`                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| Binary    | ``version``, ``daemon``, ``config``, ``trust``, `cli health                                                              | explore``, ``mcp`                                        | `doctor` |
+| Daemon    | socket takeover, foreground mode, `READY=1`/`STOPPING=1`, reload, idle exit, drain, peer and protocol check, scope check | scheduling, child-process management, `recover` per lens |
+| Endpoints | `/v1/health`, `/v1/status`, `/v1/config`, `/v1/explore` (stub)                                                           | backends behind `/v1/explore`                            |
+| Config    | schema with classes, 13 `explore.*` keys, project file, trust                                                            | 13 planned keys (§10.2)                                  |
+| git       | `Toplevel`, `CommonDir`, `Head` with a fixed environment                                                                 | dirty hash                                               |
+| Packages  | `api`, `config`, `daemon`, `projcfg`, `trust`, `rpc`, `front` (scope, MCP server)                                        | pipeline, backends, `s1`, `cache`, `obs`                 |
+| Plugin    | MCP entry `aidevassist`                                                                                                  | –                                                        |
+| Installer | tool check for `rg`, `codebase-memory-mcp`, `node`, `claude`, `git`, `gitleaks`                                          | installation (Repo spec R3), LSP servers                 |
+
+Differences to the German version: its body describes the state before PR 4 and lists PR 4 in an addendum; this version has PR 4 and the wrapper worked into every section. §5.1 (CLI) exists only here.

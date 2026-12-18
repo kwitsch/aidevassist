@@ -64,3 +64,11 @@ func TestCorruptStoreIsAnError(t *testing.T) {
 		t.Errorf("Trusted on a corrupt store = %v, %v; want false and an error", ok, err)
 	}
 }
+
+func TestDefaultPathIsInTheStateDirectory(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/xdg/state")
+
+	if got, err := DefaultPath(); err != nil || got != "/xdg/state/aidevassist/trust.json" {
+		t.Errorf("DefaultPath() = %q, %v", got, err)
+	}
+}

@@ -1,0 +1,167 @@
+package front
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"strings"
+	"sync"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
+)
+
+// ToolName is the name of the explore tool.
+const ToolName = "explore"
+
+const toolDescription = "Explore a code repository with several lenses at once (definitions, references, callers, " +
+	"impact, text search, outline) and get compact evidence: places in files, never source text. " +
+	"Use it instead of many separate searches."
+
+// Explorer runs one explore call; *rpc.Client implements it.
+type Explorer interface {
+	Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error)
+}
+
+// NewServer returns the MCP server of one session. The tool passes each call to the daemon with the
+// session's scope, extended by the client's roots. The server holds no domain logic.
+func NewServer(ex Explorer, scope api.Scope) *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, nil)
+
+	t := &session{explorer: ex, scope: scope}
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:         ToolName,
+		Description:  toolDescription,
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
+		InputSchema:  inputSchema(),
+		OutputSchema: outputSchema(),
+	}, t.explore)
+
+	return server
+}
+
+type session struct {
+	explorer Explorer
+	scope    api.Scope
+
+	rootsOnce sync.Once
+	extraDirs []string
+}
+
+func (s *session) explore(ctx context.Context, req *mcp.CallToolRequest, in api.ExploreInput) (*mcp.CallToolResult, api.ExploreOutput, error) {
+	scope := s.scope
+	scope.ExtraDirs = s.roots(ctx, req.Session)
+
+	out, err := s.explorer.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
+	if err != nil {
+		return nil, api.ExploreOutput{}, errors.New(describe(err))
+	}
+
+	return nil, *out, nil
+}
+
+// roots asks the client for its roots on the first call and keeps the answer. A client without the
+// capability, an error, or the protocol era from 2026-07-28 on (no standalone roots/list; the
+// multi round-trip replacement is not used) leave the scope at the project directory.
+func (s *session) roots(ctx context.Context, ss *mcp.ServerSession) []string {
+	s.rootsOnce.Do(func() {
+		if ss == nil {
+			return
+		}
+
+		init := ss.InitializeParams()
+		if init == nil || init.Capabilities == nil || init.Capabilities.RootsV2 == nil { //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
+			return
+		}
+
+		res, err := ss.ListRoots(ctx, nil) //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
+		if err != nil {
+			return
+		}
+
+		for _, r := range res.Roots {
+			if p := fileURIPath(r.URI); p != "" {
+				s.extraDirs = append(s.extraDirs, p)
+			}
+		}
+	})
+
+	return s.extraDirs
+}
+
+// describe turns a client error into the text of a tool error. rpc errors for an unreachable
+// daemon already carry the systemd hint.
+func describe(err error) string {
+	var rpcErr *rpc.Error
+	if errors.As(err, &rpcErr) {
+		return fmt.Sprintf("explore failed (%s): %s", rpcErr.Code, rpcErr.Message)
+	}
+
+	return "explore failed: " + err.Error()
+}
+
+// fileURIPath returns the cleaned absolute path of a file:// URI, or "" for anything else.
+func fileURIPath(uri string) string {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || !strings.HasPrefix(u.Path, "/") {
+		return ""
+	}
+
+	return path.Clean(u.Path)
+}
+
+// inputSchema is inferred from the Go type; the lens kind gets an explicit enum because inference
+// does not know the constants.
+func inputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[api.ExploreInput](nil)
+	if err != nil {
+		panic(fmt.Sprintf("explore input schema: %v", err))
+	}
+
+	if kind := property(schema.Properties["lenses"].Items, "kind"); kind != nil {
+		for _, k := range api.Kinds() {
+			kind.Enum = append(kind.Enum, string(k))
+		}
+	}
+
+	return schema
+}
+
+func outputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[api.ExploreOutput](nil)
+	if err != nil {
+		panic(fmt.Sprintf("explore output schema: %v", err))
+	}
+
+	lens := schema.Properties["lenses"].Items
+
+	if kind := property(lens, "kind"); kind != nil {
+		for _, k := range api.Kinds() {
+			if k != api.KindAuto {
+				kind.Enum = append(kind.Enum, string(k))
+			}
+		}
+	}
+
+	if status := property(lens, "status"); status != nil {
+		for _, st := range []api.LensStatus{api.LensResolved, api.LensPartial, api.LensUnresolved, api.LensError} {
+			status.Enum = append(status.Enum, string(st))
+		}
+	}
+
+	return schema
+}
+
+func property(s *jsonschema.Schema, name string) *jsonschema.Schema {
+	if s == nil {
+		return nil
+	}
+
+	return s.Properties[name]
+}
