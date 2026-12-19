@@ -153,6 +153,27 @@ file_sha() {
   printf '%s\n' "${sum%% *}"
 }
 
+# systemctl_stub [<failing subcommand>]: logs every call to systemctl.log (and to systemctl.bin while ~/.local/bin/aidevassist exists);
+# is-enabled succeeds only while systemctl.enabled exists, is-active only while systemctl.active exists (tests create the files);
+# the named subcommand (for example daemon-reload) exits 1.
+systemctl_stub() {
+  stub systemctl "echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.log'
+if [ -e \"\$HOME/.local/bin/aidevassist\" ]; then echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.bin'; fi
+case \"\$*\" in
+  '--user ${1:-no-such-command}'*) exit 1 ;;
+  '--user is-enabled'*) [ -e '$BATS_TEST_TMPDIR/systemctl.enabled' ] ;;
+  '--user is-active'*) [ -e '$BATS_TEST_TMPDIR/systemctl.active' ] ;;
+esac"
+}
+
+# tool_lines: the installed-tools log without its units line, so tool assertions stay about tools.
+tool_lines() {
+  local line
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = units ] || printf '%s\n' "$line"
+  done <"$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
 # home_snapshot: every path below HOME, sorted; compare two snapshots for "HOME unchanged".
 home_snapshot() {
   find "$HOME" -mindepth 1 | sort
@@ -658,7 +679,7 @@ esac"
   [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
   [[ "$output" == *"rg $(pin RG_VERSION) installed"* ]]
   expected=$(printf 'rg\t%s\t%s\ncodebase-memory-mcp\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+  [ "$(tool_lines)" = "$expected" ]
 }
 
 @test "codebase-memory-mcp is only asked for its version, never installed into Claude Code" {
@@ -716,7 +737,7 @@ esac"
   row rg update
   [[ "$output" == *"rg $(pin RG_VERSION) updated"* ]]
   [ "$(cat "$HOME/.local/bin/rg")" != 'old rg' ]
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+  [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
 }
 
 @test "updating a logged codebase-memory-mcp stops the running service before the binary is replaced" {
@@ -775,7 +796,7 @@ exit 0"
     [ "$(readlink "$HOME/.local/bin/$x")" = "$tree/bin/$x" ]
   done
   expected=$(printf 'node\t%s\t%s,%s,%s,%s' "$version" "$tree" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx")
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+  [ "$(tool_lines)" = "$expected" ]
 }
 
 @test "a node update removes the old tree it installed" {
@@ -1085,4 +1106,146 @@ exit 0"
   [[ "$output" == *"the downloaded aidevassist does not report version 0.1.0"* ]]
   [ "$(cat "$HOME/.local/bin/aidevassist")" = "$old" ]
   [ ! -e "$HOME/.local/bin/.aidevassist.new" ]
+}
+
+@test "a fresh install places both units and enables the socket after the binary exists" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  dir="$HOME/.config/systemd/user"
+  cmp "$(release_src amd64)/units/aidevassist.socket" "$dir/aidevassist.socket"
+  cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
+  [ ! -e "$dir/.aidevassist.socket.new" ]
+  [ ! -e "$dir/.aidevassist.service.new" ]
+  [[ "$output" == *"aidevassist.socket installed"* ]]
+  [[ "$output" == *"aidevassist.service installed"* ]]
+  reload=$(grep -n -x -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log" | head -n 1)
+  enable=$(grep -n -x -- '--user enable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log" | head -n 1)
+  [ -n "$reload" ]
+  [ -n "$enable" ]
+  [ "${reload%%:*}" -lt "${enable%%:*}" ]
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.bin"
+  grep -qx -- '--user enable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.bin"
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "XDG_CONFIG_HOME moves the units and nothing is created below ~/.config" {
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg"
+  install
+  [ "$status" -eq 70 ]
+  cmp "$(release_src amd64)/units/aidevassist.socket" "$XDG_CONFIG_HOME/systemd/user/aidevassist.socket"
+  cmp "$(release_src amd64)/units/aidevassist.service" "$XDG_CONFIG_HOME/systemd/user/aidevassist.service"
+  [ ! -e "$HOME/.config" ]
+}
+
+@test "a second run changes nothing: no reload, no enable, no restart, same units line" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  logged=$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
+  [[ "$output" == *"aidevassist.socket unchanged"* ]]
+  [[ "$output" == *"aidevassist.service unchanged"* ]]
+  refute_grep 'daemon-reload|enable --now|restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
+}
+
+@test "a changed binary restarts the service only when it is active" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  fake_release 0.2.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.2.0 updated (was 0.1.0)"* ]]
+  grep -qx -- '--user restart aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  rm "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  fake_release 0.3.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "a changed unit with an unchanged binary reloads systemd and restarts an active service" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  FAKE_UNIT_REV=2 fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
+  [[ "$output" == *"aidevassist.socket updated"* ]]
+  [[ "$output" == *"aidevassist.service updated"* ]]
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qx -- '--user restart aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'enable --now' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "the units line holds the sha256 of both installed files and their paths, and tool lines stay intact" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  dir="$HOME/.config/systemd/user"
+  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
+  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+}
+
+@test "a foreign unit file is overwritten with --yes and the marker is written" {
+  dir="$HOME/.config/systemd/user"
+  put_file "$dir/aidevassist.service" 'hand written'
+  install --yes
+  [ "$status" -eq 70 ]
+  cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
+  [[ "$output" == *"aidevassist.service updated"* ]]
+  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
+  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+@test "a unit this script installed earlier is replaced without a question when the release changed it" {
+  install
+  [ "$status" -eq 70 ]
+  FAKE_UNIT_REV=2 fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  dir="$HOME/.config/systemd/user"
+  cmp "$(release_src amd64)/units/aidevassist.socket" "$dir/aidevassist.socket"
+  cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
+  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
+  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+@test "a failing daemon-reload exits 1 naming the command and writes no units line" {
+  systemctl_stub daemon-reload
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl --user daemon-reload failed"* ]]
+  [ ! -e "$HOME/.local/state/aidevassist/installed-tools.tsv" ]
+}
+
+@test "the plugin step runs after the binary and the units are in place" {
+  stub claude "case \"\$*\" in
+  'plugin list --json') echo '[{\"id\": \"aidevassist@kwitsch-plugins\"}]' ;;
+  'plugin update'*)
+    [ -e '$HOME/.local/bin/aidevassist' ] && echo binary >>'$BATS_TEST_TMPDIR/plugin.state'
+    [ -e '$HOME/.config/systemd/user/aidevassist.service' ] && echo unit >>'$BATS_TEST_TMPDIR/plugin.state'
+    ;;
+esac
+exit 0"
+  install
+  [ "$status" -eq 70 ]
+  grep -qx binary "$BATS_TEST_TMPDIR/plugin.state"
+  grep -qx unit "$BATS_TEST_TMPDIR/plugin.state"
 }

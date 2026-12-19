@@ -664,13 +664,46 @@ install_binary() {
     die "$EXIT_FAILED" "the downloaded aidevassist does not report version ${VERSION#v}"
   fi
   mv -f "$staged" "$bin/aidevassist"
-  # shellcheck disable=SC2034 # read by install_units (units restart when the binary changed)
   BINARY_CHANGED=1
   if [ "$had" = 1 ]; then
     log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
   else
     log "  aidevassist ${VERSION#v} installed"
   fi
+}
+
+# user_systemctl <args>: a systemctl --user call whose failure ends the installation (exit 1).
+user_systemctl() {
+  systemctl --user "$@" </dev/null || die "$EXIT_FAILED" "systemctl --user $* failed"
+}
+
+# install_units: replaces only the unit files that differ from the release (stage next to the target, then mv -f), reloads systemd
+# when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
+# changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
+install_units() {
+  local dir unit verb changed=0 sums paths
+  dir=$(units_dir)
+  mkdir -p "$dir"
+  for unit in aidevassist.socket aidevassist.service; do
+    if [ -e "$dir/$unit" ] && cmp -s "$DL_DIR/release/units/$unit" "$dir/$unit"; then
+      log "  $unit unchanged"
+      continue
+    fi
+    verb=installed
+    if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then verb=updated; fi
+    cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
+    mv -f "$dir/.$unit.new" "$dir/$unit"
+    changed=1
+    log "  $unit $verb"
+  done
+  if [ "$changed" = 1 ]; then user_systemctl daemon-reload; fi
+  systemctl --user is-enabled --quiet aidevassist.socket </dev/null || user_systemctl enable --now aidevassist.socket
+  if { [ "$BINARY_CHANGED" = 1 ] || [ "$changed" = 1 ]; } && systemctl --user is-active --quiet aidevassist.service </dev/null; then
+    user_systemctl restart aidevassist.service
+  fi
+  sums="$(sha256_of "$dir/aidevassist.socket"),$(sha256_of "$dir/aidevassist.service")"
+  paths="$dir/aidevassist.socket,$dir/aidevassist.service"
+  if [ "$(log_entry units)" != "$(printf '%s\t%s' "$sums" "$paths")" ]; then write_log_entry units "$sums" "$paths"; fi
 }
 
 main() {
@@ -685,9 +718,9 @@ main() {
   fetch_tools
   install_tools
   install_binary
+  install_units
   install_plugin
-  # The remaining steps (units, configuration, verification)
-  # follow with R3b and R3c.
+  # Configuration, language-server warm-up and verification follow with R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
 
