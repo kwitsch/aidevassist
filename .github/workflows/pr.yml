@@ -125,6 +125,13 @@ jobs:
         run: shellcheck install/install.sh .github/scripts/*.sh
       - name: Bats
         run: bats install/test
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: services/aidevassist/go.mod
+          cache-dependency-path: services/aidevassist/go.mod
+      # real install, re-run and uninstall in an ubuntu:26.04 container (.github/scripts/install-e2e.sh)
+      - name: E2E
+        run: bash .github/scripts/install-e2e.sh
 
   format:
     runs-on: ubuntu-latest

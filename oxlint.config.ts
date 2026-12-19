@@ -73,7 +73,7 @@ export default defineConfig({
       rules: { "landmines/declared-test-inputs": "off" },
     },
     {
-      files: ["development/scripts/test/ships.test.ts"],
+      files: ["development/scripts/test/ships.test.ts", "development/scripts/test/pins.test.ts"],
       rules: { "landmines/no-cold-start-in-test": "off" },
     },
     {

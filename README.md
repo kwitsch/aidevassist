@@ -25,6 +25,7 @@ node development/scripts/check-plugin-layout.ts plugins/aidevassist
 cd services/aidevassist && go vet ./... && go test -race ./... && golangci-lint run
 
 shellcheck install/install.sh && bats install/test
+bash .github/scripts/install-e2e.sh # needs docker, go, openssl, python3 and network
 dprint check
 ```
 
