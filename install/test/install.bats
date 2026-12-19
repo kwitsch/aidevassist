@@ -2112,3 +2112,102 @@ seed_installed() {
 @test "uninstall: the script has no exit code 70 any more" {
   refute_grep 'EXIT_NOT_IMPLEMENTED|exit 70' "$SCRIPT"
 }
+
+@test "uninstall: the socket is disabled, an active service is stopped, systemd is reloaded and both unit files are removed, in that order" {
+  seed_installed
+  : >"$BATS_TEST_TMPDIR/systemctl.active"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ "$(order_line '^systemctl --user disable --now aidevassist.socket$')" -lt "$(order_line '^systemctl --user stop aidevassist.service$')" ]
+  [ "$(order_line '^systemctl --user stop aidevassist.service$')" -lt "$(order_line '^systemctl --user daemon-reload$')" ]
+  step units removed
+}
+
+@test "uninstall: a service that is not active is not stopped" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  grep -qx -- '--user disable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "uninstall: the units line leaves the log, the tool lines stay and configuration and state are kept" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  refute_grep $'^units\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  grep -q $'^rg\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  grep -q $'^node\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  [ -f "$HOME/.config/aidevassist/config.toml" ]
+  [ -f "$HOME/.local/state/aidevassist/trust.json" ]
+}
+
+@test "uninstall: the plan lists the unit files and an unconfirmed removal makes no systemctl call" {
+  seed_installed
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  $HOME/.config/systemd/user/aidevassist.socket"* ]]
+  [[ "$output" == *"  $HOME/.config/systemd/user/aidevassist.service"* ]]
+  [ -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: with only the service file present the socket is not disabled, the file is removed and a second run succeeds" {
+  seed_installed
+  rm "$HOME/.config/systemd/user/aidevassist.socket"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  refute_grep 'disable' "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+}
+
+@test "uninstall: with only the socket file present it is disabled, the file is removed and a second run succeeds" {
+  seed_installed
+  rm "$HOME/.config/systemd/user/aidevassist.service"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  grep -qx -- '--user disable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+}
+
+@test "uninstall: a second run after the units are gone makes no systemctl call" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  rm -f "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: a failing disable exits 1 naming the command and leaves the binary and the unit files" {
+  seed_installed
+  systemctl_stub disable
+  install --uninstall --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl --user disable --now aidevassist.socket failed"* ]]
+  [ -e "$HOME/.local/bin/aidevassist" ]
+  [ -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+}
+
+@test "uninstall: an unreachable systemd user manager only warns, the files are removed and no unit is touched through systemctl" {
+  seed_installed
+  systemctl_stub show-environment
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: systemd user manager not reachable: unit files are removed without stopping the daemon"* ]]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  refute_grep 'disable|stop|daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+}

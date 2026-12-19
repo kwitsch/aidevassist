@@ -96,6 +96,8 @@ ENTRY_VALUE=""   # value and source of the key last found by config_entry
 ENTRY_SOURCE=""
 # uninstall plan, filled by plan_uninstall: 1 when ~/.local/bin/aidevassist exists
 RM_BINARY=0
+# uninstall plan: the existing unit files
+RM_UNITS=()
 
 usage() {
   cat <<'EOF'
@@ -1032,21 +1034,71 @@ verify() {
   if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
 }
 
+# drop_log_entry <tool>: removes the tool's line from the installed-tools log (temporary file in the same directory, then mv -f);
+# no log, no change.
+drop_log_entry() {
+  local log tmp
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  tmp=$(mktemp "${log%/*}/.installed-tools.XXXXXX")
+  log_without "$1" >"$tmp"
+  mv -f "$tmp" "$log"
+}
+
+# user_manager_reachable: the systemd user manager answers (the probe of preflight, here non-fatal).
+user_manager_reachable() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
+# remove_units: stops and disables the units, removes the unit files and drops the units line of the log. Every systemctl call is
+# guarded per unit so that a half-removed installation still succeeds; without a reachable user manager the files are removed
+# with a warning. Nothing to do (no unit file) is recorded as absent.
+remove_units() {
+  local dir path reachable=0
+  if [ ${#RM_UNITS[@]} -eq 0 ]; then
+    record_step units absent
+    return 0
+  fi
+  dir=$(units_dir)
+  if user_manager_reachable; then
+    reachable=1
+    if [ -e "$dir/aidevassist.socket" ] || [ -L "$dir/aidevassist.socket" ]; then user_systemctl disable --now aidevassist.socket; fi
+    if systemctl --user is-active --quiet aidevassist.service </dev/null; then user_systemctl stop aidevassist.service; fi
+  else
+    warn "systemd user manager not reachable: unit files are removed without stopping the daemon"
+  fi
+  for path in "${RM_UNITS[@]}"; do
+    rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
+  done
+  if [ "$reachable" = 1 ]; then user_systemctl daemon-reload; fi
+  drop_log_entry units
+  record_step units removed
+}
+
 # plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
 plan_uninstall() {
+  local dir unit
   RM_BINARY=0
+  RM_UNITS=()
+  dir=$(units_dir)
+  for unit in aidevassist.socket aidevassist.service; do
+    if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then RM_UNITS+=("$dir/$unit"); fi
+  done
   if [ -e "$HOME/.local/bin/aidevassist" ] || [ -L "$HOME/.local/bin/aidevassist" ]; then RM_BINARY=1; fi
 }
 
 # nothing_to_remove: succeeds when the plan is empty.
 nothing_to_remove() {
   [ "$RM_BINARY" = 0 ] || return 1
+  [ ${#RM_UNITS[@]} -eq 0 ] || return 1
   return 0
 }
 
 # show_plan: prints everything that the removal will delete, one item per line.
 show_plan() {
+  local item
   log "Will remove:"
+  for item in "${RM_UNITS[@]}"; do log "  $item"; done
   if [ "$RM_BINARY" = 1 ]; then log "  $HOME/.local/bin/aidevassist"; fi
 }
 
@@ -1082,6 +1134,7 @@ uninstall() {
     have_tty || die "$EXIT_USAGE" "no terminal to confirm the removal; run with --yes to remove without asking"
     ask_yes_no "Remove all of this?" || die "$EXIT_USAGE" "nothing was removed"
   fi
+  remove_units
   remove_binary
   print_summary
   uninstall_hints
