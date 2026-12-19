@@ -244,3 +244,34 @@ func TestErrorTextIsIntactWithoutAToken(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Every chat call carries reasoning_effort=low and max_tokens=4096 unless the caller sets its own.
+func TestChatDefaultsToLowEffortAnd4096Tokens(t *testing.T) {
+	var got map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	c := &Client{URL: srv.URL}
+	msgs := []Message{{Role: "user", Content: "hi"}}
+
+	if _, err := c.Chat(context.Background(), Request{Model: "auto", Messages: msgs}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got["reasoning_effort"] != "low" || got["max_tokens"] != float64(4096) {
+		t.Errorf("defaults: body = %v", got)
+	}
+
+	if _, err := c.Chat(context.Background(), Request{Model: "auto", Messages: msgs, MaxTokens: 20, ReasoningEffort: "high"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got["reasoning_effort"] != "high" || got["max_tokens"] != float64(20) {
+		t.Errorf("explicit values: body = %v", got)
+	}
+}

@@ -20,6 +20,12 @@ import (
 
 const maxAnswer = 4 << 20
 
+// Defaults for every chat call that does not set its own values.
+const (
+	defaultReasoningEffort = "low"
+	defaultMaxTokens       = 4096
+)
+
 // Message is one chat message.
 type Message struct {
 	Role    string `json:"role"`
@@ -31,6 +37,8 @@ type Request struct {
 	Model     string    `json:"model"`
 	Messages  []Message `json:"messages"`
 	MaxTokens int       `json:"max_tokens,omitempty"`
+	// ReasoningEffort is sent as reasoning_effort.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // Reply is the answer of a chat call; Model names the model that actually answered.
@@ -69,8 +77,17 @@ func FromFile(baseURL, path string) (*Client, error) {
 	return &Client{URL: strings.TrimRight(baseURL, "/"), Token: token}, nil
 }
 
-// Chat sends one chat completion request.
+// Chat sends one chat completion request. An unset MaxTokens becomes 4096 and an unset
+// ReasoningEffort becomes "low".
 func (c *Client) Chat(ctx context.Context, req Request) (*Reply, error) {
+	if req.MaxTokens == 0 {
+		req.MaxTokens = defaultMaxTokens
+	}
+
+	if req.ReasoningEffort == "" {
+		req.ReasoningEffort = defaultReasoningEffort
+	}
+
 	var out struct {
 		Model   string `json:"model"`
 		Choices []struct {
