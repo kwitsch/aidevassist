@@ -35,7 +35,7 @@ var ErrCoolingDown = errors.New("decision model unavailable (cooling down after 
 
 // Client talks to the decision model. The zero value of the optional fields picks the defaults.
 type Client struct {
-	// URL is the base URL (`s1.url`).
+	// URL is the base URL (`decide.url`).
 	URL     string
 	Timeout time.Duration
 	// Limit bounds concurrent requests over all calls; 0 means 1.
@@ -46,10 +46,10 @@ type Client struct {
 	TTL  time.Duration
 	Keep int
 	HTTP *http.Client
-	// TokenFile (`s1.token_file`) holds an optional bearer token, read on every request so that a
+	// TokenFile (`decide.token_file`) holds an optional bearer token, read on every request so that a
 	// rotated token applies without a reload. Empty means no Authorization header.
 	TokenFile string
-	// Model is the model alias sent with each request; empty means "jev-latest".
+	// Model is the model alias sent with each request (`decide.model`).
 	Model string
 
 	once sync.Once
@@ -73,9 +73,6 @@ type verdict struct {
 	score float64
 	until time.Time
 }
-
-// defaultModel is the model alias of the System One route; the endpoint maps it to its current model.
-const defaultModel = "jev-latest"
 
 // The wire format is the one of the System One route (`POST /v1/systemone`): a model alias, one
 // state text and a set of `noul` (yes/no) questions keyed q0, q1, ...; the answer holds the
@@ -170,12 +167,7 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 		return scores, nil
 	}
 
-	model := c.Model
-	if model == "" {
-		model = defaultModel
-	}
-
-	resp, err := c.request(ctx, buildRequest(model, task, query, ask))
+	resp, err := c.request(ctx, buildRequest(c.Model, task, query, ask))
 	if err != nil {
 		return nil, err
 	}

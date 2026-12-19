@@ -79,15 +79,15 @@ func TestWireFormat(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 1}
+	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 1, Model: "jev-preview"}
 
 	scores, err := c.Score(context.Background(), "find login", "login", []string{"auth.go:1 definition", "doc.md:3 mention"})
 	if err != nil || scores[0] != 0.9 || scores[1] != 0.1 {
 		t.Fatalf("scores %v, err %v", scores, err)
 	}
 
-	if len(raw) != 3 || got.Model != "jev-latest" {
-		t.Errorf("fields %v, model %q: want exactly model, state, questions with the default alias", raw, got.Model)
+	if len(raw) != 3 || got.Model != "jev-preview" {
+		t.Errorf("fields %v, model %q: want exactly model, state, questions with the configured model", raw, got.Model)
 	}
 
 	for _, want := range []string{"find login", "login", "h0: auth.go:1 definition", "h1: doc.md:3 mention"} {

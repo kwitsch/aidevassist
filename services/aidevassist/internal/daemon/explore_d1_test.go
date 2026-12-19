@@ -185,3 +185,38 @@ func TestJournalRecordsFilteredWithoutText(t *testing.T) {
 		t.Errorf("journal lens %v, want filtered true", lens)
 	}
 }
+
+// The model of the decide section reaches the wire.
+func TestExploreSendsTheConfiguredDecideModel(t *testing.T) {
+	var model atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model     string
+			Questions map[string]json.RawMessage
+		}
+
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		model.Store(req.Model)
+
+		answers := map[string]any{}
+		for id := range req.Questions {
+			answers[id] = map[string]any{"type": "noul", "noul": 0.9}
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "answers": answers})
+	}))
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\nmodel = \"jev-preview\"\n", srv.URL))
+	repo := d1Repo(t)
+
+	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+	if !l.Filtered {
+		t.Fatalf("lens = %+v, want filtered", l)
+	}
+
+	if got, _ := model.Load().(string); got != "jev-preview" {
+		t.Errorf("model on the wire = %q, want jev-preview", got)
+	}
+}

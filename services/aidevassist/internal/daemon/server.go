@@ -79,6 +79,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		URL:       cfg.String("decide.url"),
 		TokenFile: cfg.String("decide.token_file"),
 		Timeout:   time.Duration(cfg.Int("decide.timeout_ms")) * time.Millisecond,
+		Model:     cfg.String("decide.model"),
 		Limit:     int(cfg.Int("explore.limits.d1")),
 	}
 
