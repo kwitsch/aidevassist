@@ -9,6 +9,7 @@
     "plugins/*/src/**/*.test.ts",
     "plugins/*/src/types/*.d.ts",
     "plugins/*/vitest.config.ts",
+    "development/scripts/test/**/*.ts",
     "node_modules/@kwitsch/vitest-plugin-claude-code-mod/dist/claude-code.d.ts"
   ]
 }

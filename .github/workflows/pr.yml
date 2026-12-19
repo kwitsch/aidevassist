@@ -71,6 +71,10 @@ jobs:
       - name: Lint
         run: pnpm exec oxlint
 
+      # tests of the .github/scripts/ release helpers (development/scripts/test/)
+      - name: Test CI scripts
+        run: pnpm --filter build-scripts test
+
       - name: Build, test and check the layout of every plugin
         run: |
           for d in plugins/*/; do
