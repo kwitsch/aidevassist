@@ -491,45 +491,51 @@ fetch_tools() {
   if [ ${#TO_INSTALL[@]} -eq 0 ]; then cleanup; fi
 }
 
-# place_tool <tool>: moves the fetched tool into place next to its target, checks its version by absolute path
-# and records it in the installed-tools log. Never runs the install subcommand of codebase-memory-mcp.
+# place_tool <tool>: stages the fetched tool next to its target, checks the staged version, then moves it into place
+# (a failed check leaves the existing installation and its log entry unchanged) and records it in the installed-tools log. Never runs the install subcommand of codebase-memory-mcp.
 place_tool() {
-  local tool=$1 entry path out target tree old joined=""
+  local tool=$1 entry path out tree old staged probe joined=""
   local bin="$HOME/.local/bin" tools_dir="$HOME/.local/share/aidevassist/tools"
   tool_source "$tool"
   if path=$(foreign_target "$tool"); then die "$EXIT_FAILED" "$path appeared during the installation; not overwritten"; fi
   entry=$(log_entry "$tool")
+  mkdir -p "$bin"
+  # stage the new files next to their targets and check the staged binary before anything existing is touched
+  if [ "$tool" = node ]; then
+    tree="$tools_dir/node-$SRC_VERSION"
+    staged="$tools_dir/.node-$SRC_VERSION.new"
+    mkdir -p "$tools_dir"
+    rm -rf -- "$staged"
+    mv "$DL_DIR/node/$SRC_MEMBER" "$staged"
+    probe="$staged/bin/node"
+  else
+    staged="$bin/.$tool.new"
+    cp "$DL_DIR/$tool/$SRC_MEMBER" "$staged"
+    chmod 0755 "$staged"
+    probe="$staged"
+  fi
+  out=$("$probe" --version </dev/null 2>&1) || out=""
+  case $out in
+  *"$SRC_VERSION"*) ;;
+  *)
+    rm -rf -- "$staged"
+    die "$EXIT_FAILED" "$tool --version does not report $SRC_VERSION"
+    ;;
+  esac
   if [ "$tool" = codebase-memory-mcp ] && [ -n "$entry" ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
     systemctl --user stop aidevassist.service </dev/null
   fi
-  mkdir -p "$bin"
   if [ "$tool" = node ]; then
-    tree="$tools_dir/node-$SRC_VERSION"
-    mkdir -p "$tools_dir"
-    rm -rf -- "$tools_dir/.node-$SRC_VERSION.new"
-    mv "$DL_DIR/node/$SRC_MEMBER" "$tools_dir/.node-$SRC_VERSION.new"
     # foreign_target passed, so an existing tree of this version is the one this script logged
     if [ -e "$tree" ]; then rm -rf -- "$tree"; fi
-    mv -T "$tools_dir/.node-$SRC_VERSION.new" "$tree"
+    mv -T "$staged" "$tree"
     for out in node npm npx; do
       ln -sfn "$tree/bin/$out" "$bin/.$out.new"
       mv -fT "$bin/.$out.new" "$bin/$out"
     done
-    target="$bin/node"
   else
-    cp "$DL_DIR/$tool/$SRC_MEMBER" "$bin/.$tool.new"
-    chmod 0755 "$bin/.$tool.new"
-    mv -f "$bin/.$tool.new" "$bin/$tool"
-    target="$bin/$tool"
+    mv -f "$staged" "$bin/$tool"
   fi
-  out=$("$target" --version </dev/null 2>&1) || out=""
-  case $out in
-  *"$SRC_VERSION"*) ;;
-  *)
-    while IFS= read -r path; do rm -rf -- "$path"; done < <(tool_targets "$tool")
-    die "$EXIT_FAILED" "$tool --version does not report $SRC_VERSION"
-    ;;
-  esac
   if [ "$tool" = node ] && [ -n "$entry" ]; then
     old=${entry#*$'\t'}
     old=${old%%,*}

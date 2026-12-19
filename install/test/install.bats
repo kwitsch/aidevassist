@@ -659,7 +659,7 @@ exit 0"
   [ "$(grep -A 1 -x -- '--user stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log" | tail -n 1)" = 'old cbm' ]
 }
 
-@test "a binary that does not report the pinned version is removed and not logged" {
+@test "a binary that does not report the pinned version is not placed and not logged" {
   curl_stub
   rm "$BIN/rg"
   fake_tool rg amd64 0.0.0-wrong
@@ -669,6 +669,20 @@ exit 0"
   [[ "$output" == *"rg --version does not report $(pin RG_VERSION)"* ]]
   [ ! -e "$HOME/.local/bin/rg" ]
   [ ! -e "$HOME/.local/state/aidevassist/installed-tools.tsv" ]
+}
+
+@test "a failed version check on an update keeps the existing tool and its log entry" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  fake_tool rg amd64 0.0.0-wrong
+  patched_script
+  install --yes
+  [ "$status" -eq 1 ]
+  [ "$(cat "$HOME/.local/bin/rg")" = 'old rg' ]
+  [ ! -e "$HOME/.local/bin/.rg.new" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t0.0.1\t%s' "$HOME/.local/bin/rg")" ]
 }
 
 @test "node is unpacked below ~/.local/share/aidevassist/tools and linked into ~/.local/bin" {
