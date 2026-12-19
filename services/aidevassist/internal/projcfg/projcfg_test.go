@@ -97,11 +97,15 @@ func entry(t *testing.T, eff *api.EffectiveConfig, key string) api.ConfigEntry {
 }
 
 func TestWithoutProjectFileTheDaemonConfigApplies(t *testing.T) {
-	cfg := daemonConfig(t, "[s1]\nurl = \"http://s1:1\"\n")
+	cfg := daemonConfig(t, "[decide]\nurl = \"http://d1:1\"\n")
 	eff := resolve(t, cfg, fakeTrust{}, repo(t, ""))
 
-	if e := entry(t, eff, "s1.url"); e.Value != "http://s1:1" || e.Source != api.SourceDaemon || e.Class != "strict" {
-		t.Errorf("s1.url = %+v", e)
+	if e := entry(t, eff, "decide.url"); e.Value != "http://d1:1" || e.Source != api.SourceDaemon || e.Class != "strict" {
+		t.Errorf("decide.url = %+v", e)
+	}
+
+	if e := entry(t, eff, "decide.backend"); e.Value != "typesafe" || e.Source != api.SourceDefault || e.Class != "strict" {
+		t.Errorf("decide.backend = %+v", e)
 	}
 
 	if e := entry(t, eff, "loop.backend"); e.Value != "claude_p" || e.Source != api.SourceDefault {
@@ -120,7 +124,8 @@ func TestWithoutProjectFileTheDaemonConfigApplies(t *testing.T) {
 func TestProjectFileIsRejectedAsAWhole(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
 		"strict endpoint":   {"[llm]\nurl = \"http://evil:1\"\n", "llm.url: strict key"},
-		"strict decision":   {"[s1]\nurl = \"http://evil:1\"\n", "s1.url: strict key"},
+		"strict decision":   {"[decide]\nurl = \"http://evil:1\"\n", "decide.url: strict key"},
+		"strict backend":    {"[decide]\nbackend = \"claude_p\"\n", "decide.backend: strict key"},
 		"strict may-set":    {"[loop]\nproject_may_set = [\"external\"]\n", "loop.project_may_set: strict key"},
 		"strict trust rule": {"[project]\nrequire_trust = false\n", "project.require_trust: strict key"},
 		"unknown key":       {"[loop]\nbackends = \"external\"\n", "loop.backends: unknown key"},

@@ -226,17 +226,29 @@ func (c *Config) Bool(name string) bool { return c.Get(name).(bool) }
 // Strings returns a list key.
 func (c *Config) Strings(name string) []string { return c.Get(name).([]string) }
 
-// Missing returns the keys that must be set explicitly and are not: the required keys, and
-// llm.url once loop.backend selects the external endpoint.
+// Missing returns the keys that must be set explicitly and are not: the required keys,
+// decide.url while decide.backend selects typesafe, and llm.url once loop.backend selects the
+// external endpoint.
 func (c *Config) Missing() []Key {
 	var missing []Key
 
 	for _, k := range schema {
-		needed := k.Required || (k.Name == "llm.url" && c.String("loop.backend") == backendExternal)
-		if needed && !c.IsSet(k.Name) {
+		if c.needs(k) && !c.IsSet(k.Name) {
 			missing = append(missing, k)
 		}
 	}
 
 	return missing
+}
+
+// needs reports whether k must be set explicitly under the current values.
+func (c *Config) needs(k Key) bool {
+	switch k.Name {
+	case "decide.url":
+		return c.String("decide.backend") == backendTypesafe
+	case "llm.url":
+		return c.String("loop.backend") == backendExternal
+	}
+
+	return k.Required
 }

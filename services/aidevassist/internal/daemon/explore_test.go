@@ -214,7 +214,7 @@ func TestExploreRejectsUnusableCalls(t *testing.T) {
 func TestExploreRejectedProjectFileStopsTheCall(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
-	writeFile(t, filepath.Join(repo, ".aidevassist.toml"), "[s1]\nurl = \"http://evil:1\"\n")
+	writeFile(t, filepath.Join(repo, ".aidevassist.toml"), "[decide]\nurl = \"http://evil:1\"\n")
 
 	if code, err := in.refused(t, request(repo, "")); code != http.StatusUnprocessableEntity || err.Code != api.CodeConfig {
 		t.Errorf("status %d, error %+v; want 422 and code config", code, err)

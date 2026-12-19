@@ -201,15 +201,15 @@ func TestConceptTimeoutKey(t *testing.T) {
 }
 
 func TestTokenFileKeysAreOptionalStrictPaths(t *testing.T) {
-	for _, name := range []string{"llm.token_file", "s1.token_file"} {
+	for _, name := range []string{"llm.token_file", "decide.token_file"} {
 		k, ok := Lookup(name)
 		if !ok || k.Class != Strict || k.Default != "" || k.Required {
 			t.Fatalf("%s = %+v, %v", name, k, ok)
 		}
 	}
 
-	if _, err := Load(write(t, "[s1]\ntoken_file = \"rel\"\n")); err == nil {
-		t.Error("a relative s1.token_file must be refused")
+	if _, err := Load(write(t, "[decide]\ntoken_file = \"rel\"\n")); err == nil {
+		t.Error("a relative decide.token_file must be refused")
 	}
 
 	if cfg, err := Load(write(t, "")); err != nil || len(cfg.Missing()) > 0 && strings.Contains(names(cfg.Missing()), "token_file") {

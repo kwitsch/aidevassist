@@ -68,7 +68,7 @@ func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
 	srv := fakeD1(t, &calls)
 	defer srv.Close()
 
-	in := start(t, fmt.Sprintf("[s1]\nurl = %q\n", srv.URL))
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
 	repo := d1Repo(t)
 
 	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
@@ -106,7 +106,7 @@ func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
 }
 
 func TestExploreWorksWithoutD1(t *testing.T) {
-	in := start(t, "[s1]\nurl = \"http://127.0.0.1:1\"\ntimeout_ms = 200\n")
+	in := start(t, "[decide]\nurl = \"http://127.0.0.1:1\"\ntimeout_ms = 200\n")
 	repo := d1Repo(t)
 
 	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
@@ -164,7 +164,7 @@ func TestJournalRecordsFilteredWithoutText(t *testing.T) {
 	srv := fakeD1(t, &calls)
 	defer srv.Close()
 
-	in := start(t, fmt.Sprintf("[s1]\nurl = %q\n", srv.URL))
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
 	repo := d1Repo(t)
 	req := request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
 	req.Input.Task = "confidential-task-words"
