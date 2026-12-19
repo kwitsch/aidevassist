@@ -494,6 +494,8 @@ fetch_release() {
   done
 }
 
+APPROVED_UNIT_STATE=() # per unit: the state check_unit approved (see unit_state)
+
 # units_dir: where the systemd user units live.
 units_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 
@@ -508,7 +510,21 @@ check_units() {
   check_unit aidevassist.service 1
 }
 
+# unit_state <path>: prints the sha256 of a unit file, "absent" when it does not exist, "unhashable" when it cannot be hashed.
+unit_state() {
+  local target=$1 sum
+  if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+    printf 'absent\n'
+  elif sum=$(sha256_of "$target" 2>/dev/null) && [ -n "$sum" ]; then
+    printf '%s\n' "$sum"
+  else
+    printf 'unhashable\n'
+  fi
+}
+
 # check_unit <unit> <index>: the per-file test of check_units; index is the unit's position in the logged hash list.
+# Once the file passes (or the user agrees), its state is recorded in APPROVED_UNIT_STATE so that install_units asks again
+# only when the file changed since.
 check_unit() {
   local unit=$1 i=$2 target entry sum logged=()
   target=$(units_dir)/$unit
@@ -522,6 +538,7 @@ check_unit() {
         die "$EXIT_USAGE" "$target was not overwritten"
     fi
   fi
+  APPROVED_UNIT_STATE[i]=$(unit_state "$target")
 }
 
 # tool_level <tool>: prints the level of a tool from TOOLS.
@@ -696,7 +713,8 @@ install_units() {
     fi
     verb=installed
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then verb=updated; fi
-    check_unit "$unit" $((i - 1)) # the file may have changed since check_units ran
+    # ask again only when the file changed since check_units approved it
+    if [ "$(unit_state "$dir/$unit")" != "${APPROVED_UNIT_STATE[i-1]:-}" ]; then check_unit "$unit" $((i - 1)); fi
     cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
     mv -fT "$dir/.$unit.new" "$dir/$unit"
     changed=1
