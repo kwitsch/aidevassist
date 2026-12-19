@@ -86,11 +86,21 @@ type wireRequest struct {
 type wireQuestion struct {
 	Type         string `json:"type"`
 	Instructions string `json:"instructions"`
+	// Criteria is optional for noul (map[string]string with "true" and "false"), the options of a
+	// choice (map[string]string option -> description, 1..255) and the levels of a score
+	// ([]string, 1..10, lowest first). Noul questions of the typesafe path carry none, so their
+	// wire bytes are unchanged.
+	Criteria any `json:"criteria,omitempty"`
 }
 
 type wireAnswer struct {
-	Type string   `json:"type"`
-	Noul *float64 `json:"noul"`
+	Type          string             `json:"type"`
+	Noul          *float64           `json:"noul"`
+	Choice        *string            `json:"choice,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Score         *float64           `json:"score,omitempty"`
+	Legend        map[string]string  `json:"legend,omitempty"`
 }
 
 type wireResponse struct {
