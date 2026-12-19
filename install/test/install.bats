@@ -1595,3 +1595,139 @@ step() {
   [[ "$output" == *"Run claude and log in if you have not done so yet"* ]]
   [[ "$output" != *"Restart Claude Code to load the plugin"* ]]
 }
+
+# calls_of <ere>: the number of lines of aidevassist.calls that match.
+calls_of() {
+  local n
+  n=$(grep -cE -- "$1" "$BATS_TEST_TMPDIR/aidevassist.calls" || true)
+  printf '%s\n' "$n"
+}
+
+@test "configure writes the paths of the tools this script installed, node by its link and never explore.bin.tsls" {
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/gitleaks" "$BIN/node"
+  fake_tool rg
+  fake_tool codebase-memory-mcp
+  fake_tool gitleaks
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 0 ]
+  calls="$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx "config set explore.bin.rg $HOME/.local/bin/rg" "$calls"
+  grep -qx "config set explore.bin.cbm $HOME/.local/bin/codebase-memory-mcp" "$calls"
+  grep -qx "config set explore.bin.gitleaks $HOME/.local/bin/gitleaks" "$calls"
+  grep -qx "config set explore.bin.node $HOME/.local/bin/node" "$calls"
+  refute_grep 'explore.bin.tsls' "$calls"
+  refute_grep 'explore.bin.npx' "$calls"
+  step config updated
+}
+
+@test "tools that are not in the installed-tools log get no config set" {
+  install
+  [ "$status" -eq 0 ]
+  refute_grep '^config set' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  step config unchanged
+}
+
+@test "--set values are passed to config set" {
+  install --set s1.url=http://x --set embed.url=http://y
+  [ "$status" -eq 0 ]
+  grep -qx 'config set s1.url http://x' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx 'config set embed.url http://y' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qxF $'s1.url\thttp://x' "$BATS_TEST_TMPDIR/fake.config"
+  step config updated
+}
+
+@test "a --set value that contains an equals sign keeps everything after the first one" {
+  install --set s1.url=http://x/?a=b
+  [ "$status" -eq 0 ]
+  grep -qx 'config set s1.url http://x/?a=b' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "an unknown --set key exits 64 with the message of the binary after the binary and units were installed" {
+  install --set bad=1
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"--set bad=1: bad: unknown key"* ]]
+  [ -x "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "a --set value the binary rejects exits 64" {
+  echo s1.url >"$BATS_TEST_TMPDIR/fake.reject"
+  install --set s1.url=http://x
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"--set s1.url=http://x: s1.url: rejected"* ]]
+}
+
+@test "a failing config set for a tool path exits 1 naming the key" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  echo explore.bin.rg >"$BATS_TEST_TMPDIR/fake.reject"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"config set explore.bin.rg failed: explore.bin.rg: rejected"* ]]
+}
+
+@test "a failing config show exits 1" {
+  touch "$BATS_TEST_TMPDIR/fake.show-fail"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"aidevassist config show failed"* ]]
+  [[ "$output" == *"invalid configuration file"* ]]
+}
+
+@test "a key named by --set is not overwritten by the tool-path step" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes --set explore.bin.rg=/custom/rg
+  [ "$status" -eq 0 ]
+  grep -qx 'config set explore.bin.rg /custom/rg' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [ "$(calls_of '^config set explore\.bin\.rg ')" -eq 1 ]
+}
+
+@test "a second run makes no config set, no reload and no restart and reports every step unchanged" {
+  systemctl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes --no-plugin --set s1.url=http://x
+  [ "$status" -eq 0 ]
+  first=$(calls_of '^config set')
+  [ "$first" -eq 2 ]
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  install --yes --no-plugin --set s1.url=http://x
+  [ "$status" -eq 0 ]
+  [ "$(calls_of '^config set')" -eq "$first" ]
+  refute_grep 'reload|restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  step tools unchanged
+  step aidevassist unchanged
+  step units unchanged
+  step config unchanged
+}
+
+@test "a changed configuration reloads an active service once, on top of the restart of install_units" {
+  systemctl_stub
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  install --set s1.url=http://x
+  [ "$status" -eq 0 ]
+  [ "$(grep -cx -- '--user reload aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log")" -eq 1 ]
+  [ "$(grep -c -- '--user restart' "$BATS_TEST_TMPDIR/systemctl.log")" -eq 1 ]
+}
+
+@test "a changed configuration does not reload a service that is not active" {
+  systemctl_stub
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled"
+  install --set s1.url=http://x
+  [ "$status" -eq 0 ]
+  refute_grep 'reload aidevassist' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "a failing reload exits 1" {
+  systemctl_stub reload
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  install --set s1.url=http://x
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl --user reload aidevassist.service failed"* ]]
+}

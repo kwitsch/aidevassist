@@ -54,6 +54,17 @@ readonly TOOLS=(
   "gitleaks|optional|yes"
 )
 
+# Tool paths written into the daemon configuration: "<tool in the installed-tools log>|<file name>|<config key>".
+# The file is picked from the log entry by its basename (node's first logged path is the tree directory). git and claude are never
+# installed by this script and have no key here; explore.bin.tsls is never written.
+readonly CONFIG_TOOL_KEYS=(
+  "rg|rg|explore.bin.rg"
+  "codebase-memory-mcp|codebase-memory-mcp|explore.bin.cbm"
+  "gitleaks|gitleaks|explore.bin.gitleaks"
+  "node|node|explore.bin.node"
+  "node|npx|explore.bin.npx"
+)
+
 VERSION="latest"
 ASSUME_YES=0
 INSTALL_PLUGIN=1
@@ -66,7 +77,11 @@ PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
 BINARY_CHANGED=0
-SUMMARY=() # "name<TAB>state" per step, filled by record_step
+SUMMARY=()       # "name<TAB>state" per step, filled by record_step
+CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
+CONFIG_ERROR=""  # message of the last failed config set
+ENTRY_VALUE=""   # value and source of the key last found by config_entry
+ENTRY_SOURCE=""
 
 usage() {
   cat <<'EOF'
@@ -751,6 +766,116 @@ install_units() {
   record_step units "$result"
 }
 
+# config_snapshot: prints the full `config show` output (key TAB value TAB source TAB class TAB note per line); a failure ends the
+# installation, the message of the binary stays on the terminal.
+config_snapshot() {
+  local bin="$HOME/.local/bin/aidevassist" out
+  out=$("$bin" config show </dev/null) || die "$EXIT_FAILED" "aidevassist config show failed (see the message above)"
+  printf '%s\n' "$out"
+}
+
+# config_entry <key>: sets ENTRY_VALUE and ENTRY_SOURCE (daemon = set in the file, default otherwise) and returns 0 when `config show`
+# lists the key; returns 1 when the key is absent. Parameter expansion instead of `read` with a tab IFS, which would collapse empty fields.
+# The result goes through globals, not stdout: a `$(...)` call could not tell a failed `config show` (exit) from an absent key.
+config_entry() {
+  local snap line rest
+  snap=$(config_snapshot) || exit "$EXIT_FAILED"
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = "$1" ] || continue
+    rest=${line#*$'\t'}
+    ENTRY_VALUE=${rest%%$'\t'*}
+    rest=${rest#*$'\t'}
+    ENTRY_SOURCE=${rest%%$'\t'*}
+    return 0
+  done <<<"$snap"
+  return 1
+}
+
+# config_set_raw <key> <value>: an unconditional `config set`; CONFIG_ERROR holds the message of a failed call.
+config_set_raw() {
+  local bin="$HOME/.local/bin/aidevassist"
+  CONFIG_ERROR=$("$bin" config set "$1" "$2" </dev/null 2>&1) || return 1
+}
+
+# config_put <key> <value>: like config_set_raw, but a key that is explicit in the file with an equal value is left alone.
+config_put() {
+  if config_entry "$1" && [ "$ENTRY_SOURCE" = daemon ] && [ "$ENTRY_VALUE" = "$2" ]; then return 0; fi
+  config_set_raw "$1" "$2"
+}
+
+# logged_path <tool> <basename>: prints the path of the tool's log entry whose basename matches; nothing otherwise.
+logged_path() {
+  local entry p paths=()
+  entry=$(log_entry "$1")
+  [ -n "$entry" ] || return 0
+  IFS=, read -r -a paths <<<"${entry#*$'\t'}"
+  for p in "${paths[@]}"; do
+    if [ "${p##*/}" = "$2" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+}
+
+# config_value_given <key>: succeeds when a --set names the key.
+config_value_given() {
+  local kv
+  for kv in "${CONFIG_VALUES[@]}"; do
+    if [ "${kv%%=*}" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
+# configure_tools: writes the paths of the tools in the installed-tools log. A key named by --set wins; a path that is not executable
+# is skipped with a warning; explore.bin.npx is skipped without a message when the binary does not know the key.
+configure_tools() {
+  local row tool file key path
+  for row in "${CONFIG_TOOL_KEYS[@]}"; do
+    IFS='|' read -r tool file key <<<"$row"
+    path=$(logged_path "$tool" "$file")
+    [ -n "$path" ] || continue
+    if config_value_given "$key"; then continue; fi
+    if [ ! -x "$path" ]; then
+      warn "$path is not executable; $key is not set"
+      continue
+    fi
+    if [ "$key" = explore.bin.npx ] && ! config_entry "$key"; then continue; fi
+    config_put "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
+  done
+}
+
+# configure_values: passes every --set key=value to `config set`; the binary alone judges the value (every failure is a usage error).
+configure_values() {
+  local kv
+  for kv in "${CONFIG_VALUES[@]}"; do
+    config_put "${kv%%=*}" "${kv#*=}" || die "$EXIT_USAGE" "--set $kv: $CONFIG_ERROR"
+  done
+}
+
+# configure: writes tool paths and --set values through the binary, then reloads an active daemon when the configuration changed
+# (compared by the `config show` output before and after). Every step is idempotent: a second run writes and reloads nothing.
+configure() {
+  local before after
+  log "Configuration:"
+  before=$(config_snapshot)
+  configure_tools
+  configure_values
+  after=$(config_snapshot)
+  CONFIG_CHANGED=0
+  if [ "$after" != "$before" ]; then CONFIG_CHANGED=1; fi
+  if [ "$CONFIG_CHANGED" = 1 ]; then
+    log "  configuration updated"
+    record_step config updated
+  else
+    log "  configuration unchanged"
+    record_step config unchanged
+  fi
+  if [ "$CONFIG_CHANGED" = 1 ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
+    user_systemctl reload aidevassist.service
+    log "  aidevassist.service reloaded"
+  fi
+}
+
 # verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
 # starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
 verify() {
@@ -788,6 +913,7 @@ main() {
   install_tools
   install_binary
   install_units
+  configure
   install_plugin
   verify
 }
