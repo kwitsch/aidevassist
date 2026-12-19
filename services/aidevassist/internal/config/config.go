@@ -244,8 +244,6 @@ func (c *Config) Missing() []Key {
 // needs reports whether k must be set explicitly under the current values.
 func (c *Config) needs(k Key) bool {
 	switch k.Name {
-	case "decide.url":
-		return c.String("decide.backend") == backendTypesafe
 	case "llm.url":
 		return c.String("loop.backend") == backendExternal
 	}

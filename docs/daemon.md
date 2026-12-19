@@ -75,7 +75,7 @@ aidevassist config show --project .      # merged with the project file of this 
 
 `config set` rewrites the file; comments in it are not kept.
 
-The decision keys are all `strict`. `decide.backend` selects the decision backend: `typesafe` (the default) scores through the System One endpoint `decide.url`; `claude_p` is accepted and validated but not implemented yet, the daemon still scores through the System One endpoint. `decide.url` is required only while `decide.backend = "typesafe"`. `decide.model` (default `jev-latest`, must not be blank) is the model name sent with every request, `decide.token_file` (optional, absolute path) holds a bearer token, and `decide.timeout_ms` bounds one request. `decide.fallback` (`off` by default, or `claude_p`) is accepted but not implemented yet. `decide.claude_p.model` (default `claude-haiku-5-5`) is the model of the `claude_p` backend and is not used yet.
+The decision keys are all `strict`. `decide.backend` selects the decision backend: `typesafe` (the default) scores through the System One endpoint `decide.url`; `claude_p` is accepted and validated but not implemented yet, the daemon still scores through the System One endpoint. `decide.url` is required whatever `decide.backend` is, until the `claude_p` backend exists. `decide.model` (default `jev-latest`, must not be blank) is the model name sent with every request, `decide.token_file` (optional, absolute path) holds a bearer token, and `decide.timeout_ms` bounds one request. `decide.fallback` (`off` by default, or `claude_p`) is accepted but not implemented yet. `decide.claude_p.model` (default `claude-haiku-5-5`) is the model of the `claude_p` backend and is not used yet.
 
 ## Project file and trust
 

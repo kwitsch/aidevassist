@@ -67,8 +67,8 @@ func TestDecideKeysLeadTheSchema(t *testing.T) {
 	}
 
 	endpoint, _ := Lookup("decide.url")
-	if endpoint.Required || endpoint.Prompt != "Decision model endpoint (SystemOne base URL)" {
-		t.Errorf("decide.url = %+v, want an optional key with its prompt", endpoint)
+	if !endpoint.Required || endpoint.Prompt != "Decision model endpoint (SystemOne base URL)" {
+		t.Errorf("decide.url = %+v, want a required key with its prompt", endpoint)
 	}
 
 	timeout, _ := Lookup("decide.timeout_ms")
@@ -117,11 +117,11 @@ func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 
 func TestMissingFollowsTheBackends(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
-		"claude_p needs no decide.url":   {"[decide]\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n", ""},
-		"typesafe needs decide.url":      {"[decide]\nbackend = \"typesafe\"\n[embed]\nurl = \"http://e:1\"\n", "decide.url"},
-		"claude_p still needs embed.url": {"[decide]\nbackend = \"claude_p\"\n", "embed.url"},
-		"typesafe with decide.url set":   {"[decide]\nurl = \"http://d:1\"\n[embed]\nurl = \"http://e:1\"\n", ""},
-		"external loop needs llm.url":    {"[decide]\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
+		"claude_p still needs decide.url": {"[decide]\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n", "decide.url"},
+		"typesafe needs decide.url":       {"[decide]\nbackend = \"typesafe\"\n[embed]\nurl = \"http://e:1\"\n", "decide.url"},
+		"claude_p lists both":             {"[decide]\nbackend = \"claude_p\"\n", "decide.url,embed.url"},
+		"typesafe with decide.url set":    {"[decide]\nurl = \"http://d:1\"\n[embed]\nurl = \"http://e:1\"\n", ""},
+		"external loop needs llm.url":     {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
 	}
 
 	for name, c := range cases {

@@ -70,7 +70,7 @@ const (
 
 var schema = []Key{
 	{Name: "decide.backend", Class: Strict, Default: backendTypesafe, Enum: []string{backendTypesafe, backendClaudeP}},
-	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
+	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
 	{Name: "decide.model", Class: Strict, Default: "jev-latest", check: checkNonEmpty},
 	{Name: "decide.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
 	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
