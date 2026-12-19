@@ -261,19 +261,25 @@ log_entry() {
   done <"$log"
 }
 
+# log_without <tool>: prints the lines of the installed-tools log that belong to every other tool.
+log_without() {
+  local log line
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = "$1" ] || printf '%s\n' "$line"
+  done <"$log"
+}
+
 # write_log_entry <tool> <version> <paths>: replaces the tool's line in the installed-tools log through a temporary file
 # in the same directory. Called only after the tool is placed and its version check passed.
 write_log_entry() {
-  local log dir tmp line
+  local log dir tmp
   log=$(tools_log)
   dir=${log%/*}
   mkdir -p "$dir"
   tmp=$(mktemp "$dir/.installed-tools.XXXXXX")
-  if [ -f "$log" ]; then
-    while IFS= read -r line; do
-      [ "${line%%$'\t'*}" = "$1" ] || printf '%s\n' "$line"
-    done <"$log" >"$tmp"
-  fi
+  log_without "$1" >"$tmp"
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$tmp"
   mv -f "$tmp" "$log"
 }
@@ -330,11 +336,16 @@ tool_state() {
   echo ok
 }
 
+# check_user: refuses a HOME that the log format cannot hold and refuses root.
+check_user() {
+  case $HOME in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "HOME must not contain a comma, tab or newline" ;; esac
+  [ "$(id -u)" != 0 ] || die "$EXIT_USAGE" "do not run this script as root; it installs into your home directory"
+}
+
 preflight() {
   local entry tool level missing=()
   detect_platform
-  case $HOME in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "HOME must not contain a comma, tab or newline" ;; esac
-  [ "$(id -u)" != 0 ] || die "$EXIT_USAGE" "do not run this script as root; it installs into your home directory"
+  check_user
   for entry in "${TOOLS[@]}"; do
     IFS='|' read -r tool level _ <<<"$entry"
     if [ "$level" = base ] && [ "$(tool_state "$tool")" != ok ]; then missing+=("$tool"); fi
@@ -434,6 +445,12 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
+# plugin_installed: succeeds when Claude Code lists the aidevassist plugin.
+plugin_installed() {
+  # claude reads stdin; in `curl | bash` that is the script itself
+  claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""
+}
+
 # decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
 # Claude Code itself must exist (preflight).
 decide_plugin() {
@@ -441,8 +458,7 @@ decide_plugin() {
     PLUGIN_ACTION=skip
     return 0
   }
-  # claude reads stdin; in `curl | bash` that is the script itself
-  if claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""; then
+  if plugin_installed; then
     PLUGIN_ACTION=update
   elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
     PLUGIN_ACTION=install
@@ -985,10 +1001,20 @@ warm_lsp() {
   esac
 }
 
+# print_summary: the "Summary:" block with one row per recorded step.
+print_summary() {
+  local entry
+  log ""
+  log "Summary:"
+  for entry in "${SUMMARY[@]}"; do
+    printf '  %-18s %s\n' "${entry%%$'\t'*}" "${entry#*$'\t'}"
+  done
+}
+
 # verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
 # starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
 verify() {
-  local bin="$HOME/.local/bin/aidevassist" v err entry nl=$'\n' no_path=0
+  local bin="$HOME/.local/bin/aidevassist" v err nl=$'\n' no_path=0
   v=$(binary_version "$bin")
   [ -n "$v" ] || die "$EXIT_FAILED" "the installed aidevassist does not report a version"
   log "aidevassist $v"
@@ -997,11 +1023,7 @@ verify() {
   "$bin" doctor </dev/null || warn "doctor reported problems (informational, the installation is complete)"
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) no_path=1 ;; esac
   if [ "$no_path" = 1 ]; then log "$HOME/.local/bin is not in your PATH, so new shells will not find aidevassist"; fi
-  log ""
-  log "Summary:"
-  for entry in "${SUMMARY[@]}"; do
-    printf '  %-18s %s\n' "${entry%%$'\t'*}" "${entry#*$'\t'}"
-  done
+  print_summary
   log ""
   log "Next steps:"
   if [ "$INSTALL_PLUGIN" = 1 ] && [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
