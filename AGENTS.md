@@ -71,9 +71,15 @@ claude plugin validate plugins/<name>/plugin
 - The daemon takes its environment from the systemd unit, never from a session. Child processes get absolute binary paths from the configuration.
 - Every configuration key is declared in `internal/config/schema.go` with a class (`strict`, `policy`, `tuning`). A new key that names an endpoint, a binary, a limit or a check is `strict`; a policy value that sends data to a new recipient is listed in `External` so that a project file needs trust for it. `docs/daemon.md` describes the behavior.
 
+## Compatibility
+
+- Releases below 1.0.0 (0.x.y) carry no compatibility promise: a breaking change needs no migration path, deprecation period, fallback or release note. Remove the old behavior instead of keeping it alongside the new one.
+- Compatibility is preserved from 1.0.0 on.
+
 ## Install script
 
 - `install/install.sh` is the only source of the script; releases attach it unchanged. Check it with `shellcheck` and `bats install/test`.
+- It never installs Claude Code: when `claude` is missing it aborts with exit 2 (unless `--no-plugin`). If the plugin `aidevassist@kwitsch-plugins` is installed it runs `claude plugin update`; otherwise it asks before installing it.
 - It never calls `sudo`, writes only below the user's home directory, and reads answers from `/dev/tty` because stdin is the download pipe.
 - All code lives in functions; the last line `main "$@"` starts it.
 - Units live only in `units/`; do not copy their content into the script.

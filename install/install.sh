@@ -11,21 +11,26 @@ readonly EXIT_MISSING_TOOL=2
 readonly EXIT_USAGE=64
 readonly EXIT_NOT_IMPLEMENTED=70
 readonly NODE_MIN_MAJOR=26
+readonly MARKETPLACE_NAME="kwitsch-plugins"
+readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
+readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
 
 # Tools the stack needs: "<command>|<level>|<installable>".
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
 #                plugin: required unless --no-plugin; optional: only some features need it
 #   installable  yes: the script can install it into ~/.local after asking; no: it only prints a hint
+#                (claude is never installed: the script aborts when Claude Code is missing)
 readonly TOOLS=(
   "curl|base|no"
   "tar|base|no"
   "sha256sum|base|no"
   "mktemp|base|no"
+  "grep|base|no"
   "systemctl|base|no"
   "git|required|no"
   "rg|required|yes"
   "codebase-memory-mcp|required|yes"
-  "claude|plugin|yes"
+  "claude|plugin|no"
   "node|plugin|yes"
   "gitleaks|optional|yes"
   "typescript-language-server|optional|yes"
@@ -152,6 +157,9 @@ preflight() {
     if [ "$level" = base ] && [ "$(tool_state "$tool")" != ok ]; then missing+=("$tool"); fi
   done
   if [ ${#missing[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "missing basic tools: ${missing[*]} (install them with your package manager)"; fi
+  if [ "$INSTALL_PLUGIN" = 1 ] && [ "$(tool_state claude)" != ok ]; then
+    die "$EXIT_MISSING_TOOL" "Claude Code is not installed; install it first (https://claude.com/claude-code) or run with --no-plugin"
+  fi
   systemctl --user show-environment >/dev/null 2>&1 || die "$EXIT_MISSING_TOOL" "the systemd user manager is not reachable (systemctl --user)"
 }
 
@@ -178,13 +186,31 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
+# Updates the Claude Code plugin when it is installed, otherwise offers to install it. Claude Code itself must exist (preflight).
+install_plugin() {
+  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+  # claude reads stdin; in `curl | bash` that is the script itself
+  if claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""; then
+    log "Plugin $PLUGIN_ID is installed: updating (restart Claude Code to apply)"
+    claude plugin update "$PLUGIN_ID" </dev/null
+  elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
+    if ! claude plugin marketplace list --json </dev/null | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$MARKETPLACE_NAME\""; then
+      claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null
+    fi
+    claude plugin install "$PLUGIN_ID" </dev/null
+  else
+    log "Plugin $PLUGIN_ID: plugin not installed (run: claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID)"
+  fi
+}
+
 main() {
   parse_args "$@"
   preflight
   if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
+  install_plugin
   # The remaining steps (tool installation, download and checksum verification, binary, units, configuration,
-  # plugin, verification) follow with the installer milestone. Nothing has been written to disk so far.
+  # verification) follow with the installer milestone.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
 
