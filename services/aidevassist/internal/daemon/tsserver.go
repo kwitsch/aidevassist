@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 )
 
 // resolveTSServer picks the tsserver.js a language server uses for a root and says where it came from.
@@ -58,4 +60,33 @@ func isFile(path string) bool {
 	info, err := os.Stat(path)
 
 	return err == nil && info.Mode().IsRegular()
+}
+
+// tsServerCommand is the executable the language server package provides; npx runs it from the
+// packages it installed.
+const tsServerCommand = "typescript-language-server"
+
+// TypeScriptCommand returns the npx command that runs the TypeScript language server with arg
+// ("--stdio" in the daemon, "--version" for `aidevassist lsp warm`) and the environment entries the
+// child needs on top of PATH and HOME. Both callers build the same package set, so they share one
+// entry in npx's cache.
+func TypeScriptCommand(cfg *config.Config, arg string) (bin string, args, env []string) {
+	bin = cfg.String("explore.bin.npx")
+	// --yes: no install prompt without a terminal. --package=<v> as one token: a value starting with
+	// "-" cannot become an npx flag. "--": arg goes to the language server, not to npx.
+	args = []string{
+		"--yes",
+		"--package=" + cfg.String("explore.lsp.typescript.typescript_package"),
+		"--package=" + cfg.String("explore.lsp.typescript.package"),
+		"--",
+		tsServerCommand,
+		arg,
+	}
+
+	// The package scripts start with `#!/usr/bin/env node`; the unit's PATH may not contain node.
+	if node := cfg.String("explore.bin.node"); filepath.IsAbs(node) {
+		env = []string{"PATH=" + filepath.Dir(node) + string(os.PathListSeparator) + os.Getenv("PATH")}
+	}
+
+	return bin, args, env
 }
