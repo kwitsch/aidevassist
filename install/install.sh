@@ -107,6 +107,9 @@ RM_DIRS=()
 # uninstall plan (--purge): logged tool paths that pass purge_path_ok and exist
 RM_TOOLS=()
 
+# binary_path: where the installer puts the aidevassist binary.
+binary_path() { printf '%s\n' "$HOME/.local/bin/aidevassist"; }
+
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
@@ -1086,13 +1089,18 @@ remove_units() {
 # logged_paths: every path of every line of the installed-tools log except the units line (the units step owns those), one per
 # line. Line rules as in log_entry: three non-empty fields, no tab in the paths; other lines count as absent.
 logged_paths() {
-  local log t v p path paths=()
+  local log line t v p rest path paths=() tab=$'\t'
   log=$(tools_log)
   [ -f "$log" ] || return 0
-  while IFS=$'\t' read -r t v p; do
+  while IFS= read -r line; do
+    case $line in *"$tab"*"$tab"*) ;; *) continue ;; esac
+    t=${line%%"$tab"*}
+    rest=${line#*"$tab"}
+    v=${rest%%"$tab"*}
+    p=${rest#*"$tab"}
     [ "$t" != units ] || continue
     if [ -z "$t" ] || [ -z "$v" ] || [ -z "$p" ]; then continue; fi
-    case $p in *$'\t'*) continue ;; esac
+    case $p in *"$tab"*) continue ;; esac
     IFS=, read -r -a paths <<<"$p"
     for path in "${paths[@]}"; do
       if [ -n "$path" ]; then printf '%s\n' "$path"; fi
@@ -1127,14 +1135,16 @@ purge_state_dir() {
 # plan_purge: adds the existing logged tool paths and the existing configuration and state directories to the plan. A logged path
 # outside the install places and a relative directory are left alone with a warning.
 plan_purge() {
-  local path dir
+  local path dir logged
+  logged=$(logged_paths) || die "$EXIT_FAILED" "could not read the installed-tools log; nothing was removed"
   while IFS= read -r path; do
+    [ -n "$path" ] || continue
     if ! purge_path_ok "$path"; then
       warn "$path is listed in the installed-tools log but not where this script installs tools; it is left alone"
       continue
     fi
     if [ -e "$path" ] || [ -L "$path" ]; then RM_TOOLS+=("$path"); fi
-  done < <(logged_paths)
+  done <<<"$logged"
   for dir in "$(purge_config_dir)" "$(purge_state_dir)"; do
     case $dir in
     /?*) ;;
@@ -1180,7 +1190,7 @@ purge() {
 
 # plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
 plan_uninstall() {
-  local dir unit
+  local dir unit bin
   RM_BINARY=0
   RM_PLUGIN=0
   RM_UNITS=()
@@ -1191,7 +1201,8 @@ plan_uninstall() {
   for unit in aidevassist.socket aidevassist.service; do
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then RM_UNITS+=("$dir/$unit"); fi
   done
-  if [ -e "$HOME/.local/bin/aidevassist" ] || [ -L "$HOME/.local/bin/aidevassist" ]; then RM_BINARY=1; fi
+  bin=$(binary_path)
+  if [ -e "$bin" ] || [ -L "$bin" ]; then RM_BINARY=1; fi
   if command -v claude >/dev/null 2>&1; then
     if plugin_installed; then RM_PLUGIN=1; fi
   else
@@ -1215,7 +1226,7 @@ show_plan() {
   local item
   log "Will remove:"
   for item in "${RM_UNITS[@]}"; do log "  $item"; done
-  if [ "$RM_BINARY" = 1 ]; then log "  $HOME/.local/bin/aidevassist"; fi
+  if [ "$RM_BINARY" = 1 ]; then log "  $(binary_path)"; fi
   if [ "$RM_PLUGIN" = 1 ]; then log "  Claude Code plugin $PLUGIN_ID"; fi
   for item in "${RM_TOOLS[@]}"; do log "  $item"; done
   for item in "${RM_DIRS[@]}"; do log "  $item"; done
@@ -1224,7 +1235,8 @@ show_plan() {
 
 # remove_binary: removes ~/.local/bin/aidevassist when the plan lists it.
 remove_binary() {
-  local path="$HOME/.local/bin/aidevassist"
+  local path
+  path=$(binary_path)
   if [ "$RM_BINARY" = 1 ]; then
     rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
     record_step aidevassist removed
