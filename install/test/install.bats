@@ -1731,3 +1731,104 @@ calls_of() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"systemctl --user reload aidevassist.service failed"* ]]
 }
+
+# tty_install <answers> [<install.sh option>...]: runs install.sh on a pseudo terminal (util-linux script) and feeds the answers
+# (printf %b escapes) to it. The tests that use it skip themselves when script is not installed.
+tty_install() {
+  local answers=$1
+  shift
+  run bash -c 'printf "%b" "$1" | "$2" -qec "$3" /dev/null' _ "$answers" "$(command -v script)" "PATH=$BIN $BASH ${RUN_SCRIPT:-$SCRIPT} $*"
+}
+
+@test "missing required keys without a terminal and without --yes exit 3, name every key and ask nothing" {
+  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required embed.url http://embed.default 'Embed URL'
+  install
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"configuration values are missing: s1.url embed.url (pass --set key=value for each, or run the installer in a terminal)"* ]]
+  refute_grep '^config set (s1|embed)\.url' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "--yes takes the default of every missing required key" {
+  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required embed.url http://embed.default 'Embed URL'
+  install --yes
+  [ "$status" -eq 0 ]
+  grep -qx 'config check --format tsv' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qxF $'s1.url\thttp://s1.default' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'embed.url\thttp://embed.default' "$BATS_TEST_TMPDIR/fake.config"
+  step config updated
+}
+
+@test "--set for every missing key completes without a terminal and without a question" {
+  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required embed.url http://embed.default 'Embed URL'
+  install --set s1.url=http://a --set embed.url=http://b
+  [ "$status" -eq 0 ]
+  grep -qxF $'s1.url\thttp://a' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'embed.url\thttp://b' "$BATS_TEST_TMPDIR/fake.config"
+  [ "$(calls_of '^config set s1\.url ')" -eq 1 ]
+}
+
+@test "--yes with a required key that has no default exits 3 and names the remedy" {
+  seed_required s1.url '' 'S1 URL'
+  install --yes
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"no default for s1.url; pass --set s1.url=value"* ]]
+}
+
+@test "--yes with a default the binary rejects exits 1" {
+  seed_required s1.url http://s1.default 'S1 URL'
+  echo http://s1.default >"$BATS_TEST_TMPDIR/fake.reject"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"default for s1.url rejected: s1.url: rejected"* ]]
+}
+
+@test "a config check that fails with exit 1 is a step failure, never a question round" {
+  echo 1 >"$BATS_TEST_TMPDIR/fake.check-exit"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"aidevassist config check failed (exit 1)"* ]]
+  refute_grep '^config set s1' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "a key that stays missing after a successful config set exits 1 instead of looping" {
+  seed_required s1.url http://s1.default 'S1 URL'
+  echo s1.url >"$BATS_TEST_TMPDIR/fake.ignore-set"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"config set s1.url did not satisfy config check"* ]]
+  [ "$(calls_of '^config set s1\.url ')" -eq 1 ]
+}
+
+@test "on a terminal Enter takes the default and a typed value is written" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required embed.url http://embed.default 'Embed URL'
+  tty_install '\nhttp://typed.example\n' --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"S1 URL [http://s1.default]: "* ]]
+  [[ "$output" == *"Embed URL [http://embed.default]: "* ]]
+  grep -qxF $'s1.url\thttp://s1.default' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'embed.url\thttp://typed.example' "$BATS_TEST_TMPDIR/fake.config"
+}
+
+@test "on a terminal a value the binary rejects is explained and asked again" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_required s1.url http://s1.default 'S1 URL'
+  echo bad >"$BATS_TEST_TMPDIR/fake.reject"
+  tty_install 'bad\nhttp://good\n' --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"s1.url: rejected"* ]]
+  grep -qxF $'s1.url\thttp://good' "$BATS_TEST_TMPDIR/fake.config"
+}
+
+@test "on a terminal an empty answer without a default is asked again" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_required s1.url '' 'S1 URL'
+  tty_install '\nhttp://v\n' --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"S1 URL: "* ]]
+  grep -qxF $'s1.url\thttp://v' "$BATS_TEST_TMPDIR/fake.config"
+}

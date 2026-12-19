@@ -9,6 +9,7 @@ set -euo pipefail
 
 readonly EXIT_FAILED=1
 readonly EXIT_MISSING_TOOL=2
+readonly EXIT_CONFIG=3
 readonly EXIT_USAGE=64
 readonly EXIT_NOT_IMPLEMENTED=70
 readonly NODE_MIN_MAJOR=26
@@ -852,7 +853,60 @@ configure_values() {
   done
 }
 
-# configure: writes tool paths and --set values through the binary, then reloads an active daemon when the configuration changed
+# ask_value <key> <default> <prompt>: asks on the terminal until the binary accepts the answer. Enter takes the default (the prompt
+# text comes from the binary, this adds only the default); an empty answer without a default and a rejected value are asked again.
+# There is no decline: Ctrl-C aborts and a re-run continues, because every step is idempotent.
+ask_value() {
+  local key=$1 default=$2 prompt=$3 answer
+  while :; do
+    printf '%s%s: ' "$prompt" "${default:+ [$default]}" >/dev/tty
+    read -r answer </dev/tty || die "$EXIT_CONFIG" "no answer for $key; pass --set $key=value"
+    answer=${answer:-$default}
+    [ -n "$answer" ] || continue
+    if config_set_raw "$key" "$answer"; then return 0; fi
+    printf '%s\n' "$CONFIG_ERROR" >/dev/tty
+  done
+}
+
+# configure_missing: loops over `config check --format tsv` (lines: key TAB default TAB prompt) until it reports nothing.
+# Exit 0 is done, 3 is a question round, any other code is a step failure. Without --yes and without a terminal it dies before
+# asking anything and lists every key of the round. A key that is still reported after its config set is a failure (progress guard).
+configure_missing() {
+  local bin="$HOME/.local/bin/aidevassist" asked=" " out rc line key rest default prompt keys=()
+  while :; do
+    rc=0
+    out=$("$bin" config check --format tsv </dev/null) || rc=$?
+    case $rc in
+    0) return 0 ;;
+    3) ;;
+    *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
+    esac
+    if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
+      keys=()
+      while IFS= read -r line; do
+        if [ -n "$line" ]; then keys+=("${line%%$'\t'*}"); fi
+      done <<<"$out"
+      die "$EXIT_CONFIG" "configuration values are missing: ${keys[*]} (pass --set key=value for each, or run the installer in a terminal)"
+    fi
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      key=${line%%$'\t'*}
+      rest=${line#*$'\t'}
+      default=${rest%%$'\t'*}
+      prompt=${rest#*$'\t'}
+      case $asked in *" $key "*) die "$EXIT_FAILED" "config set $key did not satisfy config check" ;; esac
+      if [ "$ASSUME_YES" = 1 ]; then
+        [ -n "$default" ] || die "$EXIT_CONFIG" "no default for $key; pass --set $key=value"
+        config_set_raw "$key" "$default" || die "$EXIT_FAILED" "default for $key rejected: $CONFIG_ERROR"
+      else
+        ask_value "$key" "$default" "$prompt"
+      fi
+      asked+="$key "
+    done <<<"$out"
+  done
+}
+
+# configure: writes tool paths and --set values through the binary, asks for or defaults the keys `config check` still reports, then reloads an active daemon when the configuration changed
 # (compared by the `config show` output before and after). Every step is idempotent: a second run writes and reloads nothing.
 configure() {
   local before after
@@ -860,6 +914,7 @@ configure() {
   before=$(config_snapshot)
   configure_tools
   configure_values
+  configure_missing
   after=$(config_snapshot)
   CONFIG_CHANGED=0
   if [ "$after" != "$before" ]; then CONFIG_CHANGED=1; fi
