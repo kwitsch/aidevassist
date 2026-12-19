@@ -20,11 +20,8 @@ import (
 
 const maxAnswer = 4 << 20
 
-// Defaults for every chat call that does not set its own values.
-const (
-	defaultReasoningEffort = "low"
-	defaultMaxTokens       = 4096
-)
+// defaultReasoningEffort applies to every chat call that does not set its own.
+const defaultReasoningEffort = "low"
 
 // Message is one chat message.
 type Message struct {
@@ -54,7 +51,9 @@ type Client struct {
 	// Token is sent as a bearer token; empty means none.
 	Token   string
 	Timeout time.Duration
-	HTTP    *http.Client
+	// MaxTokens is the max_tokens of requests that set none (`llm.max_tokens`); 0 sends none.
+	MaxTokens int
+	HTTP      *http.Client
 }
 
 // FromFile builds a client. The token is read from path (`llm.token_file`); an empty path means
@@ -77,11 +76,11 @@ func FromFile(baseURL, path string) (*Client, error) {
 	return &Client{URL: strings.TrimRight(baseURL, "/"), Token: token}, nil
 }
 
-// Chat sends one chat completion request. An unset MaxTokens becomes 4096 and an unset
+// Chat sends one chat completion request. An unset MaxTokens becomes the client's, an unset
 // ReasoningEffort becomes "low".
 func (c *Client) Chat(ctx context.Context, req Request) (*Reply, error) {
 	if req.MaxTokens == 0 {
-		req.MaxTokens = defaultMaxTokens
+		req.MaxTokens = c.MaxTokens
 	}
 
 	if req.ReasoningEffort == "" {
