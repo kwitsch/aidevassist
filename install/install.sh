@@ -11,7 +11,6 @@ readonly EXIT_FAILED=1
 readonly EXIT_MISSING_TOOL=2
 readonly EXIT_CONFIG=3
 readonly EXIT_USAGE=64
-readonly EXIT_NOT_IMPLEMENTED=70
 readonly NODE_MIN_MAJOR=26
 readonly MARKETPLACE_NAME="kwitsch-plugins"
 readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
@@ -95,6 +94,8 @@ CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
 CONFIG_ERROR=""  # message of the last failed config set
 ENTRY_VALUE=""   # value and source of the key last found by config_entry
 ENTRY_SOURCE=""
+# uninstall plan, filled by plan_uninstall: 1 when ~/.local/bin/aidevassist exists
+RM_BINARY=0
 
 usage() {
   cat <<'EOF'
@@ -109,11 +110,11 @@ Options:
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
   --no-plugin         do not install the Claude Code plugin (also skips node)
   --no-tools          never install missing tools
-  --uninstall         remove units, binary and plugin
-  --purge             with --uninstall: also remove configuration, state and tools this script installed
+  --uninstall         remove the units, the binary and the plugin (asks first)
+  --purge             with --uninstall: also remove configuration, state and the tools this script installed
   -h, --help          show this help
 
-Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error.
+Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
 EOF
 }
 
@@ -1031,10 +1032,68 @@ verify() {
   if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
 }
 
+# plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
+plan_uninstall() {
+  RM_BINARY=0
+  if [ -e "$HOME/.local/bin/aidevassist" ] || [ -L "$HOME/.local/bin/aidevassist" ]; then RM_BINARY=1; fi
+}
+
+# nothing_to_remove: succeeds when the plan is empty.
+nothing_to_remove() {
+  [ "$RM_BINARY" = 0 ] || return 1
+  return 0
+}
+
+# show_plan: prints everything that the removal will delete, one item per line.
+show_plan() {
+  log "Will remove:"
+  if [ "$RM_BINARY" = 1 ]; then log "  $HOME/.local/bin/aidevassist"; fi
+}
+
+# remove_binary: removes ~/.local/bin/aidevassist when the plan lists it.
+remove_binary() {
+  local path="$HOME/.local/bin/aidevassist"
+  if [ "$RM_BINARY" = 1 ]; then
+    rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
+    record_step aidevassist removed
+  else
+    record_step aidevassist absent
+  fi
+}
+
+# uninstall_hints: what stays behind.
+uninstall_hints() {
+  log ""
+  if [ "$PURGE" != 1 ]; then log "Kept: configuration, state and installed tools (--purge removes them)"; fi
+  log "The npm cache of the language servers (default ~/.npm/_npx) is shared and kept; remove it with: rm -rf ~/.npm/_npx"
+}
+
+# uninstall: --uninstall. One plan, one confirmation (--yes skips it; no terminal without --yes and a declined answer exit 64
+# before anything is removed), then the steps. An empty plan is success (a second run changes nothing).
+uninstall() {
+  check_user
+  plan_uninstall
+  if nothing_to_remove; then
+    log "Nothing to remove."
+    return 0
+  fi
+  show_plan
+  if [ "$ASSUME_YES" != 1 ]; then
+    have_tty || die "$EXIT_USAGE" "no terminal to confirm the removal; run with --yes to remove without asking"
+    ask_yes_no "Remove all of this?" || die "$EXIT_USAGE" "nothing was removed"
+  fi
+  remove_binary
+  print_summary
+  uninstall_hints
+}
+
 main() {
   parse_args "$@"
+  if [ "$UNINSTALL" = 1 ]; then
+    uninstall
+    return 0
+  fi
   preflight
-  if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
   decide_plugin
   resolve_version

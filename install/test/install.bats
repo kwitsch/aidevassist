@@ -491,7 +491,9 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   install --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
-  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error."* ]]
+  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
+  [[ "$output" == *"--uninstall         remove the units, the binary and the plugin (asks first)"* ]]
+  [[ "$output" == *"--purge             with --uninstall: also remove configuration, state and the tools this script installed"* ]]
 }
 
 @test "--no-tools never offers an installation" {
@@ -1980,4 +1982,133 @@ install_fake_node() {
   install --yes
   [ "$status" -eq 0 ]
   [ "$(order_line '^aidevassist lsp warm')" -lt "$(order_line '^claude plugin update')" ]
+}
+
+# ---- uninstall ----
+
+# seed_installed: a complete installation below HOME as install.sh leaves it, plus things it must never touch:
+# binary, both unit files, config dir, state dir with trust store, a logged rg, a logged node tree with its three links, a
+# units line in the log, an unlogged gitleaks, an unrelated tool, an unlogged node-other tree, a claude that lists the plugin
+# and a systemctl stub.
+seed_installed() {
+  local tree="$HOME/.local/share/aidevassist/tools/node-26.15.1" n
+  put_binary "$HOME/.local/bin/aidevassist" 0.1.0
+  mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/aidevassist" "$HOME/.local/state/aidevassist"
+  printf '[Socket]\n' >"$HOME/.config/systemd/user/aidevassist.socket"
+  printf '[Service]\n' >"$HOME/.config/systemd/user/aidevassist.service"
+  printf 'key = 1\n' >"$HOME/.config/aidevassist/config.toml"
+  printf '{}\n' >"$HOME/.local/state/aidevassist/trust.json"
+  put_file "$HOME/.local/bin/rg" 'rg'
+  seed_log rg 16.0.0 "$HOME/.local/bin/rg"
+  for n in node npm npx; do
+    put_file "$tree/bin/$n" "$n"
+    ln -s "$tree/bin/$n" "$HOME/.local/bin/$n"
+  done
+  seed_log node 26.15.1 "$tree,$HOME/.local/bin/node,$HOME/.local/bin/npm,$HOME/.local/bin/npx"
+  seed_log units "sum1,sum2" "$HOME/.config/systemd/user/aidevassist.socket,$HOME/.config/systemd/user/aidevassist.service"
+  put_file "$HOME/.local/bin/gitleaks" 'foreign gitleaks'
+  put_file "$HOME/.local/bin/other" 'other'
+  put_file "$HOME/.local/share/aidevassist/tools/node-other/marker" 'keep'
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[{"name": "kwitsch-plugins"}]'
+  systemctl_stub
+}
+
+@test "uninstall: without --yes and without a terminal the plan is printed, nothing is removed and the exit code is 64" {
+  local before
+  seed_installed
+  before=$(home_snapshot)
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"Will remove:"* ]]
+  [[ "$output" == *"  $HOME/.local/bin/aidevassist"* ]]
+  [[ "$output" == *"no terminal to confirm the removal; run with --yes to remove without asking"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "uninstall: --yes removes the binary without a terminal or a question and keeps configuration, state and tools" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ -f "$HOME/.config/aidevassist/config.toml" ]
+  [ -f "$HOME/.local/state/aidevassist/trust.json" ]
+  [ -f "$HOME/.local/bin/rg" ]
+  [ -d "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  step aidevassist removed
+  [[ "$output" == *"Summary:"* ]]
+  [[ "$output" == *"Kept: configuration, state and installed tools (--purge removes them)"* ]]
+  [[ "$output" == *"remove it with: rm -rf ~/.npm/_npx"* ]]
+  [[ "$output" != *"Remove all of this?"* ]]
+}
+
+@test "uninstall: an answer of n at the terminal declines with exit 64 and removes nothing" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_installed
+  tty_install 'n\n' --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"Remove all of this?"* ]]
+  [[ "$output" == *"nothing was removed"* ]]
+  [ -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: an answer of y at the terminal confirms the removal" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_installed
+  tty_install 'y\n' --uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: a plain Enter at the terminal confirms the removal" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_installed
+  tty_install '\n' --uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: with nothing to remove it says so and exits 0 without a terminal and without --yes" {
+  local before
+  before=$(home_snapshot)
+  install --uninstall
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  [[ "$output" != *"Will remove:"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "uninstall: a second run after a complete removal has nothing to remove" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  install --uninstall
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+}
+
+@test "uninstall: needs neither the base tools, nor Claude Code, nor a systemd user manager" {
+  seed_installed
+  rm "$BIN/tar" "$BIN/curl" "$BIN/systemctl" "$BIN/claude"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: root is refused before anything is removed" {
+  seed_installed
+  stub id 'echo 0'
+  install --uninstall --yes
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"as root"* ]]
+  [ -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: --purge without --uninstall is still a usage error" {
+  install --purge
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"--purge needs --uninstall"* ]]
+}
+
+@test "uninstall: the script has no exit code 70 any more" {
+  refute_grep 'EXIT_NOT_IMPLEMENTED|exit 70' "$SCRIPT"
 }
