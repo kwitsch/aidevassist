@@ -15,6 +15,12 @@ readonly MARKETPLACE_NAME="kwitsch-plugins"
 readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
 readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
 
+# Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml (R3e).
+readonly PIN_NODE_VERSION="26.15.1"
+readonly PIN_RG_VERSION="16.0.0"
+readonly PIN_CBM_VERSION="0.13.0"
+readonly PIN_GITLEAKS_VERSION="8.30.1"
+
 # Tools the stack needs: "<command>|<level>|<installable>".
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
 #                plugin: required unless --no-plugin; node is plugin-level because only the plugin and npx-based language servers need it;
@@ -128,15 +134,67 @@ detect_platform() {
   esac
 }
 
-# tool_state <command>: prints ok, missing or outdated.
+# pin_version <tool>: prints the pinned version of a tool this script installs, nothing for other tools.
+pin_version() {
+  case $1 in
+  node) printf '%s\n' "$PIN_NODE_VERSION" ;;
+  rg) printf '%s\n' "$PIN_RG_VERSION" ;;
+  codebase-memory-mcp) printf '%s\n' "$PIN_CBM_VERSION" ;;
+  gitleaks) printf '%s\n' "$PIN_GITLEAKS_VERSION" ;;
+  esac
+}
+
+# tools_log: path of the installed-tools log (one "tool<TAB>version<TAB>path[,path...]" line per tool this script installed).
+tools_log() {
+  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/aidevassist/installed-tools.tsv"
+}
+
+# log_entry <tool>: prints "version<TAB>paths" from the tool's line in the installed-tools log, or nothing.
+# A line without exactly three non-empty fields counts as absent; lines of other tools are ignored.
+log_entry() {
+  local log t v p
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  while IFS=$'\t' read -r t v p; do
+    [ "$t" = "$1" ] || continue
+    if [ -z "$v" ] || [ -z "$p" ]; then continue; fi
+    case $p in *$'\t'*) continue ;; esac
+    printf '%s\t%s\n' "$v" "$p"
+    return 0
+  done <"$log"
+}
+
+# tool_state <command>: prints ok, missing, outdated or update.
+#   A tool in the installed-tools log is judged by the log: missing when a logged path is gone, ok at the pin,
+#   otherwise update (still usable, the pin has moved on), except codebase-memory-mcp, which must match its pin (outdated).
+#   Other tools are looked up in PATH; node must reach NODE_MIN_MAJOR, codebase-memory-mcp must report its pin.
 tool_state() {
-  local major
+  local major entry path out logged=()
+  entry=""
+  if [ -n "$(pin_version "$1")" ]; then entry=$(log_entry "$1"); fi
+  if [ -n "$entry" ]; then
+    IFS=, read -r -a logged <<<"${entry#*$'\t'}"
+    for path in "${logged[@]}"; do
+      if [ ! -e "$path" ]; then
+        echo missing
+        return
+      fi
+    done
+    if [ "${entry%%$'\t'*}" = "$(pin_version "$1")" ]; then
+      echo ok
+    elif [ "$1" = codebase-memory-mcp ]; then
+      echo outdated
+    else
+      echo update
+    fi
+    return
+  fi
   command -v "$1" >/dev/null 2>&1 || {
     echo missing
     return
   }
   if [ "$1" = node ]; then
-    major=$(node --version 2>/dev/null) || major=""
+    major=$(node --version </dev/null 2>/dev/null) || major=""
     major=${major#v}
     major=${major%%.*}
     case $major in "" | *[!0-9]*) major=0 ;; esac
@@ -144,6 +202,16 @@ tool_state() {
       echo outdated
       return
     fi
+  fi
+  if [ "$1" = codebase-memory-mcp ]; then
+    out=$(codebase-memory-mcp --version </dev/null 2>&1) || out=""
+    case $out in
+    *"$PIN_CBM_VERSION"*) ;;
+    *)
+      echo outdated
+      return
+      ;;
+    esac
   fi
   echo ok
 }

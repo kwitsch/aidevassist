@@ -9,7 +9,8 @@ setup() {
   mkdir -p "$BIN" "$HOME" "$TMPDIR"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
   stub id 'echo 1000'
-  for tool in curl systemctl git rg codebase-memory-mcp claude gitleaks; do stub "$tool" 'exit 0'; done
+  for tool in curl systemctl git rg claude gitleaks; do stub "$tool" 'exit 0'; done
+  stub codebase-memory-mcp "echo codebase-memory-mcp $(pin CBM_VERSION)"
   stub node 'echo v26.1.0'
   stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
   for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
@@ -24,6 +25,32 @@ teardown() {
 stub() {
   printf '#!%s\n%s\n' "$BASH" "$2" >"$BIN/$1"
   chmod +x "$BIN/$1"
+}
+
+# pin <NAME>: the value of `readonly PIN_<NAME>="..."` in the script under test.
+pin() {
+  local line
+  line=$(grep "^readonly PIN_$1=" "$SCRIPT")
+  line=${line#*=\"}
+  printf '%s\n' "${line%\"}"
+}
+
+# row <tool> <state>: the tool table printed a row for <tool> in <state>.
+row() {
+  grep -Eq "^  $1 +[a-z]+ +$2\$" <<<"$output"
+}
+
+# seed_log <tool> <version> <paths>: appends a line to the installed-tools log at its default location.
+seed_log() {
+  mkdir -p "$HOME/.local/state/aidevassist"
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+# put_file <path> <content>: an executable file with this content, parent directories included.
+put_file() {
+  mkdir -p "${1%/*}"
+  printf '%s\n' "$2" >"$1"
+  chmod +x "$1"
 }
 
 # No controlling terminal (setsid) and only the stubs in PATH.
@@ -177,4 +204,69 @@ esac"
   claude_stub '[]' '[]'
   install --yes --no-plugin
   ! grep -q 'plugin' "$CLAUDE_LOG"
+}
+
+@test "every tool has a pinned version, codebase-memory-mcp is pinned to 0.13.0" {
+  local name
+  for name in NODE RG CBM GITLEAKS; do
+    [[ "$(pin "${name}_VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  done
+  [ "$(pin CBM_VERSION)" = 0.13.0 ]
+  [[ "$(pin NODE_VERSION)" == 26.* ]]
+}
+
+@test "a codebase-memory-mcp in PATH that does not report the pin is outdated" {
+  stub codebase-memory-mcp 'echo codebase-memory-mcp 0.0.1'
+  install
+  [ "$status" -eq 2 ]
+  row codebase-memory-mcp outdated
+}
+
+@test "a tool recorded in the installed-tools log is ok even when ~/.local/bin is not in PATH" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'logged rg'
+  seed_log rg "$(pin RG_VERSION)" "$HOME/.local/bin/rg"
+  install
+  [ "$status" -eq 70 ]
+  row rg ok
+}
+
+@test "XDG_STATE_HOME moves the installed-tools log" {
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'logged rg'
+  mkdir -p "$XDG_STATE_HOME/aidevassist"
+  printf 'rg\t%s\t%s\n' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" >"$XDG_STATE_HOME/aidevassist/installed-tools.tsv"
+  install
+  [ "$status" -eq 70 ]
+  row rg ok
+}
+
+@test "a logged tool whose file is gone is missing, even when another copy is in PATH" {
+  seed_log rg "$(pin RG_VERSION)" "$HOME/.local/bin/rg"
+  install
+  [ "$status" -eq 2 ]
+  row rg missing
+}
+
+@test "a logged tool at another version is an update; a logged codebase-memory-mcp at another version is outdated" {
+  rm "$BIN/gitleaks" "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/gitleaks" 'old gitleaks'
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
+  seed_log gitleaks 0.0.1 "$HOME/.local/bin/gitleaks"
+  seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
+  install
+  [ "$status" -eq 2 ]
+  row gitleaks update
+  row codebase-memory-mcp outdated
+}
+
+@test "malformed log lines and unknown tools in the log are ignored" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'rg'
+  seed_log units 1 "$HOME/unit"
+  printf 'rg\t%s\n' "$(pin RG_VERSION)" >>"$HOME/.local/state/aidevassist/installed-tools.tsv"
+  install
+  [ "$status" -eq 2 ]
+  row rg missing
 }
