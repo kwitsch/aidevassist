@@ -224,3 +224,24 @@ func TestTokenFileKeysAreOptionalStrictPaths(t *testing.T) {
 		t.Errorf("an absolute path is valid: %v", err)
 	}
 }
+
+func TestNPXLaunchKeys(t *testing.T) {
+	cases := map[string]string{
+		"explore.bin.npx":                           "npx",
+		"explore.lsp.typescript.package":            "typescript-language-server",
+		"explore.lsp.typescript.typescript_package": "typescript@5",
+	}
+
+	for name, def := range cases {
+		k, ok := Lookup(name)
+		if !ok || k.Class != Strict || k.Kind != KindString || k.Default != def || len(k.External) != 0 {
+			t.Errorf("%s = %+v, %v; want a strict string key with default %q and no external values", name, k, ok, def)
+		}
+	}
+}
+
+func TestTSLSKeyIsRemoved(t *testing.T) {
+	if k, ok := Lookup("explore.bin.tsls"); ok {
+		t.Errorf("explore.bin.tsls = %+v; the key was replaced by explore.bin.npx", k)
+	}
+}

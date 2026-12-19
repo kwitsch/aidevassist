@@ -178,4 +178,13 @@ func TestRunWithoutDaemon(t *testing.T) {
 			t.Errorf("explore: %+v", c)
 		}
 	}
+
+	// The language server runs through npx; the removed tsls key has no check.
+	find(t, r, "bin.npx")
+
+	for _, c := range r.Checks {
+		if c.Name == "bin.tsls" {
+			t.Errorf("unexpected check: %+v", c)
+		}
+	}
 }

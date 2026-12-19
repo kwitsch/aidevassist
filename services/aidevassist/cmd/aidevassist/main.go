@@ -40,6 +40,7 @@ Commands:
   cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
   cli measure [--journal <file>]           summarize the journal: error rate, warm share, latency, savings estimate
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
+  lsp warm                                fetch the TypeScript language server packages into the npx cache
   mcp [--socket <path>]                   serve the explore tool to one Claude Code session over stdio
 
 `
@@ -74,6 +75,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "doctor":
 		return runDoctor(rest, stdout, stderr)
+	case "lsp":
+		return runLSP(rest, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "aidevassist: unknown command %q\n\n%s", cmd, usage)
 

@@ -37,6 +37,9 @@ func TestExitCodes(t *testing.T) {
 		{"unknown command", []string{"nope"}, exitUsage, `unknown command "nope"`},
 		{"doctor rejects stray arguments", []string{"doctor", "extra"}, exitUsage, "usage: aidevassist doctor"},
 		{"foreground without socket", []string{"daemon", "--foreground", "--socket", ""}, exitUsage, "--foreground needs --socket"},
+		{"lsp without subcommand", []string{"lsp"}, exitUsage, "usage: aidevassist lsp warm"},
+		{"lsp unknown subcommand", []string{"lsp", "cool"}, exitUsage, "usage: aidevassist lsp warm"},
+		{"lsp warm extra arg", []string{"lsp", "warm", "x"}, exitUsage, "usage: aidevassist lsp warm"},
 	}
 
 	for _, c := range cases {
