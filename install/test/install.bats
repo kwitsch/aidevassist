@@ -131,7 +131,7 @@ release_src() {
 # the same bytes. It appends its arguments to aidevassist.calls and "aidevassist <args>" to order.log and answers:
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default)
-#   config set <k> <v>  unknown key (schema: s1.url embed.url explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node
+#   config set <k> <v>  unknown key (schema: s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node
 #                       explore.bin.tsls, plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise writes "k TAB v" into fake.config
@@ -154,7 +154,7 @@ fake_release() {
     cat <<'EOF'
 echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
-schema="s1.url embed.url explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node explore.bin.tsls"
+schema="s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node explore.bin.tsls"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
 cfg="$T/fake.config"
 
@@ -1622,11 +1622,37 @@ calls_of() {
   step config updated
 }
 
-@test "tools that are not in the installed-tools log get no config set" {
+@test "tools that are not in the installed-tools log get the absolute path found in PATH, git and claude included, never tsls" {
   install
   [ "$status" -eq 0 ]
-  refute_grep '^config set' "$BATS_TEST_TMPDIR/aidevassist.calls"
-  step config unchanged
+  calls="$BATS_TEST_TMPDIR/aidevassist.calls"
+  for k in git:git claude:claude rg:rg cbm:codebase-memory-mcp node:node gitleaks:gitleaks; do
+    grep -qx "config set explore.bin.${k%%:*} $BIN/${k#*:}" "$calls"
+  done
+  refute_grep 'explore.bin.tsls' "$calls"
+  refute_grep 'explore.bin.npx' "$calls"
+  step config updated
+}
+
+@test "a tool that is neither logged nor in PATH gets no config set" {
+  rm "$BIN/claude"
+  install --no-plugin
+  [ "$status" -eq 0 ]
+  refute_grep 'explore.bin.claude' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "a PATH fallback does not replace a value that is already in the configuration file" {
+  printf 'explore.bin.git\t/mine/git\n' >"$BATS_TEST_TMPDIR/fake.config"
+  install
+  [ "$status" -eq 0 ]
+  refute_grep '^config set explore\.bin\.git ' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "a --set value wins over the PATH fallback" {
+  install --set explore.bin.git=/custom/git
+  [ "$status" -eq 0 ]
+  [ "$(calls_of '^config set explore\.bin\.git ')" -eq 1 ]
+  grep -qx 'config set explore.bin.git /custom/git' "$BATS_TEST_TMPDIR/aidevassist.calls"
 }
 
 @test "--set values are passed to config set" {
@@ -1694,7 +1720,7 @@ calls_of() {
   install --yes --no-plugin --set s1.url=http://x
   [ "$status" -eq 0 ]
   first=$(calls_of '^config set')
-  [ "$first" -eq 2 ]
+  [ "$first" -eq 7 ]
   touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
   : >"$BATS_TEST_TMPDIR/systemctl.log"
   install --yes --no-plugin --set s1.url=http://x

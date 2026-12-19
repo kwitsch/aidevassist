@@ -57,13 +57,25 @@ readonly TOOLS=(
 
 # Tool paths written into the daemon configuration: "<tool in the installed-tools log>|<file name>|<config key>".
 # The file is picked from the log entry by its basename (node's first logged path is the tree directory). git and claude are never
-# installed by this script and have no key here; explore.bin.tsls is never written.
+# installed by this script and have no row here; explore.bin.tsls is never written.
 readonly CONFIG_TOOL_KEYS=(
   "rg|rg|explore.bin.rg"
   "codebase-memory-mcp|codebase-memory-mcp|explore.bin.cbm"
   "gitleaks|gitleaks|explore.bin.gitleaks"
   "node|node|explore.bin.node"
   "node|npx|explore.bin.npx"
+)
+
+# Keys that fall back to the absolute path of the command found in PATH when the log has no path for them: "<command>|<config key>".
+# The daemon's PATH is the unit's (/usr/local/bin:/usr/bin:/bin), so a bare default name would not find a tool kept elsewhere.
+readonly CONFIG_PATH_KEYS=(
+  "git|explore.bin.git"
+  "rg|explore.bin.rg"
+  "codebase-memory-mcp|explore.bin.cbm"
+  "node|explore.bin.node"
+  "claude|explore.bin.claude"
+  "gitleaks|explore.bin.gitleaks"
+  "npx|explore.bin.npx"
 )
 
 VERSION="latest"
@@ -828,9 +840,11 @@ config_value_given() {
 }
 
 # configure_tools: writes the paths of the tools in the installed-tools log. A key named by --set wins; a path that is not executable
-# is skipped with a warning; explore.bin.npx is skipped without a message when the binary does not know the key.
+# is skipped with a warning; explore.bin.npx is skipped without a message when the binary does not know the key. Then every key of
+# CONFIG_PATH_KEYS that is still unset (not given, not in the log, not set in the configuration file, known to the binary) gets the
+# absolute path of `command -v <command>` when it resolves to an executable file.
 configure_tools() {
-  local row tool file key path
+  local row tool file key path cmd
   for row in "${CONFIG_TOOL_KEYS[@]}"; do
     IFS='|' read -r tool file key <<<"$row"
     path=$(logged_path "$tool" "$file")
@@ -841,6 +855,16 @@ configure_tools() {
       continue
     fi
     if [ "$key" = explore.bin.npx ] && ! config_entry "$key"; then continue; fi
+    config_put "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
+  done
+  for row in "${CONFIG_PATH_KEYS[@]}"; do
+    IFS='|' read -r cmd key <<<"$row"
+    if config_value_given "$key"; then continue; fi
+    config_entry "$key" || continue
+    if [ "$ENTRY_SOURCE" = daemon ]; then continue; fi
+    path=$(command -v "$cmd" 2>/dev/null) || continue
+    case $path in /*) ;; *) continue ;; esac
+    [ -x "$path" ] || continue
     config_put "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
   done
 }
