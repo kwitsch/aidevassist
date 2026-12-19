@@ -7,6 +7,7 @@
 # The whole script is wrapped in functions and started by the last line, so a truncated download runs nothing.
 set -euo pipefail
 
+readonly EXIT_FAILED=1
 readonly EXIT_MISSING_TOOL=2
 readonly EXIT_USAGE=64
 readonly EXIT_NOT_IMPLEMENTED=70
@@ -15,9 +16,24 @@ readonly MARKETPLACE_NAME="kwitsch-plugins"
 readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
 readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
 
+# Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml (R3e).
+readonly PIN_NODE_VERSION="26.15.1"
+readonly PIN_NODE_SHA256_AMD64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
+readonly PIN_NODE_SHA256_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
+readonly PIN_RG_VERSION="16.0.0"
+readonly PIN_RG_SHA256_AMD64="54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+readonly PIN_RG_SHA256_ARM64="0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740"
+readonly PIN_CBM_VERSION="0.13.0"
+readonly PIN_CBM_SHA256_AMD64="1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
+readonly PIN_CBM_SHA256_ARM64="499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
+readonly PIN_GITLEAKS_VERSION="8.30.1"
+readonly PIN_GITLEAKS_SHA256_AMD64="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+readonly PIN_GITLEAKS_SHA256_ARM64="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+
 # Tools the stack needs: "<command>|<level>|<installable>".
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
-#                plugin: required unless --no-plugin; optional: only some features need it
+#                plugin: required unless --no-plugin; node is plugin-level because only the plugin and npx-based language servers need it;
+#                optional: only some features need it
 #   installable  yes: the script can install it into ~/.local after asking; no: it only prints a hint
 #                (claude is never installed: the script aborts when Claude Code is missing)
 readonly TOOLS=(
@@ -33,7 +49,6 @@ readonly TOOLS=(
   "claude|plugin|no"
   "node|plugin|yes"
   "gitleaks|optional|yes"
-  "typescript-language-server|optional|yes"
 )
 
 VERSION="latest"
@@ -43,6 +58,9 @@ INSTALL_TOOLS=1
 UNINSTALL=0
 PURGE=0
 CONFIG_VALUES=()
+TO_INSTALL=()
+PLUGIN_ACTION=""
+DL_DIR=""
 
 usage() {
   cat <<'EOF'
@@ -55,13 +73,13 @@ Options:
   --version <tag>     install this release (default: latest)
   --yes               answer every question with yes, install missing tools without asking
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
-  --no-plugin         do not install the Claude Code plugin
+  --no-plugin         do not install the Claude Code plugin (also skips node)
   --no-tools          never install missing tools
   --uninstall         remove units, binary and plugin
   --purge             with --uninstall: also remove configuration, state and tools this script installed
   -h, --help          show this help
 
-Exit codes: 2 a required tool is missing, 3 configuration values are missing, 64 usage error.
+Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error.
 EOF
 }
 
@@ -128,15 +146,130 @@ detect_platform() {
   esac
 }
 
-# tool_state <command>: prints ok, missing or outdated.
+# pin_version <tool>: prints the pinned version of a tool this script installs, nothing for other tools.
+pin_version() {
+  case $1 in
+  node) printf '%s\n' "$PIN_NODE_VERSION" ;;
+  rg) printf '%s\n' "$PIN_RG_VERSION" ;;
+  codebase-memory-mcp) printf '%s\n' "$PIN_CBM_VERSION" ;;
+  gitleaks) printf '%s\n' "$PIN_GITLEAKS_VERSION" ;;
+  esac
+}
+
+# tool_source <tool>: sets SRC_VERSION, SRC_URL, SRC_FILE (basename of the URL), SRC_SHA256 and SRC_MEMBER
+# (path inside the archive of the binary or of the tree root) for the pinned linux archive of ARCH.
+tool_source() {
+  local token
+  case $1 in
+  node)
+    SRC_VERSION=$PIN_NODE_VERSION
+    case $ARCH in
+    amd64) token=x64 SRC_SHA256=$PIN_NODE_SHA256_AMD64 ;;
+    arm64) token=arm64 SRC_SHA256=$PIN_NODE_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://nodejs.org/dist/v$SRC_VERSION/node-v$SRC_VERSION-linux-$token.tar.xz"
+    SRC_MEMBER="node-v$SRC_VERSION-linux-$token"
+    ;;
+  rg)
+    SRC_VERSION=$PIN_RG_VERSION
+    case $ARCH in
+    amd64) token=x86_64-unknown-linux-musl SRC_SHA256=$PIN_RG_SHA256_AMD64 ;;
+    arm64) token=aarch64-unknown-linux-gnu SRC_SHA256=$PIN_RG_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://github.com/BurntSushi/ripgrep/releases/download/$SRC_VERSION/ripgrep-$SRC_VERSION-$token.tar.gz"
+    SRC_MEMBER="ripgrep-$SRC_VERSION-$token/rg"
+    ;;
+  codebase-memory-mcp)
+    SRC_VERSION=$PIN_CBM_VERSION
+    case $ARCH in
+    amd64) token=codebase-memory-mcp-linux-amd64-portable.tar.gz SRC_SHA256=$PIN_CBM_SHA256_AMD64 ;;
+    arm64) token=codebase-memory-mcp-linux-arm64-portable.tar.gz SRC_SHA256=$PIN_CBM_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$SRC_VERSION/$token"
+    SRC_MEMBER=codebase-memory-mcp
+    ;;
+  gitleaks)
+    SRC_VERSION=$PIN_GITLEAKS_VERSION
+    case $ARCH in
+    amd64) token=x64 SRC_SHA256=$PIN_GITLEAKS_SHA256_AMD64 ;;
+    arm64) token=arm64 SRC_SHA256=$PIN_GITLEAKS_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://github.com/gitleaks/gitleaks/releases/download/v$SRC_VERSION/gitleaks_${SRC_VERSION}_linux_$token.tar.gz"
+    SRC_MEMBER=gitleaks
+    ;;
+  *) die "$EXIT_USAGE" "no source for $1" ;;
+  esac
+  SRC_FILE=${SRC_URL##*/}
+}
+
+# tools_log: path of the installed-tools log (one "tool<TAB>version<TAB>path[,path...]" line per tool this script installed).
+tools_log() {
+  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/aidevassist/installed-tools.tsv"
+}
+
+# log_entry <tool>: prints "version<TAB>paths" from the tool's line in the installed-tools log, or nothing.
+# A line without exactly three non-empty fields counts as absent; lines of other tools are ignored.
+log_entry() {
+  local log t v p
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  while IFS=$'\t' read -r t v p; do
+    [ "$t" = "$1" ] || continue
+    if [ -z "$v" ] || [ -z "$p" ]; then continue; fi
+    case $p in *$'\t'*) continue ;; esac
+    printf '%s\t%s\n' "$v" "$p"
+    return 0
+  done <"$log"
+}
+
+# write_log_entry <tool> <version> <paths>: replaces the tool's line in the installed-tools log through a temporary file
+# in the same directory. Called only after the tool is placed and its version check passed.
+write_log_entry() {
+  local log dir tmp line
+  log=$(tools_log)
+  dir=${log%/*}
+  mkdir -p "$dir"
+  tmp=$(mktemp "$dir/.installed-tools.XXXXXX")
+  if [ -f "$log" ]; then
+    while IFS= read -r line; do
+      [ "${line%%$'\t'*}" = "$1" ] || printf '%s\n' "$line"
+    done <"$log" >"$tmp"
+  fi
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$tmp"
+  mv -f "$tmp" "$log"
+}
+
+# tool_state <command>: prints ok, missing, outdated or update.
+#   A tool in the installed-tools log is judged by the log: missing when a logged path is gone, ok at the pin,
+#   otherwise update (still usable, the pin has moved on), except codebase-memory-mcp, which must match its pin (outdated).
+#   Other tools are looked up in PATH; node must reach NODE_MIN_MAJOR, codebase-memory-mcp must report its pin.
 tool_state() {
-  local major
+  local major entry path out logged=()
+  entry=""
+  if [ -n "$(pin_version "$1")" ]; then entry=$(log_entry "$1"); fi
+  if [ -n "$entry" ]; then
+    IFS=, read -r -a logged <<<"${entry#*$'\t'}"
+    for path in "${logged[@]}"; do
+      if [ ! -e "$path" ]; then
+        echo missing
+        return
+      fi
+    done
+    if [ "${entry%%$'\t'*}" = "$(pin_version "$1")" ]; then
+      echo ok
+    elif [ "$1" = codebase-memory-mcp ]; then
+      echo outdated
+    else
+      echo update
+    fi
+    return
+  fi
   command -v "$1" >/dev/null 2>&1 || {
     echo missing
     return
   }
   if [ "$1" = node ]; then
-    major=$(node --version 2>/dev/null) || major=""
+    major=$(node --version </dev/null 2>/dev/null) || major=""
     major=${major#v}
     major=${major%%.*}
     case $major in "" | *[!0-9]*) major=0 ;; esac
@@ -145,12 +278,23 @@ tool_state() {
       return
     fi
   fi
+  if [ "$1" = codebase-memory-mcp ]; then
+    out=$(codebase-memory-mcp --version </dev/null 2>&1) || out=""
+    case $out in
+    *"$PIN_CBM_VERSION"*) ;;
+    *)
+      echo outdated
+      return
+      ;;
+    esac
+  fi
   echo ok
 }
 
 preflight() {
   local entry tool level missing=()
   detect_platform
+  case $HOME in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "HOME must not contain a comma, tab or newline" ;; esac
   [ "$(id -u)" != 0 ] || die "$EXIT_USAGE" "do not run this script as root; it installs into your home directory"
   for entry in "${TOOLS[@]}"; do
     IFS='|' read -r tool level _ <<<"$entry"
@@ -163,9 +307,58 @@ preflight() {
   systemctl --user show-environment >/dev/null 2>&1 || die "$EXIT_MISSING_TOOL" "the systemd user manager is not reachable (systemctl --user)"
 }
 
-# Prints the state of every tool, then offers to install what is missing. Fills TO_INSTALL.
+# tool_targets <tool>: the absolute paths the tool occupies once installed, one per line.
+tool_targets() {
+  case $1 in
+  node) printf '%s\n' "$HOME/.local/share/aidevassist/tools/node-$PIN_NODE_VERSION" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx" ;;
+  *) printf '%s\n' "$HOME/.local/bin/$1" ;;
+  esac
+}
+
+# foreign_target <tool>: prints the first target that exists but is not listed in the tool's log entry; fails when there is none.
+foreign_target() {
+  local entry path
+  entry=$(log_entry "$1")
+  while IFS= read -r path; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      case ",${entry#*$'\t'}," in
+      *",$path,"*) ;;
+      *)
+        printf '%s\n' "$path"
+        return 0
+        ;;
+      esac
+    fi
+  done < <(tool_targets "$1")
+  return 1
+}
+
+# cbm_hint: warns when another codebase-memory-mcp setup (MCP entry or hooks) exists; informational only.
+cbm_hint() {
+  if grep -qs codebase-memory-mcp "$HOME/.claude/settings.json" </dev/null ||
+    { command -v claude >/dev/null 2>&1 && claude mcp list </dev/null 2>/dev/null | grep -q codebase-memory-mcp; }; then
+    warn "an existing codebase-memory-mcp setup (MCP entry or hooks) was found; aidevassist runs its own pinned copy, consider removing the other entry"
+  fi
+}
+
+# plan_tool <tool>: adds the tool to TO_INSTALL; fails when a target belongs to someone else or node cannot be unpacked.
+plan_tool() {
+  local path
+  if path=$(foreign_target "$1"); then
+    warn "$path exists and was not installed by this script; remove it or install $1 yourself"
+    return 1
+  fi
+  if [ "$1" = node ] && ! command -v xz >/dev/null 2>&1; then
+    warn "xz is needed to unpack node"
+    return 1
+  fi
+  if [ "$1" = codebase-memory-mcp ]; then cbm_hint; fi
+  TO_INSTALL+=("$1")
+}
+
+# Prints the state of every tool and asks what to install or update; nothing is written. Fills TO_INSTALL.
 check_tools() {
-  local entry tool level installable state blocking=()
+  local entry tool level installable state logged blocking=()
   TO_INSTALL=()
   log "Tools:"
   for entry in "${TOOLS[@]}"; do
@@ -175,8 +368,24 @@ check_tools() {
     state=$(tool_state "$tool")
     printf '  %-22s %-9s %s\n' "$tool" "$level" "$state"
     [ "$state" != ok ] || continue
-    if [ "$installable" = yes ] && [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Install $tool into ~/.local?"; then
-      TO_INSTALL+=("$tool")
+    if [ "$state" = update ]; then
+      logged=$(log_entry "$tool")
+      logged=${logged%%$'\t'*}
+      if [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Update $tool from $logged to $(pin_version "$tool")?"; then
+        if plan_tool "$tool"; then continue; fi
+        # A refused update is a failed plan, not a declined one: same rules as a missing tool.
+        if [ "$level" = optional ]; then
+          warn "$tool stays at $logged; the update was not planned"
+        else
+          blocking+=("$tool")
+        fi
+        continue
+      fi
+      log "keeping $tool $logged"
+      continue
+    fi
+    if [ "$installable" = yes ] && [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Install $tool $(pin_version "$tool") into ~/.local?" && plan_tool "$tool"; then
+      continue
     elif [ "$level" = optional ]; then
       warn "$tool is $state; features that need it stay off"
     else
@@ -186,21 +395,170 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
-# Updates the Claude Code plugin when it is installed, otherwise offers to install it. Claude Code itself must exist (preflight).
-install_plugin() {
-  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+# decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
+# Claude Code itself must exist (preflight).
+decide_plugin() {
+  [ "$INSTALL_PLUGIN" = 1 ] || {
+    PLUGIN_ACTION=skip
+    return 0
+  }
   # claude reads stdin; in `curl | bash` that is the script itself
   if claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""; then
+    PLUGIN_ACTION=update
+  elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
+    PLUGIN_ACTION=install
+  else
+    PLUGIN_ACTION=skip
+  fi
+}
+
+# install_plugin: carries out the decision of decide_plugin; runs last.
+install_plugin() {
+  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+  case $PLUGIN_ACTION in
+  update)
     log "Plugin $PLUGIN_ID is installed: updating (restart Claude Code to apply)"
     claude plugin update "$PLUGIN_ID" </dev/null
-  elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
+    ;;
+  install)
     if ! claude plugin marketplace list --json </dev/null | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$MARKETPLACE_NAME\""; then
       claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null
     fi
     claude plugin install "$PLUGIN_ID" </dev/null
-  else
+    ;;
+  *)
     log "Plugin $PLUGIN_ID: plugin not installed (run: claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID)"
+    ;;
+  esac
+}
+
+# cleanup: EXIT trap; removes the temporary download directory.
+cleanup() {
+  [ -z "$DL_DIR" ] || rm -rf -- "$DL_DIR"
+}
+
+# tool_level <tool>: prints the level of a tool from TOOLS.
+tool_level() {
+  local entry tool level
+  for entry in "${TOOLS[@]}"; do
+    IFS='|' read -r tool level _ <<<"$entry"
+    if [ "$tool" = "$1" ]; then
+      printf '%s\n' "$level"
+      return 0
+    fi
+  done
+}
+
+# archive_complete <tool>: the unpacked archive in $DL_DIR/<tool> holds SRC_MEMBER (for node: bin/node, bin/npm and bin/npx below it).
+archive_complete() {
+  local root="$DL_DIR/$1/$SRC_MEMBER" x
+  [ -e "$root" ] || return 1
+  [ "$1" = node ] || return 0
+  for x in node npm npx; do
+    [ -e "$root/bin/$x" ] || return 1
+  done
+}
+
+# fetch_tools: downloads every planned tool into one temporary directory, checks it against its pinned sha256
+# and unpacks it there. Writes nothing below HOME. Optional tools that fail are dropped from TO_INSTALL.
+fetch_tools() {
+  local tool level actual planned=()
+  [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
+  DL_DIR=$(mktemp -d)
+  trap cleanup EXIT
+  for tool in "${TO_INSTALL[@]}"; do
+    level=$(tool_level "$tool")
+    tool_source "$tool"
+    if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$DL_DIR/$SRC_FILE" "$SRC_URL" </dev/null; then
+      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "download of $tool failed: $SRC_URL"
+      warn "download of $tool failed; features that need it stay off"
+      continue
+    fi
+    actual=$(sha256sum <"$DL_DIR/$SRC_FILE")
+    actual=${actual%% *}
+    [ "$actual" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
+    mkdir "$DL_DIR/$tool"
+    tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null
+    if ! archive_complete "$tool"; then
+      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "unexpected archive content for $tool"
+      warn "unexpected archive content for $tool; features that need it stay off"
+      continue
+    fi
+    planned+=("$tool")
+  done
+  TO_INSTALL=("${planned[@]}")
+  # nothing left to place: the downloads are not needed any longer
+  if [ ${#TO_INSTALL[@]} -eq 0 ]; then cleanup; fi
+}
+
+# place_tool <tool>: stages the fetched tool next to its target, checks the staged version, then moves it into place
+# (a failed check leaves the existing installation and its log entry unchanged) and records it in the installed-tools log. Never runs the install subcommand of codebase-memory-mcp.
+place_tool() {
+  local tool=$1 entry path out tree old staged probe joined=""
+  local bin="$HOME/.local/bin" tools_dir="$HOME/.local/share/aidevassist/tools"
+  tool_source "$tool"
+  if path=$(foreign_target "$tool"); then die "$EXIT_FAILED" "$path appeared during the installation; not overwritten"; fi
+  entry=$(log_entry "$tool")
+  mkdir -p "$bin"
+  # stage the new files next to their targets and check the staged binary before anything existing is touched
+  if [ "$tool" = node ]; then
+    tree="$tools_dir/node-$SRC_VERSION"
+    staged="$tools_dir/.node-$SRC_VERSION.new"
+    mkdir -p "$tools_dir"
+    rm -rf -- "$staged"
+    mv "$DL_DIR/node/$SRC_MEMBER" "$staged"
+    probe="$staged/bin/node"
+  else
+    staged="$bin/.$tool.new"
+    cp "$DL_DIR/$tool/$SRC_MEMBER" "$staged"
+    chmod 0755 "$staged"
+    probe="$staged"
   fi
+  out=$("$probe" --version </dev/null 2>&1) || out=""
+  case $out in
+  *"$SRC_VERSION"*) ;;
+  *)
+    rm -rf -- "$staged"
+    die "$EXIT_FAILED" "$tool --version does not report $SRC_VERSION"
+    ;;
+  esac
+  if [ "$tool" = codebase-memory-mcp ] && [ -n "$entry" ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
+    systemctl --user stop aidevassist.service </dev/null
+  fi
+  if [ "$tool" = node ]; then
+    # foreign_target passed, so an existing tree of this version is the one this script logged
+    if [ -e "$tree" ]; then rm -rf -- "$tree"; fi
+    mv -T "$staged" "$tree"
+    for out in node npm npx; do
+      ln -sfn "$tree/bin/$out" "$bin/.$out.new"
+      mv -fT "$bin/.$out.new" "$bin/$out"
+    done
+  else
+    mv -f "$staged" "$bin/$tool"
+  fi
+  if [ "$tool" = node ] && [ -n "$entry" ]; then
+    old=${entry#*$'\t'}
+    old=${old%%,*}
+    if [ "$old" != "$tree" ]; then
+      case $old in
+      "$tools_dir"/node-*/* | *..*) ;;
+      "$tools_dir"/node-*) rm -rf -- "$old" ;;
+      esac
+    fi
+  fi
+  while IFS= read -r path; do joined=${joined:+$joined,}$path; done < <(tool_targets "$tool")
+  write_log_entry "$tool" "$SRC_VERSION" "$joined"
+  if [ -n "$entry" ]; then
+    log "  $tool $SRC_VERSION updated"
+  else
+    log "  $tool $SRC_VERSION installed"
+  fi
+}
+
+# install_tools: places every fetched tool, in TOOLS order. The first write below HOME happens here.
+install_tools() {
+  local tool
+  for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
 main() {
@@ -208,9 +566,12 @@ main() {
   preflight
   if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
+  decide_plugin
+  fetch_tools
+  install_tools
   install_plugin
-  # The remaining steps (tool installation, download and checksum verification, binary, units, configuration,
-  # verification) follow with the installer milestone.
+  # The remaining steps (download and checksum of the release, binary, units, configuration, verification)
+  # follow with R3b and R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
 

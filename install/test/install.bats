@@ -4,12 +4,21 @@
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../install.sh"
   BIN="$BATS_TEST_TMPDIR/bin"
-  mkdir -p "$BIN"
+  export HOME="$BATS_TEST_TMPDIR/home" TMPDIR="$BATS_TEST_TMPDIR/tmp"
+  unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+  mkdir -p "$BIN" "$HOME" "$TMPDIR"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
   stub id 'echo 1000'
-  for tool in curl tar sha256sum mktemp systemctl git rg codebase-memory-mcp claude gitleaks typescript-language-server; do stub "$tool" 'exit 0'; done
+  for tool in curl systemctl git rg claude gitleaks; do stub "$tool" 'exit 0'; done
+  stub codebase-memory-mcp "echo codebase-memory-mcp $(pin CBM_VERSION)"
   stub node 'echo v26.1.0'
-  for tool in cat grep; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+  stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
+  for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+}
+
+# No test may reach sudo: the script never calls it.
+teardown() {
+  [ ! -e "$BATS_TEST_TMPDIR/sudo.log" ]
 }
 
 # stub <name> <body>: an executable in the stub PATH.
@@ -18,8 +27,144 @@ stub() {
   chmod +x "$BIN/$1"
 }
 
-# No controlling terminal (setsid) and only the stubs in PATH.
-install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
+# pin <NAME>: the value of `readonly PIN_<NAME>="..."` in the script under test.
+pin() {
+  local line
+  line=$(grep "^readonly PIN_$1=" "$SCRIPT")
+  line=${line#*=\"}
+  printf '%s\n' "${line%\"}"
+}
+
+# row <tool> <state>: the tool table printed a row for <tool> in <state>.
+row() {
+  grep -Eq "^  $1 +[a-z]+ +$2\$" <<<"$output"
+}
+
+# seed_log <tool> <version> <paths>: appends a line to the installed-tools log at its default location.
+seed_log() {
+  mkdir -p "$HOME/.local/state/aidevassist"
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+# put_file <path> <content>: an executable file with this content, parent directories included.
+put_file() {
+  mkdir -p "${1%/*}"
+  printf '%s\n' "$2" >"$1"
+  chmod +x "$1"
+}
+
+# curl_stub: logs every call to curl.log and order.log and serves https://<path> from $BATS_TEST_TMPDIR/web/<path>;
+# exits 22 for an unknown URL, like curl -f on a 404.
+curl_stub() {
+  ORDER_LOG="$BATS_TEST_TMPDIR/order.log"
+  mkdir -p "$BATS_TEST_TMPDIR/web"
+  stub curl "LOG='$BATS_TEST_TMPDIR/curl.log' ORDER='$ORDER_LOG' WEB='$BATS_TEST_TMPDIR/web'
+$(
+    cat <<'EOF'
+echo "$*" >>"$LOG"
+echo "curl $*" >>"$ORDER"
+out='' url=''
+while [ $# -gt 0 ]; do
+  case $1 in
+  -o)
+    out=$2
+    shift
+    ;;
+  https://*) url=$1 ;;
+  esac
+  shift
+done
+[ -n "$url" ] && [ -f "$WEB/${url#https://}" ] || exit 22
+cp "$WEB/${url#https://}" "$out"
+EOF
+  )"
+}
+
+# home_snapshot: every path below HOME, sorted; compare two snapshots for "HOME unchanged".
+home_snapshot() {
+  find "$HOME" -mindepth 1 | sort
+}
+
+# fake_exe <path> <name> <report>: an executable that appends its arguments to <name>.calls and prints "<name> <report>".
+fake_exe() {
+  mkdir -p "${1%/*}"
+  printf '#!%s\necho "$*" >>%q\necho %q\n' "$BASH" "$BATS_TEST_TMPDIR/$2.calls" "$2 $3" >"$1"
+  chmod +x "$1"
+}
+
+# fake_tool <tool> [amd64|arm64] [reported version]: builds a fake archive at the URL path install.sh requests
+# (templates mirror tool_source in install.sh) and records its sha256 for patched_script. Sets WEB_FILE.
+fake_tool() {
+  local tool=$1 arch=${2:-amd64} report=${3:-} name version token url member dir sha
+  case $tool in
+  node) name=NODE ;;
+  rg) name=RG ;;
+  codebase-memory-mcp) name=CBM ;;
+  gitleaks) name=GITLEAKS ;;
+  esac
+  version=$(pin "${name}_VERSION")
+  report=${report:-$version}
+  case $tool:$arch in
+  node:amd64 | gitleaks:amd64) token=x64 ;;
+  node:arm64 | gitleaks:arm64) token=arm64 ;;
+  rg:amd64) token=x86_64-unknown-linux-musl ;;
+  rg:arm64) token=aarch64-unknown-linux-gnu ;;
+  codebase-memory-mcp:amd64) token=codebase-memory-mcp-linux-amd64-portable.tar.gz ;;
+  codebase-memory-mcp:arm64) token=codebase-memory-mcp-linux-arm64-portable.tar.gz ;;
+  esac
+  case $tool in
+  node)
+    url="nodejs.org/dist/v$version/node-v$version-linux-$token.tar.xz"
+    member="node-v$version-linux-$token/bin/node"
+    ;;
+  rg)
+    url="github.com/BurntSushi/ripgrep/releases/download/$version/ripgrep-$version-$token.tar.gz"
+    member="ripgrep-$version-$token/rg"
+    ;;
+  codebase-memory-mcp)
+    url="github.com/DeusData/codebase-memory-mcp/releases/download/v$version/$token"
+    member=codebase-memory-mcp
+    ;;
+  gitleaks)
+    url="github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_$token.tar.gz"
+    member=gitleaks
+    ;;
+  esac
+  dir="$BATS_TEST_TMPDIR/src/$tool-$arch"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  fake_exe "$dir/$member" "$tool" "$report"
+  if [ "$tool" = node ]; then
+    fake_exe "$dir/${member%/node}/npm" npm "$report"
+    fake_exe "$dir/${member%/node}/npx" npx "$report"
+  fi
+  WEB_FILE="$BATS_TEST_TMPDIR/web/$url"
+  mkdir -p "${WEB_FILE%/*}"
+  case $url in
+  *.tar.xz) tar -cJf "$WEB_FILE" -C "$dir" . ;;
+  *) tar -czf "$WEB_FILE" -C "$dir" . ;;
+  esac
+  sha=$(sha256sum "$WEB_FILE")
+  printf '%s_SHA256_%s %s\n' "$name" "${arch^^}" "${sha%% *}" >>"$BATS_TEST_TMPDIR/shas"
+}
+
+# tamper <file>: adds one byte so the file no longer matches its recorded sha256.
+tamper() {
+  printf 'x' >>"$1"
+}
+
+# patched_script: a copy of install.sh whose sha256 pins are those of the fake archives; install() runs it.
+patched_script() {
+  local name sha
+  RUN_SCRIPT="$BATS_TEST_TMPDIR/install.sh"
+  cp "$SCRIPT" "$RUN_SCRIPT"
+  while read -r name sha; do
+    sed -i "s/^readonly PIN_$name=\"[0-9a-f]*\"\$/readonly PIN_$name=\"$sha\"/" "$RUN_SCRIPT"
+  done <"$BATS_TEST_TMPDIR/shas"
+}
+
+# No controlling terminal (setsid) and only the stubs in PATH. RUN_SCRIPT is the patched copy (patched_script) when set.
+install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIPT}" "$@"; }
 
 @test "the script starts from its last line only" {
   [ "$(tail -n 1 "$SCRIPT")" = 'main "$@"' ]
@@ -73,6 +218,8 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
   rm "$BIN/claude" "$BIN/node"
   install --no-plugin
   [ "$status" -eq 70 ]
+  [[ "$output" != *"  node "* ]]
+  [[ "$output" != *"  claude "* ]]
 }
 
 @test "a missing optional tool only warns" {
@@ -82,12 +229,19 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
   [[ "$output" == *"warning: gitleaks is missing"* ]]
 }
 
-@test "a missing typescript-language-server only warns: definition and references fall back to text search" {
-  rm "$BIN/typescript-language-server"
+@test "the installer no longer checks the TypeScript language server" {
+  local tsls=typescript-language
+  tsls+=-server
   install
   [ "$status" -eq 70 ]
-  [[ "$output" == *"typescript-language-server"*"missing"* ]]
-  [[ "$output" == *"warning: typescript-language-server is missing"* ]]
+  [[ "$output" != *"$tsls"* ]]
+}
+
+@test "--help says that --no-plugin also skips node and documents exit code 1" {
+  install --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
+  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error."* ]]
 }
 
 @test "--no-tools never offers an installation" {
@@ -103,6 +257,7 @@ claude_stub() {
   printf '%s' "$2" >"$BATS_TEST_TMPDIR/marketplaces.json"
   : >"$CLAUDE_LOG"
   stub claude "echo \"\$*\" >>'$CLAUDE_LOG'
+echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
 case \"\$*\" in
   'plugin list --json') cat '$BATS_TEST_TMPDIR/plugins.json' ;;
   'plugin marketplace list --json') cat '$BATS_TEST_TMPDIR/marketplaces.json' ;;
@@ -160,4 +315,421 @@ esac"
   claude_stub '[]' '[]'
   install --yes --no-plugin
   ! grep -q 'plugin' "$CLAUDE_LOG"
+}
+
+@test "every tool has a pinned version, codebase-memory-mcp is pinned to 0.13.0" {
+  local name
+  for name in NODE RG CBM GITLEAKS; do
+    [[ "$(pin "${name}_VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  done
+  [ "$(pin CBM_VERSION)" = 0.13.0 ]
+  [[ "$(pin NODE_VERSION)" == 26.* ]]
+}
+
+@test "a codebase-memory-mcp in PATH that does not report the pin is outdated" {
+  stub codebase-memory-mcp 'echo codebase-memory-mcp 0.0.1'
+  install
+  [ "$status" -eq 2 ]
+  row codebase-memory-mcp outdated
+}
+
+@test "a tool recorded in the installed-tools log is ok even when ~/.local/bin is not in PATH" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'logged rg'
+  seed_log rg "$(pin RG_VERSION)" "$HOME/.local/bin/rg"
+  install
+  [ "$status" -eq 70 ]
+  row rg ok
+}
+
+@test "XDG_STATE_HOME moves the installed-tools log" {
+  export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'logged rg'
+  mkdir -p "$XDG_STATE_HOME/aidevassist"
+  printf 'rg\t%s\t%s\n' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" >"$XDG_STATE_HOME/aidevassist/installed-tools.tsv"
+  install
+  [ "$status" -eq 70 ]
+  row rg ok
+}
+
+@test "a logged tool whose file is gone is missing, even when another copy is in PATH" {
+  seed_log rg "$(pin RG_VERSION)" "$HOME/.local/bin/rg"
+  install
+  [ "$status" -eq 2 ]
+  row rg missing
+}
+
+@test "a logged tool at another version is an update; a logged codebase-memory-mcp at another version is outdated" {
+  rm "$BIN/gitleaks" "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/gitleaks" 'old gitleaks'
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
+  seed_log gitleaks 0.0.1 "$HOME/.local/bin/gitleaks"
+  seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
+  install
+  [ "$status" -eq 2 ]
+  row gitleaks update
+  row codebase-memory-mcp outdated
+}
+
+@test "malformed log lines and unknown tools in the log are ignored" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'rg'
+  seed_log units 1 "$HOME/unit"
+  printf 'rg\t%s\n' "$(pin RG_VERSION)" >>"$HOME/.local/state/aidevassist/installed-tools.tsv"
+  install
+  [ "$status" -eq 2 ]
+  row rg missing
+}
+
+@test "a foreign file at a required tool's target blocks before anything is downloaded or written" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'foreign rg'
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"$HOME/.local/bin/rg exists and was not installed by this script; remove it or install rg yourself"* ]]
+  [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "a foreign file at an optional tool's target only warns" {
+  curl_stub
+  rm "$BIN/gitleaks"
+  put_file "$HOME/.local/bin/gitleaks" 'foreign gitleaks'
+  install --yes
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"$HOME/.local/bin/gitleaks exists and was not installed by this script"* ]]
+  [ "$(cat "$HOME/.local/bin/gitleaks")" = 'foreign gitleaks' ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "a declined update keeps the logged tool and does not block" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  install
+  [ "$status" -eq 70 ]
+  row rg update
+  [[ "$output" == *"keeping rg 0.0.1"* ]]
+}
+
+@test "a required update whose target is foreign blocks instead of keeping the logged tool" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/elsewhere/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/elsewhere/rg"
+  put_file "$HOME/.local/bin/rg" 'foreign rg'
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  row rg update
+  [[ "$output" == *"$HOME/.local/bin/rg exists and was not installed by this script"* ]]
+  [[ "$output" == *"required tools are missing or outdated: rg"* ]]
+  [[ "$output" != *"keeping rg"* ]]
+  [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "node is not planned without xz, and a required node then blocks" {
+  rm "$BIN/node" "$BIN/xz"
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"xz is needed to unpack node"* ]]
+}
+
+@test "codebase-memory-mcp in the Claude settings prints a hint when codebase-memory-mcp is planned" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  mkdir -p "$HOME/.claude"
+  printf '{"hooks": {"PreToolUse": [{"command": "codebase-memory-mcp hook"}]}}\n' >"$HOME/.claude/settings.json"
+  install --yes
+  [[ "$output" == *"an existing codebase-memory-mcp setup (MCP entry or hooks) was found; aidevassist runs its own pinned copy, consider removing the other entry"* ]]
+}
+
+@test "a codebase-memory-mcp MCP server known to claude prints a hint" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  stub claude 'case "$*" in "mcp list") echo "codebase-memory-mcp: /usr/bin/codebase-memory-mcp - Connected" ;; esac'
+  install --yes
+  [[ "$output" == *"an existing codebase-memory-mcp setup"* ]]
+}
+
+@test "every pin is a plain readonly line: a version and two 64-digit sha256 values per tool" {
+  local name
+  [ "$(grep -cE '^readonly PIN_(NODE|RG|CBM|GITLEAKS)_(VERSION|SHA256_AMD64|SHA256_ARM64)=' "$SCRIPT")" -eq 12 ]
+  for name in NODE RG CBM GITLEAKS; do
+    [[ "$(pin "${name}_SHA256_AMD64")" =~ ^[0-9a-f]{64}$ ]]
+    [[ "$(pin "${name}_SHA256_ARM64")" =~ ^[0-9a-f]{64}$ ]]
+  done
+}
+
+@test "a missing required tool without a terminal downloads nothing and leaves HOME unchanged" {
+  curl_stub
+  rm "$BIN/rg"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "a missing optional tool without a terminal warns and downloads nothing" {
+  curl_stub
+  rm "$BIN/gitleaks"
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"warning: gitleaks is missing"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -q -- '-fsSL --proto =https --tlsv1.2 -o ' "$BATS_TEST_TMPDIR/curl.log"
+  grep -q "https://github.com/BurntSushi/ripgrep/releases/download/$(pin RG_VERSION)/ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz" "$BATS_TEST_TMPDIR/curl.log"
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "a tampered archive stops the run with a checksum mismatch before anything is written" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  tamper "$WEB_FILE"
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "a tampered optional archive stops the run before a verified required tool is placed" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp" "$BIN/gitleaks"
+  fake_tool codebase-memory-mcp
+  fake_tool gitleaks
+  tamper "$WEB_FILE"
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for gitleaks_"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failed download of a required tool exits 2 without writing below HOME" {
+  curl_stub
+  rm "$BIN/rg"
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"download of rg failed: https://github.com/BurntSushi/ripgrep/releases/download/"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failed download of an optional tool only warns" {
+  curl_stub
+  rm "$BIN/gitleaks"
+  install --yes
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"download of gitleaks failed; features that need it stay off"* ]]
+}
+
+@test "aarch64 downloads the arm64 archives" {
+  stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg arm64
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -q 'aarch64-unknown-linux-gnu' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "the plugin question is answered before the first download and the plugin is installed after it" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install --yes
+  [ "$status" -eq 70 ]
+  list=$(grep -n '^claude plugin list' "$ORDER_LOG" | head -n 1)
+  fetch=$(grep -n '^curl ' "$ORDER_LOG" | head -n 1)
+  added=$(grep -n '^claude plugin install' "$ORDER_LOG" | head -n 1)
+  [ -n "$list" ]
+  [ -n "$fetch" ]
+  [ -n "$added" ]
+  [ "${list%%:*}" -lt "${fetch%%:*}" ]
+  [ "${fetch%%:*}" -lt "${added%%:*}" ]
+}
+
+@test "--yes installs a missing rg and codebase-memory-mcp into ~/.local/bin and logs them" {
+  curl_stub
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  fake_tool rg
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  [ -x "$HOME/.local/bin/rg" ]
+  [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
+  [[ "$output" == *"rg $(pin RG_VERSION) installed"* ]]
+  expected=$(printf 'rg\t%s\t%s\ncodebase-memory-mcp\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+}
+
+@test "codebase-memory-mcp is only asked for its version, never installed into Claude Code" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/codebase-memory-mcp.calls")" = '--version' ]
+}
+
+@test "a codebase-memory-mcp in PATH at another version is replaced by the pinned copy in ~/.local/bin" {
+  stub codebase-memory-mcp 'echo codebase-memory-mcp 0.0.1'
+  curl_stub
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  row codebase-memory-mcp outdated
+  [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
+  grep -q "^codebase-memory-mcp"$'\t'"$(pin CBM_VERSION)"$'\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+@test "a second run finds the installed tools without ~/.local/bin in PATH and downloads nothing" {
+  curl_stub
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  fake_tool rg
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  calls=$(wc -l <"$BATS_TEST_TMPDIR/curl.log")
+  logged=$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")
+  install --yes
+  [ "$status" -eq 70 ]
+  row rg ok
+  row codebase-memory-mcp ok
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" = "$calls" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
+}
+
+@test "an accepted update replaces the logged tool and logs the pin" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  row rg update
+  [[ "$output" == *"rg $(pin RG_VERSION) updated"* ]]
+  [ "$(cat "$HOME/.local/bin/rg")" != 'old rg' ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+}
+
+@test "updating a logged codebase-memory-mcp stops the running service before the binary is replaced" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
+  seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  patched_script
+  stub systemctl "echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.log'
+case \"\$*\" in '--user stop aidevassist.service') cat '$HOME/.local/bin/codebase-memory-mcp' >>'$BATS_TEST_TMPDIR/systemctl.log' ;; esac
+exit 0"
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -qx -- '--user is-active --quiet aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ "$(grep -A 1 -x -- '--user stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log" | tail -n 1)" = 'old cbm' ]
+}
+
+@test "a binary that does not report the pinned version is not placed and not logged" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg amd64 0.0.0-wrong
+  patched_script
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rg --version does not report $(pin RG_VERSION)"* ]]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ ! -e "$HOME/.local/state/aidevassist/installed-tools.tsv" ]
+}
+
+@test "a failed version check on an update keeps the existing tool and its log entry" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  fake_tool rg amd64 0.0.0-wrong
+  patched_script
+  install --yes
+  [ "$status" -eq 1 ]
+  [ "$(cat "$HOME/.local/bin/rg")" = 'old rg' ]
+  [ ! -e "$HOME/.local/bin/.rg.new" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t0.0.1\t%s' "$HOME/.local/bin/rg")" ]
+}
+
+@test "node is unpacked below ~/.local/share/aidevassist/tools and linked into ~/.local/bin" {
+  curl_stub
+  rm "$BIN/node"
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  version=$(pin NODE_VERSION)
+  tree="$HOME/.local/share/aidevassist/tools/node-$version"
+  [ -x "$tree/bin/node" ]
+  for x in node npm npx; do
+    [ "$(readlink "$HOME/.local/bin/$x")" = "$tree/bin/$x" ]
+  done
+  expected=$(printf 'node\t%s\t%s,%s,%s,%s' "$version" "$tree" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx")
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+}
+
+@test "a node update removes the old tree it installed" {
+  curl_stub
+  rm "$BIN/node"
+  old="$HOME/.local/share/aidevassist/tools/node-0.0.1"
+  put_file "$old/bin/node" 'old node'
+  mkdir -p "$HOME/.local/bin"
+  for x in node npm npx; do ln -s "$old/bin/node" "$HOME/.local/bin/$x"; done
+  seed_log node 0.0.1 "$old,$HOME/.local/bin/node,$HOME/.local/bin/npm,$HOME/.local/bin/npx"
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  row node update
+  [ ! -e "$old" ]
+  [ -x "$HOME/.local/share/aidevassist/tools/node-$(pin NODE_VERSION)/bin/node" ]
+}
+
+@test "a node update never removes a logged tree outside the tools directory" {
+  curl_stub
+  rm "$BIN/node"
+  old="$HOME/precious"
+  put_file "$old/bin/node" 'precious'
+  mkdir -p "$HOME/.local/bin"
+  for x in node npm npx; do ln -s "$old/bin/node" "$HOME/.local/bin/$x"; done
+  seed_log node 0.0.1 "$old,$HOME/.local/bin/node,$HOME/.local/bin/npm,$HOME/.local/bin/npx"
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  [ "$(cat "$old/bin/node")" = 'precious' ]
 }
