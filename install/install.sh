@@ -56,7 +56,7 @@ readonly TOOLS=(
 
 # Tool paths written into the daemon configuration: "<tool in the installed-tools log>|<file name>|<config key>".
 # The file is picked from the log entry by its basename (node's first logged path is the tree directory). git and claude are never
-# installed by this script and have no row here; explore.bin.tsls is never written.
+# installed by this script and have no row here.
 readonly CONFIG_TOOL_KEYS=(
   "rg|rg|explore.bin.rg"
   "codebase-memory-mcp|codebase-memory-mcp|explore.bin.cbm"

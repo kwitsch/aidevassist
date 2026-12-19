@@ -94,13 +94,13 @@ Numbers are those of §16 in the German version.
 | Wrapper transport | stdio (`mcp.StdioTransport`)                                                                                                                                                      | yes                          |
 | Wrapper ↔ daemon  | HTTP/1.1 + JSON over a unix socket, Go standard library only                                                                                                                      | yes (`internal/rpc`, daemon) |
 | Upstream graph    | `codebase-memory-mcp` (CBM), see §8.1; required tool with an exact pin in `install.sh` (Repo spec §7.6)                                                                           | tool check yes               |
-| Upstream LSP      | `typescript-language-server --stdio` as a child process of the daemon                                                                                                             | yes                          |
+| Upstream LSP      | `typescript-language-server --stdio` as a child process of the daemon, started through `npx` (`explore.bin.npx`)                                                                  | yes                          |
 | Text search       | `rg --json`                                                                                                                                                                       | open                         |
 | Decision model    | `/v1/systemone` (d1), own Go client, target `s1.url`                                                                                                                              | key yes, client open         |
 | Config            | `~/.config/aidevassist/config.toml`; project overrides per Daemon spec §4                                                                                                         | yes                          |
 | Environment       | Linux with systemd, local; `explore` itself uses no network                                                                                                                       | yes                          |
 
-Node.js stays a runtime dependency, but only for third-party processes (`typescript-language-server`, tsserver) and the plugin. Our own server code does not run on Node.
+Node.js stays a runtime dependency, but only for third-party processes (`npx`, `typescript-language-server`, tsserver) and the plugin. Our own server code does not run on Node.
 
 ## 4. Architecture
 
@@ -117,7 +117,7 @@ Claude Code session A          Claude Code session B          shell / hooks
                    ├─ lens · anchor · router · check · filter · budget · concept
                    ├─ backends
                    │   ├─ cbm   MCP client → codebase-memory-mcp (one process per root)
-                   │   ├─ lsp   pool: one typescript-language-server per root
+                   │   ├─ lsp   pool: one typescript-language-server (via npx) per root
                    │   └─ rg    exec → ripgrep
                    ├─ s1        client for /v1/systemone
                    ├─ cache     in memory, keys contain the root
@@ -333,14 +333,14 @@ CBM rule: all CBM processes need the same version. Update order per Repo spec §
 
 ### 7.4 Environment and child processes
 
-| Item               | Decision                                                                                                                                                                                                                                                                                                                                                                                    | In the repository |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| Daemon environment | from the unit: `PATH=/usr/local/bin:/usr/bin:/bin`; nothing from a session                                                                                                                                                                                                                                                                                                                  | yes               |
-| Binaries           | keys `explore.bin.{git,rg,cbm,tsls,node,claude,gitleaks}`. The default is the bare name, resolved through the unit's `PATH`. `install.sh` writes absolute paths through `config set`: for tools it installed, and for the other tools it finds on its own `PATH`.                                                                                                                           | keys yes          |
-| TypeScript version | `typescript-language-server` brings no TypeScript. Order: key `explore.lsp.typescript.tsserver_path` if set; the root's `node_modules/typescript`; a `typescript` package next to the language server's package. None found: the language server's own lookup applies and usually fails, so definition and references fall back to text search. The choice is shown in `status` (`detail`). | yes               |
-| Working directory  | daemon: state directory; child processes: their root                                                                                                                                                                                                                                                                                                                                        | children yes      |
-| Cleanup            | children in their own process group, started from one OS thread that never exits (`Pdeathsig` fires when the starting thread exits); `shutdown` and `exit`, then `SIGTERM`, after 5 s `SIGKILL` to the group; the daemon closes the pool however it ends; systemd then ends the rest of the cgroup (`TimeoutStopSec=40`)                                                                    | yes               |
-| Crash of a child   | a dead language server is replaced by the next request; a request that fails meanwhile falls back as in §8.2                                                                                                                                                                                                                                                                                | yes               |
+| Item               | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                         | In the repository |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| Daemon environment | from the unit: `PATH=/usr/local/bin:/usr/bin:/bin`; nothing from a session                                                                                                                                                                                                                                                                                                                                                                                       | yes               |
+| Binaries           | keys `explore.bin.{git,rg,cbm,npx,node,claude,gitleaks}`. The default is the bare name, resolved through the unit's `PATH`. `install.sh` writes absolute paths through `config set`: for tools it installed, and for the other tools it finds on its own `PATH`. The daemon prepends the directory of an absolute `explore.bin.node` to the language server's `PATH`, so the `#!/usr/bin/env node` scripts npx starts find node.                                 | keys yes          |
+| TypeScript version | `typescript-language-server` brings no TypeScript. Order: key `explore.lsp.typescript.tsserver_path` if set; the root's `node_modules/typescript`; then the language server's own lookup, which finds the `explore.lsp.typescript.typescript_package` (default `typescript@5`; TypeScript 7 has no `tsserver.js`) that npx installed with it. If that fails too, definition and references fall back to text search. The choice is shown in `status` (`detail`). | yes               |
+| Working directory  | daemon: state directory; child processes: their root                                                                                                                                                                                                                                                                                                                                                                                                             | children yes      |
+| Cleanup            | children in their own process group, started from one OS thread that never exits (`Pdeathsig` fires when the starting thread exits); `shutdown` and `exit`, then `SIGTERM`, after 5 s `SIGKILL` to the group; the daemon closes the pool however it ends; systemd then ends the rest of the cgroup (`TimeoutStopSec=40`)                                                                                                                                         | yes               |
+| Crash of a child   | a dead language server is replaced by the next request; a request that fails meanwhile falls back as in §8.2                                                                                                                                                                                                                                                                                                                                                     | yes               |
 
 ### 7.5 Lifetime
 
@@ -444,7 +444,7 @@ In `internal/backend/lsp` (client, pool), `internal/anchor` and `internal/lens` 
 | `callers`, `callees`                          | depth 1 through call hierarchy, `hop = 1`, `symbol` = the other function; `depth > 1` adds the gap that the code graph is needed                                                                                                                                                                                                                                                                                                                                                          |
 | Fallback                                      | no server (busy, still starting, start error): `definition` and `references` with a name answer with a text search, status `partial`, role `mention`, gap `language server unavailable: ...`; `outline` lists the declaration lines of the file (headings of a Markdown file) with a text search, status `partial`, role `declaration`, no names; other kinds are `error`                                                                                                                 |
 | `warm`                                        | true if a server answered and none was started for the call                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Binaries                                      | `explore.bin.tsls`; `install.sh` lists `typescript-language-server` as an optional tool it can install                                                                                                                                                                                                                                                                                                                                                                                    |
+| Binaries                                      | `explore.bin.npx` runs `explore.lsp.typescript.package` together with `explore.lsp.typescript.typescript_package` (`npx --yes --package=<typescript_package> --package=<package> -- typescript-language-server --stdio`); `aidevassist lsp warm` fills the npx cache, and `install.sh` calls it                                                                                                                                                                                           |
 
 ### 8.3 rg
 
@@ -550,12 +550,14 @@ max_tsserver_memory_mb = 4096           # 256..65536
 cold_start_timeout_ms = 60000           # 1000..600000
 idle_shutdown_ms = 600000               # 1000..86400000
 max_open_documents = 64                 # 1..1024
+package = "typescript-language-server"  # npm package spec, run through explore.bin.npx
+typescript_package = "typescript@5"     # TypeScript 7 has no tsserver.js
 
 [explore.bin]                           # strict; name or absolute path
 git = "git"
 rg = "rg"
 cbm = "codebase-memory-mcp"
-tsls = "typescript-language-server"
+npx = "npx"
 node = "node"
 claude = "claude"
 gitleaks = "gitleaks"
@@ -570,7 +572,7 @@ gitleaks = "gitleaks"
 | Written                                    | `aidevassist config set <key> <value>`; the file is rewritten and comments are lost                                                      |
 | Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                     |
 
-Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.*`, `explore.lsp.typescript.*`, `explore.bin.tsls`, `explore.evidence_per_lens` and `explore.timeout_ms`.
+Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.*`, `explore.lsp.typescript.*`, `explore.bin.npx`, `explore.bin.node`, `explore.evidence_per_lens` and `explore.timeout_ms`.
 
 ### 10.2 Planned keys (not in the schema)
 

@@ -131,8 +131,8 @@ release_src() {
 # the same bytes. It appends its arguments to aidevassist.calls and "aidevassist <args>" to order.log and answers:
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default)
-#   config set <k> <v>  unknown key (schema: s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node
-#                       explore.bin.tsls, plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
+#   config set <k> <v>  unknown key (schema: s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node,
+#                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise writes "k TAB v" into fake.config
 #   config check --format tsv   prints the lines of fake.required (key TAB default TAB prompt) whose key is not in fake.config and
@@ -154,7 +154,7 @@ fake_release() {
     cat <<'EOF'
 echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
-schema="s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node explore.bin.tsls"
+schema="s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
 cfg="$T/fake.config"
 
