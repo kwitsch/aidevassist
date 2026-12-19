@@ -66,6 +66,7 @@ PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
 BINARY_CHANGED=0
+SUMMARY=() # "name<TAB>state" per step, filled by record_step
 
 usage() {
   cat <<'EOF'
@@ -95,6 +96,11 @@ die() {
   shift
   printf 'error: %s\n' "$*" >&2
   exit "$code"
+}
+
+# record_step <name> <state>: remembers one line of the final summary.
+record_step() {
+  SUMMARY+=("$1"$'\t'"$2")
 }
 
 # The script usually runs as `curl ... | bash`: stdin is the pipe, so questions go to the terminal itself.
@@ -417,22 +423,28 @@ decide_plugin() {
   fi
 }
 
-# install_plugin: carries out the decision of decide_plugin; runs last.
+# install_plugin: carries out the decision of decide_plugin; runs after the configuration so that the plugin finds a working daemon.
 install_plugin() {
-  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+  if [ "$INSTALL_PLUGIN" != 1 ]; then
+    record_step plugin skipped
+    return 0
+  fi
   case $PLUGIN_ACTION in
   update)
     log "Plugin $PLUGIN_ID is installed: updating (restart Claude Code to apply)"
     claude plugin update "$PLUGIN_ID" </dev/null
+    record_step plugin updated
     ;;
   install)
     if ! claude plugin marketplace list --json </dev/null | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$MARKETPLACE_NAME\""; then
       claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null
     fi
     claude plugin install "$PLUGIN_ID" </dev/null
+    record_step plugin installed
     ;;
   *)
     log "Plugin $PLUGIN_ID: plugin not installed (run: claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID)"
+    record_step plugin skipped
     ;;
   esac
 }
@@ -656,14 +668,17 @@ place_tool() {
   write_log_entry "$tool" "$SRC_VERSION" "$joined"
   if [ -n "$entry" ]; then
     log "  $tool $SRC_VERSION updated"
+    record_step "$tool" updated
   else
     log "  $tool $SRC_VERSION installed"
+    record_step "$tool" installed
   fi
 }
 
 # install_tools: places every fetched tool, in TOOLS order. The first write below HOME happens here.
 install_tools() {
   local tool
+  if [ ${#TO_INSTALL[@]} -eq 0 ]; then record_step tools unchanged; fi
   for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
@@ -675,6 +690,7 @@ install_binary() {
   BINARY_CHANGED=0
   if [ -e "$bin/aidevassist" ] && [ -x "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
     log "  aidevassist ${VERSION#v} unchanged"
+    record_step aidevassist unchanged
     return 0
   fi
   if [ -e "$bin/aidevassist" ]; then had=1; fi
@@ -689,8 +705,10 @@ install_binary() {
   BINARY_CHANGED=1
   if [ "$had" = 1 ]; then
     log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
+    record_step aidevassist updated
   else
     log "  aidevassist ${VERSION#v} installed"
+    record_step aidevassist installed
   fi
 }
 
@@ -703,7 +721,7 @@ user_systemctl() {
 # when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
 # changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
 install_units() {
-  local dir unit verb changed=0 sums paths i=0
+  local dir unit verb changed=0 sums paths result=unchanged i=0
   dir=$(units_dir)
   mkdir -p "$dir"
   for unit in aidevassist.socket aidevassist.service; do
@@ -720,6 +738,7 @@ install_units() {
     mv -fT "$dir/.$unit.new" "$dir/$unit"
     changed=1
     log "  $unit $verb"
+    if [ "$verb" = updated ] || [ "$result" = unchanged ]; then result=$verb; fi
   done
   if [ "$changed" = 1 ]; then user_systemctl daemon-reload; fi
   systemctl --user is-enabled --quiet aidevassist.socket </dev/null || user_systemctl enable --now aidevassist.socket
@@ -729,6 +748,31 @@ install_units() {
   sums="$(sha256_of "$dir/aidevassist.socket"),$(sha256_of "$dir/aidevassist.service")"
   paths="$dir/aidevassist.socket,$dir/aidevassist.service"
   if [ "$(log_entry units)" != "$(printf '%s\t%s' "$sums" "$paths")" ]; then write_log_entry units "$sums" "$paths"; fi
+  record_step units "$result"
+}
+
+# verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
+# starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
+verify() {
+  local bin="$HOME/.local/bin/aidevassist" v err entry nl=$'\n' no_path=0
+  v=$(binary_version "$bin")
+  [ -n "$v" ] || die "$EXIT_FAILED" "the installed aidevassist does not report a version"
+  log "aidevassist $v"
+  err=$(timeout 10 "$bin" cli health </dev/null 2>&1 >/dev/null) ||
+    die "$EXIT_FAILED" "aidevassist did not answer on its socket: $err${nl}  systemctl --user status aidevassist.socket${nl}  journalctl --user -u aidevassist -n 20"
+  "$bin" doctor </dev/null || warn "doctor reported problems (informational, the installation is complete)"
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) no_path=1 ;; esac
+  if [ "$no_path" = 1 ]; then log "$HOME/.local/bin is not in your PATH, so new shells will not find aidevassist"; fi
+  log ""
+  log "Summary:"
+  for entry in "${SUMMARY[@]}"; do
+    printf '  %-18s %s\n' "${entry%%$'\t'*}" "${entry#*$'\t'}"
+  done
+  log ""
+  log "Next steps:"
+  if [ "$INSTALL_PLUGIN" = 1 ] && [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
+  log "  - Run claude and log in if you have not done so yet"
+  if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
 }
 
 main() {
@@ -745,6 +789,7 @@ main() {
   install_binary
   install_units
   install_plugin
+  verify
 }
 
 main "$@"

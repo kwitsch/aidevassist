@@ -1480,3 +1480,118 @@ exit 0"
   run "$fake" version --json
   [ "$status" -eq 1 ]
 }
+
+# step <name> <state>: the summary printed a line for this step in this state.
+step() {
+  grep -Eq "^  $1 +$2\$" <<<"$output"
+}
+
+@test "verify prints the installed version, asks the daemon under a 10 second budget and shows doctor" {
+  install
+  [ "$status" -eq 0 ]
+  grep -qx 'aidevassist 0.1.0' <<<"$output"
+  grep -qE '^10 .*/\.local/bin/aidevassist cli health$' "$BATS_TEST_TMPDIR/timeout.log"
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx 'doctor' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"doctor: all checks passed"* ]]
+}
+
+@test "an unreachable daemon exits 1 with both hints, and so does a health call that times out" {
+  touch "$BATS_TEST_TMPDIR/fake.health-fail"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"aidevassist did not answer on its socket: daemon unreachable"* ]]
+  [[ "$output" == *"systemctl --user status aidevassist.socket"* ]]
+  [[ "$output" == *"journalctl --user -u aidevassist -n 20"* ]]
+  rm "$BATS_TEST_TMPDIR/fake.health-fail"
+  echo 124 >"$BATS_TEST_TMPDIR/timeout.exit.10"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"aidevassist did not answer on its socket"* ]]
+  [[ "$output" == *"systemctl --user status aidevassist.socket"* ]]
+  [[ "$output" == *"journalctl --user -u aidevassist -n 20"* ]]
+}
+
+@test "a failing doctor only warns and the installation still ends with exit 0" {
+  echo 1 >"$BATS_TEST_TMPDIR/fake.doctor-exit"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: doctor reported problems (informational, the installation is complete)"* ]]
+  [[ "$output" == *"Summary:"* ]]
+}
+
+@test "an installed binary that reports no version at verify time exits 1" {
+  echo 2 >"$BATS_TEST_TMPDIR/fake.version-fail-from"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the installed aidevassist does not report a version"* ]]
+}
+
+@test "the PATH hint appears when ~/.local/bin is not in PATH and the next steps carry the export line" {
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"$HOME/.local/bin is not in your PATH"* ]]
+  [[ "$output" == *'export PATH="$HOME/.local/bin:$PATH"'* ]]
+}
+
+@test "no PATH hint when ~/.local/bin is in PATH" {
+  PATH="$BIN:$HOME/.local/bin" run "$(command -v setsid)" "$BASH" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"is not in your PATH"* ]]
+  [[ "$output" != *"export PATH="* ]]
+}
+
+@test "the summary names every step that ran with its state" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Summary:"* ]]
+  step rg installed
+  step aidevassist installed
+  step units installed
+  step plugin installed
+  install --yes
+  [ "$status" -eq 0 ]
+  step tools unchanged
+  step aidevassist unchanged
+  step units unchanged
+}
+
+@test "an updated tool, an updated plugin and a skipped plugin are named in the summary" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  fake_tool rg
+  patched_script
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[]'
+  install --yes
+  [ "$status" -eq 0 ]
+  step rg updated
+  step plugin updated
+  install --yes --no-plugin
+  [ "$status" -eq 0 ]
+  step plugin skipped
+}
+
+@test "a plugin that is not installed because nobody answered yes is a skipped step" {
+  claude_stub '[]' '[]'
+  install
+  [ "$status" -eq 0 ]
+  step plugin skipped
+}
+
+@test "next steps: restart Claude Code only when the plugin was installed or updated" {
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[]'
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Next steps:"* ]]
+  [[ "$output" == *"Restart Claude Code to load the plugin"* ]]
+  [[ "$output" == *"Run claude and log in if you have not done so yet"* ]]
+  install --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Run claude and log in if you have not done so yet"* ]]
+  [[ "$output" != *"Restart Claude Code to load the plugin"* ]]
+}
