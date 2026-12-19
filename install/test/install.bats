@@ -85,8 +85,86 @@ home_snapshot() {
   find "$HOME" -mindepth 1 | sort
 }
 
-# No controlling terminal (setsid) and only the stubs in PATH.
-install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
+# fake_exe <path> <name> <report>: an executable that appends its arguments to <name>.calls and prints "<name> <report>".
+fake_exe() {
+  mkdir -p "${1%/*}"
+  printf '#!%s\necho "$*" >>%q\necho %q\n' "$BASH" "$BATS_TEST_TMPDIR/$2.calls" "$2 $3" >"$1"
+  chmod +x "$1"
+}
+
+# fake_tool <tool> [amd64|arm64] [reported version]: builds a fake archive at the URL path install.sh requests
+# (templates mirror tool_source in install.sh) and records its sha256 for patched_script. Sets WEB_FILE.
+fake_tool() {
+  local tool=$1 arch=${2:-amd64} report=${3:-} name version token url member dir sha
+  case $tool in
+  node) name=NODE ;;
+  rg) name=RG ;;
+  codebase-memory-mcp) name=CBM ;;
+  gitleaks) name=GITLEAKS ;;
+  esac
+  version=$(pin "${name}_VERSION")
+  report=${report:-$version}
+  case $tool:$arch in
+  node:amd64 | gitleaks:amd64) token=x64 ;;
+  node:arm64 | gitleaks:arm64) token=arm64 ;;
+  rg:amd64) token=x86_64-unknown-linux-musl ;;
+  rg:arm64) token=aarch64-unknown-linux-gnu ;;
+  codebase-memory-mcp:amd64) token=codebase-memory-mcp-linux-amd64-portable.tar.gz ;;
+  codebase-memory-mcp:arm64) token=codebase-memory-mcp-linux-arm64-portable.tar.gz ;;
+  esac
+  case $tool in
+  node)
+    url="nodejs.org/dist/v$version/node-v$version-linux-$token.tar.xz"
+    member="node-v$version-linux-$token/bin/node"
+    ;;
+  rg)
+    url="github.com/BurntSushi/ripgrep/releases/download/$version/ripgrep-$version-$token.tar.gz"
+    member="ripgrep-$version-$token/rg"
+    ;;
+  codebase-memory-mcp)
+    url="github.com/DeusData/codebase-memory-mcp/releases/download/v$version/$token"
+    member=codebase-memory-mcp
+    ;;
+  gitleaks)
+    url="github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_$token.tar.gz"
+    member=gitleaks
+    ;;
+  esac
+  dir="$BATS_TEST_TMPDIR/src/$tool-$arch"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  fake_exe "$dir/$member" "$tool" "$report"
+  if [ "$tool" = node ]; then
+    fake_exe "$dir/${member%/node}/npm" npm "$report"
+    fake_exe "$dir/${member%/node}/npx" npx "$report"
+  fi
+  WEB_FILE="$BATS_TEST_TMPDIR/web/$url"
+  mkdir -p "${WEB_FILE%/*}"
+  case $url in
+  *.tar.xz) tar -cJf "$WEB_FILE" -C "$dir" . ;;
+  *) tar -czf "$WEB_FILE" -C "$dir" . ;;
+  esac
+  sha=$(sha256sum "$WEB_FILE")
+  printf '%s_SHA256_%s %s\n' "$name" "${arch^^}" "${sha%% *}" >>"$BATS_TEST_TMPDIR/shas"
+}
+
+# tamper <file>: adds one byte so the file no longer matches its recorded sha256.
+tamper() {
+  printf 'x' >>"$1"
+}
+
+# patched_script: a copy of install.sh whose sha256 pins are those of the fake archives; install() runs it.
+patched_script() {
+  local name sha
+  RUN_SCRIPT="$BATS_TEST_TMPDIR/install.sh"
+  cp "$SCRIPT" "$RUN_SCRIPT"
+  while read -r name sha; do
+    sed -i "s/^readonly PIN_$name=\"[0-9a-f]*\"\$/readonly PIN_$name=\"$sha\"/" "$RUN_SCRIPT"
+  done <"$BATS_TEST_TMPDIR/shas"
+}
+
+# No controlling terminal (setsid) and only the stubs in PATH. RUN_SCRIPT is the patched copy (patched_script) when set.
+install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIPT}" "$@"; }
 
 @test "the script starts from its last line only" {
   [ "$(tail -n 1 "$SCRIPT")" = 'main "$@"' ]
@@ -179,6 +257,7 @@ claude_stub() {
   printf '%s' "$2" >"$BATS_TEST_TMPDIR/marketplaces.json"
   : >"$CLAUDE_LOG"
   stub claude "echo \"\$*\" >>'$CLAUDE_LOG'
+echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
 case \"\$*\" in
   'plugin list --json') cat '$BATS_TEST_TMPDIR/plugins.json' ;;
   'plugin marketplace list --json') cat '$BATS_TEST_TMPDIR/marketplaces.json' ;;
@@ -377,4 +456,119 @@ esac"
   stub claude 'case "$*" in "mcp list") echo "codebase-memory-mcp: /usr/bin/codebase-memory-mcp - Connected" ;; esac'
   install --yes
   [[ "$output" == *"an existing codebase-memory-mcp setup"* ]]
+}
+
+@test "every pin is a plain readonly line: a version and two 64-digit sha256 values per tool" {
+  local name
+  [ "$(grep -cE '^readonly PIN_(NODE|RG|CBM|GITLEAKS)_(VERSION|SHA256_AMD64|SHA256_ARM64)=' "$SCRIPT")" -eq 12 ]
+  for name in NODE RG CBM GITLEAKS; do
+    [[ "$(pin "${name}_SHA256_AMD64")" =~ ^[0-9a-f]{64}$ ]]
+    [[ "$(pin "${name}_SHA256_ARM64")" =~ ^[0-9a-f]{64}$ ]]
+  done
+}
+
+@test "a missing required tool without a terminal downloads nothing and leaves HOME unchanged" {
+  curl_stub
+  rm "$BIN/rg"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "a missing optional tool without a terminal warns and downloads nothing" {
+  curl_stub
+  rm "$BIN/gitleaks"
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"warning: gitleaks is missing"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -q -- '-fsSL --proto =https --tlsv1.2 -o ' "$BATS_TEST_TMPDIR/curl.log"
+  grep -q "https://github.com/BurntSushi/ripgrep/releases/download/$(pin RG_VERSION)/ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz" "$BATS_TEST_TMPDIR/curl.log"
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "a tampered archive stops the run with a checksum mismatch before anything is written" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  tamper "$WEB_FILE"
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "a tampered optional archive stops the run before a verified required tool is placed" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp" "$BIN/gitleaks"
+  fake_tool codebase-memory-mcp
+  fake_tool gitleaks
+  tamper "$WEB_FILE"
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for gitleaks_"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failed download of a required tool exits 2 without writing below HOME" {
+  curl_stub
+  rm "$BIN/rg"
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"download of rg failed: https://github.com/BurntSushi/ripgrep/releases/download/"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failed download of an optional tool only warns" {
+  curl_stub
+  rm "$BIN/gitleaks"
+  install --yes
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"download of gitleaks failed; features that need it stay off"* ]]
+}
+
+@test "aarch64 downloads the arm64 archives" {
+  stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg arm64
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -q 'aarch64-unknown-linux-gnu' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "the plugin question is answered before the first download and the plugin is installed after it" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install --yes
+  [ "$status" -eq 70 ]
+  list=$(grep -n '^claude plugin list' "$ORDER_LOG" | head -n 1)
+  fetch=$(grep -n '^curl ' "$ORDER_LOG" | head -n 1)
+  added=$(grep -n '^claude plugin install' "$ORDER_LOG" | head -n 1)
+  [ -n "$list" ]
+  [ -n "$fetch" ]
+  [ -n "$added" ]
+  [ "${list%%:*}" -lt "${fetch%%:*}" ]
+  [ "${fetch%%:*}" -lt "${added%%:*}" ]
 }

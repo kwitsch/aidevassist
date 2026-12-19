@@ -17,9 +17,17 @@ readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
 
 # Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml (R3e).
 readonly PIN_NODE_VERSION="26.15.1"
+readonly PIN_NODE_SHA256_AMD64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
+readonly PIN_NODE_SHA256_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
 readonly PIN_RG_VERSION="16.0.0"
+readonly PIN_RG_SHA256_AMD64="54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
+readonly PIN_RG_SHA256_ARM64="0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740"
 readonly PIN_CBM_VERSION="0.13.0"
+readonly PIN_CBM_SHA256_AMD64="1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
+readonly PIN_CBM_SHA256_ARM64="499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
 readonly PIN_GITLEAKS_VERSION="8.30.1"
+readonly PIN_GITLEAKS_SHA256_AMD64="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+readonly PIN_GITLEAKS_SHA256_ARM64="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
 
 # Tools the stack needs: "<command>|<level>|<installable>".
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
@@ -51,6 +59,7 @@ PURGE=0
 CONFIG_VALUES=()
 TO_INSTALL=()
 PLUGIN_ACTION=""
+TMP=""
 
 usage() {
   cat <<'EOF'
@@ -144,6 +153,52 @@ pin_version() {
   codebase-memory-mcp) printf '%s\n' "$PIN_CBM_VERSION" ;;
   gitleaks) printf '%s\n' "$PIN_GITLEAKS_VERSION" ;;
   esac
+}
+
+# tool_source <tool>: sets SRC_VERSION, SRC_URL, SRC_FILE (basename of the URL), SRC_SHA256 and SRC_MEMBER
+# (path inside the archive of the binary or of the tree root) for the pinned linux archive of ARCH.
+tool_source() {
+  local token
+  case $1 in
+  node)
+    SRC_VERSION=$PIN_NODE_VERSION
+    case $ARCH in
+    amd64) token=x64 SRC_SHA256=$PIN_NODE_SHA256_AMD64 ;;
+    arm64) token=arm64 SRC_SHA256=$PIN_NODE_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://nodejs.org/dist/v$SRC_VERSION/node-v$SRC_VERSION-linux-$token.tar.xz"
+    SRC_MEMBER="node-v$SRC_VERSION-linux-$token"
+    ;;
+  rg)
+    SRC_VERSION=$PIN_RG_VERSION
+    case $ARCH in
+    amd64) token=x86_64-unknown-linux-musl SRC_SHA256=$PIN_RG_SHA256_AMD64 ;;
+    arm64) token=aarch64-unknown-linux-gnu SRC_SHA256=$PIN_RG_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://github.com/BurntSushi/ripgrep/releases/download/$SRC_VERSION/ripgrep-$SRC_VERSION-$token.tar.gz"
+    SRC_MEMBER="ripgrep-$SRC_VERSION-$token/rg"
+    ;;
+  codebase-memory-mcp)
+    SRC_VERSION=$PIN_CBM_VERSION
+    case $ARCH in
+    amd64) token=codebase-memory-mcp-linux-amd64-portable.tar.gz SRC_SHA256=$PIN_CBM_SHA256_AMD64 ;;
+    arm64) token=codebase-memory-mcp-linux-arm64-portable.tar.gz SRC_SHA256=$PIN_CBM_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$SRC_VERSION/$token"
+    SRC_MEMBER=codebase-memory-mcp
+    ;;
+  gitleaks)
+    SRC_VERSION=$PIN_GITLEAKS_VERSION
+    case $ARCH in
+    amd64) token=x64 SRC_SHA256=$PIN_GITLEAKS_SHA256_AMD64 ;;
+    arm64) token=arm64 SRC_SHA256=$PIN_GITLEAKS_SHA256_ARM64 ;;
+    esac
+    SRC_URL="https://github.com/gitleaks/gitleaks/releases/download/v$SRC_VERSION/gitleaks_${SRC_VERSION}_linux_$token.tar.gz"
+    SRC_MEMBER=gitleaks
+    ;;
+  *) die "$EXIT_USAGE" "no source for $1" ;;
+  esac
+  SRC_FILE=${SRC_URL##*/}
 }
 
 # tools_log: path of the installed-tools log (one "tool<TAB>version<TAB>path[,path...]" line per tool this script installed).
@@ -358,12 +413,72 @@ install_plugin() {
   esac
 }
 
+# cleanup: EXIT trap; removes the temporary download directory.
+cleanup() {
+  [ -z "$TMP" ] || rm -rf -- "$TMP"
+}
+
+# tool_level <tool>: prints the level of a tool from TOOLS.
+tool_level() {
+  local entry tool level
+  for entry in "${TOOLS[@]}"; do
+    IFS='|' read -r tool level _ <<<"$entry"
+    if [ "$tool" = "$1" ]; then
+      printf '%s\n' "$level"
+      return 0
+    fi
+  done
+}
+
+# archive_complete <tool>: the unpacked archive in $TMP/<tool> holds SRC_MEMBER (for node: bin/node, bin/npm and bin/npx below it).
+archive_complete() {
+  local root="$TMP/$1/$SRC_MEMBER" x
+  [ -e "$root" ] || return 1
+  [ "$1" = node ] || return 0
+  for x in node npm npx; do
+    [ -e "$root/bin/$x" ] || return 1
+  done
+}
+
+# fetch_tools: downloads every planned tool into one temporary directory, checks it against its pinned sha256
+# and unpacks it there. Writes nothing below HOME. Optional tools that fail are dropped from TO_INSTALL.
+fetch_tools() {
+  local tool level actual planned=()
+  [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
+  TMP=$(mktemp -d)
+  trap cleanup EXIT
+  for tool in "${TO_INSTALL[@]}"; do
+    level=$(tool_level "$tool")
+    tool_source "$tool"
+    if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$TMP/$SRC_FILE" "$SRC_URL" </dev/null; then
+      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "download of $tool failed: $SRC_URL"
+      warn "download of $tool failed; features that need it stay off"
+      continue
+    fi
+    actual=$(sha256sum "$TMP/$SRC_FILE" </dev/null)
+    actual=${actual%% *}
+    [ "$actual" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
+    mkdir "$TMP/$tool"
+    tar -xf "$TMP/$SRC_FILE" -C "$TMP/$tool" </dev/null
+    if ! archive_complete "$tool"; then
+      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "unexpected archive content for $tool"
+      warn "unexpected archive content for $tool; features that need it stay off"
+      continue
+    fi
+    planned+=("$tool")
+  done
+  TO_INSTALL=("${planned[@]}")
+  # nothing left to place: the downloads are not needed any longer
+  if [ ${#TO_INSTALL[@]} -eq 0 ]; then cleanup; fi
+}
+
 main() {
   parse_args "$@"
   preflight
   if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
   decide_plugin
+  fetch_tools
   install_plugin
   # The remaining steps (tool installation, download and checksum verification, binary, units, configuration,
   # verification) follow with the installer milestone.
