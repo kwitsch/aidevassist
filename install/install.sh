@@ -49,6 +49,8 @@ INSTALL_TOOLS=1
 UNINSTALL=0
 PURGE=0
 CONFIG_VALUES=()
+TO_INSTALL=()
+PLUGIN_ACTION=""
 
 usage() {
   cat <<'EOF'
@@ -231,9 +233,58 @@ preflight() {
   systemctl --user show-environment >/dev/null 2>&1 || die "$EXIT_MISSING_TOOL" "the systemd user manager is not reachable (systemctl --user)"
 }
 
-# Prints the state of every tool, then offers to install what is missing. Fills TO_INSTALL.
+# tool_targets <tool>: the absolute paths the tool occupies once installed, one per line.
+tool_targets() {
+  case $1 in
+  node) printf '%s\n' "$HOME/.local/share/aidevassist/tools/node-$PIN_NODE_VERSION" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx" ;;
+  *) printf '%s\n' "$HOME/.local/bin/$1" ;;
+  esac
+}
+
+# foreign_target <tool>: prints the first target that exists but is not listed in the tool's log entry; fails when there is none.
+foreign_target() {
+  local entry path
+  entry=$(log_entry "$1")
+  while IFS= read -r path; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      case ",${entry#*$'\t'}," in
+      *",$path,"*) ;;
+      *)
+        printf '%s\n' "$path"
+        return 0
+        ;;
+      esac
+    fi
+  done < <(tool_targets "$1")
+  return 1
+}
+
+# cbm_hint: warns when another codebase-memory-mcp setup (MCP entry or hooks) exists; informational only.
+cbm_hint() {
+  if grep -qs codebase-memory-mcp "$HOME/.claude/settings.json" </dev/null ||
+    { command -v claude >/dev/null 2>&1 && claude mcp list </dev/null 2>/dev/null | grep -q codebase-memory-mcp; }; then
+    warn "an existing codebase-memory-mcp setup (MCP entry or hooks) was found; aidevassist runs its own pinned copy, consider removing the other entry"
+  fi
+}
+
+# plan_tool <tool>: adds the tool to TO_INSTALL; fails when a target belongs to someone else or node cannot be unpacked.
+plan_tool() {
+  local path
+  if path=$(foreign_target "$1"); then
+    warn "$path exists and was not installed by this script; remove it or install $1 yourself"
+    return 1
+  fi
+  if [ "$1" = node ] && ! command -v xz >/dev/null 2>&1; then
+    warn "xz is needed to unpack node"
+    return 1
+  fi
+  if [ "$1" = codebase-memory-mcp ]; then cbm_hint; fi
+  TO_INSTALL+=("$1")
+}
+
+# Prints the state of every tool and asks what to install or update; nothing is written. Fills TO_INSTALL.
 check_tools() {
-  local entry tool level installable state blocking=()
+  local entry tool level installable state logged blocking=()
   TO_INSTALL=()
   log "Tools:"
   for entry in "${TOOLS[@]}"; do
@@ -243,8 +294,15 @@ check_tools() {
     state=$(tool_state "$tool")
     printf '  %-22s %-9s %s\n' "$tool" "$level" "$state"
     [ "$state" != ok ] || continue
-    if [ "$installable" = yes ] && [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Install $tool into ~/.local?"; then
-      TO_INSTALL+=("$tool")
+    if [ "$state" = update ]; then
+      logged=$(log_entry "$tool")
+      logged=${logged%%$'\t'*}
+      if [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Update $tool from $logged to $(pin_version "$tool")?" && plan_tool "$tool"; then continue; fi
+      log "keeping $tool $logged"
+      continue
+    fi
+    if [ "$installable" = yes ] && [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Install $tool $(pin_version "$tool") into ~/.local?" && plan_tool "$tool"; then
+      continue
     elif [ "$level" = optional ]; then
       warn "$tool is $state; features that need it stay off"
     else
@@ -254,21 +312,41 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
-# Updates the Claude Code plugin when it is installed, otherwise offers to install it. Claude Code itself must exist (preflight).
-install_plugin() {
-  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+# decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
+# Claude Code itself must exist (preflight).
+decide_plugin() {
+  [ "$INSTALL_PLUGIN" = 1 ] || {
+    PLUGIN_ACTION=skip
+    return 0
+  }
   # claude reads stdin; in `curl | bash` that is the script itself
   if claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""; then
+    PLUGIN_ACTION=update
+  elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
+    PLUGIN_ACTION=install
+  else
+    PLUGIN_ACTION=skip
+  fi
+}
+
+# install_plugin: carries out the decision of decide_plugin; runs last.
+install_plugin() {
+  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+  case $PLUGIN_ACTION in
+  update)
     log "Plugin $PLUGIN_ID is installed: updating (restart Claude Code to apply)"
     claude plugin update "$PLUGIN_ID" </dev/null
-  elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
+    ;;
+  install)
     if ! claude plugin marketplace list --json </dev/null | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$MARKETPLACE_NAME\""; then
       claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null
     fi
     claude plugin install "$PLUGIN_ID" </dev/null
-  else
+    ;;
+  *)
     log "Plugin $PLUGIN_ID: plugin not installed (run: claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID)"
-  fi
+    ;;
+  esac
 }
 
 main() {
@@ -276,6 +354,7 @@ main() {
   preflight
   if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
+  decide_plugin
   install_plugin
   # The remaining steps (tool installation, download and checksum verification, binary, units, configuration,
   # verification) follow with the installer milestone.

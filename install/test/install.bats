@@ -53,6 +53,38 @@ put_file() {
   chmod +x "$1"
 }
 
+# curl_stub: logs every call to curl.log and order.log and serves https://<path> from $BATS_TEST_TMPDIR/web/<path>;
+# exits 22 for an unknown URL, like curl -f on a 404.
+curl_stub() {
+  ORDER_LOG="$BATS_TEST_TMPDIR/order.log"
+  mkdir -p "$BATS_TEST_TMPDIR/web"
+  stub curl "LOG='$BATS_TEST_TMPDIR/curl.log' ORDER='$ORDER_LOG' WEB='$BATS_TEST_TMPDIR/web'
+$(
+    cat <<'EOF'
+echo "$*" >>"$LOG"
+echo "curl $*" >>"$ORDER"
+out='' url=''
+while [ $# -gt 0 ]; do
+  case $1 in
+  -o)
+    out=$2
+    shift
+    ;;
+  https://*) url=$1 ;;
+  esac
+  shift
+done
+[ -n "$url" ] && [ -f "$WEB/${url#https://}" ] || exit 22
+cp "$WEB/${url#https://}" "$out"
+EOF
+  )"
+}
+
+# home_snapshot: every path below HOME, sorted; compare two snapshots for "HOME unchanged".
+home_snapshot() {
+  find "$HOME" -mindepth 1 | sort
+}
+
 # No controlling terminal (setsid) and only the stubs in PATH.
 install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
 
@@ -269,4 +301,62 @@ esac"
   install
   [ "$status" -eq 2 ]
   row rg missing
+}
+
+@test "a foreign file at a required tool's target blocks before anything is downloaded or written" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'foreign rg'
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"$HOME/.local/bin/rg exists and was not installed by this script; remove it or install rg yourself"* ]]
+  [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "a foreign file at an optional tool's target only warns" {
+  curl_stub
+  rm "$BIN/gitleaks"
+  put_file "$HOME/.local/bin/gitleaks" 'foreign gitleaks'
+  install --yes
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"$HOME/.local/bin/gitleaks exists and was not installed by this script"* ]]
+  [ "$(cat "$HOME/.local/bin/gitleaks")" = 'foreign gitleaks' ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
+@test "a declined update keeps the logged tool and does not block" {
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  install
+  [ "$status" -eq 70 ]
+  row rg update
+  [[ "$output" == *"keeping rg 0.0.1"* ]]
+}
+
+@test "node is not planned without xz, and a required node then blocks" {
+  rm "$BIN/node" "$BIN/xz"
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"xz is needed to unpack node"* ]]
+}
+
+@test "codebase-memory-mcp in the Claude settings prints a hint when codebase-memory-mcp is planned" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  mkdir -p "$HOME/.claude"
+  printf '{"hooks": {"PreToolUse": [{"command": "codebase-memory-mcp hook"}]}}\n' >"$HOME/.claude/settings.json"
+  install --yes
+  [[ "$output" == *"an existing codebase-memory-mcp setup (MCP entry or hooks) was found; aidevassist runs its own pinned copy, consider removing the other entry"* ]]
+}
+
+@test "a codebase-memory-mcp MCP server known to claude prints a hint" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  stub claude 'case "$*" in "mcp list") echo "codebase-memory-mcp: /usr/bin/codebase-memory-mcp - Connected" ;; esac'
+  install --yes
+  [[ "$output" == *"an existing codebase-memory-mcp setup"* ]]
 }
