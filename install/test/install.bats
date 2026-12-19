@@ -337,6 +337,24 @@ esac"
   [[ "$output" == *"keeping rg 0.0.1"* ]]
 }
 
+@test "a required update whose target is foreign blocks instead of keeping the logged tool" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/elsewhere/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/elsewhere/rg"
+  put_file "$HOME/.local/bin/rg" 'foreign rg'
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  row rg update
+  [[ "$output" == *"$HOME/.local/bin/rg exists and was not installed by this script"* ]]
+  [[ "$output" == *"required tools are missing or outdated: rg"* ]]
+  [[ "$output" != *"keeping rg"* ]]
+  [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+}
+
 @test "node is not planned without xz, and a required node then blocks" {
   rm "$BIN/node" "$BIN/xz"
   install --yes

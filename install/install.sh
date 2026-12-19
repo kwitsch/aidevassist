@@ -297,7 +297,16 @@ check_tools() {
     if [ "$state" = update ]; then
       logged=$(log_entry "$tool")
       logged=${logged%%$'\t'*}
-      if [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Update $tool from $logged to $(pin_version "$tool")?" && plan_tool "$tool"; then continue; fi
+      if [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Update $tool from $logged to $(pin_version "$tool")?"; then
+        if plan_tool "$tool"; then continue; fi
+        # A refused update is a failed plan, not a declined one: same rules as a missing tool.
+        if [ "$level" = optional ]; then
+          warn "$tool stays at $logged; the update was not planned"
+        else
+          blocking+=("$tool")
+        fi
+        continue
+      fi
       log "keeping $tool $logged"
       continue
     fi
