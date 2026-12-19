@@ -9,6 +9,7 @@ set -euo pipefail
 
 readonly EXIT_FAILED=1
 readonly EXIT_MISSING_TOOL=2
+readonly EXIT_CONFIG=3
 readonly EXIT_USAGE=64
 readonly EXIT_NOT_IMPLEMENTED=70
 readonly NODE_MIN_MAJOR=26
@@ -44,6 +45,7 @@ readonly TOOLS=(
   "mktemp|base|no"
   "grep|base|no"
   "cmp|base|no"
+  "timeout|base|no"
   "systemctl|base|no"
   "git|required|no"
   "rg|required|yes"
@@ -51,6 +53,29 @@ readonly TOOLS=(
   "claude|plugin|no"
   "node|plugin|yes"
   "gitleaks|optional|yes"
+)
+
+# Tool paths written into the daemon configuration: "<tool in the installed-tools log>|<file name>|<config key>".
+# The file is picked from the log entry by its basename (node's first logged path is the tree directory). git and claude are never
+# installed by this script and have no row here; explore.bin.tsls is never written.
+readonly CONFIG_TOOL_KEYS=(
+  "rg|rg|explore.bin.rg"
+  "codebase-memory-mcp|codebase-memory-mcp|explore.bin.cbm"
+  "gitleaks|gitleaks|explore.bin.gitleaks"
+  "node|node|explore.bin.node"
+  "node|npx|explore.bin.npx"
+)
+
+# Keys that fall back to the absolute path of the command found in PATH when the log has no path for them: "<command>|<config key>".
+# The daemon's PATH is the unit's (/usr/local/bin:/usr/bin:/bin), so a bare default name would not find a tool kept elsewhere.
+readonly CONFIG_PATH_KEYS=(
+  "git|explore.bin.git"
+  "rg|explore.bin.rg"
+  "codebase-memory-mcp|explore.bin.cbm"
+  "node|explore.bin.node"
+  "claude|explore.bin.claude"
+  "gitleaks|explore.bin.gitleaks"
+  "npx|explore.bin.npx"
 )
 
 VERSION="latest"
@@ -65,6 +90,11 @@ PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
 BINARY_CHANGED=0
+SUMMARY=()       # "name<TAB>state" per step, filled by record_step
+CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
+CONFIG_ERROR=""  # message of the last failed config set
+ENTRY_VALUE=""   # value and source of the key last found by config_entry
+ENTRY_SOURCE=""
 
 usage() {
   cat <<'EOF'
@@ -94,6 +124,11 @@ die() {
   shift
   printf 'error: %s\n' "$*" >&2
   exit "$code"
+}
+
+# record_step <name> <state>: remembers one line of the final summary.
+record_step() {
+  SUMMARY+=("$1"$'\t'"$2")
 }
 
 # The script usually runs as `curl ... | bash`: stdin is the pipe, so questions go to the terminal itself.
@@ -416,22 +451,28 @@ decide_plugin() {
   fi
 }
 
-# install_plugin: carries out the decision of decide_plugin; runs last.
+# install_plugin: carries out the decision of decide_plugin; runs after the configuration so that the plugin finds a working daemon.
 install_plugin() {
-  [ "$INSTALL_PLUGIN" = 1 ] || return 0
+  if [ "$INSTALL_PLUGIN" != 1 ]; then
+    record_step plugin skipped
+    return 0
+  fi
   case $PLUGIN_ACTION in
   update)
     log "Plugin $PLUGIN_ID is installed: updating (restart Claude Code to apply)"
     claude plugin update "$PLUGIN_ID" </dev/null
+    record_step plugin updated
     ;;
   install)
     if ! claude plugin marketplace list --json </dev/null | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$MARKETPLACE_NAME\""; then
       claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null
     fi
     claude plugin install "$PLUGIN_ID" </dev/null
+    record_step plugin installed
     ;;
   *)
     log "Plugin $PLUGIN_ID: plugin not installed (run: claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID)"
+    record_step plugin skipped
     ;;
   esac
 }
@@ -655,14 +696,17 @@ place_tool() {
   write_log_entry "$tool" "$SRC_VERSION" "$joined"
   if [ -n "$entry" ]; then
     log "  $tool $SRC_VERSION updated"
+    record_step "$tool" updated
   else
     log "  $tool $SRC_VERSION installed"
+    record_step "$tool" installed
   fi
 }
 
 # install_tools: places every fetched tool, in TOOLS order. The first write below HOME happens here.
 install_tools() {
   local tool
+  if [ ${#TO_INSTALL[@]} -eq 0 ]; then record_step tools unchanged; fi
   for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
@@ -674,6 +718,7 @@ install_binary() {
   BINARY_CHANGED=0
   if [ -e "$bin/aidevassist" ] && [ -x "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
     log "  aidevassist ${VERSION#v} unchanged"
+    record_step aidevassist unchanged
     return 0
   fi
   if [ -e "$bin/aidevassist" ]; then had=1; fi
@@ -688,8 +733,10 @@ install_binary() {
   BINARY_CHANGED=1
   if [ "$had" = 1 ]; then
     log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
+    record_step aidevassist updated
   else
     log "  aidevassist ${VERSION#v} installed"
+    record_step aidevassist installed
   fi
 }
 
@@ -702,7 +749,7 @@ user_systemctl() {
 # when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
 # changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
 install_units() {
-  local dir unit verb changed=0 sums paths i=0
+  local dir unit verb changed=0 sums paths result=unchanged i=0
   dir=$(units_dir)
   mkdir -p "$dir"
   for unit in aidevassist.socket aidevassist.service; do
@@ -719,6 +766,7 @@ install_units() {
     mv -fT "$dir/.$unit.new" "$dir/$unit"
     changed=1
     log "  $unit $verb"
+    if [ "$verb" = updated ] || [ "$result" = unchanged ]; then result=$verb; fi
   done
   if [ "$changed" = 1 ]; then user_systemctl daemon-reload; fi
   systemctl --user is-enabled --quiet aidevassist.socket </dev/null || user_systemctl enable --now aidevassist.socket
@@ -728,6 +776,237 @@ install_units() {
   sums="$(sha256_of "$dir/aidevassist.socket"),$(sha256_of "$dir/aidevassist.service")"
   paths="$dir/aidevassist.socket,$dir/aidevassist.service"
   if [ "$(log_entry units)" != "$(printf '%s\t%s' "$sums" "$paths")" ]; then write_log_entry units "$sums" "$paths"; fi
+  record_step units "$result"
+}
+
+# config_snapshot: prints the full `config show` output (key TAB value TAB source TAB class TAB note per line); a failure ends the
+# installation, the message of the binary stays on the terminal.
+config_snapshot() {
+  local bin="$HOME/.local/bin/aidevassist" out
+  out=$("$bin" config show </dev/null) || die "$EXIT_FAILED" "aidevassist config show failed (see the message above)"
+  printf '%s\n' "$out"
+}
+
+# config_entry <key>: sets ENTRY_VALUE and ENTRY_SOURCE (daemon = set in the file, default otherwise) and returns 0 when `config show`
+# lists the key; returns 1 when the key is absent. Parameter expansion instead of `read` with a tab IFS, which would collapse empty fields.
+# The result goes through globals, not stdout: a `$(...)` call could not tell a failed `config show` (exit) from an absent key.
+config_entry() {
+  local snap line rest
+  snap=$(config_snapshot) || exit "$EXIT_FAILED"
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = "$1" ] || continue
+    rest=${line#*$'\t'}
+    ENTRY_VALUE=${rest%%$'\t'*}
+    rest=${rest#*$'\t'}
+    ENTRY_SOURCE=${rest%%$'\t'*}
+    return 0
+  done <<<"$snap"
+  return 1
+}
+
+# config_set_raw <key> <value>: an unconditional `config set`; CONFIG_ERROR holds the message of a failed call.
+config_set_raw() {
+  local bin="$HOME/.local/bin/aidevassist"
+  CONFIG_ERROR=$("$bin" config set "$1" "$2" </dev/null 2>&1) || return 1
+}
+
+# config_put <key> <value>: like config_set_raw, but a key that is explicit in the file with an equal value is left alone.
+config_put() {
+  if config_entry "$1" && [ "$ENTRY_SOURCE" = daemon ] && [ "$ENTRY_VALUE" = "$2" ]; then return 0; fi
+  config_set_raw "$1" "$2"
+}
+
+# logged_path <tool> <basename>: prints the path of the tool's log entry whose basename matches; nothing otherwise.
+logged_path() {
+  local entry p paths=()
+  entry=$(log_entry "$1")
+  [ -n "$entry" ] || return 0
+  IFS=, read -r -a paths <<<"${entry#*$'\t'}"
+  for p in "${paths[@]}"; do
+    if [ "${p##*/}" = "$2" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+}
+
+# config_value_given <key>: succeeds when a --set names the key.
+config_value_given() {
+  local kv
+  for kv in "${CONFIG_VALUES[@]}"; do
+    if [ "${kv%%=*}" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
+# configure_tools: writes the paths of the tools in the installed-tools log. A key named by --set wins; a path that is not executable
+# is skipped with a warning; explore.bin.npx is skipped without a message when the binary does not know the key. Then every key of
+# CONFIG_PATH_KEYS that is still unset (not given, not in the log, not set in the configuration file, known to the binary) gets the
+# absolute path of `command -v <command>` when it resolves to an executable file.
+configure_tools() {
+  local row tool file key path cmd
+  for row in "${CONFIG_TOOL_KEYS[@]}"; do
+    IFS='|' read -r tool file key <<<"$row"
+    path=$(logged_path "$tool" "$file")
+    [ -n "$path" ] || continue
+    if config_value_given "$key"; then continue; fi
+    if [ ! -x "$path" ]; then
+      warn "$path is not executable; $key is not set"
+      continue
+    fi
+    if [ "$key" = explore.bin.npx ] && ! config_entry "$key"; then continue; fi
+    config_put "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
+  done
+  for row in "${CONFIG_PATH_KEYS[@]}"; do
+    IFS='|' read -r cmd key <<<"$row"
+    if config_value_given "$key"; then continue; fi
+    config_entry "$key" || continue
+    if [ "$ENTRY_SOURCE" = daemon ]; then continue; fi
+    path=$(command -v "$cmd" 2>/dev/null) || continue
+    case $path in /*) ;; *) continue ;; esac
+    [ -x "$path" ] || continue
+    config_put "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
+  done
+}
+
+# configure_values: passes every --set key=value to `config set`; the binary alone judges the value (every failure is a usage error).
+configure_values() {
+  local kv
+  for kv in "${CONFIG_VALUES[@]}"; do
+    config_put "${kv%%=*}" "${kv#*=}" || die "$EXIT_USAGE" "--set $kv: $CONFIG_ERROR"
+  done
+}
+
+# ask_value <key> <default> <prompt>: asks on the terminal until the binary accepts the answer. Enter takes the default (the prompt
+# text comes from the binary, this adds only the default); an empty answer without a default and a rejected value are asked again.
+# There is no decline: Ctrl-C aborts and a re-run continues, because every step is idempotent.
+ask_value() {
+  local key=$1 default=$2 prompt=$3 answer
+  while :; do
+    printf '%s%s: ' "$prompt" "${default:+ [$default]}" >/dev/tty
+    read -r answer </dev/tty || die "$EXIT_CONFIG" "no answer for $key; pass --set $key=value"
+    answer=${answer:-$default}
+    [ -n "$answer" ] || continue
+    if config_set_raw "$key" "$answer"; then return 0; fi
+    printf '%s\n' "$CONFIG_ERROR" >/dev/tty
+  done
+}
+
+# configure_missing: loops over `config check --format tsv` (lines: key TAB default TAB prompt) until it reports nothing.
+# Exit 0 is done, 3 is a question round, any other code is a step failure. Without --yes and without a terminal it dies before
+# asking anything and lists every key of the round. A key that is still reported after its config set is a failure (progress guard).
+configure_missing() {
+  local bin="$HOME/.local/bin/aidevassist" asked=" " round out rc line key rest default prompt keys=()
+  while :; do
+    rc=0
+    out=$("$bin" config check --format tsv </dev/null) || rc=$?
+    case $rc in
+    0) return 0 ;;
+    3) ;;
+    *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
+    esac
+    if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
+      keys=()
+      while IFS= read -r line; do
+        if [ -n "$line" ]; then keys+=("${line%%$'\t'*}"); fi
+      done <<<"$out"
+      die "$EXIT_CONFIG" "configuration values are missing: ${keys[*]} (pass --set key=value for each, or run the installer in a terminal)"
+    fi
+    round=" "
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      key=${line%%$'\t'*}
+      case $round in *" $key "*) continue ;; esac
+      rest=${line#*$'\t'}
+      default=${rest%%$'\t'*}
+      prompt=${rest#*$'\t'}
+      case $asked in *" $key "*) die "$EXIT_FAILED" "config set $key did not satisfy config check" ;; esac
+      if [ "$ASSUME_YES" = 1 ]; then
+        [ -n "$default" ] || die "$EXIT_CONFIG" "no default for $key; pass --set $key=value"
+        config_set_raw "$key" "$default" || die "$EXIT_FAILED" "default for $key rejected: $CONFIG_ERROR"
+      else
+        ask_value "$key" "$default" "$prompt"
+      fi
+      round+="$key "
+    done <<<"$out"
+    asked+=${round# }
+  done
+}
+
+# configure: writes tool paths and --set values through the binary, asks for or defaults the keys `config check` still reports, then reloads an active daemon when the configuration changed
+# (compared by the `config show` output before and after). Every step is idempotent: a second run writes and reloads nothing.
+configure() {
+  local before after
+  log "Configuration:"
+  before=$(config_snapshot)
+  configure_tools
+  configure_values
+  configure_missing
+  after=$(config_snapshot)
+  CONFIG_CHANGED=0
+  if [ "$after" != "$before" ]; then CONFIG_CHANGED=1; fi
+  if [ "$CONFIG_CHANGED" = 1 ]; then
+    log "  configuration updated"
+    record_step config updated
+  else
+    log "  configuration unchanged"
+    record_step config unchanged
+  fi
+  if [ "$CONFIG_CHANGED" = 1 ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
+    user_systemctl reload aidevassist.service
+    log "  aidevassist.service reloaded"
+  fi
+}
+
+# warm_lsp: `aidevassist lsp warm` fills the npx cache of the language servers. Skipped for --no-plugin, without npx (neither
+# ~/.local/bin/npx nor npx in PATH) and when `config show` has no explore.bin.npx (a binary without the key). Exit 2 means the binary has
+# no such subcommand (skipped); any other failure, including the 300 s timeout (124), only warns. It never fails the installation.
+# npx is a script with `#!/usr/bin/env node`, and this script's PATH lacks ~/.local/bin, so it runs with it prepended.
+warm_lsp() {
+  local bin="$HOME/.local/bin/aidevassist" rc=0
+  if [ "$INSTALL_PLUGIN" != 1 ] ||
+    { [ ! -x "$HOME/.local/bin/npx" ] && ! command -v npx >/dev/null 2>&1; } ||
+    ! config_entry explore.bin.npx; then
+    record_step "language servers" skipped
+    return 0
+  fi
+  log "Language servers: warming the npx cache (up to 5 minutes)"
+  PATH="$HOME/.local/bin:$PATH" timeout 300 "$bin" lsp warm </dev/null || rc=$?
+  case $rc in
+  0)
+    log "  language servers warmed"
+    record_step "language servers" warmed
+    ;;
+  2) record_step "language servers" skipped ;;
+  *)
+    warn "language servers will be downloaded on first use"
+    record_step "language servers" failed
+    ;;
+  esac
+}
+
+# verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
+# starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
+verify() {
+  local bin="$HOME/.local/bin/aidevassist" v err entry nl=$'\n' no_path=0
+  v=$(binary_version "$bin")
+  [ -n "$v" ] || die "$EXIT_FAILED" "the installed aidevassist does not report a version"
+  log "aidevassist $v"
+  err=$(timeout 10 "$bin" cli health </dev/null 2>&1 >/dev/null) ||
+    die "$EXIT_FAILED" "aidevassist did not answer on its socket: $err${nl}  systemctl --user status aidevassist.socket${nl}  journalctl --user -u aidevassist -n 20"
+  "$bin" doctor </dev/null || warn "doctor reported problems (informational, the installation is complete)"
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) no_path=1 ;; esac
+  if [ "$no_path" = 1 ]; then log "$HOME/.local/bin is not in your PATH, so new shells will not find aidevassist"; fi
+  log ""
+  log "Summary:"
+  for entry in "${SUMMARY[@]}"; do
+    printf '  %-18s %s\n' "${entry%%$'\t'*}" "${entry#*$'\t'}"
+  done
+  log ""
+  log "Next steps:"
+  if [ "$INSTALL_PLUGIN" = 1 ] && [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
+  log "  - Run claude and log in if you have not done so yet"
+  if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
 }
 
 main() {
@@ -743,9 +1022,10 @@ main() {
   install_tools
   install_binary
   install_units
+  configure
+  warm_lsp
   install_plugin
-  # Configuration, language-server warm-up and verification follow with R3c.
-  die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
+  verify
 }
 
 main "$@"

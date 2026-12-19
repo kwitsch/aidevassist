@@ -65,9 +65,17 @@ func runConfigCheck(args []string, stdout, stderr io.Writer) int {
 	code := 0
 	needed := cfg.Missing()
 
+	seen := map[string]bool{}
+	for _, k := range needed {
+		seen[k.Name] = true
+	}
+
 	for _, p := range problems {
 		if k, ok := config.Lookup(p.Key); ok && k.Required {
-			needed = append(needed, k)
+			if !seen[k.Name] {
+				seen[k.Name] = true
+				needed = append(needed, k)
+			}
 
 			continue
 		}
