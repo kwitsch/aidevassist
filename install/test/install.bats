@@ -146,6 +146,13 @@ release_fixture() {
   fake_release 0.1.0 arm64
 }
 
+# file_sha <file>: the hex sha256 of a file.
+file_sha() {
+  local sum
+  sum=$(sha256sum <"$1")
+  printf '%s\n' "${sum%% *}"
+}
+
 # home_snapshot: every path below HOME, sorted; compare two snapshots for "HOME unchanged".
 home_snapshot() {
   find "$HOME" -mindepth 1 | sort
@@ -975,4 +982,54 @@ exit 0"
   [ "$status" -eq 70 ]
   [[ "$output" == *"Release: aidevassist v0.1.0"* ]]
   [[ "$output" != *"(installed:"* ]]
+}
+
+@test "a unit file that differs from the release and was not installed by this script aborts with 64 before anything is written" {
+  dir="$HOME/.config/systemd/user"
+  put_file "$dir/aidevassist.service" 'hand written'
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"$dir/aidevassist.service was not overwritten"* ]]
+  [ "$(cat "$dir/aidevassist.service")" = 'hand written' ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "a unit file equal to the release is no question" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  cp "$(release_src amd64)/units/aidevassist.socket" "$(release_src amd64)/units/aidevassist.service" "$dir/"
+  install
+  [ "$status" -eq 70 ]
+}
+
+@test "a unit file this script installed earlier is no question when the release changed" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  printf 'old socket\n' >"$dir/aidevassist.socket"
+  printf 'old service\n' >"$dir/aidevassist.service"
+  seed_log units "$(file_sha "$dir/aidevassist.socket"),$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket,$dir/aidevassist.service"
+  install
+  [ "$status" -eq 70 ]
+}
+
+@test "a unit file edited by hand after the installation counts as foreign" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  printf 'old socket\n' >"$dir/aidevassist.socket"
+  printf 'old service\n' >"$dir/aidevassist.service"
+  seed_log units "$(file_sha "$dir/aidevassist.socket"),$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket,$dir/aidevassist.service"
+  printf 'edited\n' >>"$dir/aidevassist.service"
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"$dir/aidevassist.service was not overwritten"* ]]
+  [ "$(tail -n 1 "$dir/aidevassist.service")" = edited ]
+}
+
+@test "a unit directory path with a comma is refused" {
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/a,b"
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"the systemd user unit directory must not contain a comma, tab or newline"* ]]
 }

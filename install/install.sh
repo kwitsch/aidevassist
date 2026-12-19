@@ -493,6 +493,30 @@ fetch_release() {
   done
 }
 
+# units_dir: where the systemd user units live.
+units_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
+
+# check_units: a unit file that exists, differs from the release and is not the content this script logged (per-file sha256
+# in the `units` line of the installed-tools log) is foreign: ask before it is overwritten. Runs before any write;
+# no terminal or a "no" aborts with exit 64, --yes overwrites.
+check_units() {
+  local dir unit target entry logged=() i=0
+  dir=$(units_dir)
+  case $dir in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "the systemd user unit directory must not contain a comma, tab or newline" ;; esac
+  entry=$(log_entry units)
+  IFS=, read -r -a logged <<<"${entry%%$'\t'*}" # per-file sha256 this script installed: socket, service
+  for unit in aidevassist.socket aidevassist.service; do
+    target=$dir/$unit
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      if ! cmp -s "$DL_DIR/release/units/$unit" "$target" && [ "$(sha256_of "$target")" != "${logged[i]:-}" ]; then
+        ask_yes_no "$target differs from the release and was not installed by this script. Overwrite it?" ||
+          die "$EXIT_USAGE" "$target was not overwritten"
+      fi
+    fi
+    i=$((i + 1))
+  done
+}
+
 # tool_level <tool>: prints the level of a tool from TOOLS.
 tool_level() {
   local entry tool level
@@ -626,10 +650,11 @@ main() {
   decide_plugin
   resolve_version
   fetch_release
+  check_units
   fetch_tools
   install_tools
   install_plugin
-  # The remaining steps (check of foreign units, binary, units, configuration, verification)
+  # The remaining steps (binary, units, configuration, verification)
   # follow with R3b and R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
