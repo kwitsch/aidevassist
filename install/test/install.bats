@@ -9,7 +9,7 @@ setup() {
   stub id 'echo 1000'
   for tool in curl tar sha256sum mktemp systemctl git rg codebase-memory-mcp claude gitleaks typescript-language-server; do stub "$tool" 'exit 0'; done
   stub node 'echo v26.1.0'
-  ln -s "$(command -v cat)" "$BIN/cat"
+  for tool in cat grep; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
 }
 
 # stub <name> <body>: an executable in the stub PATH.
@@ -94,4 +94,70 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
   rm "$BIN/rg"
   install --yes --no-tools
   [ "$status" -eq 2 ]
+}
+
+# claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries.
+claude_stub() {
+  CLAUDE_LOG="$BATS_TEST_TMPDIR/claude.log"
+  printf '%s' "$1" >"$BATS_TEST_TMPDIR/plugins.json"
+  printf '%s' "$2" >"$BATS_TEST_TMPDIR/marketplaces.json"
+  : >"$CLAUDE_LOG"
+  stub claude "echo \"\$*\" >>'$CLAUDE_LOG'
+case \"\$*\" in
+  'plugin list --json') cat '$BATS_TEST_TMPDIR/plugins.json' ;;
+  'plugin marketplace list --json') cat '$BATS_TEST_TMPDIR/marketplaces.json' ;;
+esac"
+}
+
+@test "a missing claude aborts hard, even with --yes, and does not try to install it" {
+  rm "$BIN/claude"
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"Claude Code is not installed"* ]]
+  [[ "$output" != *"Install claude"* ]]
+}
+
+@test "--no-plugin does not need claude" {
+  rm "$BIN/claude"
+  install --no-plugin
+  [ "$status" -eq 70 ]
+  [[ "$output" != *"Claude Code is not installed"* ]]
+}
+
+@test "an installed plugin is updated, not installed again" {
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins", "version": "0.1.0"}]' '[{"name": "kwitsch-plugins"}]'
+  install
+  [ "$status" -eq 70 ]
+  grep -qx 'plugin update aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  ! grep -q 'plugin install' "$CLAUDE_LOG"
+}
+
+@test "a missing plugin is installed with --yes, adding the marketplace first when it is absent" {
+  claude_stub '[{"id": "other@somewhere"}]' '[]'
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -qx 'plugin marketplace add kwitsch/claude-plugins' "$CLAUDE_LOG"
+  grep -qx 'plugin install aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  ! grep -q 'plugin update' "$CLAUDE_LOG"
+}
+
+@test "a missing plugin is installed without re-adding a known marketplace" {
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install --yes
+  grep -qx 'plugin install aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  ! grep -q 'marketplace add' "$CLAUDE_LOG"
+}
+
+@test "a missing plugin is not installed when the question is not answered with yes" {
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install
+  [ "$status" -eq 70 ]
+  ! grep -q 'plugin install' "$CLAUDE_LOG"
+  [[ "$output" == *"plugin not installed"* ]]
+}
+
+@test "--no-plugin never touches the plugin" {
+  claude_stub '[]' '[]'
+  install --yes --no-plugin
+  ! grep -q 'plugin' "$CLAUDE_LOG"
 }

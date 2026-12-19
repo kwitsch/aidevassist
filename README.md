@@ -47,7 +47,7 @@ Plugin publishing is off until both exist in the repository settings:
 - variable `PLUGIN_RELEASE` = `true`
 - secret `RELEASE_TOKEN`: fine-grained PAT with Contents read/write on `kwitsch/claude-plugins`
 
-The marketplace entry itself is added by hand once: `{ "name": "aidevassist", "source": "./plugins/aidevassist", "category": "development" }`.
+The marketplace entry (`aidevassist` in `.claude-plugin/marketplace.json` of `kwitsch/claude-plugins`) is added by hand once. The first release, `aidevassist-0.1.0`, is made by pushing that tag after enabling publishing.
 
 ## License
 
