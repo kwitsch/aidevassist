@@ -491,7 +491,9 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   install --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
-  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error."* ]]
+  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
+  [[ "$output" == *"--uninstall         remove the units, the binary and the plugin (asks first)"* ]]
+  [[ "$output" == *"--purge             with --uninstall: also remove configuration, state and the tools this script installed"* ]]
 }
 
 @test "--no-tools never offers an installation" {
@@ -500,7 +502,8 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   [ "$status" -eq 2 ]
 }
 
-# claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries.
+# claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries;
+# `plugin uninstall` empties the plugin list, or exits 1 while claude.fail-uninstall exists in $BATS_TEST_TMPDIR.
 claude_stub() {
   CLAUDE_LOG="$BATS_TEST_TMPDIR/claude.log"
   printf '%s' "$1" >"$BATS_TEST_TMPDIR/plugins.json"
@@ -511,6 +514,9 @@ echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
 case \"\$*\" in
   'plugin list --json') cat '$BATS_TEST_TMPDIR/plugins.json' ;;
   'plugin marketplace list --json') cat '$BATS_TEST_TMPDIR/marketplaces.json' ;;
+  'plugin uninstall'*)
+    [ ! -e '$BATS_TEST_TMPDIR/claude.fail-uninstall' ] || exit 1
+    printf '[]' >'$BATS_TEST_TMPDIR/plugins.json' ;;
 esac"
 }
 
@@ -1980,4 +1986,478 @@ install_fake_node() {
   install --yes
   [ "$status" -eq 0 ]
   [ "$(order_line '^aidevassist lsp warm')" -lt "$(order_line '^claude plugin update')" ]
+}
+
+# ---- uninstall ----
+
+# seed_installed: a complete installation below HOME as install.sh leaves it, plus things it must never touch:
+# binary, both unit files, config dir, state dir with trust store, a logged rg, a logged node tree with its three links, a
+# units line in the log, an unlogged gitleaks, an unrelated tool, an unlogged node-other tree, a claude that lists the plugin
+# and a systemctl stub.
+seed_installed() {
+  local tree="$HOME/.local/share/aidevassist/tools/node-26.15.1" n
+  put_binary "$HOME/.local/bin/aidevassist" 0.1.0
+  mkdir -p "$HOME/.config/systemd/user" "$HOME/.config/aidevassist" "$HOME/.local/state/aidevassist"
+  printf '[Socket]\n' >"$HOME/.config/systemd/user/aidevassist.socket"
+  printf '[Service]\n' >"$HOME/.config/systemd/user/aidevassist.service"
+  printf 'key = 1\n' >"$HOME/.config/aidevassist/config.toml"
+  printf '{}\n' >"$HOME/.local/state/aidevassist/trust.json"
+  put_file "$HOME/.local/bin/rg" 'rg'
+  seed_log rg 16.0.0 "$HOME/.local/bin/rg"
+  for n in node npm npx; do
+    put_file "$tree/bin/$n" "$n"
+    ln -s "$tree/bin/$n" "$HOME/.local/bin/$n"
+  done
+  seed_log node 26.15.1 "$tree,$HOME/.local/bin/node,$HOME/.local/bin/npm,$HOME/.local/bin/npx"
+  seed_log units "sum1,sum2" "$HOME/.config/systemd/user/aidevassist.socket,$HOME/.config/systemd/user/aidevassist.service"
+  put_file "$HOME/.local/bin/gitleaks" 'foreign gitleaks'
+  put_file "$HOME/.local/bin/other" 'other'
+  put_file "$HOME/.local/share/aidevassist/tools/node-other/marker" 'keep'
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[{"name": "kwitsch-plugins"}]'
+  systemctl_stub
+}
+
+@test "uninstall: without --yes and without a terminal the plan is printed, nothing is removed and the exit code is 64" {
+  local before
+  seed_installed
+  before=$(home_snapshot)
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"Will remove:"* ]]
+  [[ "$output" == *"  $HOME/.local/bin/aidevassist"* ]]
+  [[ "$output" == *"no terminal to confirm the removal; run with --yes to remove without asking"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "uninstall: --yes removes the binary without a terminal or a question and keeps configuration, state and tools" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ -f "$HOME/.config/aidevassist/config.toml" ]
+  [ -f "$HOME/.local/state/aidevassist/trust.json" ]
+  [ -f "$HOME/.local/bin/rg" ]
+  [ -d "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  step aidevassist removed
+  [[ "$output" == *"Summary:"* ]]
+  [[ "$output" == *"Kept: configuration, state and installed tools (--purge removes them)"* ]]
+  [[ "$output" == *"remove it with: rm -rf ~/.npm/_npx"* ]]
+  [[ "$output" != *"Remove all of this?"* ]]
+}
+
+@test "uninstall: an answer of n at the terminal declines with exit 64 and removes nothing" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_installed
+  tty_install 'n\n' --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"Remove all of this?"* ]]
+  [[ "$output" == *"nothing was removed"* ]]
+  [ -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: an answer of y at the terminal confirms the removal" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_installed
+  tty_install 'y\n' --uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: a plain Enter at the terminal confirms the removal" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_installed
+  tty_install '\n' --uninstall
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: with nothing to remove it says so and exits 0 without a terminal and without --yes" {
+  local before
+  before=$(home_snapshot)
+  install --uninstall
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  [[ "$output" != *"Will remove:"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "uninstall: a second run after a complete removal has nothing to remove" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  install --uninstall
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+}
+
+@test "uninstall: needs neither the base tools, nor Claude Code, nor a systemd user manager" {
+  seed_installed
+  rm "$BIN/tar" "$BIN/curl" "$BIN/systemctl" "$BIN/claude"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: root is refused before anything is removed" {
+  seed_installed
+  stub id 'echo 0'
+  install --uninstall --yes
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"as root"* ]]
+  [ -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "uninstall: --purge without --uninstall is still a usage error" {
+  install --purge
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"--purge needs --uninstall"* ]]
+}
+
+@test "uninstall: the script has no exit code 70 any more" {
+  refute_grep 'EXIT_NOT_IMPLEMENTED|exit 70' "$SCRIPT"
+}
+
+@test "uninstall: the socket is disabled, an active service is stopped, systemd is reloaded and both unit files are removed, in that order" {
+  seed_installed
+  : >"$BATS_TEST_TMPDIR/systemctl.active"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ "$(order_line '^systemctl --user disable --now aidevassist.socket$')" -lt "$(order_line '^systemctl --user stop aidevassist.service$')" ]
+  [ "$(order_line '^systemctl --user stop aidevassist.service$')" -lt "$(order_line '^systemctl --user daemon-reload$')" ]
+  step units removed
+}
+
+@test "uninstall: a service that is not active is not stopped" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  grep -qx -- '--user disable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "uninstall: the units line leaves the log, the tool lines stay and configuration and state are kept" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  refute_grep $'^units\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  grep -q $'^rg\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  grep -q $'^node\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  [ -f "$HOME/.config/aidevassist/config.toml" ]
+  [ -f "$HOME/.local/state/aidevassist/trust.json" ]
+}
+
+@test "uninstall: the plan lists the unit files and an unconfirmed removal makes no systemctl call" {
+  seed_installed
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  $HOME/.config/systemd/user/aidevassist.socket"* ]]
+  [[ "$output" == *"  $HOME/.config/systemd/user/aidevassist.service"* ]]
+  [ -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: with only the service file present the socket is not disabled, the file is removed and a second run succeeds" {
+  seed_installed
+  rm "$HOME/.config/systemd/user/aidevassist.socket"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  refute_grep 'disable' "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+}
+
+@test "uninstall: with only the socket file present it is disabled, the file is removed and a second run succeeds" {
+  seed_installed
+  rm "$HOME/.config/systemd/user/aidevassist.service"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  grep -qx -- '--user disable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+}
+
+@test "uninstall: a second run after the units are gone makes no systemctl call" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  rm -f "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: a failing disable exits 1 naming the command and leaves the binary and the unit files" {
+  seed_installed
+  systemctl_stub disable
+  install --uninstall --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl --user disable --now aidevassist.socket failed"* ]]
+  [ -e "$HOME/.local/bin/aidevassist" ]
+  [ -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+}
+
+@test "uninstall: an unreachable systemd user manager only warns, the files are removed and no unit is touched through systemctl" {
+  seed_installed
+  systemctl_stub show-environment
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: systemd user manager not reachable: unit files are removed without stopping the daemon"* ]]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  refute_grep 'disable|stop|daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "uninstall: the plugin is uninstalled after the units, the marketplace stays" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  grep -qx 'plugin uninstall aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  refute_grep 'marketplace (add|remove)' "$CLAUDE_LOG"
+  step plugin removed
+  [ "$(order_line '^systemctl --user daemon-reload$')" -lt "$(order_line '^claude plugin uninstall ')" ]
+}
+
+@test "uninstall: the summary lists units, binary and plugin in that order" {
+  local rows
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  rows=$(grep -E '^  (units|aidevassist|plugin) ' <<<"$output" | tr -s ' ' | tr '\n' ';')
+  [ "$rows" = " units removed; aidevassist removed; plugin removed;" ]
+}
+
+@test "uninstall: an unconfirmed removal lists the plugin and does not uninstall it" {
+  seed_installed
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  Claude Code plugin aidevassist@kwitsch-plugins"* ]]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+}
+
+@test "uninstall: without claude the plugin step is skipped with a note and everything else is removed" {
+  seed_installed
+  rm "$BIN/claude"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  step plugin skipped
+  [[ "$output" == *"claude not found: the plugin is left alone"* ]]
+}
+
+@test "uninstall: a plugin that is not listed is not uninstalled and the step is absent" {
+  seed_installed
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  step plugin absent
+}
+
+@test "uninstall: a failing claude plugin uninstall exits 1 after the units and the binary are gone, a rerun removes the plugin only" {
+  seed_installed
+  : >"$BATS_TEST_TMPDIR/claude.fail-uninstall"
+  install --uninstall --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"claude plugin uninstall aidevassist@kwitsch-plugins failed"* ]]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  rm "$BATS_TEST_TMPDIR/claude.fail-uninstall"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$HOME/.local/bin/aidevassist"* ]]
+  step units absent
+  step aidevassist absent
+  step plugin removed
+}
+
+@test "uninstall: a second run after a complete removal makes no plugin uninstall and no systemctl call" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  : >"$CLAUDE_LOG"
+  rm -f "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: --purge --yes removes units, binary, plugin, configuration, state and exactly the logged tools and leaves foreign files byte-equal" {
+  seed_installed
+  cp "$HOME/.local/bin/gitleaks" "$BATS_TEST_TMPDIR/gitleaks.orig"
+  cp "$HOME/.local/bin/other" "$BATS_TEST_TMPDIR/other.orig"
+  cp "$HOME/.local/share/aidevassist/tools/node-other/marker" "$BATS_TEST_TMPDIR/marker.orig"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ ! -e "$HOME/.local/state/aidevassist" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ ! -e "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  [ ! -L "$HOME/.local/bin/node" ]
+  [ ! -L "$HOME/.local/bin/npm" ]
+  [ ! -L "$HOME/.local/bin/npx" ]
+  cmp "$HOME/.local/bin/gitleaks" "$BATS_TEST_TMPDIR/gitleaks.orig"
+  cmp "$HOME/.local/bin/other" "$BATS_TEST_TMPDIR/other.orig"
+  cmp "$HOME/.local/share/aidevassist/tools/node-other/marker" "$BATS_TEST_TMPDIR/marker.orig"
+  grep -qx 'plugin uninstall aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  refute_grep 'marketplace remove' "$CLAUDE_LOG"
+  step units removed
+  step aidevassist removed
+  step plugin removed
+  step tools removed
+  step config removed
+  step state removed
+  [[ "$output" != *"Kept:"* ]]
+  [[ "$output" == *"remove it with: rm -rf ~/.npm/_npx"* ]]
+}
+
+@test "uninstall: without a terminal --purge lists configuration, state and tool paths and removes nothing" {
+  local before
+  seed_installed
+  before=$(home_snapshot)
+  install --uninstall --purge
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  $HOME/.config/aidevassist"* ]]
+  [[ "$output" == *"  $HOME/.local/state/aidevassist"* ]]
+  [[ "$output" == *"  $HOME/.local/bin/rg"* ]]
+  [[ "$output" == *"  $HOME/.local/share/aidevassist/tools/node-26.15.1"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+}
+
+@test "uninstall: --purge twice succeeds both times and the second run has nothing to remove" {
+  seed_installed
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  : >"$CLAUDE_LOG"
+  rm -f "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: a purge after a plain uninstall removes the leftovers, which keep their tool lines" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ -f "$HOME/.local/bin/rg" ]
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ ! -e "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ ! -e "$HOME/.local/state/aidevassist" ]
+  step units absent
+  step aidevassist absent
+  step tools removed
+}
+
+@test "uninstall: tools that are not in the log and malformed log lines are never removed" {
+  local log="$HOME/.local/state/aidevassist/installed-tools.tsv"
+  claude_stub '[]' '[]'
+  systemctl_stub
+  put_file "$HOME/.local/bin/rg" 'user rg'
+  put_file "$HOME/.local/bin/gitleaks" 'user gitleaks'
+  put_file "$HOME/.local/bin/junk-a" 'a'
+  put_file "$HOME/.local/bin/junk-b" 'b'
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'cbm'
+  seed_log codebase-memory-mcp 0.13.0 "$HOME/.local/bin/codebase-memory-mcp"
+  printf 'gitleaks\t8.30.1\n' >>"$log"
+  printf 'junk\t1\t%s\t%s\n' "$HOME/.local/bin/junk-a" "$HOME/.local/bin/junk-b" >>"$log"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  grep -qx 'user rg' "$HOME/.local/bin/rg"
+  grep -qx 'user gitleaks' "$HOME/.local/bin/gitleaks"
+  [ -f "$HOME/.local/bin/junk-a" ]
+  [ -f "$HOME/.local/bin/junk-b" ]
+  [ ! -e "$HOME/.local/bin/codebase-memory-mcp" ]
+}
+
+@test "uninstall: a tampered log never removes a path outside the places where the installer writes tools" {
+  local tools="$HOME/.local/share/aidevassist/tools"
+  claude_stub '[]' '[]'
+  systemctl_stub
+  put_file "$HOME/.local/bin/rg" 'rg'
+  seed_log rg 16.0.0 "$HOME/.local/bin/rg"
+  put_file "$HOME/outside/file" 'keep'
+  put_file "$HOME/.local/x" 'keep'
+  put_file "$HOME/.local/bin/d/f" 'keep'
+  mkdir -p "$tools/node-9"
+  put_file "$HOME/.local/outside2" 'keep'
+  put_file "$BATS_TEST_TMPDIR/outside3" 'keep'
+  seed_log evil 1 "$HOME/outside/file,$HOME/.local/bin/../x,$HOME/.local/bin/d/f,$tools/node-9/../../../../outside2,$BATS_TEST_TMPDIR/outside3,$HOME/.local/bin,$HOME/.local/bin/."
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ -f "$HOME/outside/file" ]
+  [ -f "$HOME/.local/x" ]
+  [ -f "$HOME/.local/bin/d/f" ]
+  [ -f "$HOME/.local/outside2" ]
+  [ -f "$BATS_TEST_TMPDIR/outside3" ]
+  [ -d "$HOME/.local/bin" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [[ "$output" == *"warning: $HOME/outside/file is listed in the installed-tools log but not where this script installs tools; it is left alone"* ]]
+  [[ "$output" == *"warning: $HOME/.local/bin/. is listed in the installed-tools log but not where this script installs tools; it is left alone"* ]]
+}
+
+@test "uninstall: a logged path that is a symlink to a foreign directory loses the link only" {
+  claude_stub '[]' '[]'
+  systemctl_stub
+  mkdir -p "$HOME/foreign-dir" "$HOME/.local/bin"
+  printf 'data\n' >"$HOME/foreign-dir/file"
+  ln -s "$HOME/foreign-dir" "$HOME/.local/bin/linked"
+  seed_log linked 1 "$HOME/.local/bin/linked"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -L "$HOME/.local/bin/linked" ]
+  grep -qx data "$HOME/foreign-dir/file"
+}
+
+@test "uninstall: XDG_CONFIG_HOME and XDG_STATE_HOME move the units, the configuration, the state and the log, and the default locations stay" {
+  export XDG_CONFIG_HOME="$HOME/xc" XDG_STATE_HOME="$HOME/xs"
+  claude_stub '[]' '[]'
+  systemctl_stub
+  mkdir -p "$XDG_CONFIG_HOME/systemd/user" "$XDG_CONFIG_HOME/aidevassist" "$XDG_STATE_HOME/aidevassist" "$HOME/.config/aidevassist"
+  printf '[Socket]\n' >"$XDG_CONFIG_HOME/systemd/user/aidevassist.socket"
+  printf '[Service]\n' >"$XDG_CONFIG_HOME/systemd/user/aidevassist.service"
+  printf 'x\n' >"$XDG_CONFIG_HOME/aidevassist/config.toml"
+  printf 'x\n' >"$HOME/.config/aidevassist/config.toml"
+  put_file "$HOME/.local/bin/rg" 'rg'
+  printf 'rg\t16.0.0\t%s\n' "$HOME/.local/bin/rg" >"$XDG_STATE_HOME/aidevassist/installed-tools.tsv"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$XDG_CONFIG_HOME/systemd/user/aidevassist.socket" ]
+  [ ! -e "$XDG_CONFIG_HOME/systemd/user/aidevassist.service" ]
+  [ ! -e "$XDG_CONFIG_HOME/aidevassist" ]
+  [ ! -e "$XDG_STATE_HOME/aidevassist" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ -f "$HOME/.config/aidevassist/config.toml" ]
+}
+
+@test "uninstall: a relative XDG_STATE_HOME is skipped with a warning while the rest is purged" {
+  claude_stub '[]' '[]'
+  systemctl_stub
+  mkdir -p "$HOME/.config/aidevassist" "$HOME/.local/state/aidevassist"
+  printf 'x\n' >"$HOME/.config/aidevassist/config.toml"
+  export XDG_STATE_HOME=relative-state
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: relative-state/aidevassist is not an absolute path; it is left alone"* ]]
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ -d "$HOME/.local/state/aidevassist" ]
 }

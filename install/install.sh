@@ -11,7 +11,6 @@ readonly EXIT_FAILED=1
 readonly EXIT_MISSING_TOOL=2
 readonly EXIT_CONFIG=3
 readonly EXIT_USAGE=64
-readonly EXIT_NOT_IMPLEMENTED=70
 readonly NODE_MIN_MAJOR=26
 readonly MARKETPLACE_NAME="kwitsch-plugins"
 readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
@@ -95,6 +94,21 @@ CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
 CONFIG_ERROR=""  # message of the last failed config set
 ENTRY_VALUE=""   # value and source of the key last found by config_entry
 ENTRY_SOURCE=""
+# uninstall plan, filled by plan_uninstall: 1 when ~/.local/bin/aidevassist exists
+RM_BINARY=0
+# uninstall plan: the existing unit files
+RM_UNITS=()
+# uninstall plan: 1 when claude lists the plugin
+RM_PLUGIN=0
+# uninstall plan: why the plugin is left alone (claude is missing)
+PLUGIN_NOTE=""
+# uninstall plan (--purge): the existing configuration and state directories
+RM_DIRS=()
+# uninstall plan (--purge): logged tool paths that pass purge_path_ok and exist
+RM_TOOLS=()
+
+# binary_path: where the installer puts the aidevassist binary.
+binary_path() { printf '%s\n' "$HOME/.local/bin/aidevassist"; }
 
 usage() {
   cat <<'EOF'
@@ -109,11 +123,11 @@ Options:
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
   --no-plugin         do not install the Claude Code plugin (also skips node)
   --no-tools          never install missing tools
-  --uninstall         remove units, binary and plugin
-  --purge             with --uninstall: also remove configuration, state and tools this script installed
+  --uninstall         remove the units, the binary and the plugin (asks first)
+  --purge             with --uninstall: also remove configuration, state and the tools this script installed
   -h, --help          show this help
 
-Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error.
+Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
 EOF
 }
 
@@ -261,19 +275,25 @@ log_entry() {
   done <"$log"
 }
 
+# log_without <tool>: prints the lines of the installed-tools log that belong to every other tool.
+log_without() {
+  local log line
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = "$1" ] || printf '%s\n' "$line"
+  done <"$log"
+}
+
 # write_log_entry <tool> <version> <paths>: replaces the tool's line in the installed-tools log through a temporary file
 # in the same directory. Called only after the tool is placed and its version check passed.
 write_log_entry() {
-  local log dir tmp line
+  local log dir tmp
   log=$(tools_log)
   dir=${log%/*}
   mkdir -p "$dir"
   tmp=$(mktemp "$dir/.installed-tools.XXXXXX")
-  if [ -f "$log" ]; then
-    while IFS= read -r line; do
-      [ "${line%%$'\t'*}" = "$1" ] || printf '%s\n' "$line"
-    done <"$log" >"$tmp"
-  fi
+  log_without "$1" >"$tmp"
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$tmp"
   mv -f "$tmp" "$log"
 }
@@ -330,11 +350,16 @@ tool_state() {
   echo ok
 }
 
+# check_user: refuses a HOME that the log format cannot hold and refuses root.
+check_user() {
+  case $HOME in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "HOME must not contain a comma, tab or newline" ;; esac
+  [ "$(id -u)" != 0 ] || die "$EXIT_USAGE" "do not run this script as root; it installs into your home directory"
+}
+
 preflight() {
   local entry tool level missing=()
   detect_platform
-  case $HOME in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "HOME must not contain a comma, tab or newline" ;; esac
-  [ "$(id -u)" != 0 ] || die "$EXIT_USAGE" "do not run this script as root; it installs into your home directory"
+  check_user
   for entry in "${TOOLS[@]}"; do
     IFS='|' read -r tool level _ <<<"$entry"
     if [ "$level" = base ] && [ "$(tool_state "$tool")" != ok ]; then missing+=("$tool"); fi
@@ -434,6 +459,12 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
+# plugin_installed: succeeds when Claude Code lists the aidevassist plugin.
+plugin_installed() {
+  # claude reads stdin; in `curl | bash` that is the script itself
+  claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""
+}
+
 # decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
 # Claude Code itself must exist (preflight).
 decide_plugin() {
@@ -441,8 +472,7 @@ decide_plugin() {
     PLUGIN_ACTION=skip
     return 0
   }
-  # claude reads stdin; in `curl | bash` that is the script itself
-  if claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""; then
+  if plugin_installed; then
     PLUGIN_ACTION=update
   elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
     PLUGIN_ACTION=install
@@ -985,10 +1015,20 @@ warm_lsp() {
   esac
 }
 
+# print_summary: the "Summary:" block with one row per recorded step.
+print_summary() {
+  local entry
+  log ""
+  log "Summary:"
+  for entry in "${SUMMARY[@]}"; do
+    printf '  %-18s %s\n' "${entry%%$'\t'*}" "${entry#*$'\t'}"
+  done
+}
+
 # verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
 # starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
 verify() {
-  local bin="$HOME/.local/bin/aidevassist" v err entry nl=$'\n' no_path=0
+  local bin="$HOME/.local/bin/aidevassist" v err nl=$'\n' no_path=0
   v=$(binary_version "$bin")
   [ -n "$v" ] || die "$EXIT_FAILED" "the installed aidevassist does not report a version"
   log "aidevassist $v"
@@ -997,11 +1037,7 @@ verify() {
   "$bin" doctor </dev/null || warn "doctor reported problems (informational, the installation is complete)"
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) no_path=1 ;; esac
   if [ "$no_path" = 1 ]; then log "$HOME/.local/bin is not in your PATH, so new shells will not find aidevassist"; fi
-  log ""
-  log "Summary:"
-  for entry in "${SUMMARY[@]}"; do
-    printf '  %-18s %s\n' "${entry%%$'\t'*}" "${entry#*$'\t'}"
-  done
+  print_summary
   log ""
   log "Next steps:"
   if [ "$INSTALL_PLUGIN" = 1 ] && [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
@@ -1009,10 +1045,256 @@ verify() {
   if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
 }
 
+# drop_log_entry <tool>: removes the tool's line from the installed-tools log (temporary file in the same directory, then mv -f);
+# no log, no change.
+drop_log_entry() {
+  local log tmp
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  tmp=$(mktemp "${log%/*}/.installed-tools.XXXXXX")
+  log_without "$1" >"$tmp"
+  mv -f "$tmp" "$log"
+}
+
+# user_manager_reachable: the systemd user manager answers (the probe of preflight, here non-fatal).
+user_manager_reachable() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
+# remove_units: stops and disables the units, removes the unit files and drops the units line of the log. Every systemctl call is
+# guarded per unit so that a half-removed installation still succeeds; without a reachable user manager the files are removed
+# with a warning. Nothing to do (no unit file) is recorded as absent.
+remove_units() {
+  local dir path reachable=0
+  if [ ${#RM_UNITS[@]} -eq 0 ]; then
+    record_step units absent
+    return 0
+  fi
+  dir=$(units_dir)
+  if user_manager_reachable; then
+    reachable=1
+    if [ -e "$dir/aidevassist.socket" ] || [ -L "$dir/aidevassist.socket" ]; then user_systemctl disable --now aidevassist.socket; fi
+    if systemctl --user is-active --quiet aidevassist.service </dev/null; then user_systemctl stop aidevassist.service; fi
+  else
+    warn "systemd user manager not reachable: unit files are removed without stopping the daemon"
+  fi
+  for path in "${RM_UNITS[@]}"; do
+    rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
+  done
+  if [ "$reachable" = 1 ]; then user_systemctl daemon-reload; fi
+  drop_log_entry units
+  record_step units removed
+}
+
+# logged_paths: every path of every line of the installed-tools log except the units line (the units step owns those), one per
+# line. Line rules as in log_entry: three non-empty fields, no tab in the paths; other lines count as absent.
+logged_paths() {
+  local log line t v p rest path paths=() tab=$'\t'
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  while IFS= read -r line; do
+    case $line in *"$tab"*"$tab"*) ;; *) continue ;; esac
+    t=${line%%"$tab"*}
+    rest=${line#*"$tab"}
+    v=${rest%%"$tab"*}
+    p=${rest#*"$tab"}
+    [ "$t" != units ] || continue
+    if [ -z "$t" ] || [ -z "$v" ] || [ -z "$p" ]; then continue; fi
+    case $p in *"$tab"*) continue ;; esac
+    IFS=, read -r -a paths <<<"$p"
+    for path in "${paths[@]}"; do
+      if [ -n "$path" ]; then printf '%s\n' "$path"; fi
+    done
+  done <"$log"
+}
+
+# purge_path_ok <path>: a logged path may be removed only where the installer writes tools: $HOME/.local/bin/<name> or
+# $HOME/.local/share/aidevassist/tools/node-<x>, no further components, no "..", never the bin directory itself.
+purge_path_ok() {
+  local bin="$HOME/.local/bin" tools="$HOME/.local/share/aidevassist/tools"
+  case $1 in
+  *..*) return 1 ;;
+  "$bin"/.) return 1 ;;
+  "$bin"/*/*) return 1 ;;
+  "$bin"/?*) return 0 ;;
+  "$tools"/node-*/*) return 1 ;;
+  "$tools"/node-*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# purge_config_dir / purge_state_dir: the daemon's configuration directory and the directory of the installed-tools log (trust
+# store, journal and log live there); both follow XDG_CONFIG_HOME and XDG_STATE_HOME.
+purge_config_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/aidevassist"; }
+purge_state_dir() {
+  local log
+  log=$(tools_log)
+  printf '%s\n' "${log%/*}"
+}
+
+# plan_purge: adds the existing logged tool paths and the existing configuration and state directories to the plan. A logged path
+# outside the install places and a relative directory are left alone with a warning.
+plan_purge() {
+  local path dir logged
+  logged=$(logged_paths) || die "$EXIT_FAILED" "could not read the installed-tools log; nothing was removed"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if ! purge_path_ok "$path"; then
+      warn "$path is listed in the installed-tools log but not where this script installs tools; it is left alone"
+      continue
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then RM_TOOLS+=("$path"); fi
+  done <<<"$logged"
+  for dir in "$(purge_config_dir)" "$(purge_state_dir)"; do
+    case $dir in
+    /?*) ;;
+    *)
+      warn "$dir is not an absolute path; it is left alone"
+      continue
+      ;;
+    esac
+    if [ -e "$dir" ] || [ -L "$dir" ]; then RM_DIRS+=("$dir"); fi
+  done
+}
+
+# remove_dir <step name> <dir>: removes the directory when the plan lists it, then records the step.
+remove_dir() {
+  local name=$1 dir=$2 planned
+  for planned in "${RM_DIRS[@]}"; do
+    if [ "$planned" = "$dir" ]; then
+      rm -rf -- "$dir" || die "$EXIT_FAILED" "could not remove $dir"
+      record_step "$name" removed
+      return 0
+    fi
+  done
+  record_step "$name" absent
+}
+
+# purge: --purge. The logged tool paths first (each re-checked right before its removal), then the configuration directory, then
+# the state directory, which holds the log, so the log goes last.
+purge() {
+  local path
+  for path in "${RM_TOOLS[@]}"; do
+    if ! purge_path_ok "$path"; then
+      warn "$path is not where this script installs tools; it is left alone"
+      continue
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      rm -rf -- "$path" || die "$EXIT_FAILED" "could not remove $path"
+    fi
+  done
+  if [ ${#RM_TOOLS[@]} -gt 0 ]; then record_step tools removed; else record_step tools absent; fi
+  remove_dir config "$(purge_config_dir)"
+  remove_dir state "$(purge_state_dir)"
+}
+
+# plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
+plan_uninstall() {
+  local dir unit bin
+  RM_BINARY=0
+  RM_PLUGIN=0
+  RM_UNITS=()
+  RM_DIRS=()
+  RM_TOOLS=()
+  PLUGIN_NOTE=""
+  dir=$(units_dir)
+  for unit in aidevassist.socket aidevassist.service; do
+    if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then RM_UNITS+=("$dir/$unit"); fi
+  done
+  bin=$(binary_path)
+  if [ -e "$bin" ] || [ -L "$bin" ]; then RM_BINARY=1; fi
+  if command -v claude >/dev/null 2>&1; then
+    if plugin_installed; then RM_PLUGIN=1; fi
+  else
+    PLUGIN_NOTE="claude not found: the plugin is left alone"
+  fi
+  if [ "$PURGE" = 1 ]; then plan_purge; fi
+}
+
+# nothing_to_remove: succeeds when the plan is empty.
+nothing_to_remove() {
+  [ "$RM_BINARY" = 0 ] || return 1
+  [ "$RM_PLUGIN" = 0 ] || return 1
+  [ ${#RM_UNITS[@]} -eq 0 ] || return 1
+  [ ${#RM_TOOLS[@]} -eq 0 ] || return 1
+  [ ${#RM_DIRS[@]} -eq 0 ] || return 1
+  return 0
+}
+
+# show_plan: prints everything that the removal will delete, one item per line, and why the plugin is left alone.
+show_plan() {
+  local item
+  log "Will remove:"
+  for item in "${RM_UNITS[@]}"; do log "  $item"; done
+  if [ "$RM_BINARY" = 1 ]; then log "  $(binary_path)"; fi
+  if [ "$RM_PLUGIN" = 1 ]; then log "  Claude Code plugin $PLUGIN_ID"; fi
+  for item in "${RM_TOOLS[@]}"; do log "  $item"; done
+  for item in "${RM_DIRS[@]}"; do log "  $item"; done
+  if [ -n "$PLUGIN_NOTE" ]; then log "Note: $PLUGIN_NOTE"; fi
+}
+
+# remove_binary: removes ~/.local/bin/aidevassist when the plan lists it.
+remove_binary() {
+  local path
+  path=$(binary_path)
+  if [ "$RM_BINARY" = 1 ]; then
+    rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
+    record_step aidevassist removed
+  else
+    record_step aidevassist absent
+  fi
+}
+
+# remove_plugin: `claude plugin uninstall` when the plan lists the plugin (a failure ends the run with exit 1: the units and the
+# binary are already gone and a rerun retries only the plugin); skipped when claude is missing, absent when it is not listed.
+# The marketplace stays.
+remove_plugin() {
+  if [ "$RM_PLUGIN" = 1 ]; then
+    claude plugin uninstall "$PLUGIN_ID" </dev/null || die "$EXIT_FAILED" "claude plugin uninstall $PLUGIN_ID failed"
+    record_step plugin removed
+  elif [ -n "$PLUGIN_NOTE" ]; then
+    record_step plugin skipped
+  else
+    record_step plugin absent
+  fi
+}
+
+# uninstall_hints: what stays behind.
+uninstall_hints() {
+  log ""
+  if [ "$PURGE" != 1 ]; then log "Kept: configuration, state and installed tools (--purge removes them)"; fi
+  log "The npm cache of the language servers (default ~/.npm/_npx) is shared and kept; remove it with: rm -rf ~/.npm/_npx"
+}
+
+# uninstall: --uninstall. One plan, one confirmation (--yes skips it; no terminal without --yes and a declined answer exit 64
+# before anything is removed), then the steps. An empty plan is success (a second run changes nothing).
+uninstall() {
+  check_user
+  plan_uninstall
+  if nothing_to_remove; then
+    log "Nothing to remove."
+    return 0
+  fi
+  show_plan
+  if [ "$ASSUME_YES" != 1 ]; then
+    have_tty || die "$EXIT_USAGE" "no terminal to confirm the removal; run with --yes to remove without asking"
+    ask_yes_no "Remove all of this?" || die "$EXIT_USAGE" "nothing was removed"
+  fi
+  remove_units
+  remove_binary
+  remove_plugin
+  if [ "$PURGE" = 1 ]; then purge; fi
+  print_summary
+  uninstall_hints
+}
+
 main() {
   parse_args "$@"
+  if [ "$UNINSTALL" = 1 ]; then
+    uninstall
+    return 0
+  fi
   preflight
-  if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
   decide_plugin
   resolve_version
