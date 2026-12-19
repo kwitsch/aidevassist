@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
@@ -13,11 +12,11 @@ import (
 //
 //  1. explore.lsp.typescript.tsserver_path, if set (returned as is, even if it does not exist: the
 //     operator asked for it, and the start error says so);
-//  2. the root's own node_modules/typescript, so the project's TypeScript version is used;
-//  3. a typescript package installed next to the language server's package.
+//  2. the root's own node_modules/typescript, so the project's TypeScript version is used.
 //
-// An empty path means none was found.
-func resolveTSServer(configured, root, tslsBin string) (path, why string) {
+// An empty path means none was found; the language server's own lookup then finds the
+// explore.lsp.typescript.typescript_package that npx installed next to it.
+func resolveTSServer(configured, root string) (path, why string) {
 	if configured != "" {
 		return configured, "configured"
 	}
@@ -25,32 +24,6 @@ func resolveTSServer(configured, root, tslsBin string) (path, why string) {
 	local := filepath.Join(root, "node_modules", "typescript", "lib", "tsserver.js")
 	if isFile(local) {
 		return local, "project node_modules"
-	}
-
-	bin := tslsBin
-	if !filepath.IsAbs(bin) {
-		found, err := exec.LookPath(bin)
-		if err != nil {
-			return "", ""
-		}
-
-		bin = found
-	}
-
-	real, err := filepath.EvalSymlinks(bin)
-	if err != nil {
-		return "", ""
-	}
-
-	// .../node_modules/typescript-language-server/lib/cli.mjs -> .../node_modules/typescript
-	for dir := filepath.Dir(real); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if filepath.Base(dir) == "node_modules" {
-			break
-		}
-
-		if candidate := filepath.Join(dir, "..", "typescript", "lib", "tsserver.js"); filepath.Base(dir) == "typescript-language-server" && isFile(candidate) {
-			return filepath.Clean(candidate), "next to the language server"
-		}
 	}
 
 	return "", ""

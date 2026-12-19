@@ -54,7 +54,7 @@ type Options struct {
 }
 
 // binaries are the configured child processes, in the order of the report.
-var binaries = []string{"git", "rg", "cbm", "tsls", "node", "claude", "gitleaks"}
+var binaries = []string{"git", "rg", "cbm", "npx", "node", "claude", "gitleaks"}
 
 const checkTimeout = 20 * time.Second
 

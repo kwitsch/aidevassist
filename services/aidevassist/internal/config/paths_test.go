@@ -239,3 +239,9 @@ func TestNPXLaunchKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestTSLSKeyIsRemoved(t *testing.T) {
+	if k, ok := Lookup("explore.bin.tsls"); ok {
+		t.Errorf("explore.bin.tsls = %+v; the key was replaced by explore.bin.npx", k)
+	}
+}

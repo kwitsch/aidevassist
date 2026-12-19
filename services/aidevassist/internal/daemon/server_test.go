@@ -43,6 +43,22 @@ func withoutRealCBM(toml string) string {
 	return toml + "\n[explore.bin]\n" + missing
 }
 
+// withoutRealNPX points the language server at a missing npx unless the test sets its own, so that
+// no test downloads packages through an npx found on the developer's PATH.
+func withoutRealNPX(toml string) string {
+	if strings.Contains(toml, "npx =") {
+		return toml
+	}
+
+	const missing = "npx = \"/nonexistent/npx\"\n"
+
+	if strings.Contains(toml, "[explore.bin]\n") {
+		return strings.Replace(toml, "[explore.bin]\n", "[explore.bin]\n"+missing, 1)
+	}
+
+	return toml + "\n[explore.bin]\n" + missing
+}
+
 // start runs a daemon in foreground mode with the given configuration file content.
 func start(t *testing.T, configTOML string) *instance {
 	t.Helper()
@@ -56,7 +72,7 @@ func start(t *testing.T, configTOML string) *instance {
 		done:       make(chan error, 1),
 	}
 
-	writeFile(t, in.configPath, withoutRealCBM(configTOML))
+	writeFile(t, in.configPath, withoutRealNPX(withoutRealCBM(configTOML)))
 
 	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, Reload: in.reload})
 	if err != nil {

@@ -108,11 +108,11 @@ func newPool(cfg *config.Config) *lsp.Pool {
 		IdleShutdown:     ms("explore.lsp.typescript.idle_shutdown_ms"),
 		ColdStartTimeout: ms("explore.lsp.typescript.cold_start_timeout_ms"),
 		Spec: func(root string) lsp.Spec {
-			bin := cfg.String("explore.bin.tsls")
-			tsserver, why := resolveTSServer(cfg.String("explore.lsp.typescript.tsserver_path"), root, bin)
+			bin, args, env := TypeScriptCommand(cfg, "--stdio")
+			tsserver, why := resolveTSServer(cfg.String("explore.lsp.typescript.tsserver_path"), root)
 
 			opts := map[string]any{"maxTsServerMemory": cfg.Int("explore.lsp.typescript.max_tsserver_memory_mb")}
-			label := "tsserver: not found, the language server's default applies"
+			label := "tsserver: not found, the language server's own lookup applies"
 
 			if tsserver != "" {
 				opts["path"], label = tsserver, "tsserver: "+tsserver+" ("+why+")"
@@ -120,7 +120,8 @@ func newPool(cfg *config.Config) *lsp.Pool {
 
 			return lsp.Spec{
 				Bin:         bin,
-				Args:        []string{"--stdio"},
+				Args:        args,
+				Env:         env,
 				Root:        root,
 				Label:       label,
 				MaxOpenDocs: int(cfg.Int("explore.lsp.typescript.max_open_documents")),

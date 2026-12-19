@@ -16,12 +16,12 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp/lsptest"
 )
 
-// fakeServer writes a wrapper script that starts the scripted language server and returns its path.
+// fakeServer writes a wrapper script that starts the scripted language server and returns its path. It stands in for npx: the fake ignores the npx arguments it is given.
 func fakeServer(t *testing.T, script map[string]any) string {
 	t.Helper()
 
 	env, _ := lsptest.Script(t, script)
-	path := filepath.Join(t.TempDir(), "tsls")
+	path := filepath.Join(t.TempDir(), "npx")
 	body := "#!/bin/sh\nexport " + strings.Join(env, " ") + "\nexec " + lsptest.Binary(t) + ` "$@"` + "\n"
 
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
@@ -53,7 +53,7 @@ var defLens = api.Lens{ID: "d", Kind: api.KindDefinition, Query: "where", At: &a
 
 func TestExploreDefinitionThroughTheLanguageServerIsWarmOnTheSecondCall(t *testing.T) {
 	repo := tsRepoWithCommit(t)
-	in := start(t, fmt.Sprintf("[explore.bin]\ntsls = %q\n", fakeServer(t, definitionScript(repo))))
+	in := start(t, fmt.Sprintf("[explore.bin]\nnpx = %q\n", fakeServer(t, definitionScript(repo))))
 
 	first := exploreOK(t, in, request(repo, "", defLens))
 	l := first.Lenses[0]
@@ -74,7 +74,7 @@ func TestExploreDefinitionThroughTheLanguageServerIsWarmOnTheSecondCall(t *testi
 
 func TestStatusListsLanguageServerInstances(t *testing.T) {
 	repo := tsRepoWithCommit(t)
-	in := start(t, fmt.Sprintf("[explore.bin]\ntsls = %q\n", fakeServer(t, definitionScript(repo))))
+	in := start(t, fmt.Sprintf("[explore.bin]\nnpx = %q\n", fakeServer(t, definitionScript(repo))))
 
 	var before api.Status
 	in.get(t, "/v1/status", nil, &before)
@@ -95,7 +95,7 @@ func TestStatusListsLanguageServerInstances(t *testing.T) {
 
 func TestMissingLanguageServerFallsBackToText(t *testing.T) {
 	repo := tsRepoWithCommit(t)
-	in := start(t, "[explore.bin]\ntsls = \"/nonexistent/tsls\"\n")
+	in := start(t, "[explore.bin]\nnpx = \"/nonexistent/npx\"\n")
 
 	out := exploreOK(t, in, request(repo, "", api.Lens{ID: "r", Kind: api.KindReferences, Query: "q", Symbol: "run"}))
 
@@ -110,7 +110,7 @@ func TestDaemonStaysWhileALanguageServerLivesAndStopsItOnExit(t *testing.T) {
 	script := definitionScript(repo)
 	script["childPidFile"] = pidFile
 
-	in := start(t, fmt.Sprintf("[daemon]\nidle_exit_ms = 300\n[explore.bin]\ntsls = %q\n", fakeServer(t, script)))
+	in := start(t, fmt.Sprintf("[daemon]\nidle_exit_ms = 300\n[explore.bin]\nnpx = %q\n", fakeServer(t, script)))
 
 	exploreOK(t, in, request(repo, "", defLens))
 

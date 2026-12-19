@@ -118,7 +118,6 @@ var schema = []Key{
 	{Name: "explore.bin.git", Class: Strict, Default: "git"},
 	{Name: "explore.bin.rg", Class: Strict, Default: "rg"},
 	{Name: "explore.bin.cbm", Class: Strict, Default: "codebase-memory-mcp"},
-	{Name: "explore.bin.tsls", Class: Strict, Default: "typescript-language-server"},
 	{Name: "explore.bin.npx", Class: Strict, Default: "npx"},
 	{Name: "explore.bin.node", Class: Strict, Default: "node"},
 	{Name: "explore.bin.claude", Class: Strict, Default: "claude"},
