@@ -6,3 +6,5 @@ plugins/*/plugin/
 # Go build output
 /services/aidevassist/aidevassist
 /dist/
+
+.claude/worktrees/
