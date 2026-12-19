@@ -7,8 +7,6 @@ import path from "node:path";
 import { fileURLToPath, URL as NodeURL } from "node:url";
 import { afterAll, beforeAll, test } from "vitest";
 
-// Tests for the release helpers in .github/scripts/, run against a throwaway git repository with plugins under plugins/<name>.
-
 const script = (name: string): string => fileURLToPath(new NodeURL(`../../../.github/scripts/${name}`, import.meta.url));
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const tmp = mkdtempSync(path.join(os.tmpdir(), "ships-"));

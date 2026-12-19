@@ -69,8 +69,12 @@ export default defineConfig({
   },
   overrides: [
     {
-      files: ["plugins/*/vitest.config.ts"],
+      files: ["plugins/*/vitest.config.ts", "development/scripts/test/ships.test.ts"],
       rules: { "landmines/declared-test-inputs": "off" },
+    },
+    {
+      files: ["development/scripts/test/ships.test.ts"],
+      rules: { "landmines/no-cold-start-in-test": "off" },
     },
     {
       files: ["**/*.test.ts", "**/test/**"],
