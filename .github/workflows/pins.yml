@@ -1,0 +1,23 @@
+name: pins
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install/install.sh
+      - .github/scripts/pins.sh
+      - .github/workflows/pins.yml
+
+permissions:
+  contents: read
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # downloads every pinned tool archive for amd64 and arm64 and compares sha256; a red run is the only signal
+      - name: Check pins
+        run: bash .github/scripts/pins.sh
