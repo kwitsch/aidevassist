@@ -102,6 +102,10 @@ RM_UNITS=()
 RM_PLUGIN=0
 # uninstall plan: why the plugin is left alone (claude is missing)
 PLUGIN_NOTE=""
+# uninstall plan (--purge): the existing configuration and state directories
+RM_DIRS=()
+# uninstall plan (--purge): logged tool paths that pass purge_path_ok and exist
+RM_TOOLS=()
 
 usage() {
   cat <<'EOF'
@@ -1079,12 +1083,109 @@ remove_units() {
   record_step units removed
 }
 
+# logged_paths: every path of every line of the installed-tools log except the units line (the units step owns those), one per
+# line. Line rules as in log_entry: three non-empty fields, no tab in the paths; other lines count as absent.
+logged_paths() {
+  local log t v p path paths=()
+  log=$(tools_log)
+  [ -f "$log" ] || return 0
+  while IFS=$'\t' read -r t v p; do
+    [ "$t" != units ] || continue
+    if [ -z "$t" ] || [ -z "$v" ] || [ -z "$p" ]; then continue; fi
+    case $p in *$'\t'*) continue ;; esac
+    IFS=, read -r -a paths <<<"$p"
+    for path in "${paths[@]}"; do
+      if [ -n "$path" ]; then printf '%s\n' "$path"; fi
+    done
+  done <"$log"
+}
+
+# purge_path_ok <path>: a logged path may be removed only where the installer writes tools: $HOME/.local/bin/<name> or
+# $HOME/.local/share/aidevassist/tools/node-<x>, no further components, no "..", never the bin directory itself.
+purge_path_ok() {
+  local bin="$HOME/.local/bin" tools="$HOME/.local/share/aidevassist/tools"
+  case $1 in
+  *..*) return 1 ;;
+  "$bin"/.) return 1 ;;
+  "$bin"/*/*) return 1 ;;
+  "$bin"/?*) return 0 ;;
+  "$tools"/node-*/*) return 1 ;;
+  "$tools"/node-*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# purge_config_dir / purge_state_dir: the daemon's configuration directory and the directory of the installed-tools log (trust
+# store, journal and log live there); both follow XDG_CONFIG_HOME and XDG_STATE_HOME.
+purge_config_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/aidevassist"; }
+purge_state_dir() {
+  local log
+  log=$(tools_log)
+  printf '%s\n' "${log%/*}"
+}
+
+# plan_purge: adds the existing logged tool paths and the existing configuration and state directories to the plan. A logged path
+# outside the install places and a relative directory are left alone with a warning.
+plan_purge() {
+  local path dir
+  while IFS= read -r path; do
+    if ! purge_path_ok "$path"; then
+      warn "$path is listed in the installed-tools log but not where this script installs tools; it is left alone"
+      continue
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then RM_TOOLS+=("$path"); fi
+  done < <(logged_paths)
+  for dir in "$(purge_config_dir)" "$(purge_state_dir)"; do
+    case $dir in
+    /?*) ;;
+    *)
+      warn "$dir is not an absolute path; it is left alone"
+      continue
+      ;;
+    esac
+    if [ -e "$dir" ] || [ -L "$dir" ]; then RM_DIRS+=("$dir"); fi
+  done
+}
+
+# remove_dir <step name> <dir>: removes the directory when the plan lists it, then records the step.
+remove_dir() {
+  local name=$1 dir=$2 planned
+  for planned in "${RM_DIRS[@]}"; do
+    if [ "$planned" = "$dir" ]; then
+      rm -rf -- "$dir" || die "$EXIT_FAILED" "could not remove $dir"
+      record_step "$name" removed
+      return 0
+    fi
+  done
+  record_step "$name" absent
+}
+
+# purge: --purge. The logged tool paths first (each re-checked right before its removal), then the configuration directory, then
+# the state directory, which holds the log, so the log goes last.
+purge() {
+  local path
+  for path in "${RM_TOOLS[@]}"; do
+    if ! purge_path_ok "$path"; then
+      warn "$path is not where this script installs tools; it is left alone"
+      continue
+    fi
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      rm -rf -- "$path" || die "$EXIT_FAILED" "could not remove $path"
+    fi
+  done
+  if [ ${#RM_TOOLS[@]} -gt 0 ]; then record_step tools removed; else record_step tools absent; fi
+  remove_dir config "$(purge_config_dir)"
+  remove_dir state "$(purge_state_dir)"
+}
+
 # plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
 plan_uninstall() {
   local dir unit
   RM_BINARY=0
   RM_PLUGIN=0
   RM_UNITS=()
+  RM_DIRS=()
+  RM_TOOLS=()
   PLUGIN_NOTE=""
   dir=$(units_dir)
   for unit in aidevassist.socket aidevassist.service; do
@@ -1096,6 +1197,7 @@ plan_uninstall() {
   else
     PLUGIN_NOTE="claude not found: the plugin is left alone"
   fi
+  if [ "$PURGE" = 1 ]; then plan_purge; fi
 }
 
 # nothing_to_remove: succeeds when the plan is empty.
@@ -1103,6 +1205,8 @@ nothing_to_remove() {
   [ "$RM_BINARY" = 0 ] || return 1
   [ "$RM_PLUGIN" = 0 ] || return 1
   [ ${#RM_UNITS[@]} -eq 0 ] || return 1
+  [ ${#RM_TOOLS[@]} -eq 0 ] || return 1
+  [ ${#RM_DIRS[@]} -eq 0 ] || return 1
   return 0
 }
 
@@ -1113,6 +1217,8 @@ show_plan() {
   for item in "${RM_UNITS[@]}"; do log "  $item"; done
   if [ "$RM_BINARY" = 1 ]; then log "  $HOME/.local/bin/aidevassist"; fi
   if [ "$RM_PLUGIN" = 1 ]; then log "  Claude Code plugin $PLUGIN_ID"; fi
+  for item in "${RM_TOOLS[@]}"; do log "  $item"; done
+  for item in "${RM_DIRS[@]}"; do log "  $item"; done
   if [ -n "$PLUGIN_NOTE" ]; then log "Note: $PLUGIN_NOTE"; fi
 }
 
@@ -1165,6 +1271,7 @@ uninstall() {
   remove_units
   remove_binary
   remove_plugin
+  if [ "$PURGE" = 1 ]; then purge; fi
   print_summary
   uninstall_hints
 }

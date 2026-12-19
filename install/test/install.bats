@@ -2291,3 +2291,173 @@ seed_installed() {
   refute_grep 'plugin uninstall' "$CLAUDE_LOG"
   [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
 }
+
+@test "uninstall: --purge --yes removes units, binary, plugin, configuration, state and exactly the logged tools and leaves foreign files byte-equal" {
+  seed_installed
+  cp "$HOME/.local/bin/gitleaks" "$BATS_TEST_TMPDIR/gitleaks.orig"
+  cp "$HOME/.local/bin/other" "$BATS_TEST_TMPDIR/other.orig"
+  cp "$HOME/.local/share/aidevassist/tools/node-other/marker" "$BATS_TEST_TMPDIR/marker.orig"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ ! -e "$HOME/.local/state/aidevassist" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ ! -e "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  [ ! -L "$HOME/.local/bin/node" ]
+  [ ! -L "$HOME/.local/bin/npm" ]
+  [ ! -L "$HOME/.local/bin/npx" ]
+  cmp "$HOME/.local/bin/gitleaks" "$BATS_TEST_TMPDIR/gitleaks.orig"
+  cmp "$HOME/.local/bin/other" "$BATS_TEST_TMPDIR/other.orig"
+  cmp "$HOME/.local/share/aidevassist/tools/node-other/marker" "$BATS_TEST_TMPDIR/marker.orig"
+  grep -qx 'plugin uninstall aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  refute_grep 'marketplace remove' "$CLAUDE_LOG"
+  step units removed
+  step aidevassist removed
+  step plugin removed
+  step tools removed
+  step config removed
+  step state removed
+  [[ "$output" != *"Kept:"* ]]
+  [[ "$output" == *"remove it with: rm -rf ~/.npm/_npx"* ]]
+}
+
+@test "uninstall: without a terminal --purge lists configuration, state and tool paths and removes nothing" {
+  local before
+  seed_installed
+  before=$(home_snapshot)
+  install --uninstall --purge
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  $HOME/.config/aidevassist"* ]]
+  [[ "$output" == *"  $HOME/.local/state/aidevassist"* ]]
+  [[ "$output" == *"  $HOME/.local/bin/rg"* ]]
+  [[ "$output" == *"  $HOME/.local/share/aidevassist/tools/node-26.15.1"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+}
+
+@test "uninstall: --purge twice succeeds both times and the second run has nothing to remove" {
+  seed_installed
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  : >"$CLAUDE_LOG"
+  rm -f "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
+}
+
+@test "uninstall: a purge after a plain uninstall removes the leftovers, which keep their tool lines" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ -f "$HOME/.local/bin/rg" ]
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ ! -e "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ ! -e "$HOME/.local/state/aidevassist" ]
+  step units absent
+  step aidevassist absent
+  step tools removed
+}
+
+@test "uninstall: tools that are not in the log and malformed log lines are never removed" {
+  local log="$HOME/.local/state/aidevassist/installed-tools.tsv"
+  claude_stub '[]' '[]'
+  systemctl_stub
+  put_file "$HOME/.local/bin/rg" 'user rg'
+  put_file "$HOME/.local/bin/gitleaks" 'user gitleaks'
+  put_file "$HOME/.local/bin/junk-a" 'a'
+  put_file "$HOME/.local/bin/junk-b" 'b'
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'cbm'
+  seed_log codebase-memory-mcp 0.13.0 "$HOME/.local/bin/codebase-memory-mcp"
+  printf 'gitleaks\t8.30.1\n' >>"$log"
+  printf 'junk\t1\t%s\t%s\n' "$HOME/.local/bin/junk-a" "$HOME/.local/bin/junk-b" >>"$log"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  grep -qx 'user rg' "$HOME/.local/bin/rg"
+  grep -qx 'user gitleaks' "$HOME/.local/bin/gitleaks"
+  [ -f "$HOME/.local/bin/junk-a" ]
+  [ -f "$HOME/.local/bin/junk-b" ]
+  [ ! -e "$HOME/.local/bin/codebase-memory-mcp" ]
+}
+
+@test "uninstall: a tampered log never removes a path outside the places where the installer writes tools" {
+  local tools="$HOME/.local/share/aidevassist/tools"
+  claude_stub '[]' '[]'
+  systemctl_stub
+  put_file "$HOME/.local/bin/rg" 'rg'
+  seed_log rg 16.0.0 "$HOME/.local/bin/rg"
+  put_file "$HOME/outside/file" 'keep'
+  put_file "$HOME/.local/x" 'keep'
+  put_file "$HOME/.local/bin/d/f" 'keep'
+  mkdir -p "$tools/node-9"
+  put_file "$HOME/.local/outside2" 'keep'
+  put_file "$BATS_TEST_TMPDIR/outside3" 'keep'
+  seed_log evil 1 "$HOME/outside/file,$HOME/.local/bin/../x,$HOME/.local/bin/d/f,$tools/node-9/../../../../outside2,$BATS_TEST_TMPDIR/outside3,$HOME/.local/bin,$HOME/.local/bin/."
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ -f "$HOME/outside/file" ]
+  [ -f "$HOME/.local/x" ]
+  [ -f "$HOME/.local/bin/d/f" ]
+  [ -f "$HOME/.local/outside2" ]
+  [ -f "$BATS_TEST_TMPDIR/outside3" ]
+  [ -d "$HOME/.local/bin" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [[ "$output" == *"warning: $HOME/outside/file is listed in the installed-tools log but not where this script installs tools; it is left alone"* ]]
+  [[ "$output" == *"warning: $HOME/.local/bin/. is listed in the installed-tools log but not where this script installs tools; it is left alone"* ]]
+}
+
+@test "uninstall: a logged path that is a symlink to a foreign directory loses the link only" {
+  claude_stub '[]' '[]'
+  systemctl_stub
+  mkdir -p "$HOME/foreign-dir" "$HOME/.local/bin"
+  printf 'data\n' >"$HOME/foreign-dir/file"
+  ln -s "$HOME/foreign-dir" "$HOME/.local/bin/linked"
+  seed_log linked 1 "$HOME/.local/bin/linked"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -L "$HOME/.local/bin/linked" ]
+  grep -qx data "$HOME/foreign-dir/file"
+}
+
+@test "uninstall: XDG_CONFIG_HOME and XDG_STATE_HOME move the units, the configuration, the state and the log, and the default locations stay" {
+  export XDG_CONFIG_HOME="$HOME/xc" XDG_STATE_HOME="$HOME/xs"
+  claude_stub '[]' '[]'
+  systemctl_stub
+  mkdir -p "$XDG_CONFIG_HOME/systemd/user" "$XDG_CONFIG_HOME/aidevassist" "$XDG_STATE_HOME/aidevassist" "$HOME/.config/aidevassist"
+  printf '[Socket]\n' >"$XDG_CONFIG_HOME/systemd/user/aidevassist.socket"
+  printf '[Service]\n' >"$XDG_CONFIG_HOME/systemd/user/aidevassist.service"
+  printf 'x\n' >"$XDG_CONFIG_HOME/aidevassist/config.toml"
+  printf 'x\n' >"$HOME/.config/aidevassist/config.toml"
+  put_file "$HOME/.local/bin/rg" 'rg'
+  printf 'rg\t16.0.0\t%s\n' "$HOME/.local/bin/rg" >"$XDG_STATE_HOME/aidevassist/installed-tools.tsv"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$XDG_CONFIG_HOME/systemd/user/aidevassist.socket" ]
+  [ ! -e "$XDG_CONFIG_HOME/systemd/user/aidevassist.service" ]
+  [ ! -e "$XDG_CONFIG_HOME/aidevassist" ]
+  [ ! -e "$XDG_STATE_HOME/aidevassist" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ -f "$HOME/.config/aidevassist/config.toml" ]
+}
+
+@test "uninstall: a relative XDG_STATE_HOME is skipped with a warning while the rest is purged" {
+  claude_stub '[]' '[]'
+  systemctl_stub
+  mkdir -p "$HOME/.config/aidevassist" "$HOME/.local/state/aidevassist"
+  printf 'x\n' >"$HOME/.config/aidevassist/config.toml"
+  export XDG_STATE_HOME=relative-state
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: relative-state/aidevassist is not an absolute path; it is left alone"* ]]
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ -d "$HOME/.local/state/aidevassist" ]
+}
