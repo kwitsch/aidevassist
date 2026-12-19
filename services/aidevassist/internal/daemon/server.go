@@ -76,9 +76,10 @@ type loadedConfig struct {
 
 func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children *sched.Sched) *loadedConfig {
 	judge := &d1.Client{
-		URL:       cfg.String("s1.url"),
-		TokenFile: cfg.String("s1.token_file"),
-		Timeout:   time.Duration(cfg.Int("s1.timeout_ms")) * time.Millisecond,
+		URL:       cfg.String("decide.url"),
+		TokenFile: cfg.String("decide.token_file"),
+		Timeout:   time.Duration(cfg.Int("decide.timeout_ms")) * time.Millisecond,
+		Model:     cfg.String("decide.model"),
 		Limit:     int(cfg.Int("explore.limits.d1")),
 	}
 

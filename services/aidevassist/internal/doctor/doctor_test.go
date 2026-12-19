@@ -147,8 +147,8 @@ func TestRunAgainstDaemon(t *testing.T) {
 
 	r := Run(cctx, Options{Socket: sock, Config: cfg})
 
-	// The test configuration lacks the required s1.url and embed.url: status warns about them.
-	if c := find(t, r, "status"); c.Status != Warn || !strings.Contains(c.Detail, "s1.url") {
+	// The test configuration lacks decide.url (typesafe backend) and embed.url: status warns about them.
+	if c := find(t, r, "status"); c.Status != Warn || !strings.Contains(c.Detail, "decide.url") {
 		t.Errorf("status: %+v", c)
 	}
 

@@ -48,6 +48,35 @@ func TestSchemaDefaultsAreValid(t *testing.T) {
 	}
 }
 
+func TestDecideKeysLeadTheSchema(t *testing.T) {
+	want := []string{
+		"decide.backend", "decide.url", "decide.model", "decide.token_file", "decide.timeout_ms",
+		"decide.fallback", "decide.claude_p.model", "embed.url",
+	}
+
+	keys := Keys()
+
+	for i, name := range want {
+		if keys[i].Name != name {
+			t.Fatalf("key %d = %s, want %s", i, keys[i].Name, name)
+		}
+
+		if keys[i].Class != Strict {
+			t.Errorf("%s: class %s, want strict", name, keys[i].Class)
+		}
+	}
+
+	endpoint, _ := Lookup("decide.url")
+	if !endpoint.Required || endpoint.Prompt != "Decision model endpoint (SystemOne base URL)" {
+		t.Errorf("decide.url = %+v, want a required key with its prompt", endpoint)
+	}
+
+	timeout, _ := Lookup("decide.timeout_ms")
+	if timeout.Kind != KindInt || timeout.Default != int64(3000) || timeout.Min != 100 || timeout.Max != 60000 {
+		t.Errorf("decide.timeout_ms = %+v", timeout)
+	}
+}
+
 func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 	cfg, err := Load(filepath.Join(t.TempDir(), "absent.toml"))
 	if err != nil {
@@ -58,20 +87,63 @@ func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 		t.Errorf("loop.backend = %q, want claude_p", got)
 	}
 
-	if got := cfg.Source("s1.url"); got != SourceDefault {
-		t.Errorf("source of s1.url = %q, want default", got)
+	if got := cfg.Source("decide.url"); got != SourceDefault {
+		t.Errorf("source of decide.url = %q, want default", got)
 	}
 
-	if got := names(cfg.Missing()); got != "s1.url,embed.url" {
-		t.Errorf("missing = %q, want s1.url,embed.url", got)
+	defaults := map[string]string{
+		"decide.backend":        "typesafe",
+		"decide.url":            "http://127.0.0.1:8080",
+		"decide.model":          "jev-latest",
+		"decide.token_file":     "",
+		"decide.fallback":       "off",
+		"decide.claude_p.model": "claude-haiku-5-5",
+	}
+
+	for name, want := range defaults {
+		if got := cfg.String(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+
+	if got := cfg.Int("decide.timeout_ms"); got != 3000 {
+		t.Errorf("decide.timeout_ms = %d, want 3000", got)
+	}
+
+	if got := names(cfg.Missing()); got != "decide.url,embed.url" {
+		t.Errorf("missing = %q, want decide.url,embed.url", got)
+	}
+}
+
+func TestMissingFollowsTheBackends(t *testing.T) {
+	cases := map[string]struct{ file, want string }{
+		"claude_p still needs decide.url": {"[decide]\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n", "decide.url"},
+		"typesafe needs decide.url":       {"[decide]\nbackend = \"typesafe\"\n[embed]\nurl = \"http://e:1\"\n", "decide.url"},
+		"claude_p lists both":             {"[decide]\nbackend = \"claude_p\"\n", "decide.url,embed.url"},
+		"typesafe with decide.url set":    {"[decide]\nurl = \"http://d:1\"\n[embed]\nurl = \"http://e:1\"\n", ""},
+		"external loop needs llm.url":     {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(write(t, c.file))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+
+			if got := names(cfg.Missing()); got != c.want {
+				t.Errorf("missing = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
 func TestLoadReadsValues(t *testing.T) {
 	cfg, err := Load(write(t, `
-[s1]
+[decide]
 url = "http://10.0.0.5:8080"
 timeout_ms = 500
+model = "jev-preview"
 
 [embed]
 url = "http://10.0.0.5:8081/v1"
@@ -92,8 +164,12 @@ accept = 1
 		t.Fatalf("Load: %v", err)
 	}
 
-	if cfg.String("s1.url") != "http://10.0.0.5:8080" || cfg.Int("s1.timeout_ms") != 500 || cfg.Int("loop.claude_p.max_children") != 4 {
-		t.Errorf("values not read: %v %v %v", cfg.Get("s1.url"), cfg.Get("s1.timeout_ms"), cfg.Get("loop.claude_p.max_children"))
+	if cfg.String("decide.url") != "http://10.0.0.5:8080" || cfg.Int("decide.timeout_ms") != 500 || cfg.Int("loop.claude_p.max_children") != 4 {
+		t.Errorf("values not read: %v %v %v", cfg.Get("decide.url"), cfg.Get("decide.timeout_ms"), cfg.Get("loop.claude_p.max_children"))
+	}
+
+	if got := cfg.String("decide.model"); got != "jev-preview" {
+		t.Errorf("decide.model = %q, want jev-preview", got)
 	}
 
 	if got := cfg.Strings("llm.models"); len(got) != 2 || got[1] != "b" {
@@ -104,8 +180,8 @@ accept = 1
 		t.Errorf("gates.accept = %v, egress.gitleaks = %v", cfg.Get("gates.accept"), cfg.Get("egress.gitleaks"))
 	}
 
-	if cfg.Source("s1.url") != SourceDaemon {
-		t.Errorf("source of s1.url = %q, want daemon", cfg.Source("s1.url"))
+	if cfg.Source("decide.url") != SourceDaemon {
+		t.Errorf("source of decide.url = %q, want daemon", cfg.Source("decide.url"))
 	}
 
 	// llm.url becomes required once the external backend is selected.
@@ -116,16 +192,22 @@ accept = 1
 
 func TestLoadRejectsInvalidKeys(t *testing.T) {
 	cases := map[string]string{
-		"unknown key":        "[s1]\nurls = \"x\"\n",
-		"unknown table":      "[nope]\nx = 1\n",
-		"wrong type":         "[s1]\ntimeout_ms = \"fast\"\n",
-		"out of range":       "[s1]\ntimeout_ms = 5\n",
-		"not in enum":        "[loop]\nbackend = \"cloud\"\n",
-		"enum in list":       "[loop]\nproject_may_set = [\"cloud\"]\n",
-		"not a url":          "[s1]\nurl = \"localhost:8080\"\n",
-		"path as file name":  "[project]\nfile = \"../x.toml\"\n",
-		"gate above one":     "[gates]\naccept = 1.5\n",
-		"list with a number": "[llm]\nmodels = [1]\n",
+		"unknown key":           "[decide]\nurls = \"x\"\n",
+		"unknown table":         "[nope]\nx = 1\n",
+		"wrong type":            "[decide]\ntimeout_ms = \"fast\"\n",
+		"out of range":          "[decide]\ntimeout_ms = 5\n",
+		"not in enum":           "[loop]\nbackend = \"cloud\"\n",
+		"enum in list":          "[loop]\nproject_may_set = [\"cloud\"]\n",
+		"not a url":             "[decide]\nurl = \"localhost:8080\"\n",
+		"path as file name":     "[project]\nfile = \"../x.toml\"\n",
+		"gate above one":        "[gates]\naccept = 1.5\n",
+		"list with a number":    "[llm]\nmodels = [1]\n",
+		"decide backend":        "[decide]\nbackend = \"bogus\"\n",
+		"decide fallback":       "[decide]\nfallback = \"on\"\n",
+		"empty decide model":    "[decide]\nmodel = \"\"\n",
+		"blank decide model":    "[decide]\nmodel = \"  \"\n",
+		"empty claude_p model":  "[decide.claude_p]\nmodel = \"\"\n",
+		"relative decide token": "[decide]\ntoken_file = \"rel\"\n",
 	}
 
 	for name, content := range cases {
@@ -136,23 +218,45 @@ func TestLoadRejectsInvalidKeys(t *testing.T) {
 		})
 	}
 
-	if _, err := Load(write(t, "[s1\n")); err == nil {
+	if _, err := Load(write(t, "[decide\n")); err == nil {
 		t.Error("Load accepted a TOML syntax error")
 	}
 }
 
-func TestLoadLenientKeepsValidKeys(t *testing.T) {
-	cfg, problems, err := LoadLenient(write(t, "[s1]\nurl = \"nope\"\n[embed]\nurl = \"http://e:1\"\n"))
+// The s1 section is gone without a migration: its keys are unknown keys.
+func TestOldS1KeysAreUnknown(t *testing.T) {
+	path := write(t, "[s1]\nurl = \"http://x:1\"\n")
+
+	_, problems, err := LoadLenient(path)
 	if err != nil {
 		t.Fatalf("LoadLenient: %v", err)
 	}
 
-	if len(problems) != 1 || problems[0].Key != "s1.url" {
-		t.Errorf("problems = %v, want one for s1.url", problems)
+	if len(problems) != 1 || problems[0].Key != "s1.url" || problems[0].Err.Error() != "unknown key" {
+		t.Errorf("problems = %v, want s1.url: unknown key", problems)
 	}
 
-	if !cfg.IsSet("embed.url") || cfg.IsSet("s1.url") {
-		t.Errorf("embed.url set = %v, s1.url set = %v", cfg.IsSet("embed.url"), cfg.IsSet("s1.url"))
+	if _, err := Load(path); err == nil {
+		t.Error("Load accepted an s1 key")
+	}
+
+	if err := Set(filepath.Join(t.TempDir(), "config.toml"), "s1.url", "http://x:1"); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Errorf("Set s1.url: %v, want unknown key", err)
+	}
+}
+
+func TestLoadLenientKeepsValidKeys(t *testing.T) {
+	cfg, problems, err := LoadLenient(write(t, "[decide]\nurl = \"nope\"\n[embed]\nurl = \"http://e:1\"\n"))
+	if err != nil {
+		t.Fatalf("LoadLenient: %v", err)
+	}
+
+	if len(problems) != 1 || problems[0].Key != "decide.url" {
+		t.Errorf("problems = %v, want one for decide.url", problems)
+	}
+
+	if !cfg.IsSet("embed.url") || cfg.IsSet("decide.url") {
+		t.Errorf("embed.url set = %v, decide.url set = %v", cfg.IsSet("embed.url"), cfg.IsSet("decide.url"))
 	}
 }
 
@@ -160,12 +264,16 @@ func TestSetCreatesAndUpdatesTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "aidevassist", "config.toml")
 
 	steps := [][2]string{
-		{"s1.url", "http://s1:8080"},
+		{"decide.url", "http://d1:8080"},
 		{"explore.bin.rg", "/home/u/.local/bin/rg"},
 		{"loop.claude_p.max_children", "3"},
 		{"llm.models", "m1, m2"},
 		{"egress.gitleaks", "false"},
-		{"s1.url", "http://s1:9090"},
+		{"decide.backend", "claude_p"},
+		{"decide.model", "jev-preview"},
+		{"decide.fallback", "claude_p"},
+		{"decide.claude_p.model", "claude-sonnet"},
+		{"decide.url", "http://d1:9090"},
 	}
 
 	for _, step := range steps {
@@ -188,8 +296,10 @@ func TestSetCreatesAndUpdatesTheFile(t *testing.T) {
 		t.Fatalf("Load after Set: %v", err)
 	}
 
-	if cfg.String("s1.url") != "http://s1:9090" || cfg.String("explore.bin.rg") != "/home/u/.local/bin/rg" ||
-		cfg.Int("loop.claude_p.max_children") != 3 || cfg.Bool("egress.gitleaks") || len(cfg.Strings("llm.models")) != 2 {
+	if cfg.String("decide.url") != "http://d1:9090" || cfg.String("explore.bin.rg") != "/home/u/.local/bin/rg" ||
+		cfg.Int("loop.claude_p.max_children") != 3 || cfg.Bool("egress.gitleaks") || len(cfg.Strings("llm.models")) != 2 ||
+		cfg.String("decide.backend") != "claude_p" || cfg.String("decide.model") != "jev-preview" ||
+		cfg.String("decide.fallback") != "claude_p" || cfg.String("decide.claude_p.model") != "claude-sonnet" {
 		data, _ := os.ReadFile(path)
 		t.Errorf("values did not round-trip:\n%s", data)
 	}
@@ -199,22 +309,44 @@ func TestSetRejectsInvalidInput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 
 	cases := [][2]string{
-		{"s1.urls", "http://x"},
-		{"s1.url", "not a url"},
-		{"s1.timeout_ms", "1"},
-		{"s1.timeout_ms", "soon"},
+		{"decide.urls", "http://x"},
+		{"decide.url", "not a url"},
+		{"decide.timeout_ms", "1"},
+		{"decide.timeout_ms", "soon"},
+		{"decide.backend", "bogus"},
+		{"decide.fallback", "on"},
+		{"decide.model", ""},
+		{"decide.model", "  "},
+		{"decide.claude_p.model", ""},
 		{"loop.backend", "cloud"},
 		{"egress.gitleaks", "maybe"},
 	}
 
 	for _, c := range cases {
 		if err := Set(path, c[0], c[1]); err == nil {
-			t.Errorf("Set(%s, %s) succeeded", c[0], c[1])
+			t.Errorf("Set(%s, %q) succeeded", c[0], c[1])
 		}
 	}
 
 	if _, err := os.Stat(path); err == nil {
 		t.Error("a rejected value created the file")
+	}
+}
+
+func TestDecideValueMessages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	cases := map[[2]string]string{
+		{"decide.backend", "bogus"}:      `"bogus" is not one of typesafe, claude_p`,
+		{"decide.fallback", "bogus"}:     `"bogus" is not one of off, claude_p`,
+		{"decide.model", ""}:             "must not be empty",
+		{"decide.claude_p.model", "   "}: "must not be empty",
+	}
+
+	for in, want := range cases {
+		if err := Set(path, in[0], in[1]); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Set(%s, %q) = %v, want %q", in[0], in[1], err, want)
+		}
 	}
 }
 

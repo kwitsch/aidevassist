@@ -131,7 +131,7 @@ release_src() {
 # the same bytes. It appends its arguments to aidevassist.calls and "aidevassist <args>" to order.log and answers:
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default)
-#   config set <k> <v>  unknown key (schema: s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node,
+#   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node,
 #                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise writes "k TAB v" into fake.config
@@ -154,7 +154,7 @@ fake_release() {
     cat <<'EOF'
 echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
-schema="s1.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node"
+schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
 cfg="$T/fake.config"
 
@@ -1434,11 +1434,11 @@ exit 0"
 
 @test "the fake aidevassist keeps its config in fake.config, validates keys and lists the npx key only on demand" {
   fake="$(release_src amd64)/aidevassist"
-  run "$fake" config set s1.url http://one
+  run "$fake" config set decide.url http://one
   [ "$status" -eq 0 ]
   run "$fake" config show
   [ "$status" -eq 0 ]
-  grep -qxF -- $'s1.url\thttp://one\tdaemon\tstrict\t' <<<"$output"
+  grep -qxF -- $'decide.url\thttp://one\tdaemon\tstrict\t' <<<"$output"
   grep -qxF -- $'embed.url\t\tdefault\tstrict\t' <<<"$output"
   run "$fake" config set nope 1
   [ "$status" -eq 1 ]
@@ -1459,11 +1459,11 @@ exit 0"
 
 @test "the fake aidevassist reports required keys until they are written and obeys its control files" {
   fake="$(release_src amd64)/aidevassist"
-  seed_required s1.url http://d1 'S1 URL'
+  seed_required decide.url http://d1 'Decide URL'
   run "$fake" config check --format tsv
   [ "$status" -eq 3 ]
-  [ "$output" = $'s1.url\thttp://d1\tS1 URL' ]
-  "$fake" config set s1.url http://d1
+  [ "$output" = $'decide.url\thttp://d1\tDecide URL' ]
+  "$fake" config set decide.url http://d1
   run "$fake" config check --format tsv
   [ "$status" -eq 0 ]
   [ -z "$output" ]
@@ -1662,18 +1662,18 @@ calls_of() {
 }
 
 @test "--set values are passed to config set" {
-  install --set s1.url=http://x --set embed.url=http://y
+  install --set decide.url=http://x --set embed.url=http://y
   [ "$status" -eq 0 ]
-  grep -qx 'config set s1.url http://x' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx 'config set decide.url http://x' "$BATS_TEST_TMPDIR/aidevassist.calls"
   grep -qx 'config set embed.url http://y' "$BATS_TEST_TMPDIR/aidevassist.calls"
-  grep -qxF $'s1.url\thttp://x' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'decide.url\thttp://x' "$BATS_TEST_TMPDIR/fake.config"
   step config updated
 }
 
 @test "a --set value that contains an equals sign keeps everything after the first one" {
-  install --set s1.url=http://x/?a=b
+  install --set decide.url=http://x/?a=b
   [ "$status" -eq 0 ]
-  grep -qx 'config set s1.url http://x/?a=b' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx 'config set decide.url http://x/?a=b' "$BATS_TEST_TMPDIR/aidevassist.calls"
 }
 
 @test "an unknown --set key exits 64 with the message of the binary after the binary and units were installed" {
@@ -1684,10 +1684,10 @@ calls_of() {
 }
 
 @test "a --set value the binary rejects exits 64" {
-  echo s1.url >"$BATS_TEST_TMPDIR/fake.reject"
-  install --set s1.url=http://x
+  echo decide.url >"$BATS_TEST_TMPDIR/fake.reject"
+  install --set decide.url=http://x
   [ "$status" -eq 64 ]
-  [[ "$output" == *"--set s1.url=http://x: s1.url: rejected"* ]]
+  [[ "$output" == *"--set decide.url=http://x: decide.url: rejected"* ]]
 }
 
 @test "a failing config set for a tool path exits 1 naming the key" {
@@ -1723,13 +1723,13 @@ calls_of() {
   rm "$BIN/rg"
   fake_tool rg
   patched_script
-  install --yes --no-plugin --set s1.url=http://x
+  install --yes --no-plugin --set decide.url=http://x
   [ "$status" -eq 0 ]
   first=$(calls_of '^config set')
   [ "$first" -eq 7 ]
   touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
   : >"$BATS_TEST_TMPDIR/systemctl.log"
-  install --yes --no-plugin --set s1.url=http://x
+  install --yes --no-plugin --set decide.url=http://x
   [ "$status" -eq 0 ]
   [ "$(calls_of '^config set')" -eq "$first" ]
   refute_grep 'reload|restart' "$BATS_TEST_TMPDIR/systemctl.log"
@@ -1742,7 +1742,7 @@ calls_of() {
 @test "a changed configuration reloads an active service once, on top of the restart of install_units" {
   systemctl_stub
   touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
-  install --set s1.url=http://x
+  install --set decide.url=http://x
   [ "$status" -eq 0 ]
   [ "$(grep -cx -- '--user reload aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log")" -eq 1 ]
   [ "$(grep -c -- '--user restart' "$BATS_TEST_TMPDIR/systemctl.log")" -eq 1 ]
@@ -1751,7 +1751,7 @@ calls_of() {
 @test "a changed configuration does not reload a service that is not active" {
   systemctl_stub
   touch "$BATS_TEST_TMPDIR/systemctl.enabled"
-  install --set s1.url=http://x
+  install --set decide.url=http://x
   [ "$status" -eq 0 ]
   refute_grep 'reload aidevassist' "$BATS_TEST_TMPDIR/systemctl.log"
 }
@@ -1759,7 +1759,7 @@ calls_of() {
 @test "a failing reload exits 1" {
   systemctl_stub reload
   touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
-  install --set s1.url=http://x
+  install --set decide.url=http://x
   [ "$status" -eq 1 ]
   [[ "$output" == *"systemctl --user reload aidevassist.service failed"* ]]
 }
@@ -1773,48 +1773,48 @@ tty_install() {
 }
 
 @test "missing required keys without a terminal and without --yes exit 3, name every key and ask nothing" {
-  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required decide.url http://decide.default 'Decide URL'
   seed_required embed.url http://embed.default 'Embed URL'
   install
   [ "$status" -eq 3 ]
-  [[ "$output" == *"configuration values are missing: s1.url embed.url (pass --set key=value for each, or run the installer in a terminal)"* ]]
-  refute_grep '^config set (s1|embed)\.url' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"configuration values are missing: decide.url embed.url (pass --set key=value for each, or run the installer in a terminal)"* ]]
+  refute_grep '^config set (decide|embed)\.url' "$BATS_TEST_TMPDIR/aidevassist.calls"
 }
 
 @test "--yes takes the default of every missing required key" {
-  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required decide.url http://decide.default 'Decide URL'
   seed_required embed.url http://embed.default 'Embed URL'
   install --yes
   [ "$status" -eq 0 ]
   grep -qx 'config check --format tsv' "$BATS_TEST_TMPDIR/aidevassist.calls"
-  grep -qxF $'s1.url\thttp://s1.default' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'decide.url\thttp://decide.default' "$BATS_TEST_TMPDIR/fake.config"
   grep -qxF $'embed.url\thttp://embed.default' "$BATS_TEST_TMPDIR/fake.config"
   step config updated
 }
 
 @test "--set for every missing key completes without a terminal and without a question" {
-  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required decide.url http://decide.default 'Decide URL'
   seed_required embed.url http://embed.default 'Embed URL'
-  install --set s1.url=http://a --set embed.url=http://b
+  install --set decide.url=http://a --set embed.url=http://b
   [ "$status" -eq 0 ]
-  grep -qxF $'s1.url\thttp://a' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'decide.url\thttp://a' "$BATS_TEST_TMPDIR/fake.config"
   grep -qxF $'embed.url\thttp://b' "$BATS_TEST_TMPDIR/fake.config"
-  [ "$(calls_of '^config set s1\.url ')" -eq 1 ]
+  [ "$(calls_of '^config set decide\.url ')" -eq 1 ]
 }
 
 @test "--yes with a required key that has no default exits 3 and names the remedy" {
-  seed_required s1.url '' 'S1 URL'
+  seed_required decide.url '' 'Decide URL'
   install --yes
   [ "$status" -eq 3 ]
-  [[ "$output" == *"no default for s1.url; pass --set s1.url=value"* ]]
+  [[ "$output" == *"no default for decide.url; pass --set decide.url=value"* ]]
 }
 
 @test "--yes with a default the binary rejects exits 1" {
-  seed_required s1.url http://s1.default 'S1 URL'
-  echo http://s1.default >"$BATS_TEST_TMPDIR/fake.reject"
+  seed_required decide.url http://decide.default 'Decide URL'
+  echo http://decide.default >"$BATS_TEST_TMPDIR/fake.reject"
   install --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *"default for s1.url rejected: s1.url: rejected"* ]]
+  [[ "$output" == *"default for decide.url rejected: decide.url: rejected"* ]]
 }
 
 @test "a config check that fails with exit 1 is a step failure, never a question round" {
@@ -1822,47 +1822,47 @@ tty_install() {
   install --yes
   [ "$status" -eq 1 ]
   [[ "$output" == *"aidevassist config check failed (exit 1)"* ]]
-  refute_grep '^config set s1' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  refute_grep '^config set decide' "$BATS_TEST_TMPDIR/aidevassist.calls"
 }
 
 @test "a key that stays missing after a successful config set exits 1 instead of looping" {
-  seed_required s1.url http://s1.default 'S1 URL'
-  echo s1.url >"$BATS_TEST_TMPDIR/fake.ignore-set"
+  seed_required decide.url http://decide.default 'Decide URL'
+  echo decide.url >"$BATS_TEST_TMPDIR/fake.ignore-set"
   install --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *"config set s1.url did not satisfy config check"* ]]
-  [ "$(calls_of '^config set s1\.url ')" -eq 1 ]
+  [[ "$output" == *"config set decide.url did not satisfy config check"* ]]
+  [ "$(calls_of '^config set decide\.url ')" -eq 1 ]
 }
 
 @test "on a terminal Enter takes the default and a typed value is written" {
   command -v script >/dev/null || skip "util-linux script is not installed"
-  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required decide.url http://decide.default 'Decide URL'
   seed_required embed.url http://embed.default 'Embed URL'
   tty_install '\nhttp://typed.example\n' --no-plugin
   [ "$status" -eq 0 ]
-  [[ "$output" == *"S1 URL [http://s1.default]: "* ]]
+  [[ "$output" == *"Decide URL [http://decide.default]: "* ]]
   [[ "$output" == *"Embed URL [http://embed.default]: "* ]]
-  grep -qxF $'s1.url\thttp://s1.default' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'decide.url\thttp://decide.default' "$BATS_TEST_TMPDIR/fake.config"
   grep -qxF $'embed.url\thttp://typed.example' "$BATS_TEST_TMPDIR/fake.config"
 }
 
 @test "on a terminal a value the binary rejects is explained and asked again" {
   command -v script >/dev/null || skip "util-linux script is not installed"
-  seed_required s1.url http://s1.default 'S1 URL'
+  seed_required decide.url http://decide.default 'Decide URL'
   echo bad >"$BATS_TEST_TMPDIR/fake.reject"
   tty_install 'bad\nhttp://good\n' --no-plugin
   [ "$status" -eq 0 ]
-  [[ "$output" == *"s1.url: rejected"* ]]
-  grep -qxF $'s1.url\thttp://good' "$BATS_TEST_TMPDIR/fake.config"
+  [[ "$output" == *"decide.url: rejected"* ]]
+  grep -qxF $'decide.url\thttp://good' "$BATS_TEST_TMPDIR/fake.config"
 }
 
 @test "on a terminal an empty answer without a default is asked again" {
   command -v script >/dev/null || skip "util-linux script is not installed"
-  seed_required s1.url '' 'S1 URL'
+  seed_required decide.url '' 'Decide URL'
   tty_install '\nhttp://v\n' --no-plugin
   [ "$status" -eq 0 ]
-  [[ "$output" == *"S1 URL: "* ]]
-  grep -qxF $'s1.url\thttp://v' "$BATS_TEST_TMPDIR/fake.config"
+  [[ "$output" == *"Decide URL: "* ]]
+  grep -qxF $'decide.url\thttp://v' "$BATS_TEST_TMPDIR/fake.config"
 }
 
 # order_line <ere>: the number of the first line of order.log that matches; fails when there is none.

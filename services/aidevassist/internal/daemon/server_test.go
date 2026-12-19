@@ -204,7 +204,7 @@ func TestProtocolMismatchIsRefused(t *testing.T) {
 }
 
 func TestStatusListsMissingKeys(t *testing.T) {
-	in := start(t, "[s1]\nurl = \"http://s1:1\"\n")
+	in := start(t, "[decide]\nurl = \"http://d1:1\"\n")
 
 	var status api.Status
 	if code := in.get(t, "/v1/status", nil, &status); code != http.StatusOK {
@@ -218,7 +218,7 @@ func TestStatusListsMissingKeys(t *testing.T) {
 
 func TestNewRejectsAnInvalidConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	writeFile(t, path, "[s1]\nurl = 5\n")
+	writeFile(t, path, "[decide]\nurl = 5\n")
 
 	if _, err := New(Options{ConfigPath: path}); err == nil {
 		t.Error("New accepted an invalid configuration")
@@ -268,13 +268,13 @@ func TestConfigEndpointMergesTheProjectFile(t *testing.T) {
 }
 
 func TestReloadReplacesTheConfiguration(t *testing.T) {
-	in := start(t, "[s1]\nurl = \"http://old:1\"\n")
+	in := start(t, "[decide]\nurl = \"http://old:1\"\n")
 
-	s1 := func() any {
+	decideURL := func() any {
 		var eff api.EffectiveConfig
 
 		in.get(t, "/v1/config", nil, &eff)
-		e, _ := eff.Entry("s1.url")
+		e, _ := eff.Entry("decide.url")
 
 		return e.Value
 	}
@@ -283,33 +283,33 @@ func TestReloadReplacesTheConfiguration(t *testing.T) {
 		t.Helper()
 
 		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if s1() == want {
+			if decideURL() == want {
 				return
 			}
 		}
 
-		t.Fatalf("s1.url = %v, want %s", s1(), want)
+		t.Fatalf("decide.url = %v, want %s", decideURL(), want)
 	}
 
-	writeFile(t, in.configPath, "[s1]\nurl = \"http://new:1\"\n")
+	writeFile(t, in.configPath, "[decide]\nurl = \"http://new:1\"\n")
 
-	if got := s1(); got != "http://old:1" {
-		t.Fatalf("before the reload: s1.url = %v", got)
+	if got := decideURL(); got != "http://old:1" {
+		t.Fatalf("before the reload: decide.url = %v", got)
 	}
 
 	in.reload <- struct{}{}
 	waitFor("http://new:1")
 
 	// An invalid file keeps the current configuration; a later valid one is picked up again.
-	writeFile(t, in.configPath, "[s1]\nurl = 5\n")
+	writeFile(t, in.configPath, "[decide]\nurl = 5\n")
 	in.reload <- struct{}{}
 	time.Sleep(100 * time.Millisecond)
 
-	if got := s1(); got != "http://new:1" {
-		t.Errorf("after an invalid reload: s1.url = %v, want http://new:1", got)
+	if got := decideURL(); got != "http://new:1" {
+		t.Errorf("after an invalid reload: decide.url = %v, want http://new:1", got)
 	}
 
-	writeFile(t, in.configPath, "[s1]\nurl = \"http://newer:1\"\n")
+	writeFile(t, in.configPath, "[decide]\nurl = \"http://newer:1\"\n")
 	in.reload <- struct{}{}
 	waitFor("http://newer:1")
 }

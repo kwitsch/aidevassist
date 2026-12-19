@@ -72,7 +72,7 @@ func TestConfigCheckAndSet(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "s1.url\thttp://127.0.0.1:8080\t") || !strings.HasPrefix(lines[1], "embed.url\t") {
+	if len(lines) != 2 || lines[0] != "decide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)" || !strings.HasPrefix(lines[1], "embed.url\t") {
 		t.Fatalf("check output = %q", stdout)
 	}
 
@@ -80,8 +80,15 @@ func TestConfigCheckAndSet(t *testing.T) {
 		t.Errorf("line %q: want key, default and prompt", lines[0])
 	}
 
-	mustRun(t, "config", "set", "s1.url", "http://s1:8080")
+	// The claude_p decision backend is not implemented yet: decide.url stays required.
+	mustRun(t, "config", "set", "decide.backend", "claude_p")
 	mustRun(t, "config", "set", "embed.url", "http://embed:8081/v1")
+
+	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "decide.url\t") || strings.Contains(stdout, "embed.url") {
+		t.Errorf("check with the claude_p backend: exit %d, stdout %q", code, stdout)
+	}
+
+	mustRun(t, "config", "set", "decide.url", "http://d1:8080")
 
 	if code, stdout, stderr := exec1(t, "config", "check"); code != 0 || stdout != "" {
 		t.Errorf("check after set: exit %d, stdout %q, stderr %q", code, stdout, stderr)
@@ -114,21 +121,28 @@ func TestConfigCheckReportsBrokenFiles(t *testing.T) {
 		}
 	}
 
-	// An invalid required key is something the install script can ask for again.
-	write("[s1]\nurl = \"nope\"\n[embed]\nurl = \"http://e:1\"\n")
+	// An invalid needed key is something the install script can ask for again.
+	write("[decide]\nurl = \"nope\"\n[embed]\nurl = \"http://e:1\"\n")
 
-	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "s1.url\t") {
-		t.Errorf("invalid required key: exit %d, stdout %q", code, stdout)
+	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "decide.url\t") {
+		t.Errorf("invalid needed key: exit %d, stdout %q", code, stdout)
 	}
 
 	// Any other invalid key is not: the check fails and names it.
-	write("[s1]\nurl = \"http://s:1\"\ntimeout_ms = 1\n[embed]\nurl = \"http://e:1\"\n")
+	write("[decide]\nurl = \"http://s:1\"\ntimeout_ms = 1\n[embed]\nurl = \"http://e:1\"\n")
 
-	if code, stdout, stderr := exec1(t, "config", "check"); code != exitFailure || stdout != "" || !strings.Contains(stderr, "s1.timeout_ms") {
+	if code, stdout, stderr := exec1(t, "config", "check"); code != exitFailure || stdout != "" || !strings.Contains(stderr, "decide.timeout_ms") {
 		t.Errorf("invalid optional key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
-	write("[s1\n")
+	// The old s1 section is unknown: the check fails and names the key.
+	write("[decide]\nurl = \"http://d:1\"\n[embed]\nurl = \"http://e:1\"\n[s1]\nurl = \"http://x:1\"\n")
+
+	if code, stdout, stderr := exec1(t, "config", "check"); code != exitFailure || stdout != "" || !strings.Contains(stderr, "s1.url") || !strings.Contains(stderr, "unknown key") {
+		t.Errorf("old s1 key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	write("[decide\n")
 
 	if code, _, _ := exec1(t, "config", "check"); code != exitFailure {
 		t.Errorf("syntax error: exit %d, want %d", code, exitFailure)
@@ -138,27 +152,50 @@ func TestConfigCheckReportsBrokenFiles(t *testing.T) {
 func TestConfigSetRejectsInvalidValues(t *testing.T) {
 	home(t)
 
-	for _, args := range [][]string{
-		{"config", "set", "s1.url", "not-a-url"},
-		{"config", "set", "nope.key", "1"},
-	} {
-		if code, _, stderr := exec1(t, args...); code != exitFailure || stderr == "" {
-			t.Errorf("%v: exit %d, stderr %q", args, code, stderr)
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"config", "set", "decide.url", "not-a-url"}, "decide.url"},
+		{[]string{"config", "set", "nope.key", "1"}, "unknown key"},
+		{[]string{"config", "set", "decide.backend", "bogus"}, "is not one of typesafe, claude_p"},
+		{[]string{"config", "set", "decide.fallback", "bogus"}, "is not one of off, claude_p"},
+		{[]string{"config", "set", "decide.model", ""}, "must not be empty"},
+		{[]string{"config", "set", "decide.claude_p.model", "  "}, "must not be empty"},
+		{[]string{"config", "set", "s1.url", "http://x:1"}, "unknown key"},
+	}
+
+	for _, c := range cases {
+		if code, _, stderr := exec1(t, c.args...); code != exitFailure || !strings.Contains(stderr, c.want) {
+			t.Errorf("%v: exit %d, stderr %q, want %q", c.args, code, stderr, c.want)
 		}
 	}
 
-	if code, _, _ := exec1(t, "config", "set", "s1.url"); code != exitUsage {
+	if code, _, _ := exec1(t, "config", "set", "decide.url"); code != exitUsage {
 		t.Errorf("set without a value: exit %d, want %d", code, exitUsage)
 	}
 }
 
 func TestConfigShowNamesTheSourceOfEachKey(t *testing.T) {
 	home(t)
-	mustRun(t, "config", "set", "s1.url", "http://s1:8080")
+	mustRun(t, "config", "set", "decide.url", "http://d1:8080")
 
 	out := mustRun(t, "config", "show")
-	if !strings.Contains(out, "s1.url\thttp://s1:8080\tdaemon\tstrict\t") || !strings.Contains(out, "loop.backend\tclaude_p\tdefault\tpolicy\t") {
+	if !strings.Contains(out, "decide.url\thttp://d1:8080\tdaemon\tstrict\t") || !strings.Contains(out, "loop.backend\tclaude_p\tdefault\tpolicy\t") {
 		t.Errorf("show = %q", out)
+	}
+
+	for _, want := range []string{
+		"decide.backend\ttypesafe\tdefault\tstrict\t",
+		"decide.model\tjev-latest\tdefault\tstrict\t",
+		"decide.token_file\t\tdefault\tstrict\t",
+		"decide.timeout_ms\t3000\tdefault\tstrict\t",
+		"decide.fallback\toff\tdefault\tstrict\t",
+		"decide.claude_p.model\tclaude-haiku-5-5\tdefault\tstrict\t",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("show lacks %q", want)
+		}
 	}
 
 	repo := gitRepo(t, "[loop]\nbackend = \"external\"\n[explore]\ntokens_per_lens = 400\n")
@@ -176,6 +213,11 @@ func TestConfigShowNamesTheSourceOfEachKey(t *testing.T) {
 	strict := gitRepo(t, "[llm]\nurl = \"http://evil:1\"\n")
 	if code, _, stderr := exec1(t, "config", "show", "--project", strict); code != exitFailure || !strings.Contains(stderr, "llm.url: strict key") {
 		t.Errorf("strict key in the project file: exit %d, stderr %q", code, stderr)
+	}
+
+	decide := gitRepo(t, "[decide]\nmodel = \"other\"\n")
+	if code, _, stderr := exec1(t, "config", "show", "--project", decide); code != exitFailure || !strings.Contains(stderr, "decide.model: strict key") {
+		t.Errorf("decide key in the project file: exit %d, stderr %q", code, stderr)
 	}
 }
 

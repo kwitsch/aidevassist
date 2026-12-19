@@ -65,12 +65,17 @@ func (k Key) IsExternal(value any) bool {
 const (
 	backendClaudeP  = "claude_p"
 	backendExternal = "external"
+	backendTypesafe = "typesafe"
 )
 
 var schema = []Key{
-	{Name: "s1.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
-	{Name: "s1.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
-	{Name: "s1.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
+	{Name: "decide.backend", Class: Strict, Default: backendTypesafe, Enum: []string{backendTypesafe, backendClaudeP}},
+	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
+	{Name: "decide.model", Class: Strict, Default: "jev-latest", check: checkNonEmpty},
+	{Name: "decide.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
+	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
+	{Name: "decide.fallback", Class: Strict, Default: "off", Enum: []string{"off", backendClaudeP}},
+	{Name: "decide.claude_p.model", Class: Strict, Default: "claude-haiku-5-5", check: checkNonEmpty},
 	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Required: true, Prompt: "Embedding endpoint (OpenAI-compatible base URL)", check: checkURL},
 	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
 	{Name: "llm.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
@@ -352,6 +357,15 @@ func checkFileName(v any) error {
 	name := v.(string)
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("%q is not a plain file name", name)
+	}
+
+	return nil
+}
+
+// checkNonEmpty rejects an empty or blank string.
+func checkNonEmpty(v any) error {
+	if s, _ := v.(string); strings.TrimSpace(s) == "" {
+		return errors.New("must not be empty")
 	}
 
 	return nil
