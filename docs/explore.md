@@ -723,3 +723,21 @@ Data: 13 design runs of an earlier multi-agent exploration (a scout picks 1 to 4
 | explore after this change  | 0.87   | 0.27      | 33.6  | 0.7 s              | about 6,000 (JSON) |
 
 Changes behind the gain: evidence spreads over files (a noisy file no longer fills the budget), companion files, and an `outline` fallback that works without a language server (the repositories of the data set have none). Not reached yet: recall of files the focus text did not name is 0.46 against 0.55, and precision is lower because named files each bring their own evidence.
+
+### Lens planning from the task alone
+
+The rows above use lenses derived from the scout's focus text. A caller who has only the task must plan the lenses itself. Experiment on the same 13 runs: one model call per task gets the task and the list of tracked files (about 700 paths) and answers with at most 12 lenses (`outline`, `symbol`, `text`); the plan is run in one explore call with default settings. Hit rate first, then Claude quota (tokens the Claude side consumes per task; the external endpoint costs none); speed is not a criterion.
+
+| Planner                                      | recall | precision | files | Claude tokens per task |
+| -------------------------------------------- | ------ | --------- | ----- | ---------------------- |
+| explorer agents (old workflow)               | 0.93   | 0.43      | 22.2  | about 330,000          |
+| `claude -p` haiku, no tools, effort high (3 runs) | 0.86 (0.84 to 0.89) | 0.56 | 15.0 | about 20,000 |
+| `claude -p` haiku, effort medium             | 0.86   | 0.57      | 14.8  | about 20,000           |
+| `claude -p` haiku, effort low                | 0.81   | 0.49      | 16.1  | about 19,500           |
+| `claude -p` sonnet, effort medium or high    | 0.83 to 0.84 | 0.48 to 0.53 | 16 to 17 | about 19,000 |
+| external endpoint, pinned `gpt-oss-120b`, low | 0.76  | 0.43      | 21    | about 2,700 (explore output only) |
+| external endpoint, `auto` routing, low (3 runs) | 0.73 (0.69 to 0.75) | 0.38 | 22 | about 2,700 |
+| external endpoint, `auto`, medium / high     | 0.60 / 0.59 | 0.25 / 0.24 | 20 / 25 | about 2,200 |
+| rules from the task text only (no model)     | 0.35   | 0.14      | 13.5  | about 1,200            |
+
+Reading: a model-planned explore reaches about 93 percent of the explorers' recall at about 6 percent of the Claude tokens and with better precision. Raising the effort helps `claude -p` haiku (low 0.81, medium and high about 0.86); sonnet is not better than haiku. For the external endpoint a higher reasoning effort hurts: the routed models spend the budget on reasoning and 2 or 3 of 13 plans were not valid JSON. The external endpoint is free of Claude quota but misses about 0.13 of recall against haiku, and its quality depends on the routed model (some pinned models were rate limited, one did not answer within 4 minutes). The `claude -p` figure counts the prompt (task plus file list), which is mostly cached input.
