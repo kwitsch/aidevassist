@@ -35,6 +35,9 @@ type Query struct {
 	Word bool
 	// Globs narrow the search to files that match one of them (rg glob syntax, relative to Root).
 	Globs []string
+	// Regex reads Pattern as a regular expression instead of a literal. Only the daemon's own
+	// patterns set it; a caller's query is always literal.
+	Regex bool
 	// Limit is the number of hits to return; further hits are only counted.
 	Limit int
 }
@@ -72,7 +75,11 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 		return Result{}, fmt.Errorf("rg: root %q is not absolute", q.Root)
 	}
 
-	args := []string{"--json", "--no-config", "--sort", "path", "--fixed-strings", "--smart-case", "--max-filesize", maxFileSize}
+	args := []string{"--json", "--no-config", "--sort", "path", "--smart-case", "--max-filesize", maxFileSize}
+	if !q.Regex {
+		args = append(args, "--fixed-strings")
+	}
+
 	if q.Word {
 		args = append(args, "--word-regexp")
 	}

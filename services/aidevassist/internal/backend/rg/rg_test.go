@@ -253,3 +253,17 @@ func TestScanStopsAtTheLimit(t *testing.T) {
 		t.Errorf("hits %d total %d truncated %v; want 3, %d, true", len(res.Hits), res.Total, res.Truncated, maxScan)
 	}
 }
+
+// Regex is an explicit opt-in for the daemon's own patterns; callers' queries stay literal.
+func TestRegexQueryMatchesAsRegex(t *testing.T) {
+	root := fixture(t, map[string]string{"a.txt": "a.b*\naxbbb\nzzz\n"})
+
+	res, err := s.Search(context.Background(), Query{Root: root, Pattern: "^a.b+", Regex: true, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := paths(res.Hits); !equal(got, []string{"a.txt:1", "a.txt:2"}) {
+		t.Errorf("hits = %v", got)
+	}
+}
