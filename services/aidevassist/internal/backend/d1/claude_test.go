@@ -1,0 +1,337 @@
+package d1
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
+)
+
+// claudeStandIn writes a claude stand-in that logs pid=<pid> per start, reads its stdin, runs
+// delay (a shell command, may be empty) and prints an envelope whose structured_output holds
+// answers.
+func claudeStandIn(t *testing.T, delay, answers string) (bin, logf string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	bin, logf = filepath.Join(dir, "claude"), filepath.Join(dir, "log")
+	script := "#!/bin/sh\necho \"pid=$$\" >> " + logf + "\ncat > /dev/null\n" + delay + "\n" +
+		"printf '%s' '{\"is_error\":false,\"result\":\"\",\"structured_output\":{\"answers\":" + answers + "}}'\n"
+
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	return bin, logf
+}
+
+// starts returns the pids of the children the stand-in logged.
+func starts(t *testing.T, logf string) []int {
+	t.Helper()
+
+	raw, err := os.ReadFile(logf)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var pids []int
+
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		if v, ok := strings.CutPrefix(line, "pid="); ok {
+			pid, _ := strconv.Atoi(v)
+			pids = append(pids, pid)
+		}
+	}
+
+	return pids
+}
+
+func gone(t *testing.T, pid int) {
+	t.Helper()
+
+	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("child %d still runs (%v)", pid, err)
+	}
+}
+
+func decider(bin string) *claudep.Runner {
+	return &claudep.Runner{Bin: bin, Model: "claude-haiku-5-5", Limit: sched.New(2), Grace: 200 * time.Millisecond}
+}
+
+// statusServer answers every request with code after wait and counts the requests.
+func statusServer(t *testing.T, code int, wait time.Duration, calls *atomic.Int32) *httptest.Server {
+	t.Helper()
+
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+
+		_, _ = io.Copy(io.Discard, r.Body)
+
+		time.Sleep(wait)
+		http.Error(w, "boom", code)
+	}))
+}
+
+const (
+	twoAnswers = `{"q0":{"type":"noul","noul":0.95},"q1":{"type":"noul","noul":0.2}}`
+	oneAnswer  = `{"q0":{"type":"noul","noul":0.95}}`
+)
+
+func TestStatusErrorKeepsTheOldMessage(t *testing.T) {
+	if got := (&StatusError{Code: 503}).Error(); got != "decision model: status 503" {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+func TestClaudeBackendScoresWithoutTheEndpoint(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := server(t, nil, &calls)
+	defer srv.Close()
+
+	bin, logf := claudeStandIn(t, "", twoAnswers)
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
+
+	got, err := c.Score(context.Background(), "task", "query", []string{"a", "b"})
+	if err != nil || len(got) != 2 || got[0] != 0.9994 || got[1] != 0.0303 {
+		t.Fatalf("scores %v, err %v: want the calibrated 0.9994 and 0.0303", got, err)
+	}
+
+	if calls.Load() != 0 {
+		t.Errorf("%d HTTP requests, want none", calls.Load())
+	}
+
+	if n := len(starts(t, logf)); n != 1 {
+		t.Errorf("%d children, want 1", n)
+	}
+
+	if st := c.Stats(); st.Requests != 1 || st.Failures != 0 {
+		t.Errorf("stats = %+v", st)
+	}
+}
+
+func TestClaudeBackendRejectsInvalidAnswersAndCoolsDown(t *testing.T) {
+	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"noul","noul":1.5}}`)
+	c := &Client{Timeout: 5 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+
+	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	if err == nil || !strings.Contains(err.Error(), "decision model (claude_p): no valid noul answer for q0") {
+		t.Fatalf("err = %v", err)
+	}
+
+	if st := c.Stats(); st.Failures != 1 {
+		t.Errorf("stats = %+v, want one failure", st)
+	}
+
+	if _, err := c.Score(context.Background(), "t", "q", []string{"b"}); !errors.Is(err, ErrCoolingDown) {
+		t.Errorf("second call: err = %v, want ErrCoolingDown", err)
+	}
+
+	if n := len(starts(t, logf)); n != 1 {
+		t.Errorf("%d children, want 1 (cooldown)", n)
+	}
+}
+
+func TestClaudeBackendCachesByTheClaudeModel(t *testing.T) {
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{Timeout: 5 * time.Second, Model: "jev-latest", Backend: BackendClaudeP, Claude: decider(bin)}
+
+	for range 2 {
+		got, err := c.Score(context.Background(), "t", "q", []string{"a"})
+		if err != nil || got[0] != 0.9994 {
+			t.Fatalf("scores %v, err %v", got, err)
+		}
+	}
+
+	if n := len(starts(t, logf)); n != 1 {
+		t.Errorf("%d children, want 1: the second call must come from the cache", n)
+	}
+
+	if st := c.Stats(); st.Hits != 1 || st.Requests != 1 {
+		t.Errorf("stats = %+v", st)
+	}
+
+	c.mu.Lock()
+	model := c.model
+	c.mu.Unlock()
+
+	if model != "claude-haiku-5-5" {
+		t.Errorf("answering model = %q, want decide.claude_p.model", model)
+	}
+}
+
+func TestClaudeBackendIsBoundByTimeout(t *testing.T) {
+	bin, logf := claudeStandIn(t, "sleep 30", oneAnswer)
+	c := &Client{Timeout: 300 * time.Millisecond, Backend: BackendClaudeP, Claude: decider(bin)}
+
+	start := time.Now()
+
+	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
+		t.Fatalf("err = %v after %v, want a deadline error", err, time.Since(start))
+	}
+
+	for _, pid := range starts(t, logf) {
+		gone(t, pid)
+	}
+}
+
+func TestFallbackAnswersStatusErrors(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusNotFound} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			var calls atomic.Int32
+
+			srv := statusServer(t, code, 0, &calls)
+			defer srv.Close()
+
+			bin, logf := claudeStandIn(t, "", oneAnswer)
+			c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin)}
+
+			got, err := c.Score(context.Background(), "t", "q", []string{"a"})
+			if err != nil || got[0] != 0.9994 {
+				t.Fatalf("scores %v, err %v: want Claude's answer", got, err)
+			}
+
+			if calls.Load() != 1 || len(starts(t, logf)) != 1 {
+				t.Errorf("HTTP %d, children %d: want 1 and 1", calls.Load(), len(starts(t, logf)))
+			}
+
+			if st := c.Stats(); st.Requests != 1 || st.Failures != 1 {
+				t.Errorf("stats = %+v, want one request and the endpoint's failure", st)
+			}
+		})
+	}
+}
+
+func TestFallbackAnswersDuringAStatusCooldown(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
+	defer srv.Close()
+
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+
+	for _, item := range []string{"a", "b"} {
+		got, err := c.Score(context.Background(), "t", "q", []string{item})
+		if err != nil || got[0] != 0.9994 {
+			t.Fatalf("item %s: scores %v, err %v", item, got, err)
+		}
+	}
+
+	if calls.Load() != 1 {
+		t.Errorf("%d HTTP requests, want 1: the cooldown keeps the endpoint closed", calls.Load())
+	}
+
+	if n := len(starts(t, logf)); n != 2 {
+		t.Errorf("%d children, want 2", n)
+	}
+
+	if st := c.Stats(); st.Requests != 2 {
+		t.Errorf("stats = %+v, want 2 requests (the cooldown fallback counts)", st)
+	}
+}
+
+func TestFallbackLeavesOtherFailuresAlone(t *testing.T) {
+	hang := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	defer hang.Close()
+
+	malformed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("nope")) }))
+	defer malformed.Close()
+
+	cases := map[string]struct {
+		url     string
+		timeout time.Duration
+	}{
+		"timeout":       {hang.URL, 100 * time.Millisecond},
+		"refused":       {"http://127.0.0.1:1", time.Second},
+		"malformed 2xx": {malformed.URL, time.Second},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			bin, logf := claudeStandIn(t, "", oneAnswer)
+			c := &Client{URL: tc.url, Timeout: tc.timeout, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+
+			if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
+				t.Fatal("want an error")
+			}
+
+			if _, err := c.Score(context.Background(), "t", "q", []string{"b"}); !errors.Is(err, ErrCoolingDown) {
+				t.Errorf("second call: err = %v, want ErrCoolingDown", err)
+			}
+
+			if n := len(starts(t, logf)); n != 0 {
+				t.Errorf("%d children, want none", n)
+			}
+		})
+	}
+}
+
+func TestWithoutFallbackTheStatusErrorStays(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
+	defer srv.Close()
+
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{URL: srv.URL, Timeout: time.Second, Claude: decider(bin)}
+
+	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	if err == nil || err.Error() != "decision model: status 500" {
+		t.Fatalf("err = %v, want the old message", err)
+	}
+
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusInternalServerError {
+		t.Errorf("err %v is no *StatusError with code 500", err)
+	}
+
+	if n := len(starts(t, logf)); n != 0 {
+		t.Errorf("%d children, want none", n)
+	}
+}
+
+func TestFallbackGetsOnlyTheTimeLeft(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := statusServer(t, http.StatusInternalServerError, 250*time.Millisecond, &calls)
+	defer srv.Close()
+
+	bin, logf := claudeStandIn(t, "sleep 0.3", oneAnswer)
+	c := &Client{URL: srv.URL, Timeout: 400 * time.Millisecond, Fallback: true, Claude: decider(bin)}
+
+	start := time.Now()
+
+	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a deadline error: the endpoint used 250 of 400 ms", err)
+	}
+
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("took %v", time.Since(start))
+	}
+
+	for _, pid := range starts(t, logf) {
+		gone(t, pid)
+	}
+}
