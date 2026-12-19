@@ -80,14 +80,14 @@ func TestConfigCheckAndSet(t *testing.T) {
 		t.Errorf("line %q: want key, default and prompt", lines[0])
 	}
 
-	// The claude_p decision backend is not implemented yet: decide.url stays required.
+	// The claude_p decision backend needs no decision endpoint: decide.url is not listed.
 	mustRun(t, "config", "set", "decide.backend", "claude_p")
-	mustRun(t, "config", "set", "embed.url", "http://embed:8081/v1")
 
-	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "decide.url\t") || strings.Contains(stdout, "embed.url") {
+	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "embed.url\t") || strings.Contains(stdout, "decide.url") {
 		t.Errorf("check with the claude_p backend: exit %d, stdout %q", code, stdout)
 	}
 
+	mustRun(t, "config", "set", "embed.url", "http://embed:8081/v1")
 	mustRun(t, "config", "set", "decide.url", "http://d1:8080")
 
 	if code, stdout, stderr := exec1(t, "config", "check"); code != 0 || stdout != "" {

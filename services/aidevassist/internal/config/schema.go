@@ -45,7 +45,7 @@ type Key struct {
 	Enum []string
 	// Min and Max bound an integer key, inclusive. Both zero means unbounded.
 	Min, Max int64
-	// Required keys must be set explicitly; `config check` reports them with Prompt.
+	// Required keys must be set explicitly while `Config.needs` says they are needed; `config check` reports them with Prompt.
 	Required bool
 	Prompt   string
 	// External lists the values that send data to a recipient other than this machine and Claude.
