@@ -501,23 +501,27 @@ units_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 # in the `units` line of the installed-tools log) is foreign: ask before it is overwritten. Runs before any write;
 # no terminal or a "no" aborts with exit 64, --yes overwrites.
 check_units() {
-  local dir unit target entry sum logged=() i=0
+  local dir
   dir=$(units_dir)
   case $dir in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "the systemd user unit directory must not contain a comma, tab or newline" ;; esac
+  check_unit aidevassist.socket 0
+  check_unit aidevassist.service 1
+}
+
+# check_unit <unit> <index>: the per-file test of check_units; index is the unit's position in the logged hash list.
+check_unit() {
+  local unit=$1 i=$2 target entry sum logged=()
+  target=$(units_dir)/$unit
   entry=$(log_entry units)
   IFS=, read -r -a logged <<<"${entry%%$'\t'*}" # per-file sha256 this script installed: socket, service
-  for unit in aidevassist.socket aidevassist.service; do
-    target=$dir/$unit
-    if [ -e "$target" ] || [ -L "$target" ]; then
-      # a target that cannot be hashed (a dangling symlink) leaves sum empty, which never matches a logged hash
-      sum=$(sha256_of "$target" 2>/dev/null) || sum=""
-      if ! cmp -s "$DL_DIR/release/units/$unit" "$target" && { [ -z "$sum" ] || [ "$sum" != "${logged[i]:-}" ]; }; then
-        ask_yes_no "$target differs from the release and was not installed by this script. Overwrite it?" ||
-          die "$EXIT_USAGE" "$target was not overwritten"
-      fi
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    # a target that cannot be hashed (a dangling symlink) leaves sum empty, which never matches a logged hash
+    sum=$(sha256_of "$target" 2>/dev/null) || sum=""
+    if ! cmp -s "$DL_DIR/release/units/$unit" "$target" && { [ -z "$sum" ] || [ "$sum" != "${logged[i]:-}" ]; }; then
+      ask_yes_no "$target differs from the release and was not installed by this script. Overwrite it?" ||
+        die "$EXIT_USAGE" "$target was not overwritten"
     fi
-    i=$((i + 1))
-  done
+  fi
 }
 
 # tool_level <tool>: prints the level of a tool from TOOLS.
@@ -651,7 +655,7 @@ install_tools() {
 install_binary() {
   local bin="$HOME/.local/bin" staged="$HOME/.local/bin/.aidevassist.new" had=0
   BINARY_CHANGED=0
-  if [ -e "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
+  if [ -e "$bin/aidevassist" ] && [ -x "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
     log "  aidevassist ${VERSION#v} unchanged"
     return 0
   fi
@@ -663,7 +667,7 @@ install_binary() {
     rm -f -- "$staged"
     die "$EXIT_FAILED" "the downloaded aidevassist does not report version ${VERSION#v}"
   fi
-  mv -f "$staged" "$bin/aidevassist"
+  mv -fT "$staged" "$bin/aidevassist"
   BINARY_CHANGED=1
   if [ "$had" = 1 ]; then
     log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
@@ -681,18 +685,20 @@ user_systemctl() {
 # when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
 # changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
 install_units() {
-  local dir unit verb changed=0 sums paths
+  local dir unit verb changed=0 sums paths i=0
   dir=$(units_dir)
   mkdir -p "$dir"
   for unit in aidevassist.socket aidevassist.service; do
+    i=$((i + 1))
     if [ -e "$dir/$unit" ] && cmp -s "$DL_DIR/release/units/$unit" "$dir/$unit"; then
       log "  $unit unchanged"
       continue
     fi
     verb=installed
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then verb=updated; fi
+    check_unit "$unit" $((i - 1)) # the file may have changed since check_units ran
     cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
-    mv -f "$dir/.$unit.new" "$dir/$unit"
+    mv -fT "$dir/.$unit.new" "$dir/$unit"
     changed=1
     log "  $unit $verb"
   done
