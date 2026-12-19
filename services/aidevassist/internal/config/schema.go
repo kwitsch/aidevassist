@@ -74,6 +74,7 @@ var schema = []Key{
 	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Required: true, Prompt: "Embedding endpoint (OpenAI-compatible base URL)", check: checkURL},
 	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
 	{Name: "llm.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
+	{Name: "llm.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "llm.models", Class: Strict, Kind: KindStrings, Default: []string{}},
 	{Name: "llm.strict_public_remote", Class: Strict, Kind: KindBool, Default: false},
 	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}, External: []string{backendExternal}},

@@ -245,8 +245,9 @@ func TestErrorTextIsIntactWithoutAToken(t *testing.T) {
 	}
 }
 
-// Every chat call carries reasoning_effort=low and max_tokens=4096 unless the caller sets its own.
-func TestChatDefaultsToLowEffortAnd4096Tokens(t *testing.T) {
+// reasoning_effort defaults to low; max_tokens is sent only when the client (llm.max_tokens) or the
+// request sets it, the request winning.
+func TestChatDefaultsAndOptionalMaxTokens(t *testing.T) {
 	var got map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -256,22 +257,29 @@ func TestChatDefaultsToLowEffortAnd4096Tokens(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{URL: srv.URL}
 	msgs := []Message{{Role: "user", Content: "hi"}}
 
-	if _, err := c.Chat(context.Background(), Request{Model: "auto", Messages: msgs}); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name   string
+		client int
+		req    Request
+		effort string
+		max    any
+	}{
+		{"unset", 0, Request{}, "low", nil},
+		{"client value", 4096, Request{}, "low", float64(4096)},
+		{"request wins", 4096, Request{MaxTokens: 20, ReasoningEffort: "high"}, "high", float64(20)},
 	}
 
-	if got["reasoning_effort"] != "low" || got["max_tokens"] != float64(4096) {
-		t.Errorf("defaults: body = %v", got)
-	}
+	for _, tc := range cases {
+		tc.req.Model, tc.req.Messages = "auto", msgs
 
-	if _, err := c.Chat(context.Background(), Request{Model: "auto", Messages: msgs, MaxTokens: 20, ReasoningEffort: "high"}); err != nil {
-		t.Fatal(err)
-	}
+		if _, err := (&Client{URL: srv.URL, MaxTokens: tc.client}).Chat(context.Background(), tc.req); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
 
-	if got["reasoning_effort"] != "high" || got["max_tokens"] != float64(20) {
-		t.Errorf("explicit values: body = %v", got)
+		if got["reasoning_effort"] != tc.effort || got["max_tokens"] != tc.max {
+			t.Errorf("%s: body = %v", tc.name, got)
+		}
 	}
 }

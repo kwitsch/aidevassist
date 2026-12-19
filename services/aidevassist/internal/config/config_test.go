@@ -217,3 +217,20 @@ func TestSetRejectsInvalidInput(t *testing.T) {
 		t.Error("a rejected value created the file")
 	}
 }
+
+// llm.max_tokens is optional: 0 (the default) means the client sends no max_tokens.
+func TestLLMMaxTokensIsOptional(t *testing.T) {
+	cfg, err := Load(write(t, ""))
+	if err != nil || cfg.Int("llm.max_tokens") != 0 {
+		t.Fatalf("default: %v %v", cfg.Get("llm.max_tokens"), err)
+	}
+
+	cfg, err = Load(write(t, "[llm]\nmax_tokens = 4096\n"))
+	if err != nil || cfg.Int("llm.max_tokens") != 4096 {
+		t.Fatalf("set: %v %v", cfg.Get("llm.max_tokens"), err)
+	}
+
+	if _, err := Load(write(t, "[llm]\nmax_tokens = -1\n")); err == nil {
+		t.Error("a negative max_tokens was accepted")
+	}
+}
