@@ -502,7 +502,8 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   [ "$status" -eq 2 ]
 }
 
-# claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries.
+# claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries;
+# `plugin uninstall` empties the plugin list, or exits 1 while claude.fail-uninstall exists in $BATS_TEST_TMPDIR.
 claude_stub() {
   CLAUDE_LOG="$BATS_TEST_TMPDIR/claude.log"
   printf '%s' "$1" >"$BATS_TEST_TMPDIR/plugins.json"
@@ -513,6 +514,9 @@ echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
 case \"\$*\" in
   'plugin list --json') cat '$BATS_TEST_TMPDIR/plugins.json' ;;
   'plugin marketplace list --json') cat '$BATS_TEST_TMPDIR/marketplaces.json' ;;
+  'plugin uninstall'*)
+    [ ! -e '$BATS_TEST_TMPDIR/claude.fail-uninstall' ] || exit 1
+    printf '[]' >'$BATS_TEST_TMPDIR/plugins.json' ;;
 esac"
 }
 
@@ -2210,4 +2214,80 @@ seed_installed() {
   [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
   [ ! -e "$HOME/.local/bin/aidevassist" ]
   refute_grep 'disable|stop|daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "uninstall: the plugin is uninstalled after the units, the marketplace stays" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  grep -qx 'plugin uninstall aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
+  refute_grep 'marketplace (add|remove)' "$CLAUDE_LOG"
+  step plugin removed
+  [ "$(order_line '^systemctl --user daemon-reload$')" -lt "$(order_line '^claude plugin uninstall ')" ]
+}
+
+@test "uninstall: the summary lists units, binary and plugin in that order" {
+  local rows
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  rows=$(grep -E '^  (units|aidevassist|plugin) ' <<<"$output" | tr -s ' ' | tr '\n' ';')
+  [ "$rows" = " units removed; aidevassist removed; plugin removed;" ]
+}
+
+@test "uninstall: an unconfirmed removal lists the plugin and does not uninstall it" {
+  seed_installed
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  Claude Code plugin aidevassist@kwitsch-plugins"* ]]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+}
+
+@test "uninstall: without claude the plugin step is skipped with a note and everything else is removed" {
+  seed_installed
+  rm "$BIN/claude"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  step plugin skipped
+  [[ "$output" == *"claude not found: the plugin is left alone"* ]]
+}
+
+@test "uninstall: a plugin that is not listed is not uninstalled and the step is absent" {
+  seed_installed
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  step plugin absent
+}
+
+@test "uninstall: a failing claude plugin uninstall exits 1 after the units and the binary are gone, a rerun removes the plugin only" {
+  seed_installed
+  : >"$BATS_TEST_TMPDIR/claude.fail-uninstall"
+  install --uninstall --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"claude plugin uninstall aidevassist@kwitsch-plugins failed"* ]]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  rm "$BATS_TEST_TMPDIR/claude.fail-uninstall"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"$HOME/.local/bin/aidevassist"* ]]
+  step units absent
+  step aidevassist absent
+  step plugin removed
+}
+
+@test "uninstall: a second run after a complete removal makes no plugin uninstall and no systemctl call" {
+  seed_installed
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  : >"$CLAUDE_LOG"
+  rm -f "$BATS_TEST_TMPDIR/systemctl.log"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Nothing to remove."* ]]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.log" ]
 }

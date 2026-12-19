@@ -98,6 +98,10 @@ ENTRY_SOURCE=""
 RM_BINARY=0
 # uninstall plan: the existing unit files
 RM_UNITS=()
+# uninstall plan: 1 when claude lists the plugin
+RM_PLUGIN=0
+# uninstall plan: why the plugin is left alone (claude is missing)
+PLUGIN_NOTE=""
 
 usage() {
   cat <<'EOF'
@@ -1079,27 +1083,37 @@ remove_units() {
 plan_uninstall() {
   local dir unit
   RM_BINARY=0
+  RM_PLUGIN=0
   RM_UNITS=()
+  PLUGIN_NOTE=""
   dir=$(units_dir)
   for unit in aidevassist.socket aidevassist.service; do
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then RM_UNITS+=("$dir/$unit"); fi
   done
   if [ -e "$HOME/.local/bin/aidevassist" ] || [ -L "$HOME/.local/bin/aidevassist" ]; then RM_BINARY=1; fi
+  if command -v claude >/dev/null 2>&1; then
+    if plugin_installed; then RM_PLUGIN=1; fi
+  else
+    PLUGIN_NOTE="claude not found: the plugin is left alone"
+  fi
 }
 
 # nothing_to_remove: succeeds when the plan is empty.
 nothing_to_remove() {
   [ "$RM_BINARY" = 0 ] || return 1
+  [ "$RM_PLUGIN" = 0 ] || return 1
   [ ${#RM_UNITS[@]} -eq 0 ] || return 1
   return 0
 }
 
-# show_plan: prints everything that the removal will delete, one item per line.
+# show_plan: prints everything that the removal will delete, one item per line, and why the plugin is left alone.
 show_plan() {
   local item
   log "Will remove:"
   for item in "${RM_UNITS[@]}"; do log "  $item"; done
   if [ "$RM_BINARY" = 1 ]; then log "  $HOME/.local/bin/aidevassist"; fi
+  if [ "$RM_PLUGIN" = 1 ]; then log "  Claude Code plugin $PLUGIN_ID"; fi
+  if [ -n "$PLUGIN_NOTE" ]; then log "Note: $PLUGIN_NOTE"; fi
 }
 
 # remove_binary: removes ~/.local/bin/aidevassist when the plan lists it.
@@ -1110,6 +1124,20 @@ remove_binary() {
     record_step aidevassist removed
   else
     record_step aidevassist absent
+  fi
+}
+
+# remove_plugin: `claude plugin uninstall` when the plan lists the plugin (a failure ends the run with exit 1: the units and the
+# binary are already gone and a rerun retries only the plugin); skipped when claude is missing, absent when it is not listed.
+# The marketplace stays.
+remove_plugin() {
+  if [ "$RM_PLUGIN" = 1 ]; then
+    claude plugin uninstall "$PLUGIN_ID" </dev/null || die "$EXIT_FAILED" "claude plugin uninstall $PLUGIN_ID failed"
+    record_step plugin removed
+  elif [ -n "$PLUGIN_NOTE" ]; then
+    record_step plugin skipped
+  else
+    record_step plugin absent
   fi
 }
 
@@ -1136,6 +1164,7 @@ uninstall() {
   fi
   remove_units
   remove_binary
+  remove_plugin
   print_summary
   uninstall_hints
 }
