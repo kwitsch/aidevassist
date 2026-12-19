@@ -75,7 +75,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 		return Result{}, fmt.Errorf("rg: root %q is not absolute", q.Root)
 	}
 
-	args := []string{"--json", "--no-config", "--sort", "path", "--smart-case", "--max-filesize", maxFileSize}
+	args := []string{"--json", "--no-config", "--sort", "path", "--smart-case", "--hidden", "--glob", "!.git", "--max-filesize", maxFileSize}
 	if !q.Regex {
 		args = append(args, "--fixed-strings")
 	}

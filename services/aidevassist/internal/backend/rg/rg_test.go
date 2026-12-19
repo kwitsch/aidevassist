@@ -267,3 +267,26 @@ func TestRegexQueryMatchesAsRegex(t *testing.T) {
 		t.Errorf("hits = %v", got)
 	}
 }
+
+// Tracked hidden files (.claude/rules, .github) are searched; .git never is.
+func TestHiddenFilesAreSearchedButNotDotGit(t *testing.T) {
+	root := fixture(t, map[string]string{
+		".claude/rules/r.md": "needle\n",
+		".git/config":        "needle\n",
+		"src/a.go":           "needle\n",
+	})
+
+	res, err := s.Search(context.Background(), Query{Root: root, Pattern: "needle", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := paths(res.Hits); !equal(got, []string{".claude/rules/r.md:1", "src/a.go:1"}) {
+		t.Errorf("hits = %v", got)
+	}
+
+	res, err = s.Search(context.Background(), Query{Root: root, Pattern: "needle", Globs: []string{"*.md"}, Limit: 10})
+	if err != nil || !equal(paths(res.Hits), []string{".claude/rules/r.md:1"}) {
+		t.Errorf("globbed hits = %v err %v", paths(res.Hits), err)
+	}
+}
