@@ -4,12 +4,20 @@
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../install.sh"
   BIN="$BATS_TEST_TMPDIR/bin"
-  mkdir -p "$BIN"
+  export HOME="$BATS_TEST_TMPDIR/home" TMPDIR="$BATS_TEST_TMPDIR/tmp"
+  unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+  mkdir -p "$BIN" "$HOME" "$TMPDIR"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
   stub id 'echo 1000'
-  for tool in curl tar sha256sum mktemp systemctl git rg codebase-memory-mcp claude gitleaks typescript-language-server; do stub "$tool" 'exit 0'; done
+  for tool in curl systemctl git rg codebase-memory-mcp claude gitleaks; do stub "$tool" 'exit 0'; done
   stub node 'echo v26.1.0'
-  for tool in cat grep; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+  stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
+  for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+}
+
+# No test may reach sudo: the script never calls it.
+teardown() {
+  [ ! -e "$BATS_TEST_TMPDIR/sudo.log" ]
 }
 
 # stub <name> <body>: an executable in the stub PATH.
@@ -73,6 +81,8 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
   rm "$BIN/claude" "$BIN/node"
   install --no-plugin
   [ "$status" -eq 70 ]
+  [[ "$output" != *"  node "* ]]
+  [[ "$output" != *"  claude "* ]]
 }
 
 @test "a missing optional tool only warns" {
@@ -82,12 +92,19 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "$SCRIPT" "$@"; }
   [[ "$output" == *"warning: gitleaks is missing"* ]]
 }
 
-@test "a missing typescript-language-server only warns: definition and references fall back to text search" {
-  rm "$BIN/typescript-language-server"
+@test "the installer no longer checks the TypeScript language server" {
+  local tsls=typescript-language
+  tsls+=-server
   install
   [ "$status" -eq 70 ]
-  [[ "$output" == *"typescript-language-server"*"missing"* ]]
-  [[ "$output" == *"warning: typescript-language-server is missing"* ]]
+  [[ "$output" != *"$tsls"* ]]
+}
+
+@test "--help says that --no-plugin also skips node and documents exit code 1" {
+  install --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
+  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error."* ]]
 }
 
 @test "--no-tools never offers an installation" {

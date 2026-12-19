@@ -17,7 +17,8 @@ readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
 
 # Tools the stack needs: "<command>|<level>|<installable>".
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
-#                plugin: required unless --no-plugin; optional: only some features need it
+#                plugin: required unless --no-plugin; node is plugin-level because only the plugin and npx-based language servers need it;
+#                optional: only some features need it
 #   installable  yes: the script can install it into ~/.local after asking; no: it only prints a hint
 #                (claude is never installed: the script aborts when Claude Code is missing)
 readonly TOOLS=(
@@ -33,7 +34,6 @@ readonly TOOLS=(
   "claude|plugin|no"
   "node|plugin|yes"
   "gitleaks|optional|yes"
-  "typescript-language-server|optional|yes"
 )
 
 VERSION="latest"
@@ -55,13 +55,13 @@ Options:
   --version <tag>     install this release (default: latest)
   --yes               answer every question with yes, install missing tools without asking
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
-  --no-plugin         do not install the Claude Code plugin
+  --no-plugin         do not install the Claude Code plugin (also skips node)
   --no-tools          never install missing tools
   --uninstall         remove units, binary and plugin
   --purge             with --uninstall: also remove configuration, state and tools this script installed
   -h, --help          show this help
 
-Exit codes: 2 a required tool is missing, 3 configuration values are missing, 64 usage error.
+Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error.
 EOF
 }
 

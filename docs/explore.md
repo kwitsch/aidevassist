@@ -708,7 +708,7 @@ Repository `kwitsch/aidevassist` (`main` after PR 3, PR 4 and PR 5, plus the wra
 | git       | `Toplevel`, `CommonDir`, `Head` with a fixed environment                                                                 | dirty hash                                               |
 | Packages  | `api`, `config`, `daemon`, `projcfg`, `trust`, `rpc`, `front` (scope, MCP server)                                        | pipeline, backends, `s1`, `cache`, `obs`                 |
 | Plugin    | MCP entry `aidevassist`                                                                                                  | –                                                        |
-| Installer | tool check for `rg`, `codebase-memory-mcp`, `node`, `claude`, `git`, `gitleaks`, `typescript-language-server`            | installation (Repo spec R3)                              |
+| Installer | tool check for `rg`, `codebase-memory-mcp`, `node`, `claude`, `git`, `gitleaks`                                          | binary, units, configuration (Repo spec R3)              |
 
 Differences to the German version: its body describes the state before PR 4 and lists PR 4 in an addendum; this version has PR 4 and the wrapper worked into every section. §5.1 (CLI) exists only here.
 
