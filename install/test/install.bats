@@ -13,7 +13,8 @@ setup() {
   stub codebase-memory-mcp "echo codebase-memory-mcp $(pin CBM_VERSION)"
   stub node 'echo v26.1.0'
   stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
-  for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+  for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz cmp; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+  release_fixture
 }
 
 # No test may reach sudo: the script never calls it.
@@ -53,8 +54,22 @@ put_file() {
   chmod +x "$1"
 }
 
+# refute_grep <ere> <file>: succeeds when the file is absent or no line matches (a bare `! grep` never fails a bats test).
+refute_grep() {
+  if [ -f "$2" ] && grep -qE -- "$1" "$2"; then return 1; fi
+  return 0
+}
+
+# put_binary <path> <version>: an executable whose `version --json` reports <version> (compact JSON like the Go encoder).
+put_binary() {
+  mkdir -p "${1%/*}"
+  printf '#!%s\ncase "$*" in\n"version --json") echo %q ;;\nesac\n' "$BASH" "{\"version\":\"$2\",\"commit\":\"c\",\"date\":\"d\",\"protocol\":1}" >"$1"
+  chmod +x "$1"
+}
+
 # curl_stub: logs every call to curl.log and order.log and serves https://<path> from $BATS_TEST_TMPDIR/web/<path>;
-# exits 22 for an unknown URL, like curl -f on a 404.
+# exits 22 for an unknown URL, like curl -f on a 404. With -w <fmt> it prints the content of web/<path>.effective
+# instead of a download (the redirect target of a `curl -I -w '%{url_effective}'` lookup), exit 22 when that file is missing.
 curl_stub() {
   ORDER_LOG="$BATS_TEST_TMPDIR/order.log"
   mkdir -p "$BATS_TEST_TMPDIR/web"
@@ -63,21 +78,100 @@ $(
     cat <<'EOF'
 echo "$*" >>"$LOG"
 echo "curl $*" >>"$ORDER"
-out='' url=''
+out='' url='' fmt=''
 while [ $# -gt 0 ]; do
   case $1 in
   -o)
     out=$2
     shift
     ;;
+  -w)
+    fmt=$2
+    shift
+    ;;
   https://*) url=$1 ;;
   esac
   shift
 done
+if [ -n "$fmt" ]; then
+  [ -n "$url" ] && [ -f "$WEB/${url#https://}.effective" ] || exit 22
+  cat "$WEB/${url#https://}.effective"
+  exit 0
+fi
 [ -n "$url" ] && [ -f "$WEB/${url#https://}" ] || exit 22
 cp "$WEB/${url#https://}" "$out"
 EOF
   )"
+}
+
+# release_dir [<version>]: the directory below web/ that serves the default fake release (tarballs and checksums.txt).
+release_dir() {
+  printf '%s\n' "$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases/download/v${1:-0.1.0}"
+}
+
+# release_src [<arch>]: the tree the fake release tarball of <arch> was built from.
+release_src() {
+  printf '%s\n' "$BATS_TEST_TMPDIR/src/release-${1:-amd64}"
+}
+
+# fake_release <version> <arch> [<dir below web/>]: builds a release tarball for <arch> and serves it like a GitHub release
+# (default dir github.com/kwitsch/aidevassist/releases/download). The tree holds the executable `aidevassist` (appends its
+# arguments to aidevassist.calls; `version --json` prints compact JSON), units/aidevassist.socket, units/aidevassist.service and LICENSE.
+# Env knobs: FAKE_REPORT = version the binary reports (default <version>), FAKE_UNIT_REV = text revision of both units (default 1),
+# FAKE_OMIT = one archive member to leave out. checksums.txt is REGENERATED over every *.tar.gz of the directory plus an
+# unrelated install.sh line, so calling this for amd64 and then arm64 keeps both lines. latest.effective always points at <version>.
+fake_release() {
+  local version=$1 arch=$2 dir=${3:-github.com/kwitsch/aidevassist/releases/download} src web latest
+  src="$BATS_TEST_TMPDIR/src/release-$arch"
+  web="$BATS_TEST_TMPDIR/web/$dir/v$version"
+  rm -rf "$src"
+  mkdir -p "$src/units" "$web"
+  printf '#!%s\necho "$*" >>%q\ncase "$*" in\n"version --json") echo %q ;;\nesac\n' "$BASH" "$BATS_TEST_TMPDIR/aidevassist.calls" "{\"version\":\"${FAKE_REPORT:-$version}\",\"commit\":\"c\",\"date\":\"d\",\"protocol\":1}" >"$src/aidevassist"
+  chmod +x "$src/aidevassist"
+  printf '[Socket]\nListenStream=%%t/aidevassist/test.sock\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.socket"
+  printf '[Service]\nExecStart=%%h/.local/bin/aidevassist daemon\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.service"
+  printf 'license\n' >"$src/LICENSE"
+  if [ -n "${FAKE_OMIT:-}" ]; then rm -f "$src/$FAKE_OMIT"; fi
+  tar -czf "$web/aidevassist_${version}_linux_$arch.tar.gz" -C "$src" .
+  { (cd "$web" && sha256sum -- *.tar.gz); printf '%064d  install.sh\n' 0; } >"$web/checksums.txt"
+  latest="$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases"
+  mkdir -p "$latest"
+  printf 'https://github.com/kwitsch/aidevassist/releases/tag/v%s' "$version" >"$latest/latest.effective"
+}
+
+# release_fixture: the default fake release 0.1.0 for both architectures behind the logging curl stub; called by setup().
+release_fixture() {
+  curl_stub
+  fake_release 0.1.0 amd64
+  fake_release 0.1.0 arm64
+}
+
+# file_sha <file>: the hex sha256 of a file.
+file_sha() {
+  local sum
+  sum=$(sha256sum <"$1")
+  printf '%s\n' "${sum%% *}"
+}
+
+# systemctl_stub [<failing subcommand>]: logs every call to systemctl.log (and to systemctl.bin while ~/.local/bin/aidevassist exists);
+# is-enabled succeeds only while systemctl.enabled exists, is-active only while systemctl.active exists (tests create the files);
+# the named subcommand (for example daemon-reload) exits 1.
+systemctl_stub() {
+  stub systemctl "echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.log'
+if [ -e \"\$HOME/.local/bin/aidevassist\" ]; then echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.bin'; fi
+case \"\$*\" in
+  '--user ${1:-no-such-command}'*) exit 1 ;;
+  '--user is-enabled'*) [ -e '$BATS_TEST_TMPDIR/systemctl.enabled' ] ;;
+  '--user is-active'*) [ -e '$BATS_TEST_TMPDIR/systemctl.active' ] ;;
+esac"
+}
+
+# tool_lines: the installed-tools log without its units line, so tool assertions stay about tools.
+tool_lines() {
+  local line
+  while IFS= read -r line; do
+    [ "${line%%$'\t'*}" = units ] || printf '%s\n' "$line"
+  done <"$HOME/.local/state/aidevassist/installed-tools.tsv"
 }
 
 # home_snapshot: every path below HOME, sorted; compare two snapshots for "HOME unchanged".
@@ -403,7 +497,7 @@ esac"
   [ "$status" -eq 70 ]
   [[ "$output" == *"$HOME/.local/bin/gitleaks exists and was not installed by this script"* ]]
   [ "$(cat "$HOME/.local/bin/gitleaks")" = 'foreign gitleaks' ]
-  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+  refute_grep 'gitleaks' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "a declined update keeps the logged tool and does not block" {
@@ -483,7 +577,7 @@ esac"
   install
   [ "$status" -eq 70 ]
   [[ "$output" == *"warning: gitleaks is missing"* ]]
-  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+  refute_grep '(BurntSushi|DeusData|gitleaks|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
@@ -585,7 +679,7 @@ esac"
   [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
   [[ "$output" == *"rg $(pin RG_VERSION) installed"* ]]
   expected=$(printf 'rg\t%s\t%s\ncodebase-memory-mcp\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+  [ "$(tool_lines)" = "$expected" ]
 }
 
 @test "codebase-memory-mcp is only asked for its version, never installed into Claude Code" {
@@ -610,7 +704,7 @@ esac"
   grep -q "^codebase-memory-mcp"$'\t'"$(pin CBM_VERSION)"$'\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
 }
 
-@test "a second run finds the installed tools without ~/.local/bin in PATH and downloads nothing" {
+@test "a second run finds the installed tools without ~/.local/bin in PATH and downloads no tool again" {
   curl_stub
   rm "$BIN/rg" "$BIN/codebase-memory-mcp"
   fake_tool rg
@@ -624,7 +718,10 @@ esac"
   [ "$status" -eq 70 ]
   row rg ok
   row codebase-memory-mcp ok
-  [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" = "$calls" ]
+  # the latest lookup, the release tarball and checksums.txt; no tool archive
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" -eq $((calls + 3)) ]
+  tail -n 3 "$BATS_TEST_TMPDIR/curl.log" >"$BATS_TEST_TMPDIR/curl.last"
+  refute_grep '(BurntSushi|DeusData|gitleaks|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.last"
   [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
 }
 
@@ -640,7 +737,7 @@ esac"
   row rg update
   [[ "$output" == *"rg $(pin RG_VERSION) updated"* ]]
   [ "$(cat "$HOME/.local/bin/rg")" != 'old rg' ]
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+  [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
 }
 
 @test "updating a logged codebase-memory-mcp stops the running service before the binary is replaced" {
@@ -699,7 +796,7 @@ exit 0"
     [ "$(readlink "$HOME/.local/bin/$x")" = "$tree/bin/$x" ]
   done
   expected=$(printf 'node\t%s\t%s,%s,%s,%s' "$version" "$tree" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx")
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+  [ "$(tool_lines)" = "$expected" ]
 }
 
 @test "a node update removes the old tree it installed" {
@@ -732,4 +829,423 @@ exit 0"
   install --yes
   [ "$status" -eq 70 ]
   [ "$(cat "$old/bin/node")" = 'precious' ]
+}
+
+@test "cmp is a base tool" {
+  rm "$BIN/cmp"
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"missing basic tools: cmp"* ]]
+}
+
+@test "the stub curl answers a -w request from the .effective file of the URL" {
+  PATH="$BIN" run curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' https://github.com/kwitsch/aidevassist/releases/latest
+  [ "$status" -eq 0 ]
+  [ "$output" = 'https://github.com/kwitsch/aidevassist/releases/tag/v0.1.0' ]
+}
+
+@test "fake_release keeps one checksums.txt line per architecture and an unrelated install.sh line" {
+  sums="$(release_dir)/checksums.txt"
+  grep -q '  aidevassist_0.1.0_linux_amd64.tar.gz$' "$sums"
+  grep -q '  aidevassist_0.1.0_linux_arm64.tar.gz$' "$sums"
+  grep -q '  install.sh$' "$sums"
+  [ "$(grep -c . "$sums")" -eq 3 ]
+}
+
+@test "a --version that is not a release tag is a usage error before any network call or write" {
+  local v
+  before=$(home_snapshot)
+  for v in 1.2.3 v1.2 v1.2.3-rc1 'v1.2.3/../x' ''; do
+    install --version "$v"
+    [ "$status" -eq 64 ]
+    [[ "$output" == *"--version needs a release tag like v1.2.3 or latest"* ]]
+  done
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "the default version is the latest release, taken from the redirect of releases/latest" {
+  fake_release 0.2.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  grep -qF -- '-fsSLI --proto =https --tlsv1.2 -o /dev/null -w %{url_effective} https://github.com/kwitsch/aidevassist/releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+  [[ "$output" == *"Release: aidevassist v0.2.0"* ]]
+  grep -qF 'https://github.com/kwitsch/aidevassist/releases/download/v0.2.0/aidevassist_0.2.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "--version v0.1.0 makes no latest lookup and --version latest behaves like the default" {
+  fake_release 0.2.0 amd64
+  install --version v0.1.0
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.1.0"* ]]
+  refute_grep 'releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+  install --version latest
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.2.0"* ]]
+  grep -qF 'releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "a latest redirect that does not end in a release tag exits 2 and writes nothing" {
+  printf 'https://github.com/kwitsch/aidevassist/releases' >"$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases/latest.effective"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"could not determine the latest release of aidevassist"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failing latest lookup exits 2 and writes nothing" {
+  rm "$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases/latest.effective"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"could not look up the latest release of aidevassist"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a tampered release tarball stops the run with a checksum mismatch before anything is written" {
+  tamper "$(release_dir)/aidevassist_0.1.0_linux_amd64.tar.gz"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for aidevassist_0.1.0_linux_amd64.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "a checksums.txt without the tarball line is a checksum mismatch" {
+  printf '%064d  install.sh\n' 0 >"$(release_dir)/checksums.txt"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for aidevassist_0.1.0_linux_amd64.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a release archive without the binary or a unit file is refused before anything is written" {
+  local member
+  for member in units/aidevassist.service aidevassist; do
+    FAKE_OMIT=$member fake_release 0.1.0 amd64
+    before=$(home_snapshot)
+    install
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"unexpected archive content: aidevassist_0.1.0_linux_amd64.tar.gz has no $member"* ]]
+    [ "$(home_snapshot)" = "$before" ]
+  done
+}
+
+@test "a missing release tarball exits 2 and the temporary directory is removed" {
+  rm "$(release_dir)/aidevassist_0.1.0_linux_amd64.tar.gz"
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"download of aidevassist_0.1.0_linux_amd64.tar.gz failed: https://github.com/kwitsch/aidevassist/releases/download/v0.1.0/aidevassist_0.1.0_linux_amd64.tar.gz"* ]]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "AIDEVASSIST_RELEASE_BASE replaces the download base of the release" {
+  export AIDEVASSIST_RELEASE_BASE=https://mirror.test/rel
+  fake_release 0.1.0 amd64 mirror.test/rel
+  install --version v0.1.0
+  [ "$status" -eq 70 ]
+  grep -qF 'https://mirror.test/rel/v0.1.0/aidevassist_0.1.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+  grep -qF 'https://mirror.test/rel/v0.1.0/checksums.txt' "$BATS_TEST_TMPDIR/curl.log"
+  refute_grep 'github.com/kwitsch/aidevassist/releases/download' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "aarch64 requests the arm64 release tarball" {
+  stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
+  install --version v0.1.0
+  [ "$status" -eq 70 ]
+  grep -qF 'aidevassist_0.1.0_linux_arm64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+  refute_grep 'linux_amd64' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "the release is downloaded before the first tool archive" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  release=$(grep -n 'aidevassist_0.1.0_linux_amd64.tar.gz' "$ORDER_LOG" | head -n 1)
+  tool=$(grep -n 'ripgrep' "$ORDER_LOG" | head -n 1)
+  [ -n "$release" ]
+  [ -n "$tool" ]
+  [ "${release%%:*}" -lt "${tool%%:*}" ]
+}
+
+@test "a tool checksum failure leaves HOME unchanged although the release itself is valid" {
+  rm "$BIN/rg"
+  fake_tool rg
+  tamper "$WEB_FILE"
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for ripgrep-"* ]]
+  grep -qF 'aidevassist_0.1.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+  [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "--help describes --version as a release tag" {
+  install --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--version <tag>     install this release, vX.Y.Z (default: latest)"* ]]
+}
+
+@test "the installed version is reported, and a broken installed binary is ignored" {
+  put_binary "$HOME/.local/bin/aidevassist" 0.0.9
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.1.0 (installed: 0.0.9)"* ]]
+  put_file "$HOME/.local/bin/aidevassist" "#!$BASH"$'\n''exit 3'
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.1.0"* ]]
+  [[ "$output" != *"(installed:"* ]]
+}
+
+@test "a unit file that differs from the release and was not installed by this script aborts with 64 before anything is written" {
+  dir="$HOME/.config/systemd/user"
+  put_file "$dir/aidevassist.service" 'hand written'
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"$dir/aidevassist.service was not overwritten"* ]]
+  [ "$(cat "$dir/aidevassist.service")" = 'hand written' ]
+  [ "$(home_snapshot)" = "$before" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "a unit file equal to the release is no question" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  cp "$(release_src amd64)/units/aidevassist.socket" "$(release_src amd64)/units/aidevassist.service" "$dir/"
+  install
+  [ "$status" -eq 70 ]
+}
+
+@test "a unit file this script installed earlier is no question when the release changed" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  printf 'old socket\n' >"$dir/aidevassist.socket"
+  printf 'old service\n' >"$dir/aidevassist.service"
+  seed_log units "$(file_sha "$dir/aidevassist.socket"),$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket,$dir/aidevassist.service"
+  install
+  [ "$status" -eq 70 ]
+}
+
+@test "a unit file edited by hand after the installation counts as foreign" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  printf 'old socket\n' >"$dir/aidevassist.socket"
+  printf 'old service\n' >"$dir/aidevassist.service"
+  seed_log units "$(file_sha "$dir/aidevassist.socket"),$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket,$dir/aidevassist.service"
+  printf 'edited\n' >>"$dir/aidevassist.service"
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"$dir/aidevassist.service was not overwritten"* ]]
+  [ "$(tail -n 1 "$dir/aidevassist.service")" = edited ]
+}
+
+@test "a dangling symlink at a unit path counts as foreign and aborts with 64 before anything is written" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  ln -s "$BATS_TEST_TMPDIR/nowhere" "$dir/aidevassist.socket"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"$dir/aidevassist.socket was not overwritten"* ]]
+  [ -L "$dir/aidevassist.socket" ]
+  [ "$(readlink "$dir/aidevassist.socket")" = "$BATS_TEST_TMPDIR/nowhere" ]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a unit directory path with a comma is refused" {
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/a,b"
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"the systemd user unit directory must not contain a comma, tab or newline"* ]]
+}
+
+@test "a fresh install places the release binary with mode 755 and probes the staged copy" {
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 installed"* ]]
+  [ "$(stat -c %a "$HOME/.local/bin/aidevassist")" = 755 ]
+  cmp "$(release_src amd64)/aidevassist" "$HOME/.local/bin/aidevassist"
+  [ ! -e "$HOME/.local/bin/.aidevassist.new" ]
+  grep -qx 'version --json' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "a second run with the same release leaves the binary unchanged" {
+  install
+  [ "$status" -eq 70 ]
+  before=$(stat -c %Y-%i "$HOME/.local/bin/aidevassist")
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
+  [[ "$output" == *"Release: aidevassist v0.1.0 (installed: 0.1.0)"* ]]
+  [ "$(stat -c %Y-%i "$HOME/.local/bin/aidevassist")" = "$before" ]
+}
+
+@test "an older installed binary is replaced and the update names the old version" {
+  put_binary "$HOME/.local/bin/aidevassist" 0.0.9
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 updated (was 0.0.9)"* ]]
+  cmp "$(release_src amd64)/aidevassist" "$HOME/.local/bin/aidevassist"
+}
+
+@test "a release binary that reports another version is refused, the existing binary stays and no staging file is left" {
+  put_binary "$HOME/.local/bin/aidevassist" 0.0.9
+  old=$(cat "$HOME/.local/bin/aidevassist")
+  FAKE_REPORT=0.0.0-wrong fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the downloaded aidevassist does not report version 0.1.0"* ]]
+  [ "$(cat "$HOME/.local/bin/aidevassist")" = "$old" ]
+  [ ! -e "$HOME/.local/bin/.aidevassist.new" ]
+}
+
+@test "a fresh install places both units and enables the socket after the binary exists" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  dir="$HOME/.config/systemd/user"
+  cmp "$(release_src amd64)/units/aidevassist.socket" "$dir/aidevassist.socket"
+  cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
+  [ ! -e "$dir/.aidevassist.socket.new" ]
+  [ ! -e "$dir/.aidevassist.service.new" ]
+  [[ "$output" == *"aidevassist.socket installed"* ]]
+  [[ "$output" == *"aidevassist.service installed"* ]]
+  reload=$(grep -n -x -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log" | head -n 1)
+  enable=$(grep -n -x -- '--user enable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log" | head -n 1)
+  [ -n "$reload" ]
+  [ -n "$enable" ]
+  [ "${reload%%:*}" -lt "${enable%%:*}" ]
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.bin"
+  grep -qx -- '--user enable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.bin"
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "XDG_CONFIG_HOME moves the units and nothing is created below ~/.config" {
+  export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/xdg"
+  install
+  [ "$status" -eq 70 ]
+  cmp "$(release_src amd64)/units/aidevassist.socket" "$XDG_CONFIG_HOME/systemd/user/aidevassist.socket"
+  cmp "$(release_src amd64)/units/aidevassist.service" "$XDG_CONFIG_HOME/systemd/user/aidevassist.service"
+  [ ! -e "$HOME/.config" ]
+}
+
+@test "a second run changes nothing: no reload, no enable, no restart, same units line" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  logged=$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
+  [[ "$output" == *"aidevassist.socket unchanged"* ]]
+  [[ "$output" == *"aidevassist.service unchanged"* ]]
+  refute_grep 'daemon-reload|enable --now|restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
+}
+
+@test "a changed binary restarts the service only when it is active" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  fake_release 0.2.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.2.0 updated (was 0.1.0)"* ]]
+  grep -qx -- '--user restart aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  rm "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  fake_release 0.3.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "a changed unit with an unchanged binary reloads systemd and restarts an active service" {
+  systemctl_stub
+  install
+  [ "$status" -eq 70 ]
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  FAKE_UNIT_REV=2 fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
+  [[ "$output" == *"aidevassist.socket updated"* ]]
+  [[ "$output" == *"aidevassist.service updated"* ]]
+  grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  grep -qx -- '--user restart aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'enable --now' "$BATS_TEST_TMPDIR/systemctl.log"
+}
+
+@test "the units line holds the sha256 of both installed files and their paths, and tool lines stay intact" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  dir="$HOME/.config/systemd/user"
+  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
+  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+}
+
+@test "a foreign unit file is overwritten with --yes and the marker is written" {
+  dir="$HOME/.config/systemd/user"
+  put_file "$dir/aidevassist.service" 'hand written'
+  install --yes
+  [ "$status" -eq 70 ]
+  cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
+  [[ "$output" == *"aidevassist.service updated"* ]]
+  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
+  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+@test "a unit this script installed earlier is replaced without a question when the release changed it" {
+  install
+  [ "$status" -eq 70 ]
+  FAKE_UNIT_REV=2 fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  dir="$HOME/.config/systemd/user"
+  cmp "$(release_src amd64)/units/aidevassist.socket" "$dir/aidevassist.socket"
+  cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
+  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
+  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+@test "a failing daemon-reload exits 1 naming the command and writes no units line" {
+  systemctl_stub daemon-reload
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl --user daemon-reload failed"* ]]
+  [ ! -e "$HOME/.local/state/aidevassist/installed-tools.tsv" ]
+}
+
+@test "the plugin step runs after the binary and the units are in place" {
+  stub claude "case \"\$*\" in
+  'plugin list --json') echo '[{\"id\": \"aidevassist@kwitsch-plugins\"}]' ;;
+  'plugin update'*)
+    [ -e '$HOME/.local/bin/aidevassist' ] && echo binary >>'$BATS_TEST_TMPDIR/plugin.state'
+    [ -e '$HOME/.config/systemd/user/aidevassist.service' ] && echo unit >>'$BATS_TEST_TMPDIR/plugin.state'
+    ;;
+esac
+exit 0"
+  install
+  [ "$status" -eq 70 ]
+  grep -qx binary "$BATS_TEST_TMPDIR/plugin.state"
+  grep -qx unit "$BATS_TEST_TMPDIR/plugin.state"
 }

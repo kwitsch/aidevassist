@@ -8,7 +8,7 @@ Lets Claude Code hand work to cheaper local executors: a per-user Go daemon for 
 | ------------------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | Daemon, session wrapper and CLI (Go) | `services/aidevassist/` | `version`, `daemon`, `config`, `trust`, `cli` (`health`, `explore` without backends); `mcp` and `doctor` are not implemented yet |
 | Claude Code plugin (TypeScript)      | `plugins/aidevassist/`  | MCP entry for `aidevassist mcp`, empty mod                                                                                       |
-| Install script (Bash)                | `install/install.sh`    | option parsing, preflight and tool check; it installs nothing yet                                                                |
+| Install script (Bash)                | `install/install.sh`    | option parsing, preflight, tool check, release download, binary and unit install; configuration and verification follow          |
 | systemd user units                   | `units/`                | socket-activated service                                                                                                         |
 
 Linux with systemd only.

@@ -15,6 +15,7 @@ readonly NODE_MIN_MAJOR=26
 readonly MARKETPLACE_NAME="kwitsch-plugins"
 readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
 readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
+readonly RELEASE_REPO_URL="https://github.com/kwitsch/aidevassist"
 
 # Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml (R3e).
 readonly PIN_NODE_VERSION="26.15.1"
@@ -42,6 +43,7 @@ readonly TOOLS=(
   "sha256sum|base|no"
   "mktemp|base|no"
   "grep|base|no"
+  "cmp|base|no"
   "systemctl|base|no"
   "git|required|no"
   "rg|required|yes"
@@ -61,6 +63,8 @@ CONFIG_VALUES=()
 TO_INSTALL=()
 PLUGIN_ACTION=""
 DL_DIR=""
+INSTALLED_VERSION=""
+BINARY_CHANGED=0
 
 usage() {
   cat <<'EOF'
@@ -70,7 +74,7 @@ Installs aidevassist for the current user: binary in ~/.local/bin, systemd user 
 configuration in ~/.config/aidevassist and the Claude Code plugin. Never uses sudo.
 
 Options:
-  --version <tag>     install this release (default: latest)
+  --version <tag>     install this release, vX.Y.Z (default: latest)
   --yes               answer every question with yes, install missing tools without asking
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
   --no-plugin         do not install the Claude Code plugin (also skips node)
@@ -433,8 +437,108 @@ install_plugin() {
 }
 
 # cleanup: EXIT trap; removes the temporary download directory.
+# shellcheck disable=SC2317,SC2329 # only invoked through the EXIT trap set by fetch_release
 cleanup() {
   [ -z "$DL_DIR" ] || rm -rf -- "$DL_DIR"
+}
+
+# binary_version <path>: prints the version the binary reports through `version --json` (no leading v), or nothing.
+binary_version() {
+  local out
+  [ -x "$1" ] || return 0
+  out=$("$1" version --json </dev/null 2>/dev/null) || return 0
+  case $out in *'"version":"'*) ;; *) return 0 ;; esac
+  out=${out#*'"version":"'}
+  printf '%s\n' "${out%%\"*}"
+}
+
+# resolve_version: sets VERSION to a release tag vX.Y.Z (latest comes from the releases/latest redirect) and INSTALLED_VERSION
+# to the version of the installed binary (empty when there is none). Writes nothing.
+resolve_version() {
+  local url tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  if [ "$VERSION" = latest ]; then
+    url=$(curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$RELEASE_REPO_URL/releases/latest" </dev/null) ||
+      die "$EXIT_MISSING_TOOL" "could not look up the latest release of aidevassist"
+    VERSION=${url##*/}
+    [[ $VERSION =~ $tag_re ]] || die "$EXIT_MISSING_TOOL" "could not determine the latest release of aidevassist (got '$url')"
+  else
+    [[ $VERSION =~ $tag_re ]] || die "$EXIT_USAGE" "--version needs a release tag like v1.2.3 or latest, got '$VERSION'"
+  fi
+  INSTALLED_VERSION=$(binary_version "$HOME/.local/bin/aidevassist")
+  log "Release: aidevassist $VERSION${INSTALLED_VERSION:+ (installed: $INSTALLED_VERSION)}"
+}
+
+# fetch_release: downloads the release tarball and checksums.txt into the temporary directory DL_DIR (created here, removed
+# by the EXIT trap), checks the tarball against its checksums.txt line and unpacks it to $DL_DIR/release. Writes nothing below HOME.
+fetch_release() {
+  local file base name want="" sum
+  DL_DIR=$(mktemp -d)
+  trap cleanup EXIT
+  file="aidevassist_${VERSION#v}_linux_$ARCH.tar.gz"
+  base="${AIDEVASSIST_RELEASE_BASE:-$RELEASE_REPO_URL/releases/download}/$VERSION"
+  for name in "$file" checksums.txt; do
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$DL_DIR/$name" "$base/$name" </dev/null ||
+      die "$EXIT_MISSING_TOOL" "download of $name failed: $base/$name"
+  done
+  while read -r sum name; do
+    if [ "${name#\*}" = "$file" ]; then
+      want=$sum
+      break
+    fi
+  done <"$DL_DIR/checksums.txt"
+  if [ -z "$want" ] || [ "$(sha256_of "$DL_DIR/$file")" != "$want" ]; then die "$EXIT_MISSING_TOOL" "checksum mismatch for $file"; fi
+  mkdir "$DL_DIR/release"
+  tar -xf "$DL_DIR/$file" -C "$DL_DIR/release" </dev/null || die "$EXIT_MISSING_TOOL" "cannot unpack $file"
+  for name in aidevassist units/aidevassist.socket units/aidevassist.service; do
+    [ -f "$DL_DIR/release/$name" ] || die "$EXIT_MISSING_TOOL" "unexpected archive content: $file has no $name"
+  done
+}
+
+APPROVED_UNIT_STATE=() # per unit: the state check_unit approved (see unit_state)
+
+# units_dir: where the systemd user units live.
+units_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
+
+# check_units: a unit file that exists, differs from the release and is not the content this script logged (per-file sha256
+# in the `units` line of the installed-tools log) is foreign: ask before it is overwritten. Runs before any write;
+# no terminal or a "no" aborts with exit 64, --yes overwrites.
+check_units() {
+  local dir
+  dir=$(units_dir)
+  case $dir in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "the systemd user unit directory must not contain a comma, tab or newline" ;; esac
+  check_unit aidevassist.socket 0
+  check_unit aidevassist.service 1
+}
+
+# unit_state <path>: prints the sha256 of a unit file, "absent" when it does not exist, "unhashable" when it cannot be hashed.
+unit_state() {
+  local target=$1 sum
+  if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+    printf 'absent\n'
+  elif sum=$(sha256_of "$target" 2>/dev/null) && [ -n "$sum" ]; then
+    printf '%s\n' "$sum"
+  else
+    printf 'unhashable\n'
+  fi
+}
+
+# check_unit <unit> <index>: the per-file test of check_units; index is the unit's position in the logged hash list.
+# Once the file passes (or the user agrees), its state is recorded in APPROVED_UNIT_STATE so that install_units asks again
+# only when the file changed since.
+check_unit() {
+  local unit=$1 i=$2 target entry sum logged=()
+  target=$(units_dir)/$unit
+  entry=$(log_entry units)
+  IFS=, read -r -a logged <<<"${entry%%$'\t'*}" # per-file sha256 this script installed: socket, service
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    # a target that cannot be hashed (a dangling symlink) leaves sum empty, which never matches a logged hash
+    sum=$(sha256_of "$target" 2>/dev/null) || sum=""
+    if ! cmp -s "$DL_DIR/release/units/$unit" "$target" && { [ -z "$sum" ] || [ "$sum" != "${logged[i]:-}" ]; }; then
+      ask_yes_no "$target differs from the release and was not installed by this script. Overwrite it?" ||
+        die "$EXIT_USAGE" "$target was not overwritten"
+    fi
+  fi
+  APPROVED_UNIT_STATE[i]=$(unit_state "$target")
 }
 
 # tool_level <tool>: prints the level of a tool from TOOLS.
@@ -459,13 +563,18 @@ archive_complete() {
   done
 }
 
-# fetch_tools: downloads every planned tool into one temporary directory, checks it against its pinned sha256
+# sha256_of <file>: prints the hex sha256.
+sha256_of() {
+  local sum
+  sum=$(sha256sum <"$1")
+  printf '%s\n' "${sum%% *}"
+}
+
+# fetch_tools: downloads every planned tool into DL_DIR (created by fetch_release), checks it against its pinned sha256
 # and unpacks it there. Writes nothing below HOME. Optional tools that fail are dropped from TO_INSTALL.
 fetch_tools() {
-  local tool level actual planned=()
+  local tool level planned=()
   [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
-  DL_DIR=$(mktemp -d)
-  trap cleanup EXIT
   for tool in "${TO_INSTALL[@]}"; do
     level=$(tool_level "$tool")
     tool_source "$tool"
@@ -474,9 +583,7 @@ fetch_tools() {
       warn "download of $tool failed; features that need it stay off"
       continue
     fi
-    actual=$(sha256sum <"$DL_DIR/$SRC_FILE")
-    actual=${actual%% *}
-    [ "$actual" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
+    [ "$(sha256_of "$DL_DIR/$SRC_FILE")" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
     mkdir "$DL_DIR/$tool"
     tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null
     if ! archive_complete "$tool"; then
@@ -487,8 +594,6 @@ fetch_tools() {
     planned+=("$tool")
   done
   TO_INSTALL=("${planned[@]}")
-  # nothing left to place: the downloads are not needed any longer
-  if [ ${#TO_INSTALL[@]} -eq 0 ]; then cleanup; fi
 }
 
 # place_tool <tool>: stages the fetched tool next to its target, checks the staged version, then moves it into place
@@ -561,17 +666,85 @@ install_tools() {
   for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
+# install_binary: stages the release binary next to its target, checks that it reports the release version, then moves it
+# into place (the probe runs next to the target because the temporary directory may be mounted noexec). A byte-equal
+# installed binary is left alone. Sets BINARY_CHANGED.
+install_binary() {
+  local bin="$HOME/.local/bin" staged="$HOME/.local/bin/.aidevassist.new" had=0
+  BINARY_CHANGED=0
+  if [ -e "$bin/aidevassist" ] && [ -x "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
+    log "  aidevassist ${VERSION#v} unchanged"
+    return 0
+  fi
+  if [ -e "$bin/aidevassist" ]; then had=1; fi
+  mkdir -p "$bin"
+  cp "$DL_DIR/release/aidevassist" "$staged"
+  chmod 0755 "$staged"
+  if [ "$(binary_version "$staged")" != "${VERSION#v}" ]; then
+    rm -f -- "$staged"
+    die "$EXIT_FAILED" "the downloaded aidevassist does not report version ${VERSION#v}"
+  fi
+  mv -fT "$staged" "$bin/aidevassist"
+  BINARY_CHANGED=1
+  if [ "$had" = 1 ]; then
+    log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
+  else
+    log "  aidevassist ${VERSION#v} installed"
+  fi
+}
+
+# user_systemctl <args>: a systemctl --user call whose failure ends the installation (exit 1).
+user_systemctl() {
+  systemctl --user "$@" </dev/null || die "$EXIT_FAILED" "systemctl --user $* failed"
+}
+
+# install_units: replaces only the unit files that differ from the release (stage next to the target, then mv -f), reloads systemd
+# when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
+# changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
+install_units() {
+  local dir unit verb changed=0 sums paths i=0
+  dir=$(units_dir)
+  mkdir -p "$dir"
+  for unit in aidevassist.socket aidevassist.service; do
+    i=$((i + 1))
+    if [ -e "$dir/$unit" ] && cmp -s "$DL_DIR/release/units/$unit" "$dir/$unit"; then
+      log "  $unit unchanged"
+      continue
+    fi
+    verb=installed
+    if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then verb=updated; fi
+    # ask again only when the file changed since check_units approved it
+    if [ "$(unit_state "$dir/$unit")" != "${APPROVED_UNIT_STATE[i-1]:-}" ]; then check_unit "$unit" $((i - 1)); fi
+    cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
+    mv -fT "$dir/.$unit.new" "$dir/$unit"
+    changed=1
+    log "  $unit $verb"
+  done
+  if [ "$changed" = 1 ]; then user_systemctl daemon-reload; fi
+  systemctl --user is-enabled --quiet aidevassist.socket </dev/null || user_systemctl enable --now aidevassist.socket
+  if { [ "$BINARY_CHANGED" = 1 ] || [ "$changed" = 1 ]; } && systemctl --user is-active --quiet aidevassist.service </dev/null; then
+    user_systemctl restart aidevassist.service
+  fi
+  sums="$(sha256_of "$dir/aidevassist.socket"),$(sha256_of "$dir/aidevassist.service")"
+  paths="$dir/aidevassist.socket,$dir/aidevassist.service"
+  if [ "$(log_entry units)" != "$(printf '%s\t%s' "$sums" "$paths")" ]; then write_log_entry units "$sums" "$paths"; fi
+}
+
 main() {
   parse_args "$@"
   preflight
   if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
   decide_plugin
+  resolve_version
+  fetch_release
+  check_units
   fetch_tools
   install_tools
+  install_binary
+  install_units
   install_plugin
-  # The remaining steps (download and checksum of the release, binary, units, configuration, verification)
-  # follow with R3b and R3c.
+  # Configuration, language-server warm-up and verification follow with R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
 
