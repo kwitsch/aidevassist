@@ -3,7 +3,8 @@
 # systemctl stub of the install E2E (.github/scripts/install-e2e.sh), copied into the test image as /opt/e2e/bin/systemctl because
 # the container has no systemd user manager. Every call is appended to /tmp/e2e-systemd/calls.log. The socket and service verbs
 # install.sh uses start, stop and signal `aidevassist daemon --foreground` (socket path from AIDEVASSIST_SOCKET); any other call
-# fails, so an unexpected call fails the run instead of passing silently.
+# fails and is also appended to /tmp/e2e-systemd/unexpected.log, which the E2E checks after every run, because install.sh
+# calls systemctl inside conditions where a plain failure would read as "inactive".
 set -euo pipefail
 
 readonly S=/tmp/e2e-systemd
@@ -51,7 +52,13 @@ stop_daemon() {
   rm -f -- "$S/pid"
 }
 
-[ "${1:-}" = --user ] || die "only systemctl --user is supported, got: $*"
+# unexpected: records a call the stub does not know in $S/unexpected.log, which the E2E checks after every run, and fails it.
+unexpected() {
+  printf '%s\n' "$*" >>"$S/unexpected.log"
+  die "unexpected call: systemctl $*"
+}
+
+[ "${1:-}" = --user ] || unexpected "$@"
 shift
 args=()
 for a in "$@"; do
@@ -85,6 +92,6 @@ show-environment | daemon-reload) ;;
   stop_daemon
   ;;
 *)
-  die "unexpected call: systemctl --user $*"
+  unexpected --user "$@"
   ;;
 esac

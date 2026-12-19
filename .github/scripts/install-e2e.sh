@@ -48,7 +48,7 @@ cx() {
   docker exec "$NAME" "$@"
 }
 
-# run <label> <expected exit> <install.sh args...>: runs the installer in the container with an empty stub call log, keeps its
+# run <label> <expected exit> <install.sh args...>: runs the installer in the container with empty stub call and unexpected-call logs, keeps its
 # output in $work/<label>.out and prints it.
 run() {
   local label=$1 want=$2 rc=0
@@ -58,6 +58,10 @@ run() {
   docker exec "$NAME" bash /opt/e2e/install.sh "$@" </dev/null >"$work/$label.out" 2>&1 || rc=$?
   cat -- "$work/$label.out"
   [ "$rc" = "$want" ] || fail "$label exited $rc, expected $want"
+  if cx test -s "$STUB_DIR/unexpected.log"; then
+    cx cat "$STUB_DIR/unexpected.log" >&2
+    fail "$label: unexpected systemctl call (above)"
+  fi
 }
 
 # expect_rows <label> <"name state">...: the summary of the run has each row.
