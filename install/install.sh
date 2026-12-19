@@ -7,6 +7,7 @@
 # The whole script is wrapped in functions and started by the last line, so a truncated download runs nothing.
 set -euo pipefail
 
+readonly EXIT_FAILED=1
 readonly EXIT_MISSING_TOOL=2
 readonly EXIT_USAGE=64
 readonly EXIT_NOT_IMPLEMENTED=70
@@ -219,6 +220,23 @@ log_entry() {
     printf '%s\t%s\n' "$v" "$p"
     return 0
   done <"$log"
+}
+
+# write_log_entry <tool> <version> <paths>: replaces the tool's line in the installed-tools log through a temporary file
+# in the same directory. Called only after the tool is placed and its version check passed.
+write_log_entry() {
+  local log dir tmp line
+  log=$(tools_log)
+  dir=${log%/*}
+  mkdir -p "$dir"
+  tmp=$(mktemp "$dir/.installed-tools.XXXXXX")
+  if [ -f "$log" ]; then
+    while IFS= read -r line; do
+      [ "${line%%$'\t'*}" = "$1" ] || printf '%s\n' "$line"
+    done <"$log" >"$tmp"
+  fi
+  printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$tmp"
+  mv -f "$tmp" "$log"
 }
 
 # tool_state <command>: prints ok, missing, outdated or update.
@@ -472,6 +490,70 @@ fetch_tools() {
   if [ ${#TO_INSTALL[@]} -eq 0 ]; then cleanup; fi
 }
 
+# place_tool <tool>: moves the fetched tool into place next to its target, checks its version by absolute path
+# and records it in the installed-tools log. Never runs the install subcommand of codebase-memory-mcp.
+place_tool() {
+  local tool=$1 entry path out target tree old joined=""
+  local bin="$HOME/.local/bin" tools_dir="$HOME/.local/share/aidevassist/tools"
+  tool_source "$tool"
+  if path=$(foreign_target "$tool"); then die "$EXIT_FAILED" "$path appeared during the installation; not overwritten"; fi
+  entry=$(log_entry "$tool")
+  if [ "$tool" = codebase-memory-mcp ] && [ -n "$entry" ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
+    systemctl --user stop aidevassist.service </dev/null
+  fi
+  mkdir -p "$bin"
+  if [ "$tool" = node ]; then
+    tree="$tools_dir/node-$SRC_VERSION"
+    mkdir -p "$tools_dir"
+    rm -rf -- "$tools_dir/.node-$SRC_VERSION.new"
+    mv "$TMP/node/$SRC_MEMBER" "$tools_dir/.node-$SRC_VERSION.new"
+    # foreign_target passed, so an existing tree of this version is the one this script logged
+    if [ -e "$tree" ]; then rm -rf -- "$tree"; fi
+    mv -T "$tools_dir/.node-$SRC_VERSION.new" "$tree"
+    for out in node npm npx; do
+      ln -sfn "$tree/bin/$out" "$bin/.$out.new"
+      mv -fT "$bin/.$out.new" "$bin/$out"
+    done
+    target="$bin/node"
+  else
+    cp "$TMP/$tool/$SRC_MEMBER" "$bin/.$tool.new"
+    chmod 0755 "$bin/.$tool.new"
+    mv -f "$bin/.$tool.new" "$bin/$tool"
+    target="$bin/$tool"
+  fi
+  out=$("$target" --version </dev/null 2>&1) || out=""
+  case $out in
+  *"$SRC_VERSION"*) ;;
+  *)
+    while IFS= read -r path; do rm -rf -- "$path"; done < <(tool_targets "$tool")
+    die "$EXIT_FAILED" "$tool --version does not report $SRC_VERSION"
+    ;;
+  esac
+  if [ "$tool" = node ] && [ -n "$entry" ]; then
+    old=${entry#*$'\t'}
+    old=${old%%,*}
+    if [ "$old" != "$tree" ]; then
+      case $old in
+      "$tools_dir"/node-*/* | *..*) ;;
+      "$tools_dir"/node-*) rm -rf -- "$old" ;;
+      esac
+    fi
+  fi
+  while IFS= read -r path; do joined=${joined:+$joined,}$path; done < <(tool_targets "$tool")
+  write_log_entry "$tool" "$SRC_VERSION" "$joined"
+  if [ -n "$entry" ]; then
+    log "  $tool $SRC_VERSION updated"
+  else
+    log "  $tool $SRC_VERSION installed"
+  fi
+}
+
+# install_tools: places every fetched tool, in TOOLS order. The first write below HOME happens here.
+install_tools() {
+  local tool
+  for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
+}
+
 main() {
   parse_args "$@"
   preflight
@@ -479,9 +561,10 @@ main() {
   check_tools
   decide_plugin
   fetch_tools
+  install_tools
   install_plugin
-  # The remaining steps (tool installation, download and checksum verification, binary, units, configuration,
-  # verification) follow with the installer milestone.
+  # The remaining steps (download and checksum of the release, binary, units, configuration, verification)
+  # follow with R3b and R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
 

@@ -572,3 +572,150 @@ esac"
   [ "${list%%:*}" -lt "${fetch%%:*}" ]
   [ "${fetch%%:*}" -lt "${added%%:*}" ]
 }
+
+@test "--yes installs a missing rg and codebase-memory-mcp into ~/.local/bin and logs them" {
+  curl_stub
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  fake_tool rg
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  [ -x "$HOME/.local/bin/rg" ]
+  [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
+  [[ "$output" == *"rg $(pin RG_VERSION) installed"* ]]
+  expected=$(printf 'rg\t%s\t%s\ncodebase-memory-mcp\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+}
+
+@test "codebase-memory-mcp is only asked for its version, never installed into Claude Code" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/codebase-memory-mcp.calls")" = '--version' ]
+}
+
+@test "a codebase-memory-mcp in PATH at another version is replaced by the pinned copy in ~/.local/bin" {
+  stub codebase-memory-mcp 'echo codebase-memory-mcp 0.0.1'
+  curl_stub
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  row codebase-memory-mcp outdated
+  [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
+  grep -q "^codebase-memory-mcp"$'\t'"$(pin CBM_VERSION)"$'\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
+@test "a second run finds the installed tools without ~/.local/bin in PATH and downloads nothing" {
+  curl_stub
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  fake_tool rg
+  fake_tool codebase-memory-mcp
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  calls=$(wc -l <"$BATS_TEST_TMPDIR/curl.log")
+  logged=$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")
+  install --yes
+  [ "$status" -eq 70 ]
+  row rg ok
+  row codebase-memory-mcp ok
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" = "$calls" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
+}
+
+@test "an accepted update replaces the logged tool and logs the pin" {
+  curl_stub
+  rm "$BIN/rg"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  row rg update
+  [[ "$output" == *"rg $(pin RG_VERSION) updated"* ]]
+  [ "$(cat "$HOME/.local/bin/rg")" != 'old rg' ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+}
+
+@test "updating a logged codebase-memory-mcp stops the running service before the binary is replaced" {
+  curl_stub
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
+  seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  patched_script
+  stub systemctl "echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.log'
+case \"\$*\" in '--user stop aidevassist.service') cat '$HOME/.local/bin/codebase-memory-mcp' >>'$BATS_TEST_TMPDIR/systemctl.log' ;; esac
+exit 0"
+  install --yes
+  [ "$status" -eq 70 ]
+  grep -qx -- '--user is-active --quiet aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ "$(grep -A 1 -x -- '--user stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log" | tail -n 1)" = 'old cbm' ]
+}
+
+@test "a binary that does not report the pinned version is removed and not logged" {
+  curl_stub
+  rm "$BIN/rg"
+  fake_tool rg amd64 0.0.0-wrong
+  patched_script
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"rg --version does not report $(pin RG_VERSION)"* ]]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  [ ! -e "$HOME/.local/state/aidevassist/installed-tools.tsv" ]
+}
+
+@test "node is unpacked below ~/.local/share/aidevassist/tools and linked into ~/.local/bin" {
+  curl_stub
+  rm "$BIN/node"
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  version=$(pin NODE_VERSION)
+  tree="$HOME/.local/share/aidevassist/tools/node-$version"
+  [ -x "$tree/bin/node" ]
+  for x in node npm npx; do
+    [ "$(readlink "$HOME/.local/bin/$x")" = "$tree/bin/$x" ]
+  done
+  expected=$(printf 'node\t%s\t%s,%s,%s,%s' "$version" "$tree" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx")
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$expected" ]
+}
+
+@test "a node update removes the old tree it installed" {
+  curl_stub
+  rm "$BIN/node"
+  old="$HOME/.local/share/aidevassist/tools/node-0.0.1"
+  put_file "$old/bin/node" 'old node'
+  mkdir -p "$HOME/.local/bin"
+  for x in node npm npx; do ln -s "$old/bin/node" "$HOME/.local/bin/$x"; done
+  seed_log node 0.0.1 "$old,$HOME/.local/bin/node,$HOME/.local/bin/npm,$HOME/.local/bin/npx"
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  row node update
+  [ ! -e "$old" ]
+  [ -x "$HOME/.local/share/aidevassist/tools/node-$(pin NODE_VERSION)/bin/node" ]
+}
+
+@test "a node update never removes a logged tree outside the tools directory" {
+  curl_stub
+  rm "$BIN/node"
+  old="$HOME/precious"
+  put_file "$old/bin/node" 'precious'
+  mkdir -p "$HOME/.local/bin"
+  for x in node npm npx; do ln -s "$old/bin/node" "$HOME/.local/bin/$x"; done
+  seed_log node 0.0.1 "$old,$HOME/.local/bin/node,$HOME/.local/bin/npm,$HOME/.local/bin/npx"
+  fake_tool node
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  [ "$(cat "$old/bin/node")" = 'precious' ]
+}
