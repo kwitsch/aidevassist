@@ -116,6 +116,24 @@ func (s *Service) CacheSize() int {
 	return len(s.cache)
 }
 
+// Prepare makes sure the root is indexed and not stale, building the index when Reindex allows it.
+// It answers a gap when the index is stale and rebuilding is off, and ErrNotIndexed when there is
+// no index and building is off. The check runs once per root and working tree state.
+func (s *Service) Prepare(ctx context.Context, root string) (string, error) {
+	stamp, err := s.Stamper.Stamp(ctx, root)
+	if err != nil {
+		return "", fmt.Errorf("working tree state: %w", err)
+	}
+
+	c, release, err := s.Open(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	return s.ensureFresh(ctx, c, root, ProjectName(root), stamp)
+}
+
 // Trace returns the callers or callees of a symbol with their hop distance.
 func (s *Service) Trace(ctx context.Context, root string, r Request) (Result, error) {
 	stamp, err := s.Stamper.Stamp(ctx, root)

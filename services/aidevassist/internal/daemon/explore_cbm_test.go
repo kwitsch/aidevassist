@@ -170,3 +170,69 @@ func TestCBMCliModeLeavesNoFrontend(t *testing.T) {
 		t.Errorf("cli mode listed frontends: %+v", st.CBM)
 	}
 }
+
+var textLens = api.Lens{ID: "t", Kind: api.KindText, Query: "x"}
+
+func countTool(t *testing.T, logPath, tool string) int {
+	t.Helper()
+
+	n := 0
+
+	for _, c := range logLines(t, logPath) {
+		if c["tool"] == tool {
+			n++
+		}
+	}
+
+	return n
+}
+
+// An explore call prepares the code graph index first, even when no lens needs the graph.
+func TestExploreIndexesAStaleRepositoryAtStart(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	script := cbmScript(repo)
+	script["index_status"] = map[string]any{"project": cbm.ProjectName(repo), "status": "ready", "indexed_at": "2000-01-01T00:00:00Z"}
+	script["index_repository"] = map[string]any{"project": cbm.ProjectName(repo)}
+
+	bin, logPath := cbmtest.Binary(t, script)
+	in := start(t, cbmConfig(bin, "mcp"))
+
+	out := exploreOK(t, in, request(repo, "", textLens))
+	if !out.Index.Fresh || out.Index.Reason != "" {
+		t.Errorf("index = %+v", out.Index)
+	}
+
+	if countTool(t, logPath, "index_repository") != 1 || countTool(t, logPath, "trace_path") != 0 {
+		t.Fatalf("calls = %v", logLines(t, logPath))
+	}
+
+	exploreOK(t, in, request(repo, "", textLens))
+
+	if countTool(t, logPath, "index_repository") != 1 {
+		t.Error("an unchanged repository must not be indexed again")
+	}
+}
+
+func TestExploreLeavesAFreshIndexAlone(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	bin, logPath := cbmtest.Binary(t, cbmScript(repo))
+	in := start(t, cbmConfig(bin, "mcp"))
+
+	if out := exploreOK(t, in, request(repo, "", textLens)); !out.Index.Fresh {
+		t.Errorf("index = %+v", out.Index)
+	}
+
+	if countTool(t, logPath, "index_repository") != 0 {
+		t.Error("a fresh index must not be rebuilt")
+	}
+}
+
+func TestExploreReportsAnUnavailableGraphInTheIndexState(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	in := start(t, cbmConfig("/nonexistent/cbm", "mcp"))
+
+	out := exploreOK(t, in, request(repo, "", textLens))
+	if out.Index.Fresh || !strings.Contains(out.Index.Reason, "code graph") || out.Lenses[0].Status == api.LensError {
+		t.Errorf("index = %+v lens = %+v", out.Index, out.Lenses[0])
+	}
+}
