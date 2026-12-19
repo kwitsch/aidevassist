@@ -60,7 +60,7 @@ PURGE=0
 CONFIG_VALUES=()
 TO_INSTALL=()
 PLUGIN_ACTION=""
-TMP=""
+DL_DIR=""
 
 usage() {
   cat <<'EOF'
@@ -294,6 +294,7 @@ tool_state() {
 preflight() {
   local entry tool level missing=()
   detect_platform
+  case $HOME in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "HOME must not contain a comma, tab or newline" ;; esac
   [ "$(id -u)" != 0 ] || die "$EXIT_USAGE" "do not run this script as root; it installs into your home directory"
   for entry in "${TOOLS[@]}"; do
     IFS='|' read -r tool level _ <<<"$entry"
@@ -433,7 +434,7 @@ install_plugin() {
 
 # cleanup: EXIT trap; removes the temporary download directory.
 cleanup() {
-  [ -z "$TMP" ] || rm -rf -- "$TMP"
+  [ -z "$DL_DIR" ] || rm -rf -- "$DL_DIR"
 }
 
 # tool_level <tool>: prints the level of a tool from TOOLS.
@@ -448,9 +449,9 @@ tool_level() {
   done
 }
 
-# archive_complete <tool>: the unpacked archive in $TMP/<tool> holds SRC_MEMBER (for node: bin/node, bin/npm and bin/npx below it).
+# archive_complete <tool>: the unpacked archive in $DL_DIR/<tool> holds SRC_MEMBER (for node: bin/node, bin/npm and bin/npx below it).
 archive_complete() {
-  local root="$TMP/$1/$SRC_MEMBER" x
+  local root="$DL_DIR/$1/$SRC_MEMBER" x
   [ -e "$root" ] || return 1
   [ "$1" = node ] || return 0
   for x in node npm npx; do
@@ -463,21 +464,21 @@ archive_complete() {
 fetch_tools() {
   local tool level actual planned=()
   [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
-  TMP=$(mktemp -d)
+  DL_DIR=$(mktemp -d)
   trap cleanup EXIT
   for tool in "${TO_INSTALL[@]}"; do
     level=$(tool_level "$tool")
     tool_source "$tool"
-    if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$TMP/$SRC_FILE" "$SRC_URL" </dev/null; then
+    if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$DL_DIR/$SRC_FILE" "$SRC_URL" </dev/null; then
       [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "download of $tool failed: $SRC_URL"
       warn "download of $tool failed; features that need it stay off"
       continue
     fi
-    actual=$(sha256sum "$TMP/$SRC_FILE" </dev/null)
+    actual=$(sha256sum <"$DL_DIR/$SRC_FILE")
     actual=${actual%% *}
     [ "$actual" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
-    mkdir "$TMP/$tool"
-    tar -xf "$TMP/$SRC_FILE" -C "$TMP/$tool" </dev/null
+    mkdir "$DL_DIR/$tool"
+    tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null
     if ! archive_complete "$tool"; then
       [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "unexpected archive content for $tool"
       warn "unexpected archive content for $tool; features that need it stay off"
@@ -506,7 +507,7 @@ place_tool() {
     tree="$tools_dir/node-$SRC_VERSION"
     mkdir -p "$tools_dir"
     rm -rf -- "$tools_dir/.node-$SRC_VERSION.new"
-    mv "$TMP/node/$SRC_MEMBER" "$tools_dir/.node-$SRC_VERSION.new"
+    mv "$DL_DIR/node/$SRC_MEMBER" "$tools_dir/.node-$SRC_VERSION.new"
     # foreign_target passed, so an existing tree of this version is the one this script logged
     if [ -e "$tree" ]; then rm -rf -- "$tree"; fi
     mv -T "$tools_dir/.node-$SRC_VERSION.new" "$tree"
@@ -516,7 +517,7 @@ place_tool() {
     done
     target="$bin/node"
   else
-    cp "$TMP/$tool/$SRC_MEMBER" "$bin/.$tool.new"
+    cp "$DL_DIR/$tool/$SRC_MEMBER" "$bin/.$tool.new"
     chmod 0755 "$bin/.$tool.new"
     mv -f "$bin/.$tool.new" "$bin/$tool"
     target="$bin/$tool"
