@@ -64,6 +64,7 @@ TO_INSTALL=()
 PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
+BINARY_CHANGED=0
 
 usage() {
   cat <<'EOF'
@@ -644,6 +645,34 @@ install_tools() {
   for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
+# install_binary: stages the release binary next to its target, checks that it reports the release version, then moves it
+# into place (the probe runs next to the target because the temporary directory may be mounted noexec). A byte-equal
+# installed binary is left alone. Sets BINARY_CHANGED.
+install_binary() {
+  local bin="$HOME/.local/bin" staged="$HOME/.local/bin/.aidevassist.new" had=0
+  BINARY_CHANGED=0
+  if [ -e "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
+    log "  aidevassist ${VERSION#v} unchanged"
+    return 0
+  fi
+  if [ -e "$bin/aidevassist" ]; then had=1; fi
+  mkdir -p "$bin"
+  cp "$DL_DIR/release/aidevassist" "$staged"
+  chmod 0755 "$staged"
+  if [ "$(binary_version "$staged")" != "${VERSION#v}" ]; then
+    rm -f -- "$staged"
+    die "$EXIT_FAILED" "the downloaded aidevassist does not report version ${VERSION#v}"
+  fi
+  mv -f "$staged" "$bin/aidevassist"
+  # shellcheck disable=SC2034 # read by install_units (units restart when the binary changed)
+  BINARY_CHANGED=1
+  if [ "$had" = 1 ]; then
+    log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
+  else
+    log "  aidevassist ${VERSION#v} installed"
+  fi
+}
+
 main() {
   parse_args "$@"
   preflight
@@ -655,8 +684,9 @@ main() {
   check_units
   fetch_tools
   install_tools
+  install_binary
   install_plugin
-  # The remaining steps (binary, units, configuration, verification)
+  # The remaining steps (units, configuration, verification)
   # follow with R3b and R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }

@@ -1046,3 +1046,43 @@ exit 0"
   [ "$status" -eq 64 ]
   [[ "$output" == *"the systemd user unit directory must not contain a comma, tab or newline"* ]]
 }
+
+@test "a fresh install places the release binary with mode 755 and probes the staged copy" {
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 installed"* ]]
+  [ "$(stat -c %a "$HOME/.local/bin/aidevassist")" = 755 ]
+  cmp "$(release_src amd64)/aidevassist" "$HOME/.local/bin/aidevassist"
+  [ ! -e "$HOME/.local/bin/.aidevassist.new" ]
+  grep -qx 'version --json' "$BATS_TEST_TMPDIR/aidevassist.calls"
+}
+
+@test "a second run with the same release leaves the binary unchanged" {
+  install
+  [ "$status" -eq 70 ]
+  before=$(stat -c %Y-%i "$HOME/.local/bin/aidevassist")
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
+  [[ "$output" == *"Release: aidevassist v0.1.0 (installed: 0.1.0)"* ]]
+  [ "$(stat -c %Y-%i "$HOME/.local/bin/aidevassist")" = "$before" ]
+}
+
+@test "an older installed binary is replaced and the update names the old version" {
+  put_binary "$HOME/.local/bin/aidevassist" 0.0.9
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"aidevassist 0.1.0 updated (was 0.0.9)"* ]]
+  cmp "$(release_src amd64)/aidevassist" "$HOME/.local/bin/aidevassist"
+}
+
+@test "a release binary that reports another version is refused, the existing binary stays and no staging file is left" {
+  put_binary "$HOME/.local/bin/aidevassist" 0.0.9
+  old=$(cat "$HOME/.local/bin/aidevassist")
+  FAKE_REPORT=0.0.0-wrong fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the downloaded aidevassist does not report version 0.1.0"* ]]
+  [ "$(cat "$HOME/.local/bin/aidevassist")" = "$old" ]
+  [ ! -e "$HOME/.local/bin/.aidevassist.new" ]
+}
