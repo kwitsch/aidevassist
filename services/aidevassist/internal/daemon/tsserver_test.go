@@ -84,6 +84,20 @@ func TestTypeScriptCommand(t *testing.T) {
 	}
 }
 
+// An empty PATH adds no trailing separator: "PATH=<dir>:" would put the current directory on PATH.
+func TestTypeScriptCommandEmptyPath(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	nodeDir := filepath.Join(t.TempDir(), "node", "bin")
+	cfg := loadConfig(t, "[explore.bin]\nnode = \""+filepath.Join(nodeDir, "node")+"\"\n")
+
+	_, _, env := TypeScriptCommand(cfg, "--version")
+
+	if want := []string{"PATH=" + nodeDir}; !slices.Equal(env, want) {
+		t.Errorf("env = %q, want %q", env, want)
+	}
+}
+
 func TestTypeScriptCommandDefaults(t *testing.T) {
 	bin, args, env := TypeScriptCommand(config.Defaults(), "--version")
 

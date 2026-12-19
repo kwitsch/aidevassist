@@ -96,3 +96,43 @@ func TestLSPWarmRejectsABrokenConfiguration(t *testing.T) {
 		t.Errorf("exit %d, stderr %q; want %d and a config check hint", code, stderr, exitFailure)
 	}
 }
+
+// npx runs in an empty temporary directory, so a typescript in the caller's project does not skip the
+// cache fill; the directory is removed afterwards.
+func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "npx")
+	cwdFile := filepath.Join(dir, "cwd.txt")
+	body := "#!/bin/sh\npwd -P >'" + cwdFile + "'\nexit 0\n"
+
+	if err := os.WriteFile(bin, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\n")
+
+	project := t.TempDir()
+	t.Chdir(project)
+
+	if code, _, stderr := exec1(t, "lsp", "warm"); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+
+	data, err := os.ReadFile(cwdFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := strings.TrimSpace(string(data))
+	if real, err := filepath.EvalSymlinks(project); err == nil {
+		project = real
+	}
+
+	if got == project || got == "" {
+		t.Errorf("npx ran in %q, want a directory other than the project %q", got, project)
+	}
+
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Errorf("working directory %q still exists after warmLSP (stat error %v)", got, err)
+	}
+}
