@@ -1,5 +1,5 @@
-// Package claudep answers concept questions by starting `claude -p` in the working tree. The
-// agent reads code with read-only tools and returns locations; nothing it quotes is passed on.
+// Package claudep starts `claude -p` children: concept questions answered in the working tree with
+// read-only tools (Ask), and schema-constrained decision answers without tools (Structured).
 package claudep
 
 import (
@@ -47,13 +47,6 @@ type Runner struct {
 // Ask runs one question with cwd = root and returns the findings. The wait for a child slot and
 // the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, error) {
-	release, err := r.Limit.Acquire(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("waiting for a claude child: %w", err)
-	}
-
-	defer release()
-
 	args := []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
 		"--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob"}
 	if r.Model != "" {
@@ -64,12 +57,31 @@ func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, 
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
 	}
 
+	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), args, prompt(task, query))
+	if err != nil {
+		return nil, err
+	}
+
+	return parse(out)
+}
+
+// run acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
+// On ctx.Done it kills the process group (SIGTERM, SIGKILL after r.Grace) and returns ctx.Err().
+// A non-zero exit returns "claude: <err>: <tail of stderr>".
+func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
+	release, err := r.Limit.Acquire(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("waiting for a claude child: %w", err)
+	}
+
+	defer release()
+
 	var out, errb limited
 
 	cmd := exec.Command(r.Bin, args...)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), EnvDepth+"=1")
-	cmd.Stdin = strings.NewReader(prompt(task, query))
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 
 	if err := proc.Start(cmd); err != nil {
@@ -93,7 +105,7 @@ func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, 
 		return nil, fmt.Errorf("claude: %w%s", err, tail(errb.String()))
 	}
 
-	return parse(out.Bytes())
+	return out.Bytes(), nil
 }
 
 func prompt(task, query string) string {
