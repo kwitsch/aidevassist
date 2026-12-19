@@ -437,7 +437,7 @@ install_plugin() {
 }
 
 # cleanup: EXIT trap; removes the temporary download directory.
-# shellcheck disable=SC2317 # only invoked through the EXIT trap set by fetch_release
+# shellcheck disable=SC2317,SC2329 # only invoked through the EXIT trap set by fetch_release
 cleanup() {
   [ -z "$DL_DIR" ] || rm -rf -- "$DL_DIR"
 }
