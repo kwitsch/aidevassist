@@ -58,7 +58,12 @@ func TypeScriptCommand(cfg *config.Config, arg string) (bin string, args, env []
 
 	// The package scripts start with `#!/usr/bin/env node`; the unit's PATH may not contain node.
 	if node := cfg.String("explore.bin.node"); filepath.IsAbs(node) {
-		env = []string{"PATH=" + filepath.Dir(node) + string(os.PathListSeparator) + os.Getenv("PATH")}
+		path := filepath.Dir(node)
+		if old := os.Getenv("PATH"); old != "" {
+			path += string(os.PathListSeparator) + old
+		}
+
+		env = []string{"PATH=" + path}
 	}
 
 	return bin, args, env

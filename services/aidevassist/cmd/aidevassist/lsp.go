@@ -52,7 +52,16 @@ func warmLSP(stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	// An empty directory: npx resolves packages against the project tree of its working directory, and
+	// a typescript already installed there would be left out of the cache.
+	dir, err := os.MkdirTemp("", "aidevassist-lsp-warm-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
 	// The full user environment: npm needs HOME and may need proxy or registry settings.
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout = stdout
