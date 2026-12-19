@@ -15,6 +15,7 @@ readonly NODE_MIN_MAJOR=26
 readonly MARKETPLACE_NAME="kwitsch-plugins"
 readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
 readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
+readonly RELEASE_REPO_URL="https://github.com/kwitsch/aidevassist"
 
 # Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml (R3e).
 readonly PIN_NODE_VERSION="26.15.1"
@@ -62,6 +63,7 @@ CONFIG_VALUES=()
 TO_INSTALL=()
 PLUGIN_ACTION=""
 DL_DIR=""
+INSTALLED_VERSION=""
 
 usage() {
   cat <<'EOF'
@@ -71,7 +73,7 @@ Installs aidevassist for the current user: binary in ~/.local/bin, systemd user 
 configuration in ~/.config/aidevassist and the Claude Code plugin. Never uses sudo.
 
 Options:
-  --version <tag>     install this release (default: latest)
+  --version <tag>     install this release, vX.Y.Z (default: latest)
   --yes               answer every question with yes, install missing tools without asking
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
   --no-plugin         do not install the Claude Code plugin (also skips node)
@@ -434,8 +436,61 @@ install_plugin() {
 }
 
 # cleanup: EXIT trap; removes the temporary download directory.
+# shellcheck disable=SC2317 # only invoked through the EXIT trap set by fetch_release
 cleanup() {
   [ -z "$DL_DIR" ] || rm -rf -- "$DL_DIR"
+}
+
+# binary_version <path>: prints the version the binary reports through `version --json` (no leading v), or nothing.
+binary_version() {
+  local out
+  [ -x "$1" ] || return 0
+  out=$("$1" version --json </dev/null 2>/dev/null) || return 0
+  case $out in *'"version":"'*) ;; *) return 0 ;; esac
+  out=${out#*'"version":"'}
+  printf '%s\n' "${out%%\"*}"
+}
+
+# resolve_version: sets VERSION to a release tag vX.Y.Z (latest comes from the releases/latest redirect) and INSTALLED_VERSION
+# to the version of the installed binary (empty when there is none). Writes nothing.
+resolve_version() {
+  local url tag_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+  if [ "$VERSION" = latest ]; then
+    url=$(curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' "$RELEASE_REPO_URL/releases/latest" </dev/null) ||
+      die "$EXIT_MISSING_TOOL" "could not look up the latest release of aidevassist"
+    VERSION=${url##*/}
+    [[ $VERSION =~ $tag_re ]] || die "$EXIT_MISSING_TOOL" "could not determine the latest release of aidevassist (got '$url')"
+  else
+    [[ $VERSION =~ $tag_re ]] || die "$EXIT_USAGE" "--version needs a release tag like v1.2.3 or latest, got '$VERSION'"
+  fi
+  INSTALLED_VERSION=$(binary_version "$HOME/.local/bin/aidevassist")
+  log "Release: aidevassist $VERSION${INSTALLED_VERSION:+ (installed: $INSTALLED_VERSION)}"
+}
+
+# fetch_release: downloads the release tarball and checksums.txt into the temporary directory DL_DIR (created here, removed
+# by the EXIT trap), checks the tarball against its checksums.txt line and unpacks it to $DL_DIR/release. Writes nothing below HOME.
+fetch_release() {
+  local file base name want="" sum
+  DL_DIR=$(mktemp -d)
+  trap cleanup EXIT
+  file="aidevassist_${VERSION#v}_linux_$ARCH.tar.gz"
+  base="${AIDEVASSIST_RELEASE_BASE:-$RELEASE_REPO_URL/releases/download}/$VERSION"
+  for name in "$file" checksums.txt; do
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$DL_DIR/$name" "$base/$name" </dev/null ||
+      die "$EXIT_MISSING_TOOL" "download of $name failed: $base/$name"
+  done
+  while read -r sum name; do
+    if [ "${name#\*}" = "$file" ]; then
+      want=$sum
+      break
+    fi
+  done <"$DL_DIR/checksums.txt"
+  if [ -z "$want" ] || [ "$(sha256_of "$DL_DIR/$file")" != "$want" ]; then die "$EXIT_MISSING_TOOL" "checksum mismatch for $file"; fi
+  mkdir "$DL_DIR/release"
+  tar -xf "$DL_DIR/$file" -C "$DL_DIR/release" </dev/null || die "$EXIT_MISSING_TOOL" "cannot unpack $file"
+  for name in aidevassist units/aidevassist.socket units/aidevassist.service; do
+    [ -f "$DL_DIR/release/$name" ] || die "$EXIT_MISSING_TOOL" "unexpected archive content: $file has no $name"
+  done
 }
 
 # tool_level <tool>: prints the level of a tool from TOOLS.
@@ -467,13 +522,11 @@ sha256_of() {
   printf '%s\n' "${sum%% *}"
 }
 
-# fetch_tools: downloads every planned tool into one temporary directory, checks it against its pinned sha256
+# fetch_tools: downloads every planned tool into DL_DIR (created by fetch_release), checks it against its pinned sha256
 # and unpacks it there. Writes nothing below HOME. Optional tools that fail are dropped from TO_INSTALL.
 fetch_tools() {
   local tool level planned=()
   [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
-  DL_DIR=$(mktemp -d)
-  trap cleanup EXIT
   for tool in "${TO_INSTALL[@]}"; do
     level=$(tool_level "$tool")
     tool_source "$tool"
@@ -493,8 +546,6 @@ fetch_tools() {
     planned+=("$tool")
   done
   TO_INSTALL=("${planned[@]}")
-  # nothing left to place: the downloads are not needed any longer
-  if [ ${#TO_INSTALL[@]} -eq 0 ]; then cleanup; fi
 }
 
 # place_tool <tool>: stages the fetched tool next to its target, checks the staged version, then moves it into place
@@ -573,10 +624,12 @@ main() {
   if [ "$UNINSTALL" = 1 ]; then die "$EXIT_NOT_IMPLEMENTED" "--uninstall is not implemented yet"; fi
   check_tools
   decide_plugin
+  resolve_version
+  fetch_release
   fetch_tools
   install_tools
   install_plugin
-  # The remaining steps (download and checksum of the release, binary, units, configuration, verification)
+  # The remaining steps (check of foreign units, binary, units, configuration, verification)
   # follow with R3b and R3c.
   die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }

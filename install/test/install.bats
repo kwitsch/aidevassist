@@ -54,6 +54,19 @@ put_file() {
   chmod +x "$1"
 }
 
+# refute_grep <ere> <file>: succeeds when the file is absent or no line matches (a bare `! grep` never fails a bats test).
+refute_grep() {
+  if [ -f "$2" ] && grep -qE -- "$1" "$2"; then return 1; fi
+  return 0
+}
+
+# put_binary <path> <version>: an executable whose `version --json` reports <version> (compact JSON like the Go encoder).
+put_binary() {
+  mkdir -p "${1%/*}"
+  printf '#!%s\ncase "$*" in\n"version --json") echo %q ;;\nesac\n' "$BASH" "{\"version\":\"$2\",\"commit\":\"c\",\"date\":\"d\",\"protocol\":1}" >"$1"
+  chmod +x "$1"
+}
+
 # curl_stub: logs every call to curl.log and order.log and serves https://<path> from $BATS_TEST_TMPDIR/web/<path>;
 # exits 22 for an unknown URL, like curl -f on a 404. With -w <fmt> it prints the content of web/<path>.effective
 # instead of a download (the redirect target of a `curl -I -w '%{url_effective}'` lookup), exit 22 when that file is missing.
@@ -456,7 +469,7 @@ esac"
   [ "$status" -eq 70 ]
   [[ "$output" == *"$HOME/.local/bin/gitleaks exists and was not installed by this script"* ]]
   [ "$(cat "$HOME/.local/bin/gitleaks")" = 'foreign gitleaks' ]
-  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+  refute_grep 'gitleaks' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "a declined update keeps the logged tool and does not block" {
@@ -536,7 +549,7 @@ esac"
   install
   [ "$status" -eq 70 ]
   [[ "$output" == *"warning: gitleaks is missing"* ]]
-  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+  refute_grep '(BurntSushi|DeusData|gitleaks|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
@@ -663,7 +676,7 @@ esac"
   grep -q "^codebase-memory-mcp"$'\t'"$(pin CBM_VERSION)"$'\t' "$HOME/.local/state/aidevassist/installed-tools.tsv"
 }
 
-@test "a second run finds the installed tools without ~/.local/bin in PATH and downloads nothing" {
+@test "a second run finds the installed tools without ~/.local/bin in PATH and downloads no tool again" {
   curl_stub
   rm "$BIN/rg" "$BIN/codebase-memory-mcp"
   fake_tool rg
@@ -677,7 +690,10 @@ esac"
   [ "$status" -eq 70 ]
   row rg ok
   row codebase-memory-mcp ok
-  [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" = "$calls" ]
+  # the latest lookup, the release tarball and checksums.txt; no tool archive
+  [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" -eq $((calls + 3)) ]
+  tail -n 3 "$BATS_TEST_TMPDIR/curl.log" >"$BATS_TEST_TMPDIR/curl.last"
+  refute_grep '(BurntSushi|DeusData|gitleaks|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.last"
   [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
 }
 
@@ -806,4 +822,157 @@ exit 0"
   grep -q '  aidevassist_0.1.0_linux_arm64.tar.gz$' "$sums"
   grep -q '  install.sh$' "$sums"
   [ "$(grep -c . "$sums")" -eq 3 ]
+}
+
+@test "a --version that is not a release tag is a usage error before any network call or write" {
+  local v
+  before=$(home_snapshot)
+  for v in 1.2.3 v1.2 v1.2.3-rc1 'v1.2.3/../x' ''; do
+    install --version "$v"
+    [ "$status" -eq 64 ]
+    [[ "$output" == *"--version needs a release tag like v1.2.3 or latest"* ]]
+  done
+  [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "the default version is the latest release, taken from the redirect of releases/latest" {
+  fake_release 0.2.0 amd64
+  install
+  [ "$status" -eq 70 ]
+  grep -qF -- '-fsSLI --proto =https --tlsv1.2 -o /dev/null -w %{url_effective} https://github.com/kwitsch/aidevassist/releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+  [[ "$output" == *"Release: aidevassist v0.2.0"* ]]
+  grep -qF 'https://github.com/kwitsch/aidevassist/releases/download/v0.2.0/aidevassist_0.2.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "--version v0.1.0 makes no latest lookup and --version latest behaves like the default" {
+  fake_release 0.2.0 amd64
+  install --version v0.1.0
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.1.0"* ]]
+  refute_grep 'releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+  install --version latest
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.2.0"* ]]
+  grep -qF 'releases/latest' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "a latest redirect that does not end in a release tag exits 2 and writes nothing" {
+  printf 'https://github.com/kwitsch/aidevassist/releases' >"$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases/latest.effective"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"could not determine the latest release of aidevassist"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failing latest lookup exits 2 and writes nothing" {
+  rm "$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases/latest.effective"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"could not look up the latest release of aidevassist"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a tampered release tarball stops the run with a checksum mismatch before anything is written" {
+  tamper "$(release_dir)/aidevassist_0.1.0_linux_amd64.tar.gz"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for aidevassist_0.1.0_linux_amd64.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "a checksums.txt without the tarball line is a checksum mismatch" {
+  printf '%064d  install.sh\n' 0 >"$(release_dir)/checksums.txt"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for aidevassist_0.1.0_linux_amd64.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a release archive without the binary or a unit file is refused before anything is written" {
+  local member
+  for member in units/aidevassist.service aidevassist; do
+    FAKE_OMIT=$member fake_release 0.1.0 amd64
+    before=$(home_snapshot)
+    install
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"unexpected archive content: aidevassist_0.1.0_linux_amd64.tar.gz has no $member"* ]]
+    [ "$(home_snapshot)" = "$before" ]
+  done
+}
+
+@test "a missing release tarball exits 2 and the temporary directory is removed" {
+  rm "$(release_dir)/aidevassist_0.1.0_linux_amd64.tar.gz"
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"download of aidevassist_0.1.0_linux_amd64.tar.gz failed: https://github.com/kwitsch/aidevassist/releases/download/v0.1.0/aidevassist_0.1.0_linux_amd64.tar.gz"* ]]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "AIDEVASSIST_RELEASE_BASE replaces the download base of the release" {
+  export AIDEVASSIST_RELEASE_BASE=https://mirror.test/rel
+  fake_release 0.1.0 amd64 mirror.test/rel
+  install --version v0.1.0
+  [ "$status" -eq 70 ]
+  grep -qF 'https://mirror.test/rel/v0.1.0/aidevassist_0.1.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+  grep -qF 'https://mirror.test/rel/v0.1.0/checksums.txt' "$BATS_TEST_TMPDIR/curl.log"
+  refute_grep 'github.com/kwitsch/aidevassist/releases/download' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "aarch64 requests the arm64 release tarball" {
+  stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
+  install --version v0.1.0
+  [ "$status" -eq 70 ]
+  grep -qF 'aidevassist_0.1.0_linux_arm64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+  refute_grep 'linux_amd64' "$BATS_TEST_TMPDIR/curl.log"
+}
+
+@test "the release is downloaded before the first tool archive" {
+  rm "$BIN/rg"
+  fake_tool rg
+  patched_script
+  install --yes
+  [ "$status" -eq 70 ]
+  release=$(grep -n 'aidevassist_0.1.0_linux_amd64.tar.gz' "$ORDER_LOG" | head -n 1)
+  tool=$(grep -n 'ripgrep' "$ORDER_LOG" | head -n 1)
+  [ -n "$release" ]
+  [ -n "$tool" ]
+  [ "${release%%:*}" -lt "${tool%%:*}" ]
+}
+
+@test "a tool checksum failure leaves HOME unchanged although the release itself is valid" {
+  rm "$BIN/rg"
+  fake_tool rg
+  tamper "$WEB_FILE"
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"checksum mismatch for ripgrep-"* ]]
+  grep -qF 'aidevassist_0.1.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
+  [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "--help describes --version as a release tag" {
+  install --help
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"--version <tag>     install this release, vX.Y.Z (default: latest)"* ]]
+}
+
+@test "the installed version is reported, and a broken installed binary is ignored" {
+  put_binary "$HOME/.local/bin/aidevassist" 0.0.9
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.1.0 (installed: 0.0.9)"* ]]
+  put_file "$HOME/.local/bin/aidevassist" "#!$BASH"$'\n''exit 3'
+  install
+  [ "$status" -eq 70 ]
+  [[ "$output" == *"Release: aidevassist v0.1.0"* ]]
+  [[ "$output" != *"(installed:"* ]]
 }
