@@ -246,7 +246,7 @@ func TestUnavailableServerFallsBackToTextSearchForDefinitionAndReferences(t *tes
 	for _, err := range []error{lsp.ErrBusy, context.DeadlineExceeded, errors.New("spawn failed")} {
 		got, st := langEnv(search, &fakeProvider{err: err}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "target"})
 
-		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
+		if got.Status != api.LensPartial || len(got.Evidence) != 2 || got.Evidence[1].Role != "companion" || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
 			t.Errorf("%v: result %+v", err, got)
 		}
 
@@ -283,5 +283,45 @@ func TestEmptyAnswerIsUnresolvedAndServerErrorIsAnError(t *testing.T) {
 	failed, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{err: errors.New("tsserver crashed")}}).Run(context.Background(), langParams(root), l)
 	if failed.Status != api.LensError || !strings.Contains(failed.Gaps[0], "tsserver crashed") {
 		t.Errorf("server error = %+v", failed)
+	}
+}
+
+// Without a language server an outline lens scans the file for declaration lines.
+func TestOutlineFallsBackToADeclarationScan(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}, {Path: "a.ts", Line: 9}}, Total: 2}}
+
+	got, _ := langEnv(search, &fakeProvider{err: errors.New("spawn failed")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Scope: []string{"a.ts"}})
+
+	if got.Status != api.LensPartial || len(got.Evidence) < 2 || got.Evidence[0].Role != "declaration" || got.Evidence[0].Via != "rg" {
+		t.Fatalf("result %+v", got)
+	}
+
+	q := search.calls[0]
+	if q.Pattern != declarationPattern || !q.Regex || len(q.Globs) != 1 || q.Globs[0] != "a.ts" || q.Word {
+		t.Errorf("query = %+v", q)
+	}
+
+	if len(got.Gaps) == 0 || !strings.Contains(got.Gaps[0], "language server unavailable") || !strings.Contains(got.Gaps[0], "declaration") {
+		t.Errorf("gaps = %v", got.Gaps)
+	}
+}
+
+func TestOutlineFallbackNeedsAFile(t *testing.T) {
+	root := tsRepo(t, map[string]string{})
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Query: "q"})
+	if got.Status != api.LensError {
+		t.Fatalf("result %+v", got)
+	}
+}
+
+func TestOutlineFallbackListsMarkdownHeadings(t *testing.T) {
+	root := tsRepo(t, map[string]string{"README.md": "# a\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "README.md", Line: 1}}, Total: 1}}
+
+	got, _ := langEnv(search, &fakeProvider{err: errors.New("down")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Scope: []string{"README.md"}})
+	if got.Status != api.LensPartial || search.calls[0].Pattern != headingPattern {
+		t.Fatalf("result %+v query %+v", got, search.calls[0])
 	}
 }

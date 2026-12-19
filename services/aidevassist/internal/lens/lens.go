@@ -74,6 +74,9 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, St
 	res, stats := e.run(ctx, p, l)
 	start := time.Now()
 	res = e.refine(ctx, p, l, res)
+
+	res.Evidence = append(res.Evidence, companions(p.Root, textHits(res.Evidence))...)
+
 	res.Ms += time.Since(start).Milliseconds()
 
 	return res, stats
@@ -149,7 +152,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	}
 
 	queueMs := time.Since(queued).Milliseconds()
-	q := rg.Query{Root: p.Root, Pattern: l.Query, Globs: l.Scope, Limit: p.EvidenceLimit}
+	q := rg.Query{Root: p.Root, Pattern: l.Query, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor}
 
 	role := "match"
 	if kind == api.KindSymbol {
@@ -168,12 +171,21 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 
 	dropped := 0
 
+	hits := make([]rg.Hit, 0, len(out.Hits))
+
 	for _, h := range out.Hits {
 		if !filepath.IsLocal(h.Path) {
 			dropped++
 
 			continue
 		}
+
+		hits = append(hits, h)
+	}
+
+	selected := spread(hits, p.EvidenceLimit)
+
+	for _, h := range selected {
 
 		ev := api.Evidence{Path: h.Path, Line: h.Line, Role: role, Via: backendRG}
 		if kind == api.KindSymbol {
@@ -184,7 +196,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	}
 
 	res.Total = out.Total - dropped
-	res.Truncated = out.Truncated
+	res.Truncated = out.Truncated || len(selected) < len(hits)
 
 	if dropped > 0 {
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%d hits outside the root were dropped", dropped))
@@ -202,6 +214,46 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	}
 
 	return finish(queueMs)
+}
+
+// spreadFactor is how many times the evidence limit the search reads, so that the evidence can
+// cover more files than the first noisy one.
+const spreadFactor = 4
+
+// spread picks at most limit hits, the first hit of every file before a second one of any file,
+// and returns them in search order.
+func spread(hits []rg.Hit, limit int) []rg.Hit {
+	if limit <= 0 || len(hits) <= limit {
+		return hits
+	}
+
+	picked := make([]bool, len(hits))
+	seen := map[string]bool{}
+	n := 0
+
+	for i, h := range hits {
+		if n < limit && !seen[h.Path] {
+			seen[h.Path], picked[i] = true, true
+			n++
+		}
+	}
+
+	for i := range hits {
+		if n < limit && !picked[i] {
+			picked[i] = true
+			n++
+		}
+	}
+
+	out := make([]rg.Hit, 0, n)
+
+	for i, h := range hits {
+		if picked[i] {
+			out = append(out, h)
+		}
+	}
+
+	return out
 }
 
 // resolve turns auto into the kind the available backends can answer.

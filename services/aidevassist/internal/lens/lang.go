@@ -286,6 +286,10 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	why := "language server unavailable: " + shortCause(cause, p.Timeout)
 	name := anchor.Name(l)
 
+	if kind == api.KindOutline {
+		return e.scanDeclarations(ctx, p, l, res, why)
+	}
+
 	if (kind != api.KindDefinition && kind != api.KindReferences) || name == "" {
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(why))
@@ -309,6 +313,65 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	for _, h := range out.Hits {
 		if filepath.IsLocal(h.Path) {
 			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Symbol: name, Role: "mention", Via: backendRG})
+		}
+	}
+
+	res.Total, res.Truncated = out.Total, out.Truncated
+
+	if res.Truncated {
+		res.Next = "refine"
+	}
+
+	if len(res.Evidence) > 0 {
+		res.Status = api.LensPartial
+	}
+
+	return res
+}
+
+// declarationPattern matches the lines that declare a top-level or member name in TypeScript,
+// JavaScript, Go and Python, close enough for an outline without a language server.
+const declarationPattern = `^\s*(export\s+)?(default\s+)?(declare\s+)?(async\s+)?(abstract\s+)?(function\*?|class|interface|type|enum|const|let|var|func|def)\s+\(?\w`
+
+// headingPattern matches Markdown headings, the outline of a document.
+const headingPattern = `^#{1,6}\s+\S`
+
+// outlinePattern is the pattern that lists the declarations of a file by its extension.
+func outlinePattern(rel string) string {
+	if ext := strings.ToLower(filepath.Ext(rel)); ext == ".md" || ext == ".markdown" {
+		return headingPattern
+	}
+
+	return declarationPattern
+}
+
+// scanDeclarations answers an outline lens with the declaration lines (headings of a Markdown file) of the file. It lists
+// locations without names; the answer is partial.
+func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res api.LensResult, why string) api.LensResult {
+	rel, ok := anchor.OutlineFile(l)
+	if !ok || !filepath.IsLocal(rel) {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why), "an outline lens needs at.path or a file name in scope")
+
+		return res
+	}
+
+	helper := &searchSlot{e: e}
+
+	out, err := helper.Search(ctx, rg.Query{Root: p.Root, Pattern: outlinePattern(rel), Regex: true, Globs: []string{rel}, Limit: p.EvidenceLimit})
+	if err != nil {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why), clip(reason(err, p.Timeout)))
+
+		return res
+	}
+
+	res.Backends = append(res.Backends, backendRG)
+	res.Gaps = append(res.Gaps, clip(why+"; showing declaration lines"))
+
+	for _, h := range out.Hits {
+		if filepath.IsLocal(h.Path) {
+			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Role: "declaration", Via: backendRG})
 		}
 	}
 

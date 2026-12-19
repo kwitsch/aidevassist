@@ -55,7 +55,7 @@ func TestTextLensWithHits(t *testing.T) {
 	}
 
 	q := f.calls[0]
-	if q.Root != "/repo" || q.Pattern != "Run" || q.Word || q.Limit != 8 || len(q.Globs) != 1 || q.Globs[0] != "*.go" {
+	if q.Root != "/repo" || q.Pattern != "Run" || q.Word || q.Limit != 8*spreadFactor || len(q.Globs) != 1 || q.Globs[0] != "*.go" {
 		t.Errorf("query = %+v", q)
 	}
 }
