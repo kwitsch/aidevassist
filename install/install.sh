@@ -500,7 +500,7 @@ units_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 # in the `units` line of the installed-tools log) is foreign: ask before it is overwritten. Runs before any write;
 # no terminal or a "no" aborts with exit 64, --yes overwrites.
 check_units() {
-  local dir unit target entry logged=() i=0
+  local dir unit target entry sum logged=() i=0
   dir=$(units_dir)
   case $dir in *,* | *$'\t'* | *$'\n'*) die "$EXIT_USAGE" "the systemd user unit directory must not contain a comma, tab or newline" ;; esac
   entry=$(log_entry units)
@@ -508,7 +508,9 @@ check_units() {
   for unit in aidevassist.socket aidevassist.service; do
     target=$dir/$unit
     if [ -e "$target" ] || [ -L "$target" ]; then
-      if ! cmp -s "$DL_DIR/release/units/$unit" "$target" && [ "$(sha256_of "$target")" != "${logged[i]:-}" ]; then
+      # a target that cannot be hashed (a dangling symlink) leaves sum empty, which never matches a logged hash
+      sum=$(sha256_of "$target" 2>/dev/null) || sum=""
+      if ! cmp -s "$DL_DIR/release/units/$unit" "$target" && { [ -z "$sum" ] || [ "$sum" != "${logged[i]:-}" ]; }; then
         ask_yes_no "$target differs from the release and was not installed by this script. Overwrite it?" ||
           die "$EXIT_USAGE" "$target was not overwritten"
       fi

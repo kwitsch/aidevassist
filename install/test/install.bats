@@ -1027,6 +1027,19 @@ exit 0"
   [ "$(tail -n 1 "$dir/aidevassist.service")" = edited ]
 }
 
+@test "a dangling symlink at a unit path counts as foreign and aborts with 64 before anything is written" {
+  dir="$HOME/.config/systemd/user"
+  mkdir -p "$dir"
+  ln -s "$BATS_TEST_TMPDIR/nowhere" "$dir/aidevassist.socket"
+  before=$(home_snapshot)
+  install
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"$dir/aidevassist.socket was not overwritten"* ]]
+  [ -L "$dir/aidevassist.socket" ]
+  [ "$(readlink "$dir/aidevassist.socket")" = "$BATS_TEST_TMPDIR/nowhere" ]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
 @test "a unit directory path with a comma is refused" {
   export XDG_CONFIG_HOME="$BATS_TEST_TMPDIR/a,b"
   install
