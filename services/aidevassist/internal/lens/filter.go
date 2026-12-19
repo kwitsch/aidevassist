@@ -15,6 +15,9 @@ type Judge interface {
 	Score(ctx context.Context, task, query string, items []string) ([]float64, error)
 }
 
+// refusedGap is the gap of a lens whose filter was skipped because the caller is a decision child.
+const refusedGap = "not filtered: decision requests from a decision child are refused"
+
 // refine applies the relevance filter and the token budget to a finished result. It never makes a
 // result worse than it came in: a failing filter leaves the evidence as it was.
 func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResult) (out api.LensResult) {
@@ -29,7 +32,11 @@ func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResu
 	}()
 
 	if e.Judge != nil && p.Task != "" && filterable(res) {
-		out = e.filter(ctx, p, l, out)
+		if p.DecideChild {
+			out.Gaps = append(out.Gaps, refusedGap)
+		} else {
+			out = e.filter(ctx, p, l, out)
+		}
 	}
 
 	return fit(out, p.TokensPerLens)

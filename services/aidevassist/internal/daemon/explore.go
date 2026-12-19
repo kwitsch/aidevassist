@@ -110,6 +110,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		Accept:         cfg.Float("gates.accept"),
 		Reject:         cfg.Float("gates.reject"),
 		Depth:          req.Scope.Depth,
+		DecideChild:    req.Scope.DecideChild,
 		ConceptTimeout: time.Duration(cfg.Int("explore.concept.timeout_ms")) * time.Millisecond,
 		TokensPerLens:  budgetTokens(req.Input.Budget, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
 	}

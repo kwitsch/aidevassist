@@ -66,6 +66,9 @@ type Params struct {
 	ConceptTimeout time.Duration
 	// Depth is the nesting level of the calling session (EXPLORE_DEPTH); above zero no agent starts.
 	Depth int
+	// DecideChild is true when the calling session runs inside a decision child; the relevance
+	// filter then refuses to ask the decision backend.
+	DecideChild bool
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in

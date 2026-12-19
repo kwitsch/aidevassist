@@ -213,3 +213,24 @@ func hasGap(gaps []string, want string) bool {
 
 	return false
 }
+
+func TestFilterRefusesDecisionChild(t *testing.T) {
+	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	j := &fakeJudge{}
+	e, p := judged(f, j)
+	p.DecideChild = true
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(j.asked) != 0 {
+		t.Error("the judge was asked for a decision child")
+	}
+
+	if got.Filtered || got.Status != api.LensResolved || len(got.Evidence) != 1 {
+		t.Fatalf("%+v, want the evidence unchanged and unfiltered", got)
+	}
+
+	if !hasGap(got.Gaps, "not filtered: decision requests from a decision child are refused") {
+		t.Errorf("gaps %v", got.Gaps)
+	}
+}
