@@ -44,6 +44,7 @@ readonly TOOLS=(
   "mktemp|base|no"
   "grep|base|no"
   "cmp|base|no"
+  "timeout|base|no"
   "systemctl|base|no"
   "git|required|no"
   "rg|required|yes"
@@ -744,8 +745,6 @@ main() {
   install_binary
   install_units
   install_plugin
-  # Configuration, language-server warm-up and verification follow with R3c.
-  die "$EXIT_NOT_IMPLEMENTED" "installing aidevassist $VERSION ($ARCH) is not implemented yet"
 }
 
 main "$@"
