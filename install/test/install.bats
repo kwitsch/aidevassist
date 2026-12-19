@@ -13,7 +13,8 @@ setup() {
   stub codebase-memory-mcp "echo codebase-memory-mcp $(pin CBM_VERSION)"
   stub node 'echo v26.1.0'
   stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
-  for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+  for tool in cat grep tar sha256sum mktemp mkdir mv rm cp chmod ln gzip xz cmp; do ln -s "$(command -v "$tool")" "$BIN/$tool"; done
+  release_fixture
 }
 
 # No test may reach sudo: the script never calls it.
@@ -54,7 +55,8 @@ put_file() {
 }
 
 # curl_stub: logs every call to curl.log and order.log and serves https://<path> from $BATS_TEST_TMPDIR/web/<path>;
-# exits 22 for an unknown URL, like curl -f on a 404.
+# exits 22 for an unknown URL, like curl -f on a 404. With -w <fmt> it prints the content of web/<path>.effective
+# instead of a download (the redirect target of a `curl -I -w '%{url_effective}'` lookup), exit 22 when that file is missing.
 curl_stub() {
   ORDER_LOG="$BATS_TEST_TMPDIR/order.log"
   mkdir -p "$BATS_TEST_TMPDIR/web"
@@ -63,21 +65,72 @@ $(
     cat <<'EOF'
 echo "$*" >>"$LOG"
 echo "curl $*" >>"$ORDER"
-out='' url=''
+out='' url='' fmt=''
 while [ $# -gt 0 ]; do
   case $1 in
   -o)
     out=$2
     shift
     ;;
+  -w)
+    fmt=$2
+    shift
+    ;;
   https://*) url=$1 ;;
   esac
   shift
 done
+if [ -n "$fmt" ]; then
+  [ -n "$url" ] && [ -f "$WEB/${url#https://}.effective" ] || exit 22
+  cat "$WEB/${url#https://}.effective"
+  exit 0
+fi
 [ -n "$url" ] && [ -f "$WEB/${url#https://}" ] || exit 22
 cp "$WEB/${url#https://}" "$out"
 EOF
   )"
+}
+
+# release_dir [<version>]: the directory below web/ that serves the default fake release (tarballs and checksums.txt).
+release_dir() {
+  printf '%s\n' "$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases/download/v${1:-0.1.0}"
+}
+
+# release_src [<arch>]: the tree the fake release tarball of <arch> was built from.
+release_src() {
+  printf '%s\n' "$BATS_TEST_TMPDIR/src/release-${1:-amd64}"
+}
+
+# fake_release <version> <arch> [<dir below web/>]: builds a release tarball for <arch> and serves it like a GitHub release
+# (default dir github.com/kwitsch/aidevassist/releases/download). The tree holds the executable `aidevassist` (appends its
+# arguments to aidevassist.calls; `version --json` prints compact JSON), units/aidevassist.socket, units/aidevassist.service and LICENSE.
+# Env knobs: FAKE_REPORT = version the binary reports (default <version>), FAKE_UNIT_REV = text revision of both units (default 1),
+# FAKE_OMIT = one archive member to leave out. checksums.txt is REGENERATED over every *.tar.gz of the directory plus an
+# unrelated install.sh line, so calling this for amd64 and then arm64 keeps both lines. latest.effective always points at <version>.
+fake_release() {
+  local version=$1 arch=$2 dir=${3:-github.com/kwitsch/aidevassist/releases/download} src web latest
+  src="$BATS_TEST_TMPDIR/src/release-$arch"
+  web="$BATS_TEST_TMPDIR/web/$dir/v$version"
+  rm -rf "$src"
+  mkdir -p "$src/units" "$web"
+  printf '#!%s\necho "$*" >>%q\ncase "$*" in\n"version --json") echo %q ;;\nesac\n' "$BASH" "$BATS_TEST_TMPDIR/aidevassist.calls" "{\"version\":\"${FAKE_REPORT:-$version}\",\"commit\":\"c\",\"date\":\"d\",\"protocol\":1}" >"$src/aidevassist"
+  chmod +x "$src/aidevassist"
+  printf '[Socket]\nListenStream=%%t/aidevassist/test.sock\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.socket"
+  printf '[Service]\nExecStart=%%h/.local/bin/aidevassist daemon\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.service"
+  printf 'license\n' >"$src/LICENSE"
+  if [ -n "${FAKE_OMIT:-}" ]; then rm -f "$src/$FAKE_OMIT"; fi
+  tar -czf "$web/aidevassist_${version}_linux_$arch.tar.gz" -C "$src" .
+  { (cd "$web" && sha256sum -- *.tar.gz); printf '%064d  install.sh\n' 0; } >"$web/checksums.txt"
+  latest="$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases"
+  mkdir -p "$latest"
+  printf 'https://github.com/kwitsch/aidevassist/releases/tag/v%s' "$version" >"$latest/latest.effective"
+}
+
+# release_fixture: the default fake release 0.1.0 for both architectures behind the logging curl stub; called by setup().
+release_fixture() {
+  curl_stub
+  fake_release 0.1.0 amd64
+  fake_release 0.1.0 arm64
 }
 
 # home_snapshot: every path below HOME, sorted; compare two snapshots for "HOME unchanged".
@@ -732,4 +785,25 @@ exit 0"
   install --yes
   [ "$status" -eq 70 ]
   [ "$(cat "$old/bin/node")" = 'precious' ]
+}
+
+@test "cmp is a base tool" {
+  rm "$BIN/cmp"
+  install
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"missing basic tools: cmp"* ]]
+}
+
+@test "the stub curl answers a -w request from the .effective file of the URL" {
+  PATH="$BIN" run curl -fsSLI --proto '=https' --tlsv1.2 -o /dev/null -w '%{url_effective}' https://github.com/kwitsch/aidevassist/releases/latest
+  [ "$status" -eq 0 ]
+  [ "$output" = 'https://github.com/kwitsch/aidevassist/releases/tag/v0.1.0' ]
+}
+
+@test "fake_release keeps one checksums.txt line per architecture and an unrelated install.sh line" {
+  sums="$(release_dir)/checksums.txt"
+  grep -q '  aidevassist_0.1.0_linux_amd64.tar.gz$' "$sums"
+  grep -q '  aidevassist_0.1.0_linux_arm64.tar.gz$' "$sums"
+  grep -q '  install.sh$' "$sums"
+  [ "$(grep -c . "$sums")" -eq 3 ]
 }

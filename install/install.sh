@@ -42,6 +42,7 @@ readonly TOOLS=(
   "sha256sum|base|no"
   "mktemp|base|no"
   "grep|base|no"
+  "cmp|base|no"
   "systemctl|base|no"
   "git|required|no"
   "rg|required|yes"
@@ -459,10 +460,17 @@ archive_complete() {
   done
 }
 
+# sha256_of <file>: prints the hex sha256.
+sha256_of() {
+  local sum
+  sum=$(sha256sum <"$1")
+  printf '%s\n' "${sum%% *}"
+}
+
 # fetch_tools: downloads every planned tool into one temporary directory, checks it against its pinned sha256
 # and unpacks it there. Writes nothing below HOME. Optional tools that fail are dropped from TO_INSTALL.
 fetch_tools() {
-  local tool level actual planned=()
+  local tool level planned=()
   [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
   DL_DIR=$(mktemp -d)
   trap cleanup EXIT
@@ -474,9 +482,7 @@ fetch_tools() {
       warn "download of $tool failed; features that need it stay off"
       continue
     fi
-    actual=$(sha256sum <"$DL_DIR/$SRC_FILE")
-    actual=${actual%% *}
-    [ "$actual" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
+    [ "$(sha256_of "$DL_DIR/$SRC_FILE")" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
     mkdir "$DL_DIR/$tool"
     tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null
     if ! archive_complete "$tool"; then
