@@ -872,7 +872,7 @@ ask_value() {
 # Exit 0 is done, 3 is a question round, any other code is a step failure. Without --yes and without a terminal it dies before
 # asking anything and lists every key of the round. A key that is still reported after its config set is a failure (progress guard).
 configure_missing() {
-  local bin="$HOME/.local/bin/aidevassist" asked=" " out rc line key rest default prompt keys=()
+  local bin="$HOME/.local/bin/aidevassist" asked=" " round out rc line key rest default prompt keys=()
   while :; do
     rc=0
     out=$("$bin" config check --format tsv </dev/null) || rc=$?
@@ -888,9 +888,11 @@ configure_missing() {
       done <<<"$out"
       die "$EXIT_CONFIG" "configuration values are missing: ${keys[*]} (pass --set key=value for each, or run the installer in a terminal)"
     fi
+    round=" "
     while IFS= read -r line; do
       [ -n "$line" ] || continue
       key=${line%%$'\t'*}
+      case $round in *" $key "*) continue ;; esac
       rest=${line#*$'\t'}
       default=${rest%%$'\t'*}
       prompt=${rest#*$'\t'}
@@ -901,8 +903,9 @@ configure_missing() {
       else
         ask_value "$key" "$default" "$prompt"
       fi
-      asked+="$key "
+      round+="$key "
     done <<<"$out"
+    asked+=${round# }
   done
 }
 
