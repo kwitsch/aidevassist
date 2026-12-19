@@ -9,6 +9,9 @@ type Scope struct {
 	ExtraDirs []string `json:"extraDirs,omitempty"`
 	// Depth is the nesting level of explore calls (EXPLORE_DEPTH); above zero the daemon starts no child agents.
 	Depth int `json:"depth,omitempty"`
+	// DecideChild is true when the caller runs inside a decision child (AIDEVASSIST_DECIDE_CHILD);
+	// the daemon refuses its decision requests.
+	DecideChild bool `json:"decideChild,omitempty"`
 	// Client is "mcp" or "cli".
 	Client string `json:"client,omitempty"`
 	PID    int    `json:"pid,omitempty"`

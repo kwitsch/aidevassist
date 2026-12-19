@@ -32,3 +32,17 @@ func TestScope(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeMarksDecisionChildren(t *testing.T) {
+	if EnvDecideChild != "AIDEVASSIST_DECIDE_CHILD" {
+		t.Fatalf("EnvDecideChild = %q", EnvDecideChild)
+	}
+
+	// Any set value counts: the variable exists to stop recursion, so a doubt keeps the guard.
+	for value, want := range map[string]bool{"": false, "1": true, "yes": true} {
+		got := Scope(env(map[string]string{EnvDecideChild: value}), "/work", api.ClientCLI, 1)
+		if got.DecideChild != want {
+			t.Errorf("%s=%q: DecideChild = %v, want %v", EnvDecideChild, value, got.DecideChild, want)
+		}
+	}
+}
