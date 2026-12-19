@@ -400,3 +400,81 @@ func TestOpenErrorIsReturned(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Prepare indexes a project that is not indexed yet, once, without any trace.
+func TestPrepareIndexesAMissingProjectOnce(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt}}
+	indexed := false
+
+	f.handlers["index_status"] = func(map[string]any) (any, error) {
+		if indexed {
+			return readyStatus(indexedAt.Add(time.Hour))(nil)
+		}
+
+		return map[string]any{"error": "project not found or not indexed"}, nil
+	}
+	f.handlers["index_repository"] = func(map[string]any) (any, error) {
+		indexed = true
+
+		return map[string]any{"project": proj}, nil
+	}
+
+	svc := newService(f, st)
+
+	for range 2 {
+		if gap, err := svc.Prepare(context.Background(), root); err != nil || gap != "" {
+			t.Fatalf("gap %q err %v", gap, err)
+		}
+	}
+
+	if f.count("index_repository") != 1 || f.count("index_status") != 1 || f.count("trace_path") != 0 {
+		t.Fatalf("calls = %v", f.calls)
+	}
+}
+
+func TestPrepareLeavesAFreshIndexAlone(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Minute)}}
+
+	if gap, err := newService(f, st).Prepare(context.Background(), root); err != nil || gap != "" {
+		t.Fatalf("gap %q err %v", gap, err)
+	}
+
+	if f.count("index_repository") != 0 {
+		t.Fatal("a fresh index must not be rebuilt")
+	}
+}
+
+func TestPrepareRebuildsAStaleIndexAndReportsWhenReindexIsOff(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k2", Newest: indexedAt.Add(time.Minute)}}
+
+	if _, err := newService(f, st).Prepare(context.Background(), root); err != nil || f.count("index_repository") != 1 {
+		t.Fatalf("err %v calls %v", err, f.calls)
+	}
+
+	f2 := baseFake()
+	off := newService(f2, st)
+	off.Reindex = false
+
+	gap, err := off.Prepare(context.Background(), root)
+	if err != nil || !strings.Contains(gap, "stale") || f2.count("index_repository") != 0 {
+		t.Fatalf("gap %q err %v calls %v", gap, err, f2.calls)
+	}
+
+	f2.handlers["index_status"] = func(map[string]any) (any, error) {
+		return map[string]any{"error": "project not found or not indexed"}, nil
+	}
+
+	off2 := newService(f2, &stamper{s: Stamp{Key: "other"}})
+	off2.Reindex = false
+
+	if _, err := off2.Prepare(context.Background(), root); !errors.Is(err, ErrNotIndexed) {
+		t.Fatalf("err = %v, want ErrNotIndexed", err)
+	}
+}
+
+func TestPrepareReportsOpenErrors(t *testing.T) {
+	svc := &Service{Open: func(context.Context, string) (Caller, func(), error) { return nil, nil, errors.New("no binary") }, Stamper: &stamper{}}
+	if _, err := svc.Prepare(context.Background(), root); err == nil || !strings.Contains(err.Error(), "no binary") {
+		t.Fatalf("err = %v", err)
+	}
+}

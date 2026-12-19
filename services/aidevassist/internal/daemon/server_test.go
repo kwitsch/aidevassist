@@ -27,6 +27,22 @@ type instance struct {
 	stop       context.CancelFunc
 }
 
+// withoutRealCBM points the code graph at a missing binary unless the test sets its own, so that
+// no test indexes a fixture with a codebase-memory-mcp found on the developer's PATH.
+func withoutRealCBM(toml string) string {
+	if strings.Contains(toml, "cbm =") {
+		return toml
+	}
+
+	const missing = "cbm = \"/nonexistent/cbm\"\n"
+
+	if strings.Contains(toml, "[explore.bin]\n") {
+		return strings.Replace(toml, "[explore.bin]\n", "[explore.bin]\n"+missing, 1)
+	}
+
+	return toml + "\n[explore.bin]\n" + missing
+}
+
 // start runs a daemon in foreground mode with the given configuration file content.
 func start(t *testing.T, configTOML string) *instance {
 	t.Helper()
@@ -40,7 +56,7 @@ func start(t *testing.T, configTOML string) *instance {
 		done:       make(chan error, 1),
 	}
 
-	writeFile(t, in.configPath, configTOML)
+	writeFile(t, in.configPath, withoutRealCBM(configTOML))
 
 	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, Reload: in.reload})
 	if err != nil {

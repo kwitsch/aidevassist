@@ -110,6 +110,7 @@ var schema = []Key{
 	{Name: "explore.cbm.mode", Class: Strict, Default: "mcp", Enum: []string{"mcp", "cli"}},
 	{Name: "explore.cbm.max_output_tokens", Class: Strict, Kind: KindInt, Default: int64(1500), Min: 100, Max: 20000},
 	{Name: "explore.cbm.reindex_on_stale", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "explore.cbm.index_timeout_ms", Class: Strict, Kind: KindInt, Default: int64(120000), Min: 1000, Max: 900000},
 	{Name: "explore.cbm.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 
 	{Name: "explore.bin.git", Class: Strict, Default: "git"},

@@ -20,11 +20,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-const (
-	maxRequestBody = 1 << 20
-	// indexReason says why the index is never fresh: no code graph backend exists yet.
-	indexReason = "no code graph index: only text search is available"
-)
+const maxRequestBody = 1 << 20
 
 func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
 	var req api.ExploreRequest
@@ -136,13 +132,19 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	out := &api.ExploreOutput{
 		Root:   root,
 		Head:   head,
-		Index:  api.IndexState{Reason: indexReason},
+		Index:  api.IndexState{},
 		Lenses: make([]api.LensResult, len(req.Input.Lenses)),
 		Daemon: api.DaemonInfo{Version: api.Version},
 	}
 	tr := &trace{root: root, head: head, queueMs: make([]int64, len(req.Input.Lenses)), tuning: tuningOf(eff)}
 
 	var usedLSP, coldLSP atomic.Int32
+
+	// The code graph index is checked, and built when missing or stale, while the lenses start:
+	// a lens that needs the graph waits for it, the others do not.
+	prepared := make(chan api.IndexState, 1)
+
+	go func() { prepared <- d.prepareIndex(ctx, cfg, root) }()
 
 	// Invalid lenses fail alone; the others run side by side, a few at a time.
 	var (
@@ -185,10 +187,30 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 	wg.Wait()
 
+	out.Index = <-prepared
+
 	// Warm means a language server answered and none had to be started for this call.
 	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
 
 	return out, tr, nil
+}
+
+// prepareIndex makes sure the code graph knows the root and says how that went. A graph that is
+// missing or fails is a state, never an error of the call.
+func (d *Daemon) prepareIndex(ctx context.Context, cfg *config.Config, root string) api.IndexState {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Int("explore.cbm.index_timeout_ms"))*time.Millisecond)
+	defer cancel()
+
+	gap, err := d.graph.Prepare(ctx, root)
+
+	switch {
+	case err != nil:
+		return api.IndexState{Reason: clip("code graph index: "+err.Error(), api.MaxGapLength)}
+	case gap != "":
+		return api.IndexState{Reason: clip(gap, api.MaxGapLength)}
+	}
+
+	return api.IndexState{Fresh: true}
 }
 
 // effString reads a string key of the session's effective configuration.
