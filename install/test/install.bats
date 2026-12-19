@@ -1832,3 +1832,126 @@ tty_install() {
   [[ "$output" == *"S1 URL: "* ]]
   grep -qxF $'s1.url\thttp://v' "$BATS_TEST_TMPDIR/fake.config"
 }
+
+# order_line <ere>: the number of the first line of order.log that matches; fails when there is none.
+order_line() {
+  local hit
+  hit=$(grep -nE -- "$1" "$ORDER_LOG" | head -n 1)
+  [ -n "$hit" ] || return 1
+  printf '%s\n' "${hit%%:*}"
+}
+
+# install_fake_node: node, npm and npx come from the install script (the fake archive) instead of the node stub.
+install_fake_node() {
+  rm "$BIN/node"
+  fake_tool node
+  patched_script
+}
+
+@test "a full --yes run configures, warms the language servers, installs the plugin last, verifies and summarizes" {
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/gitleaks" "$BIN/node"
+  fake_tool rg
+  fake_tool codebase-memory-mcp
+  fake_tool gitleaks
+  fake_tool node
+  patched_script
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  systemctl_stub
+  install --yes
+  [ "$status" -eq 0 ]
+  units=$(order_line '^systemctl --user enable --now')
+  configure=$(order_line '^aidevassist config set')
+  lsp=$(order_line '^aidevassist lsp warm')
+  plugin=$(order_line '^claude plugin install')
+  health=$(order_line '^aidevassist cli health')
+  doctor=$(order_line '^aidevassist doctor')
+  [ "$units" -lt "$configure" ]
+  [ "$configure" -lt "$lsp" ]
+  [ "$lsp" -lt "$plugin" ]
+  [ "$plugin" -lt "$health" ]
+  [ "$health" -lt "$doctor" ]
+  step rg installed
+  step node installed
+  step aidevassist installed
+  step units installed
+  step config updated
+  step "language servers" warmed
+  step plugin installed
+  [[ "$output" == *"Next steps:"* ]]
+}
+
+@test "without the npx key in config show nothing is configured and nothing is warmed" {
+  install_fake_node
+  install --yes
+  [ "$status" -eq 0 ]
+  refute_grep 'explore.bin.npx' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  refute_grep '^lsp warm' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  step "language servers" skipped
+}
+
+@test "with the npx key the npx path is configured and lsp warm runs under a 300 second budget with ~/.local/bin first in PATH" {
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  install_fake_node
+  install --yes
+  [ "$status" -eq 0 ]
+  grep -qx "config set explore.bin.npx $HOME/.local/bin/npx" "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qE '^300 .*/\.local/bin/aidevassist lsp warm$' "$BATS_TEST_TMPDIR/timeout.log"
+  [[ "$(cat "$BATS_TEST_TMPDIR/lsp.path")" == "$HOME/.local/bin:"* ]]
+  step "language servers" warmed
+}
+
+@test "without any npx the language servers are skipped even when the key exists" {
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  install --yes
+  [ "$status" -eq 0 ]
+  refute_grep '^lsp warm' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  step "language servers" skipped
+}
+
+@test "--no-plugin never warms the language servers" {
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  install_fake_node
+  install --yes
+  [ "$status" -eq 0 ]
+  : >"$BATS_TEST_TMPDIR/aidevassist.calls"
+  install --yes --no-plugin
+  [ "$status" -eq 0 ]
+  refute_grep '^lsp warm' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  step "language servers" skipped
+}
+
+@test "a binary without lsp warm (exit 2) is skipped without a warning" {
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  echo absent >"$BATS_TEST_TMPDIR/fake.lsp"
+  install_fake_node
+  install --yes
+  [ "$status" -eq 0 ]
+  step "language servers" skipped
+  [[ "$output" != *"downloaded on first use"* ]]
+}
+
+@test "a failing lsp warm and a lsp warm that times out only warn" {
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  echo fail >"$BATS_TEST_TMPDIR/fake.lsp"
+  install_fake_node
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: language servers will be downloaded on first use"* ]]
+  step "language servers" failed
+  rm "$BATS_TEST_TMPDIR/fake.lsp"
+  echo 124 >"$BATS_TEST_TMPDIR/timeout.exit.300"
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: language servers will be downloaded on first use"* ]]
+  step "language servers" failed
+}
+
+@test "the plugin is installed after the language servers are warmed" {
+  touch "$BATS_TEST_TMPDIR/fake.npx-key"
+  install_fake_node
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[]'
+  install --yes
+  [ "$status" -eq 0 ]
+  [ "$(order_line '^aidevassist lsp warm')" -lt "$(order_line '^claude plugin update')" ]
+}

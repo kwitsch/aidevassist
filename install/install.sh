@@ -931,6 +931,33 @@ configure() {
   fi
 }
 
+# warm_lsp: `aidevassist lsp warm` fills the npx cache of the language servers. Skipped for --no-plugin, without npx (neither
+# ~/.local/bin/npx nor npx in PATH) and when `config show` has no explore.bin.npx (a binary without the key). Exit 2 means the binary has
+# no such subcommand (skipped); any other failure, including the 300 s timeout (124), only warns. It never fails the installation.
+# npx is a script with `#!/usr/bin/env node`, and this script's PATH lacks ~/.local/bin, so it runs with it prepended.
+warm_lsp() {
+  local bin="$HOME/.local/bin/aidevassist" rc=0
+  if [ "$INSTALL_PLUGIN" != 1 ] ||
+    { [ ! -x "$HOME/.local/bin/npx" ] && ! command -v npx >/dev/null 2>&1; } ||
+    ! config_entry explore.bin.npx; then
+    record_step "language servers" skipped
+    return 0
+  fi
+  log "Language servers: warming the npx cache (up to 5 minutes)"
+  PATH="$HOME/.local/bin:$PATH" timeout 300 "$bin" lsp warm </dev/null || rc=$?
+  case $rc in
+  0)
+    log "  language servers warmed"
+    record_step "language servers" warmed
+    ;;
+  2) record_step "language servers" skipped ;;
+  *)
+    warn "language servers will be downloaded on first use"
+    record_step "language servers" failed
+    ;;
+  esac
+}
+
 # verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
 # starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
 verify() {
@@ -969,6 +996,7 @@ main() {
   install_binary
   install_units
   configure
+  warm_lsp
   install_plugin
   verify
 }
