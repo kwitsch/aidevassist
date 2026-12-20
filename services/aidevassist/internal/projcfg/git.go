@@ -12,7 +12,11 @@ import (
 	"time"
 )
 
-const gitTimeout = 5 * time.Second
+const (
+	gitTimeout = 5 * time.Second
+	// trackedTimeout bounds git ls-files, which walks the index of a possibly large repository.
+	trackedTimeout = 30 * time.Second
+)
 
 // ErrNotRepo means the session's project directory is not inside a git repository.
 var ErrNotRepo = errors.New("not a git repository")
@@ -53,9 +57,58 @@ func (g ExecGit) Head(ctx context.Context, dir string) (string, error) {
 	return out, err
 }
 
-// run executes git in dir and returns its trimmed output.
+// Tracked returns the names git tracks in dir (the index counts as tracked) among paths. Paths are
+// literal pathspecs; a directory lists the files below it, never itself, so a caller that compares
+// exact names never matches a directory or a glob. Without paths it runs no git and returns an
+// empty set.
+func (g ExecGit) Tracked(ctx context.Context, dir string, paths []string) (map[string]bool, error) {
+	set := map[string]bool{}
+	if len(paths) == 0 {
+		return set, nil
+	}
+
+	args := append([]string{"--literal-pathspecs", "ls-files", "-z", "--cached", "--"}, paths...)
+
+	out, err := g.runFor(ctx, trackedTimeout, dir, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	for name := range strings.SplitSeq(out, "\x00") {
+		if name != "" {
+			set[name] = true
+		}
+	}
+
+	return set, nil
+}
+
+// Remotes returns the names of the remotes configured for the repository of dir.
+func (g ExecGit) Remotes(ctx context.Context, dir string) ([]string, error) {
+	out, err := g.run(ctx, dir, "remote")
+	if err != nil {
+		return nil, err
+	}
+
+	names := []string{}
+
+	for name := range strings.SplitSeq(out, "\n") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+
+	return names, nil
+}
+
+// run executes git in dir with gitTimeout and returns its trimmed output.
 func (g ExecGit) run(ctx context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	return g.runFor(ctx, gitTimeout, dir, args...)
+}
+
+// runFor executes git in dir with the given timeout and returns its output without trailing newlines.
+func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir}, args...)...)
