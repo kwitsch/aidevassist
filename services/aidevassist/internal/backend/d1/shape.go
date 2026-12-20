@@ -33,7 +33,7 @@ func strictObject(props object) object {
 	return object{
 		"type":                 "object",
 		"properties":           props,
-		"required":             append([]string{}, slices.Sorted(maps.Keys(props))...),
+		"required":             slices.Sorted(maps.Keys(props)),
 		"additionalProperties": false,
 	}
 }
