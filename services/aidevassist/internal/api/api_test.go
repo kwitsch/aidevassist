@@ -135,3 +135,21 @@ func TestDelegateConstants(t *testing.T) {
 		t.Errorf("Protocol = %d, want 1", Protocol)
 	}
 }
+
+func TestLoopShapes(t *testing.T) {
+	raw, err := json.Marshal(LoopOutput{Backend: "claude_p", Source: "default"})
+	if err != nil || string(raw) != `{"backend":"claude_p","source":"default","bytes":0}` {
+		t.Errorf("minimal output = %s (%v)", raw, err)
+	}
+
+	raw, err = json.Marshal(LoopOutput{Backend: "external", Source: "daemon", Path: "/r/.git/aidevassist/out/summarize-x.md", Model: "m",
+		Judge: &GateOutput{Verdict: VerdictAccept, P: 0.9, Model: "j"}, Bytes: 3})
+	if want := `{"backend":"external","source":"daemon","path":"/r/.git/aidevassist/out/summarize-x.md","model":"m","judge":{"verdict":"accept","p":0.9,"model":"j"},"bytes":3}`; err != nil || string(raw) != want {
+		t.Errorf("external output = %s (%v), want %s", raw, err, want)
+	}
+
+	var in LoopInput
+	if err := json.Unmarshal([]byte(`{"instructions":"i","files":["a.go"]}`), &in); err != nil || in.Instructions != "i" || len(in.Files) != 1 || in.Files[0] != "a.go" {
+		t.Errorf("input = %+v (%v)", in, err)
+	}
+}

@@ -24,16 +24,18 @@ The daemon is started by systemd through socket activation (`units/`). There is 
 
 HTTP/1.1 with JSON bodies over the unix socket, for example `curl --unix-socket "$XDG_RUNTIME_DIR/aidevassist/daemon.sock" http://x/v1/status`.
 
-| Endpoint                          | Content                                                                             |
-| --------------------------------- | ----------------------------------------------------------------------------------- |
-| `GET /v1/health`                  | version, build, pid, uptime, protocol number                                        |
-| `GET /v1/status`                  | health plus open connections, configuration path and required keys that are not set |
-| `GET /v1/config?projectDir=<abs>` | effective configuration of a session with the source of every key                   |
-| `POST /v1/explore`                | the explore tool: body `{scope, input}`, see [Explore](#explore)                    |
-| `POST /v1/delegate/gate`          | the gate tool: body `{scope, input}`, see [Delegate](#delegate)                     |
-| `POST /v1/delegate/rank`          | the rank tool: body `{scope, input}`, see [Delegate](#delegate)                     |
-| `POST /v1/delegate/judge`         | the judge tool: body `{scope, input}`, see [Delegate](#delegate)                    |
-| `POST /v1/decide`                 | one System One question of the caller's type, see [Delegate](#delegate)             |
+| Endpoint                          | Content                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET /v1/health`                  | version, build, pid, uptime, protocol number                                               |
+| `GET /v1/status`                  | health plus open connections, configuration path and required keys that are not set        |
+| `GET /v1/config?projectDir=<abs>` | effective configuration of a session with the source of every key                          |
+| `POST /v1/explore`                | the explore tool: body `{scope, input}`, see [Explore](#explore)                           |
+| `POST /v1/delegate/gate`          | the gate tool: body `{scope, input}`, see [Delegate](#delegate)                            |
+| `POST /v1/delegate/rank`          | the rank tool: body `{scope, input}`, see [Delegate](#delegate)                            |
+| `POST /v1/delegate/judge`         | the judge tool: body `{scope, input}`, see [Delegate](#delegate)                           |
+| `POST /v1/delegate/summarize`     | the summarize tool: body `{scope, input}`, see [Summarize and draft](#summarize-and-draft) |
+| `POST /v1/delegate/draft`         | the draft tool: body `{scope, input}`, see [Summarize and draft](#summarize-and-draft)     |
+| `POST /v1/decide`                 | one System One question of the caller's type, see [Delegate](#delegate)                    |
 
 Errors are `{"error": {"code", "message"}}`. A client that sends `X-Aidevassist-Protocol` with a number other than the daemon's gets `409` with code `protocol`: the binary was updated and the session has to be restarted.
 
@@ -62,7 +64,7 @@ The daemon decides what a session may look at, in this order:
 
 ## Delegate
 
-`POST /v1/delegate/gate`, `POST /v1/delegate/rank`, `POST /v1/delegate/judge` and `POST /v1/decide` ask the decision backend (`decide.backend`, see [Configuration](#configuration)) small questions about texts the caller passes. The body is `{scope, input}` like explore's (at most 1 MiB, unknown fields are rejected). The daemon writes nothing for them: no journal line and nothing under `.git/aidevassist/out/`; the result comes back inline.
+`POST /v1/delegate/gate`, `POST /v1/delegate/rank`, `POST /v1/delegate/judge` and `POST /v1/decide` ask the decision backend (`decide.backend`, see [Configuration](#configuration)) small questions about texts the caller passes. The body is `{scope, input}` like explore's (at most 1 MiB, unknown fields are rejected). For these four the daemon writes nothing: no journal line and nothing under `.git/aidevassist/out/`; the result comes back inline. The generative tools are described in [Summarize and draft](#summarize-and-draft).
 
 | Tool         | Input                                                      | Output                                                             | System One questions                               |
 | ------------ | ---------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
@@ -89,7 +91,28 @@ echo '{"text":"...","criterion":"clarity","rubric":["unclear","mostly clear","cl
 echo '{"state":"...","type":"choice","instructions":"Which area does it touch?","options":{"api":"the public API","internal":"internals only"}}' | aidevassist cli decide
 ```
 
-The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge` next to `explore` (`readOnlyHint`, not idempotent).
+The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge` next to `explore` (`readOnlyHint`, not idempotent), and `summarize` and `draft` (not `readOnlyHint`, because they write their out file; not idempotent).
+
+### Summarize and draft
+
+`POST /v1/delegate/summarize` and `POST /v1/delegate/draft` run the generative loop (see [Generative loops and egress](#generative-loops-and-egress)) with the caller's instructions and files. Both take the same input and return the same output.
+
+| Tool      | Input                        | Output                                                                                                             |
+| --------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| summarize | `{"instructions", "files"?}` | `{"backend", "source", "path"?, "text"?, "route"?, "reason"?, "check"?, "fallback"?, "model"?, "judge"?, "bytes"}` |
+| draft     | `{"instructions", "files"?}` | the same                                                                                                           |
+
+- `instructions` must not be blank and are bounded only by the body limit and the 1 MiB egress payload cap; `files` are paths relative to the repository root. The daemon puts a fixed lead in front of the instructions: `Summarize the material below as these instructions ask:` or `Write a draft as these instructions ask, from the material below:`.
+- The full answer is written to `<git common dir>/aidevassist/out/<tool>-<YYYYMMDDTHHMMSSZ>-<8 hex>.md` (directory 0700, file 0600, created exclusively through `os.Root`, no symlink followed); worktrees share the main `.git`. The output carries only its absolute `path`: read the answer from there. `text` holds the answer only when that file could not be written (the failure is logged and a partly written file is removed). A route result writes no file. Out files are not rotated.
+- `backend` is the backend that answered or was tried last, `source` the source of the effective `loop.backend`. `route: "claude"` means the controlling session does the work itself; `reason` is `timeout`, `canceled`, `failed`, `no_model` or the egress block reason, and `check` names the egress check that blocked. `fallback` (`llm_failed`, `judge_rejected`, `judge_failed`) says why `claude_p` ran, or was due, after `external`; `model` is the external model that answered, `judge` the judge's verdict on its answer, `bytes` the cleared bytes sent to `llm.url` (0 when nothing was sent).
+- An egress block is HTTP 200 with `route: "claude"`: a caller must read `route`, not only the status.
+
+The daemon handles a request in this order: the body (as for gate), blank instructions (`bad_request`), a request from a nested agent (`scope.depth` above zero: `scope`, before anything else), an absolute `scope.projectDir`, the decision child check, the project file and repository (`config` or `bad_request`), one of the session's call slots, then the loop under a 5-minute deadline. An invalid file path is `bad_request`; any other loop error is `internal`. The daemon's HTTP server sets no read or write timeout, so the deadline is the only limit; an MCP client may give up earlier, and the daemon still finishes and writes the out file.
+
+```bash
+echo '{"instructions":"the error handling","files":["services/aidevassist/internal/egress/check.go"]}' | aidevassist cli summarize
+echo '{"instructions":"a release note for the egress fixes","files":["docs/daemon.md"]}' | aidevassist cli draft
+```
 
 ## Configuration
 
@@ -141,7 +164,7 @@ An approval pins the SHA-256 of the file under the repository's git common direc
 
 ## Generative loops and egress
 
-The daemon holds the building blocks of the generative tools (`summarize`, `draft`, `run_task`, ensemble review): a loop that picks the backend per call, and an egress gate that checks every call to a recipient other than this machine and Claude. Nothing reaches the loop yet: no HTTP route, MCP tool or CLI command calls it, and the external request path comes with milestone D4. The egress gate does not cover `decide.url`.
+The generative tools `summarize` and `draft` (see [Summarize and draft](#summarize-and-draft)) run through a loop that picks the backend per call, and an egress gate checks every call to a recipient other than this machine and Claude. `run_task` and ensemble review are not there yet. The egress gate does not cover `decide.url`: the judge of an external answer sends the instructions and the answer there, never file content.
 
 The backend of a call follows the effective `loop.backend`:
 
@@ -149,16 +172,18 @@ The backend of a call follows the effective `loop.backend`:
 - `external` from the project file applies when the daemon configuration is `external` itself (recorded as `daemon`), when `project.require_trust = false` (recorded as `project`), or when the trust store approves the file's current SHA-256 at the time of the call (recorded as `project`). The gate asks the trust store again and does not rely on the source label; a store that cannot be read counts as no approval.
 - Every other case runs `claude_p`.
 
-`claude_p` runs one `claude -p` child (`explore.bin.claude`, model `loop.claude_p.model`, at most `loop.claude_p.max_budget_usd`) in the repository root with read-only tools (`Read`, `Grep`, `Glob`), `EXPLORE_DEPTH=1` and `AIDEVASSIST_DECIDE_CHILD=1`, in one of the `loop.claude_p.max_children` slots it shares with concept lenses and decision children. When the child fails (slot wait, timeout, cancel, exit status, error answer, empty answer), the answer is `{"route":"claude"}` with the reason `timeout`, `canceled` or `failed`: the controlling session does the work itself. A failed child never switches to external. The loop sets no deadline of its own; the caller's request carries it. A request from a decision or loop child (`scope.decideChild`) or from a nested agent (`scope.depth` above zero) is refused before anything runs.
+`claude_p` runs one `claude -p` child (`explore.bin.claude`, model `loop.claude_p.model`, at most `loop.claude_p.max_budget_usd`) in the repository root with read-only tools (`Read`, `Grep`, `Glob`), `EXPLORE_DEPTH=1` and `AIDEVASSIST_DECIDE_CHILD=1`, in one of the `loop.claude_p.max_children` slots it shares with concept lenses and decision children. When the child fails (slot wait, timeout, cancel, exit status, error answer, empty answer), the answer is `{"route":"claude"}` with the reason `timeout`, `canceled` or `failed`: the controlling session does the work itself. A failed child never switches to external. The loop sets no deadline of its own: `summarize` and `draft` give each call 5 minutes. A request from a decision or loop child (`scope.decideChild`) or from a nested agent (`scope.depth` above zero) is refused before anything runs.
 
-`external` runs the egress checks in this order. Every check fails closed: an error counts as a failure, and a blocked call is an error, never a fallback to `claude_p`.
+With an empty `llm.models` an external call returns `{"route":"claude","reason":"no_model"}` before any check: nothing is checked, sent or audited. Otherwise `external` runs the egress checks in this order. Every check fails closed: an error counts as a failure. A blocked call returns 200 `{"route":"claude"}` with the blocking `check` and `reason`; nothing is sent and `claude_p` is not tried.
 
 1. `policy`: the backend rule above, run again.
 2. `origin`: every file path must be relative, clean and inside the repository. With `egress.tracked_only` (default true) it must be an exact name in the output of `git ls-files --cached` (the index counts; a directory or a glob never matches; 30 s timeout).
 3. `payload`: the caller's text and all files together hold at most 1 MiB (1048576 bytes). Files are never truncated.
-4. `origin`: the gate reads every file itself. A symlink anywhere in the path is refused, and only regular files are read, opened with `O_NOFOLLOW`. What was checked is exactly what may be sent.
-5. `secrets` (with `egress.gitleaks`, default true): `gitleaks stdin --no-banner --log-level error --redact --exit-code 3` (`explore.bin.gitleaks`) scans the text and every file over stdin. It runs in a private empty temporary directory, removed afterwards, with only `LC_ALL`, `PATH` and `HOME` in its environment, so a `.gitleaks.toml` or `.gitleaksignore` of the repository and an inherited `GITLEAKS_CONFIG` do not apply. Exit 0 passes, exit 3 blocks as a secret, and anything else (including the 30 s timeout) blocks as `gitleaks failed`. An inline `gitleaks:allow` comment in a tracked file still suppresses a finding.
+4. `origin`: the gate reads every file itself, through an `os.Root` opened on the repository root, so an open never leaves the repository, even when a parent directory is swapped for a symlink after the check. A symlink anywhere in the path is refused, and only regular files are read, opened with `O_NOFOLLOW` and `O_NONBLOCK`. What was checked is exactly what may be sent. A concurrent swap of a directory for a symlink inside the repository can still make the open reach another file of the repository, never one outside it.
+5. `secrets` (with `egress.gitleaks`, default true): `gitleaks stdin --no-banner --log-level error --redact --exit-code 3` (`explore.bin.gitleaks`) scans the text and every file over stdin. It runs in a private empty temporary directory, removed afterwards, with only `LC_ALL`, `PATH` and `HOME` in its environment, so a `.gitleaks.toml` or `.gitleaksignore` of the repository and an inherited `GITLEAKS_CONFIG` do not apply. Exit 0 passes, exit 3 blocks as a secret, and anything else (including the 30 s timeout) blocks as `gitleaks failed`. Before gitleaks runs, an inline `gitleaks:allow` marker blocks as `secrets`: in the caller's text and in every file, tracked or not, because the scanned bytes are the working-tree content and a tracked file may carry an uncommitted marker. Tracked means that the path is in the index, not that the content is committed: the bytes scanned and sent are the working-tree content, uncommitted edits included.
 6. `strict_public_remote` (with `llm.strict_public_remote`, default false): any configured git remote blocks with the reason `remote <name> may be public; with llm.strict_public_remote = true every configured remote blocks because publicity cannot be decided offline`. A repository without a remote passes.
 7. `audit`: one line in `$XDG_STATE_HOME/aidevassist/egress.jsonl` (default `~/.local/state/aidevassist/egress.jsonl`; directory 0700, file 0600). If the line cannot be written, the call is blocked.
 
-An audit line holds `ts`, `repo`, `model` (the first entry of `llm.models`), `bytes`, `files`, `source`, `trustSha256` (the approved file hash when the source is `project`), `verdict` (`allowed` or `blocked`) and `check` (the blocking check). Blocked calls are written too, except policy blocks. No audit line, log message or block reason contains payload text, file content, secrets, gitleaks output, remote URLs or Claude's error output. In this milestone `verdict: "allowed"` means that every check passed and nothing was sent: the loop then returns "backend external is not implemented yet".
+After the checks pass, the loop sends one chat request to `llm.url` (`POST /v1/chat/completions`, model `llm.models[0]`, `max_tokens` from `llm.max_tokens`, `reasoning_effort` `low`, the bearer token read from `llm.token_file` on every request, a 3-minute budget, no redirect followed): the cleared text, then every cleared file framed as `--- file: <path> ---` and `--- end of file ---`. No file is read again, and `bytes` counts the cleared bytes, not the framing. The decision backend then judges the answer with one `noul` question (`Does the answer carry out the instructions completely and correctly, as a finished result without placeholders or refusals?`) over the instructions and the answer (at most 100000 bytes, never file content); only `accept` (`p >= gates.accept`) passes. The judge checks completeness and form, not faithfulness to the files. When the request fails (including an unreadable token file and the timeout) or the judge does not accept (reject, uncertain, an error, the cooldown, an oversized state), the loop runs `claude_p` exactly once and labels the output with `fallback`; that answer is not judged, and its failure returns `{"route":"claude"}`. When the call's deadline has already passed, `claude_p` is skipped and the call routes to claude with `timeout` or `canceled`.
+
+An audit line holds `ts`, `repo`, `model`, `bytes`, `files`, `source`, `trustSha256` (the approved file hash when the source is `project`), `verdict` and, depending on the verdict, `check` or `result`. `verdict` is `allowed` (every check passed; `model` is `llm.models[0]`), `blocked` (with the blocking `check`) or `sent`: the outcome of a cleared call, written after the request, with the `model` that answered (or the requested one when no answer came) and `result` `accepted`, `rejected`, `judge_failed` or `llm_failed`. `llm_failed` does not prove that the payload reached the endpoint: an unreadable token file fails before the request. A `sent` line that cannot be written is logged and does not change the answer. Blocked calls are written too, except policy blocks. No audit line, log message or block reason contains payload text, file content, secrets, tokens, answers, gitleaks output, remote URLs or the error text of the endpoint or Claude.

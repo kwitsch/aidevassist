@@ -1,15 +1,19 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,15 +28,21 @@ import (
 
 const loopProjectFile = "[loop]\nbackend = \"external\"\n"
 
-// loopEnv is a daemon (not serving) whose [llm] endpoint counts requests and whose claude and
-// gitleaks are stand-ins, plus a repository (a.ts tracked) whose project file asks for external.
+// externalAnswer is the answer of the llm.url stand-in.
+const externalAnswer = "an external draft"
+
+// loopEnv is a daemon (not serving) whose [llm] endpoint answers and counts requests, whose
+// decision endpoint is typedD1 (accepts with 0.9), and whose claude and gitleaks are stand-ins,
+// plus a repository (a.ts tracked) whose project file asks for external.
 type loopEnv struct {
 	d         *Daemon
 	repo      string
 	claudeLog string
+	claudeIn  string
 	audit     string
 	trustPath string
 	hits      *atomic.Int32
+	decisions *atomic.Int32
 }
 
 // shQuote single-quotes s for a POSIX shell script.
@@ -53,24 +63,29 @@ func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 	t.Helper()
 
 	dir := t.TempDir()
-	e := &loopEnv{repo: repoWithCommit(t), claudeLog: filepath.Join(dir, "claude.log"), trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}}
+	e := &loopEnv{repo: repoWithCommit(t), claudeLog: filepath.Join(dir, "claude.log"), claudeIn: filepath.Join(dir, "claude.in"),
+		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, decisions: &atomic.Int32{}}
 
-	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = w.Write([]byte(`{"model":"real-model","choices":[{"message":{"role":"assistant","content":"` + externalAnswer + `"}}]}`))
 	}))
 	t.Cleanup(llm.Close)
 
+	decide := typedD1(t, e.decisions)
+	t.Cleanup(decide.Close)
+
 	claude := filepath.Join(dir, "claude")
-	writeExec(t, claude, "#!/bin/sh\necho ran >> "+shQuote(e.claudeLog)+"\ncat >/dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n")
+	writeExec(t, claude, "#!/bin/sh\necho ran >> "+shQuote(e.claudeLog)+"\ncat > "+shQuote(e.claudeIn)+"\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n")
 
 	gitleaksIn := filepath.Join(dir, "gitleaks.in")
 	gitleaks := filepath.Join(dir, "gitleaks")
 	writeExec(t, gitleaks, "#!/bin/sh\ncat > "+shQuote(gitleaksIn)+"\ngrep -q AKIA_FAKE_SECRET "+shQuote(gitleaksIn)+" && exit 3\nexit 0\n")
 
 	configPath := filepath.Join(dir, "config.toml")
-	writeFile(t, configPath, fmt.Sprintf("[llm]\nurl = %q\n\n[explore.bin]\nclaude = %q\ngitleaks = %q\ngit = \"git\"\ncbm = \"/nonexistent/cbm\"\nnpx = \"/nonexistent/npx\"\n\n[loop.claude_p]\nmax_children = 1\n",
-		llm.URL, claude, gitleaks))
+	writeFile(t, configPath, fmt.Sprintf("[llm]\nurl = %q\nmodels = [\"m1\"]\n\n[decide]\nurl = %q\n\n[explore.bin]\nclaude = %q\ngitleaks = %q\ngit = \"git\"\ncbm = \"/nonexistent/cbm\"\nnpx = \"/nonexistent/npx\"\n\n[loop.claude_p]\nmax_children = 1\n",
+		llm.URL, decide.URL, claude, gitleaks))
 
 	opts := Options{ConfigPath: configPath, TrustPath: e.trustPath}
 	if audit {
@@ -105,13 +120,89 @@ func (e *loopEnv) grant(t *testing.T) string {
 	return sha
 }
 
-func (e *loopEnv) run(t *testing.T, scope api.Scope, req loop.Request) (*loop.Result, error) {
+func (e *loopEnv) run(t *testing.T, tool string, scope api.Scope, req loop.Request) (*api.LoopOutput, error) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	return e.d.runLoop(ctx, scope, req)
+	return e.d.runLoop(ctx, tool, scope, req)
+}
+
+// post sends body (a value or raw bytes) to POST path through the daemon's handler.
+func (e *loopEnv) post(t *testing.T, path string, body any) (int, []byte) {
+	t.Helper()
+
+	data, ok := body.([]byte)
+	if !ok {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	e.d.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data)))
+
+	return rec.Code, rec.Body.Bytes()
+}
+
+func loopBody(project, instructions string, files ...string) api.DelegateRequest[api.LoopInput] {
+	return api.DelegateRequest[api.LoopInput]{Scope: api.Scope{ProjectDir: project, Client: api.ClientCLI, PID: 7}, Input: api.LoopInput{Instructions: instructions, Files: files}}
+}
+
+func decodeOut(t *testing.T, raw []byte) *api.LoopOutput {
+	t.Helper()
+
+	var out api.LoopOutput
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("answer %s: %v", raw, err)
+	}
+
+	return &out
+}
+
+func decodeErr(t *testing.T, raw []byte) api.Error {
+	t.Helper()
+
+	var body api.ErrorBody
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("answer %s: %v", raw, err)
+	}
+
+	return body.Error
+}
+
+func (e *loopEnv) outDir() string { return filepath.Join(e.repo, ".git", "aidevassist", "out") }
+
+// readOut checks the out file of tool at path (place, name, modes) and returns its content.
+func (e *loopEnv) readOut(t *testing.T, tool, path string) string {
+	t.Helper()
+
+	if filepath.Dir(path) != e.outDir() {
+		t.Fatalf("out file %s is not in %s", path, e.outDir())
+	}
+
+	if !regexp.MustCompile(`^` + tool + `-\d{8}T\d{6}Z-[0-9a-f]{8}\.md$`).MatchString(filepath.Base(path)) {
+		t.Errorf("out file name %s", filepath.Base(path))
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Errorf("out file mode = %v (%v), want a regular 0600 file", info, err)
+	}
+
+	dir, err := os.Stat(e.outDir())
+	if err != nil || dir.Mode().Perm() != 0o700 {
+		t.Errorf("out directory mode = %v (%v), want 0700", dir, err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw)
 }
 
 func (e *loopEnv) claudeRan() bool {
@@ -120,16 +211,45 @@ func (e *loopEnv) claudeRan() bool {
 	return err == nil
 }
 
-func TestRunLoopUntrustedProjectFileStaysOnClaudeP(t *testing.T) {
-	e := newLoopEnv(t, true)
+func (e *loopEnv) claudePrompt(t *testing.T) string {
+	t.Helper()
 
-	res, err := e.run(t, api.Scope{ProjectDir: e.repo}, loop.Request{Prompt: "Summarize", Files: []string{"a.ts"}})
+	raw, err := os.ReadFile(e.claudeIn)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if res.Backend != egress.BackendClaudeP || res.Source != api.SourceProjectUntrusted || res.Text != "a summary" || res.Route != "" {
-		t.Errorf("runLoop = %+v, want claude_p from project-untrusted", res)
+	return string(raw)
+}
+
+func (e *loopEnv) noOutDir(t *testing.T) {
+	t.Helper()
+
+	if _, err := os.Stat(e.outDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s: %v, want no out directory", e.outDir(), err)
+	}
+}
+
+func TestLoopTimeoutIsFiveMinutes(t *testing.T) {
+	if loopTimeout != 5*time.Minute {
+		t.Errorf("loopTimeout = %v", loopTimeout)
+	}
+}
+
+func TestRunLoopUntrustedProjectFileStaysOnClaudeP(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	res, err := e.run(t, "summarize", api.Scope{ProjectDir: e.repo}, loop.Request{Prompt: "Summarize", Files: []string{"a.ts"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Backend != egress.BackendClaudeP || res.Source != api.SourceProjectUntrusted || res.Path == "" || res.Text != "" || res.Route != "" {
+		t.Fatalf("runLoop = %+v, want claude_p from project-untrusted with an out file", res)
+	}
+
+	if got := e.readOut(t, "summarize", res.Path); got != "a summary" {
+		t.Errorf("out file = %q", got)
 	}
 
 	if !e.claudeRan() {
@@ -149,9 +269,18 @@ func TestRunLoopTrustedProjectFileRunsTheEgressChecks(t *testing.T) {
 	e := newLoopEnv(t, true)
 	sha := e.grant(t)
 
-	res, err := e.run(t, api.Scope{ProjectDir: e.repo}, loop.Request{Prompt: "Summarize", Files: []string{"a.ts"}})
-	if res != nil || !errors.Is(err, loop.ErrExternalNotImplemented) {
-		t.Fatalf("runLoop = %+v, %v; want ErrExternalNotImplemented", res, err)
+	res, err := e.run(t, "summarize", api.Scope{ProjectDir: e.repo}, loop.Request{Prompt: "Summarize", Files: []string{"a.ts"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Backend != egress.BackendExternal || res.Source != api.SourceProject || res.Path == "" || res.Text != "" || res.Model != "real-model" ||
+		res.Route != "" || res.Fallback != "" || res.Bytes != len("Summarize")+len("export const a = 1;\n") || res.Judge == nil || res.Judge.Verdict != api.VerdictAccept {
+		t.Fatalf("runLoop = %+v, want the judged external answer in an out file", res)
+	}
+
+	if got := e.readOut(t, "summarize", res.Path); got != externalAnswer {
+		t.Errorf("out file = %q", got)
 	}
 
 	raw, err := os.ReadFile(e.audit)
@@ -159,18 +288,26 @@ func TestRunLoopTrustedProjectFileRunsTheEgressChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{`"verdict":"allowed"`, `"source":"project"`, `"trustSha256":"` + sha + `"`, `"repo":"` + e.repo + `"`} {
+	for _, want := range []string{`"verdict":"allowed"`, `"verdict":"sent"`, `"result":"accepted"`, `"model":"real-model"`, `"source":"project"`, `"trustSha256":"` + sha + `"`, `"repo":"` + e.repo + `"`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("audit lacks %s:\n%s", want, raw)
 		}
 	}
 
-	if e.claudeRan() {
-		t.Error("claude ran for an external call")
+	if strings.Contains(string(raw), externalAnswer) || strings.Contains(string(raw), "export const") {
+		t.Errorf("audit leaks payload or answer:\n%s", raw)
 	}
 
-	if n := e.hits.Load(); n != 0 {
-		t.Errorf("[llm] got %d requests, want 0", n)
+	if e.claudeRan() {
+		t.Error("claude ran for an accepted external call")
+	}
+
+	if n := e.hits.Load(); n != 1 {
+		t.Errorf("[llm] got %d requests, want 1", n)
+	}
+
+	if n := e.decisions.Load(); n != 1 {
+		t.Errorf("decide.url got %d requests, want 1 (the judge)", n)
 	}
 }
 
@@ -187,11 +324,9 @@ func TestRunLoopTrustedBlocksSecretsAndUntrackedFiles(t *testing.T) {
 		"untracked": {loop.Request{Prompt: "Summarize", Files: []string{"notes.txt"}}, "origin"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			res, err := e.run(t, api.Scope{ProjectDir: e.repo}, c.req)
-
-			var b *egress.Blocked
-			if res != nil || !errors.As(err, &b) || b.Check != c.check {
-				t.Fatalf("runLoop = %+v, %v; want blocked by %s", res, err, c.check)
+			res, err := e.run(t, "summarize", api.Scope{ProjectDir: e.repo}, c.req)
+			if err != nil || res.Backend != egress.BackendExternal || res.Route != loop.RouteClaude || res.Check != c.check || res.Text != "" || res.Path != "" {
+				t.Fatalf("runLoop = %+v, %v; want a route to claude blocked by %s", res, err, c.check)
 			}
 		})
 	}
@@ -204,6 +339,12 @@ func TestRunLoopTrustedBlocksSecretsAndUntrackedFiles(t *testing.T) {
 	if n := e.hits.Load(); n != 0 {
 		t.Errorf("[llm] got %d requests, want 0", n)
 	}
+
+	if e.claudeRan() {
+		t.Error("a blocked call fell back to claude")
+	}
+
+	e.noOutDir(t)
 }
 
 func TestRunLoopRefusesRecursionBeforeAnyChild(t *testing.T) {
@@ -213,12 +354,13 @@ func TestRunLoopRefusesRecursionBeforeAnyChild(t *testing.T) {
 		scope  api.Scope
 		status int
 	}{
-		"decision child":   {api.Scope{ProjectDir: e.repo, DecideChild: true}, http.StatusForbidden},
-		"nested agent":     {api.Scope{ProjectDir: e.repo, Depth: 1}, http.StatusForbidden},
-		"relative project": {api.Scope{ProjectDir: "repo"}, http.StatusBadRequest},
+		"decision child":                 {api.Scope{ProjectDir: e.repo, DecideChild: true}, http.StatusForbidden},
+		"nested agent":                   {api.Scope{ProjectDir: e.repo, Depth: 1}, http.StatusForbidden},
+		"nested agent, relative project": {api.Scope{ProjectDir: "repo", Depth: 2}, http.StatusForbidden},
+		"relative project":               {api.Scope{ProjectDir: "repo"}, http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
-			res, err := e.run(t, c.scope, loop.Request{Prompt: "Summarize"})
+			res, err := e.run(t, "draft", c.scope, loop.Request{Prompt: "Summarize"})
 
 			var rerr *requestError
 			if res != nil || !errors.As(err, &rerr) || rerr.status != c.status {
@@ -235,7 +377,7 @@ func TestRunLoopRefusesRecursionBeforeAnyChild(t *testing.T) {
 func TestRunLoopOutsideARepository(t *testing.T) {
 	e := newLoopEnv(t, true)
 
-	if _, err := e.run(t, api.Scope{ProjectDir: t.TempDir()}, loop.Request{Prompt: "x"}); !errors.Is(err, projcfg.ErrNotRepo) {
+	if _, err := e.run(t, "summarize", api.Scope{ProjectDir: t.TempDir()}, loop.Request{Prompt: "x"}); !errors.Is(err, projcfg.ErrNotRepo) {
 		t.Errorf("err = %v, want ErrNotRepo", err)
 	}
 }
@@ -244,14 +386,233 @@ func TestRunLoopWithoutAuditBlocks(t *testing.T) {
 	e := newLoopEnv(t, false)
 	e.grant(t)
 
-	res, err := e.run(t, api.Scope{ProjectDir: e.repo}, loop.Request{Prompt: "Summarize", Files: []string{"a.ts"}})
-
-	var b *egress.Blocked
-	if res != nil || !errors.As(err, &b) || b.Check != "audit" {
-		t.Fatalf("runLoop = %+v, %v; want blocked by audit", res, err)
+	res, err := e.run(t, "summarize", api.Scope{ProjectDir: e.repo}, loop.Request{Prompt: "Summarize", Files: []string{"a.ts"}})
+	if err != nil || res.Route != loop.RouteClaude || res.Check != "audit" {
+		t.Fatalf("runLoop = %+v, %v; want a route to claude blocked by audit", res, err)
 	}
 
 	if n := e.hits.Load(); n != 0 {
 		t.Errorf("[llm] got %d requests, want 0", n)
+	}
+}
+
+func TestServeSummarizeReturnsOnlyThePath(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	code, raw := e.post(t, "/v1/delegate/summarize", loopBody(e.repo, "the error handling", "a.ts"))
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+
+	out := decodeOut(t, raw)
+	if out.Backend != egress.BackendClaudeP || out.Source != api.SourceProjectUntrusted || out.Path == "" || out.Text != "" || out.Route != "" {
+		t.Fatalf("answer = %+v", out)
+	}
+
+	if strings.Contains(string(raw), `"text"`) {
+		t.Errorf("answer carries text: %s", raw)
+	}
+
+	if got := e.readOut(t, "summarize", out.Path); got != "a summary" {
+		t.Errorf("out file = %q", got)
+	}
+
+	if got := e.claudePrompt(t); !strings.HasPrefix(got, summarizeLead+"the error handling") {
+		t.Errorf("prompt = %q, want the summarize lead and the instructions", got)
+	}
+
+	if n := e.hits.Load(); n != 0 {
+		t.Errorf("an untrusted project reached [llm] (%d requests)", n)
+	}
+}
+
+func TestServeDraftUsesItsLead(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	code, raw := e.post(t, "/v1/delegate/draft", loopBody(e.repo, "a release note"))
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+
+	if got := e.readOut(t, "draft", decodeOut(t, raw).Path); got != "a summary" {
+		t.Errorf("out file = %q", got)
+	}
+
+	if got := e.claudePrompt(t); got != draftLead+"a release note" {
+		t.Errorf("prompt = %q", got)
+	}
+}
+
+func TestServeLoopKeepsTheTextWhenTheOutFileFails(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	if err := os.MkdirAll(filepath.Dir(e.outDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, e.outDir(), "not a directory\n")
+
+	code, raw := e.post(t, "/v1/delegate/summarize", loopBody(e.repo, "the parser"))
+	out := decodeOut(t, raw)
+
+	if code != http.StatusOK || out.Path != "" || out.Text != "a summary" {
+		t.Fatalf("status %d, answer %+v; want the text inline without a path", code, out)
+	}
+}
+
+// Spec criteria 3 and 4: an approved project file sends, a file changed by one byte does not.
+func TestServeLoopExternalNeedsTheCurrentApproval(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+
+	code, raw := e.post(t, "/v1/delegate/summarize", loopBody(e.repo, "the constant", "a.ts"))
+	out := decodeOut(t, raw)
+
+	if code != http.StatusOK || out.Backend != egress.BackendExternal || out.Source != api.SourceProject || out.Path == "" || out.Text != "" {
+		t.Fatalf("approved: status %d, answer %+v", code, out)
+	}
+
+	if got := e.readOut(t, "summarize", out.Path); got != externalAnswer {
+		t.Errorf("out file = %q", got)
+	}
+
+	if n := e.hits.Load(); n != 1 {
+		t.Fatalf("[llm] got %d requests, want 1", n)
+	}
+
+	writeFile(t, filepath.Join(e.repo, ".aidevassist.toml"), loopProjectFile+"\n")
+
+	code, raw = e.post(t, "/v1/delegate/summarize", loopBody(e.repo, "the constant", "a.ts"))
+	out = decodeOut(t, raw)
+
+	if code != http.StatusOK || out.Backend != egress.BackendClaudeP || out.Source != api.SourceProjectUntrusted {
+		t.Fatalf("changed file: status %d, answer %+v; want claude_p from project-untrusted", code, out)
+	}
+
+	if n := e.hits.Load(); n != 1 {
+		t.Errorf("[llm] got %d requests after the change, want still 1", n)
+	}
+}
+
+// Spec criterion 9: an egress block is a 200 route result; nothing is sent, claude is not started
+// and no out file is written.
+func TestServeLoopEgressBlockIsARouteResult(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+	writeFile(t, filepath.Join(e.repo, "notes.txt"), "draft\n")
+
+	cases := []struct {
+		instructions string
+		files        []string
+		check        string
+	}{
+		{"Summarize", []string{"notes.txt"}, "origin"},
+		{"use AKIA_FAKE_SECRET", []string{"a.ts"}, "secrets"},
+	}
+
+	for _, c := range cases {
+		code, raw := e.post(t, "/v1/delegate/summarize", loopBody(e.repo, c.instructions, c.files...))
+		out := decodeOut(t, raw)
+
+		if code != http.StatusOK || out.Backend != egress.BackendExternal || out.Route != loop.RouteClaude || out.Check != c.check || out.Reason == "" || out.Path != "" || out.Text != "" {
+			t.Errorf("%s: status %d, answer %+v", c.check, code, out)
+		}
+	}
+
+	if n := e.hits.Load(); n != 0 {
+		t.Errorf("[llm] got %d requests, want 0", n)
+	}
+
+	if e.claudeRan() {
+		t.Error("claude started after an egress block")
+	}
+
+	e.noOutDir(t)
+}
+
+func TestServeLoopRejectsBadRequests(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	nested := loopBody("repo", "Summarize")
+	nested.Scope.Depth = 1
+
+	child := loopBody(e.repo, "Summarize")
+	child.Scope.DecideChild = true
+
+	cases := map[string]struct {
+		body   any
+		status int
+		code   string
+	}{
+		"blank instructions": {loopBody(e.repo, " \n"), http.StatusBadRequest, api.CodeBadRequest},
+		"invalid file path":  {loopBody(e.repo, "Summarize", "../x"), http.StatusBadRequest, api.CodeBadRequest},
+		"unknown field":      {[]byte(`{"scope":{"projectDir":"` + e.repo + `"},"input":{"instructions":"x","extra":1}}`), http.StatusBadRequest, api.CodeBadRequest},
+		"no repository":      {loopBody(t.TempDir(), "Summarize"), http.StatusBadRequest, api.CodeBadRequest},
+		"nested agent":       {nested, http.StatusForbidden, api.CodeScope},
+		"decision child":     {child, http.StatusForbidden, api.CodeScope},
+	}
+
+	for name, c := range cases {
+		code, raw := e.post(t, "/v1/delegate/draft", c.body)
+		if got := decodeErr(t, raw); code != c.status || got.Code != c.code {
+			t.Errorf("%s: status %d, error %+v; want %d %s", name, code, got, c.status, c.code)
+		}
+	}
+
+	if code, raw := e.post(t, "/v1/delegate/summarize", loopBody(e.repo, "\t")); code != http.StatusBadRequest || decodeErr(t, raw).Message != "instructions must not be blank" {
+		t.Errorf("blank instructions: %d %s", code, raw)
+	}
+
+	if e.claudeRan() {
+		t.Error("claude started for a refused request")
+	}
+
+	if n := e.hits.Load(); n != 0 {
+		t.Errorf("[llm] got %d requests, want 0", n)
+	}
+
+	e.noOutDir(t)
+}
+
+func TestWriteOutCreatesPrivateFilesInsideTheCommonDir(t *testing.T) {
+	common := t.TempDir()
+
+	first, err := writeOut(common, "summarize", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := writeOut(common, "summarize", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if first == second || filepath.Dir(first) != filepath.Join(common, "aidevassist", "out") {
+		t.Errorf("paths %s and %s", first, second)
+	}
+
+	for path, want := range map[string]string{first: "one", second: "two"} {
+		raw, err := os.ReadFile(path)
+		info, serr := os.Stat(path)
+
+		if err != nil || serr != nil || string(raw) != want || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %q (%v), mode %v (%v)", path, raw, err, info, serr)
+		}
+	}
+
+	// A symlink in the out path that leaves the common dir is refused by os.Root.
+	escaped := t.TempDir()
+	outside := t.TempDir()
+
+	if err := os.Symlink(outside, filepath.Join(escaped, "aidevassist")); err != nil {
+		t.Fatal(err)
+	}
+
+	if path, err := writeOut(escaped, "draft", "x"); err == nil {
+		t.Fatalf("writeOut followed a symlink out of the common dir: %s", path)
+	}
+
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("files written outside the common dir: %v", entries)
 	}
 }

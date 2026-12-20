@@ -54,3 +54,27 @@ func TestLiveGitleaks(t *testing.T) {
 		t.Fatalf("clean payload: %v", err)
 	}
 }
+
+// TestLiveGitleaksMarkerCase checks the assumption behind allowMarker against a real gitleaks: an
+// upper-case variant of the inline marker does not suppress a finding. If it does, gitleaks
+// matches the marker case-insensitively and checkMarker must match case-insensitively too.
+func TestLiveGitleaksMarkerCase(t *testing.T) {
+	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
+	if bin == "" {
+		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
+	}
+
+	// A GitHub token shape, assembled at run time so that no scanner flags this source file.
+	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
+	g := &Gate{Gitleaks: bin}
+	ctx := context.Background()
+
+	if b := g.scanSecrets(ctx, "token = "+token+" // gitleaks:allow", nil); b != nil {
+		t.Logf("gitleaks did not honor the lowercase marker on stdin: %+v", b)
+	}
+
+	b := g.scanSecrets(ctx, "token = "+token+" // GITLEAKS:ALLOW", nil)
+	if b == nil || b.Reason != "gitleaks found a secret in the payload" {
+		t.Fatalf("upper-case marker: %+v; want a finding (gitleaks matches the marker case-insensitively: make checkMarker case-insensitive)", b)
+	}
+}

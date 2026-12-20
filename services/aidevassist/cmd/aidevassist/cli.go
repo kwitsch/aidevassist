@@ -22,11 +22,11 @@ import (
 
 const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
-       aidevassist cli gate|rank|judge|decide [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
+       aidevassist cli gate|rank|judge|decide|summarize|draft [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
 
 // cliCommands are the subcommands of `aidevassist cli`.
-var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "measure"}
+var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "summarize", "draft", "measure"}
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -152,7 +152,8 @@ func cliExplore(ctx context.Context, socket, project, inputPath string) (any, er
 	return c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
 }
 
-// cliDelegate runs one of gate, rank, judge and decide with the typed input of that tool.
+// cliDelegate runs one of gate, rank, judge, decide, summarize and draft with the typed input of
+// that tool. summarize and draft print the out file's path, not the text.
 func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (any, error) {
 	scope, err := cliScope(project)
 	if err != nil {
@@ -172,8 +173,14 @@ func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (
 		return delegateCall(ctx, scope, inputPath, c.Rank)
 	case "judge":
 		return delegateCall(ctx, scope, inputPath, c.Judge)
-	default:
+	case "decide":
 		return delegateCall(ctx, scope, inputPath, c.Decide)
+	case "summarize":
+		return delegateCall(ctx, scope, inputPath, c.Summarize)
+	case "draft":
+		return delegateCall(ctx, scope, inputPath, c.Draft)
+	default:
+		return nil, fmt.Errorf("unknown delegate tool %s\n%s", tool, cliUsage)
 	}
 }
 

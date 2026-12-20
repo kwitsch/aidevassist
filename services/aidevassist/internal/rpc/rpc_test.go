@@ -253,3 +253,50 @@ func TestDelegateKeepsTheUpstreamCode(t *testing.T) {
 		t.Errorf("err = %#v, want code upstream with status 502", err)
 	}
 }
+
+func TestLoopMethodsSendScopeAndInput(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		paths  []string
+		bodies []string
+	)
+
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		mu.Lock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+
+		_, _ = w.Write([]byte(`{"backend":"claude_p","source":"default","path":"/r/.git/aidevassist/out/x.md","bytes":0}`))
+	})
+
+	ctx := context.Background()
+	scope := api.Scope{ProjectDir: "/r"}
+
+	sum, err := c.Summarize(ctx, api.DelegateRequest[api.LoopInput]{Scope: scope, Input: api.LoopInput{Instructions: "i", Files: []string{"a.go"}}})
+	if err != nil || sum.Backend != "claude_p" || sum.Path != "/r/.git/aidevassist/out/x.md" {
+		t.Errorf("Summarize = %+v, %v", sum, err)
+	}
+
+	draft, err := c.Draft(ctx, api.DelegateRequest[api.LoopInput]{Scope: scope, Input: api.LoopInput{Instructions: "j"}})
+	if err != nil || draft.Source != "default" {
+		t.Errorf("Draft = %+v, %v", draft, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if want := []string{"POST /v1/delegate/summarize", "POST /v1/delegate/draft"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %v, want %v", paths, want)
+	}
+
+	wantBodies := []string{
+		`{"scope":{"projectDir":"/r"},"input":{"instructions":"i","files":["a.go"]}}`,
+		`{"scope":{"projectDir":"/r"},"input":{"instructions":"j"}}`,
+	}
+	if !slices.Equal(bodies, wantBodies) {
+		t.Errorf("bodies = %q\nwant %q", bodies, wantBodies)
+	}
+}

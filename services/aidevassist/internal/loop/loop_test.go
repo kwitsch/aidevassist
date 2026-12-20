@@ -2,17 +2,24 @@ package loop
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
@@ -21,13 +28,126 @@ import (
 
 const answered = `echo '{"type":"result","is_error":false,"result":"a summary"}'`
 
+// externalAnswer is the default answer of the llm.url stand-in.
+const externalAnswer = "an external draft"
+
+// loopToken is the bearer token in the fixture's llm.token_file.
+const loopToken = "loop-token-value"
+
+// claudePromptOfSummarize is what a claude_p child gets for summarizeReq.
+const claudePromptOfSummarize = "Summarize\n\nFiles (relative to the current directory):\n- a.go\n"
+
+var summarizeReq = Request{Prompt: "Summarize", Files: []string{"a.go"}}
+
+// llmMock is an OpenAI-compatible stand-in for llm.url. It counts requests, keeps the last body and
+// Authorization header, and answers content as model "real-model", or status when it is not 200;
+// with hang it waits for the request's context instead of answering.
+type llmMock struct {
+	hits    atomic.Int32
+	mu      sync.Mutex
+	body    map[string]any
+	auth    string
+	status  int
+	content string
+	hang    bool
+}
+
+func newLLMMock(t *testing.T) (*llmMock, string) {
+	t.Helper()
+
+	m := &llmMock{status: http.StatusOK, content: externalAnswer}
+	srv := httptest.NewServer(http.HandlerFunc(m.serve))
+	t.Cleanup(srv.Close)
+
+	return m, srv.URL
+}
+
+func (m *llmMock) serve(w http.ResponseWriter, r *http.Request) {
+	m.hits.Add(1)
+
+	var body map[string]any
+
+	_ = json.NewDecoder(r.Body).Decode(&body)
+
+	m.mu.Lock()
+	m.body, m.auth = body, r.Header.Get("Authorization")
+	status, content, hang := m.status, m.content, m.hang
+	m.mu.Unlock()
+
+	if hang {
+		<-r.Context().Done()
+
+		return
+	}
+
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+
+		return
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]any{"model": "real-model", "choices": []any{
+		map[string]any{"message": map[string]any{"role": "assistant", "content": content}},
+	}})
+}
+
+func (m *llmMock) set(f func(m *llmMock)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	f(m)
+}
+
+func (m *llmMock) last() (body map[string]any, auth string, hits int32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.body, m.auth, m.hits.Load()
+}
+
+// fakeDecider answers every question with the noul probability p as model "judge-model", or err.
+type fakeDecider struct {
+	mu       sync.Mutex
+	p        float64
+	err      error
+	calls    int
+	state    string
+	question d1.Question
+}
+
+func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Question) (string, map[string]d1.Answer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.calls++
+	f.state, f.question = state, qs["q0"]
+
+	if f.err != nil {
+		return "", nil, f.err
+	}
+
+	p := f.p
+
+	return "judge-model", map[string]d1.Answer{"q0": {Type: "noul", Noul: &p}}, nil
+}
+
+func (f *fakeDecider) seen() (state string, q d1.Question, calls int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.state, f.question, f.calls
+}
+
 // fixture is a repository with the tracked file a.go, a real claudep.Runner over a claude stand-in
-// and a real egress.Gate over a gitleaks stand-in (exit 3 on AKIA_FAKE_SECRET).
+// (one log line per run), a real egress.Gate over a gitleaks stand-in (exit 3 on AKIA_FAKE_SECRET),
+// an llm.url stand-in and a judge that accepts with 0.9.
 type fixture struct {
 	home        string
 	claudeDir   string
 	gitleaksDir string
 	audit       string
+	llm         *llmMock
+	judge       *fakeDecider
 	l           *Loop
 }
 
@@ -64,14 +184,21 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 	git("add", "a.go")
 	git("commit", "-q", "-m", "init")
 
-	f := &fixture{home: home, claudeDir: t.TempDir(), gitleaksDir: t.TempDir(), audit: filepath.Join(t.TempDir(), "egress.jsonl")}
+	f := &fixture{home: home, claudeDir: t.TempDir(), gitleaksDir: t.TempDir(), audit: filepath.Join(t.TempDir(), "egress.jsonl"), judge: &fakeDecider{p: 0.9}}
 
 	claudeBin := filepath.Join(f.claudeDir, "claude")
-	writeTestFile(t, claudeBin, "#!/bin/sh\necho \"cwd=$(pwd)\" > "+shQuote(filepath.Join(f.claudeDir, "log"))+"\ncat > "+shQuote(filepath.Join(f.claudeDir, "stdin"))+"\n"+claudeBody+"\n", 0o755)
+	writeTestFile(t, claudeBin, "#!/bin/sh\necho \"cwd=$(pwd)\" >> "+shQuote(filepath.Join(f.claudeDir, "log"))+"\ncat > "+shQuote(filepath.Join(f.claudeDir, "stdin"))+"\n"+claudeBody+"\n", 0o755)
 
 	gitleaksIn := filepath.Join(f.gitleaksDir, "stdin")
 	gitleaksBin := filepath.Join(f.gitleaksDir, "gitleaks")
 	writeTestFile(t, gitleaksBin, "#!/bin/sh\ncat > "+shQuote(gitleaksIn)+"\ngrep -q AKIA_FAKE_SECRET "+shQuote(gitleaksIn)+" && exit 3\nexit 0\n", 0o755)
+
+	tokenFile := filepath.Join(t.TempDir(), "llm-token")
+	writeTestFile(t, tokenFile, loopToken+"\n", 0o600)
+
+	var url string
+
+	f.llm, url = newLLMMock(t)
 
 	f.l = &Loop{
 		Claude: &claudep.Runner{Bin: claudeBin, Model: "haiku", Limit: sched.New(1), Grace: 200 * time.Millisecond},
@@ -85,6 +212,9 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 			Audit:         obs.Open(f.audit),
 			Model:         "m1",
 		},
+		LLM:        LLM{URL: url, TokenFile: tokenFile, MaxTokens: 512},
+		Judge:      f.judge,
+		Thresholds: delegate.Thresholds{Accept: 0.85, Reject: 0.35},
 	}
 
 	return f
@@ -94,6 +224,18 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 func (f *fixture) eff(backend string) *api.EffectiveConfig {
 	return &api.EffectiveConfig{Home: f.home, CommonDir: filepath.Join(f.home, ".git"),
 		Entries: []api.ConfigEntry{{Key: "loop.backend", Value: backend, Source: api.SourceDaemon, Class: "policy"}}}
+}
+
+// runExternal runs req with the daemon's external backend and fails on an error.
+func (f *fixture) runExternal(t *testing.T, req Request) *api.LoopOutput {
+	t.Helper()
+
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendExternal), req)
+	if err != nil {
+		t.Fatalf("Run error = %v, want a result", err)
+	}
+
+	return res
 }
 
 func exists(t *testing.T, path string) bool {
@@ -109,25 +251,108 @@ func exists(t *testing.T, path string) bool {
 
 func (f *fixture) claudeRan(t *testing.T) bool { return exists(t, filepath.Join(f.claudeDir, "log")) }
 
+// claudeRuns counts the claude children that started.
+func (f *fixture) claudeRuns(t *testing.T) int {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(f.claudeDir, "log"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return strings.Count(string(raw), "\n")
+}
+
+func (f *fixture) claudeStdin(t *testing.T) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(f.claudeDir, "stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(raw)
+}
+
 func (f *fixture) gitleaksRan(t *testing.T) bool {
 	return exists(t, filepath.Join(f.gitleaksDir, "stdin"))
+}
+
+// auditLines returns the decoded lines of the egress audit; nil when it does not exist.
+func auditLines(t *testing.T, path string) []map[string]any {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out []map[string]any
+
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("audit line %q: %v", line, err)
+		}
+
+		out = append(out, m)
+	}
+
+	return out
+}
+
+// sentLine asserts an allowed line followed by a sent line with model and result.
+func sentLine(t *testing.T, path, model, result string) {
+	t.Helper()
+
+	lines := auditLines(t, path)
+	if len(lines) != 2 || lines[0]["verdict"] != "allowed" || lines[1]["verdict"] != "sent" ||
+		lines[1]["model"] != model || lines[1]["result"] != result {
+		t.Errorf("audit lines = %v, want allowed then sent with model %s and result %s", lines, model, result)
+	}
+}
+
+// sameOutput compares got with want, the judge by value.
+func sameOutput(t *testing.T, got *api.LoopOutput, want api.LoopOutput) {
+	t.Helper()
+
+	g := *got
+	gj, wj := g.Judge, want.Judge
+	g.Judge, want.Judge = nil, nil
+
+	if g != want || (gj == nil) != (wj == nil) || (gj != nil && *gj != *wj) {
+		t.Errorf("Run = %+v (judge %+v), want %+v (judge %+v)", g, gj, want, wj)
+	}
+}
+
+func TestLoopConstants(t *testing.T) {
+	if llmTimeout != 3*time.Minute {
+		t.Errorf("llmTimeout = %v, want 3m", llmTimeout)
+	}
 }
 
 func TestLoopRunClaudePReturnsTheAnswer(t *testing.T) {
 	f := newFixture(t, answered, egress.BackendClaudeP)
 
-	res, err := f.l.Run(context.Background(), f.eff(egress.BackendClaudeP), Request{Prompt: "Summarize", Files: []string{"a.go"}})
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendClaudeP), summarizeReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if want := (Result{Backend: "claude_p", Source: "daemon", Text: "a summary"}); *res != want {
+	if want := (api.LoopOutput{Backend: "claude_p", Source: "daemon", Text: "a summary"}); *res != want {
 		t.Errorf("Run = %+v, want %+v", *res, want)
 	}
 
-	stdin, err := os.ReadFile(filepath.Join(f.claudeDir, "stdin"))
-	if err != nil || string(stdin) != "Summarize\n\nFiles (relative to the current directory):\n- a.go\n" {
-		t.Errorf("prompt = %q (%v)", stdin, err)
+	if got := f.claudeStdin(t); got != claudePromptOfSummarize {
+		t.Errorf("prompt = %q", got)
 	}
 
 	log, err := os.ReadFile(filepath.Join(f.claudeDir, "log"))
@@ -138,6 +363,10 @@ func TestLoopRunClaudePReturnsTheAnswer(t *testing.T) {
 	if exists(t, f.audit) || f.gitleaksRan(t) {
 		t.Error("a claude_p call ran egress checks")
 	}
+
+	if _, _, hits := f.llm.last(); hits != 0 {
+		t.Errorf("llm.url got %d requests", hits)
+	}
 }
 
 func TestLoopRunClaudePWithoutFilesSendsThePromptAsIs(t *testing.T) {
@@ -147,9 +376,8 @@ func TestLoopRunClaudePWithoutFilesSendsThePromptAsIs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stdin, err := os.ReadFile(filepath.Join(f.claudeDir, "stdin"))
-	if err != nil || string(stdin) != "Draft a note" {
-		t.Errorf("prompt = %q (%v)", stdin, err)
+	if got := f.claudeStdin(t); got != "Draft a note" {
+		t.Errorf("prompt = %q", got)
 	}
 }
 
@@ -181,19 +409,76 @@ func TestLoopRunClaudePFailureRoutesToClaude(t *testing.T) {
 			ctx, cancel := c.ctx()
 			defer cancel()
 
-			res, err := f.l.Run(ctx, f.eff(egress.BackendClaudeP), Request{Prompt: "Summarize", Files: []string{"a.go"}})
+			res, err := f.l.Run(ctx, f.eff(egress.BackendClaudeP), summarizeReq)
 			if err != nil {
 				t.Fatalf("Run error = %v, want a route result", err)
 			}
 
-			if want := (Result{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: c.reason}); *res != want {
+			if want := (api.LoopOutput{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: c.reason}); *res != want {
 				t.Errorf("Run = %+v, want %+v", *res, want)
 			}
 
 			if exists(t, f.audit) || f.gitleaksRan(t) {
 				t.Error("a claude_p failure switched to the egress checks")
 			}
+
+			if _, _, hits := f.llm.last(); hits != 0 {
+				t.Errorf("a claude_p failure reached llm.url (%d requests)", hits)
+			}
 		})
+	}
+}
+
+func TestLoopRunExternalSendsTheClearedBytes(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+
+	res := f.runExternal(t, summarizeReq)
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Text: externalAnswer, Model: "real-model", Bytes: 19,
+		Judge: &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "judge-model"}})
+
+	body, auth, hits := f.llm.last()
+	if hits != 1 || auth != "Bearer "+loopToken {
+		t.Errorf("llm.url: %d requests, authorization %q", hits, auth)
+	}
+
+	content := ""
+	if msgs, _ := body["messages"].([]any); len(msgs) == 1 {
+		m, _ := msgs[0].(map[string]any)
+		content, _ = m["content"].(string)
+	}
+
+	if want := "Summarize\n\n--- file: a.go ---\npackage a\n\n--- end of file ---"; content != want {
+		t.Errorf("sent content = %q, want %q", content, want)
+	}
+
+	if body["model"] != "m1" || body["max_tokens"] != float64(512) || body["reasoning_effort"] != "low" {
+		t.Errorf("request body = %v", body)
+	}
+
+	state, q, calls := f.judge.seen()
+	if calls != 1 || state != "Instructions:\nSummarize\n\nAnswer:\n"+externalAnswer || q.Type != "noul" || q.Instructions != judgeQuestion {
+		t.Errorf("judge: %d calls, state %q, question %+v", calls, state, q)
+	}
+
+	sentLine(t, f.audit, "real-model", "accepted")
+
+	if lines := auditLines(t, f.audit); len(lines) == 2 && (lines[0]["model"] != "m1" || lines[1]["bytes"] != float64(19)) {
+		t.Errorf("audit lines = %v", lines)
+	}
+
+	raw, err := os.ReadFile(f.audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, leak := range []string{"package a", externalAnswer, loopToken} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("audit leaks %q: %s", leak, raw)
+		}
+	}
+
+	if f.claudeRan(t) {
+		t.Error("an accepted external call started claude")
 	}
 }
 
@@ -201,47 +486,201 @@ func TestLoopRunExternalBlockedByEgress(t *testing.T) {
 	f := newFixture(t, answered, egress.BackendExternal)
 	writeTestFile(t, filepath.Join(f.home, "notes.txt"), "draft\n", 0o600)
 
-	for name, c := range map[string]struct {
-		req   Request
-		check string
+	cases := []struct {
+		name          string
+		req           Request
+		check, reason string
 	}{
-		"untracked file": {Request{Prompt: "Summarize", Files: []string{"notes.txt"}}, "origin"},
-		"secret":         {Request{Prompt: "use AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			res, err := f.l.Run(context.Background(), f.eff(egress.BackendExternal), c.req)
+		{"untracked file", Request{Prompt: "Summarize", Files: []string{"notes.txt"}}, "origin", "not tracked by git: notes.txt"},
+		{"secret", Request{Prompt: "use AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets", "gitleaks found a secret in the payload"},
+		{"allow marker", Request{Prompt: "use it // gitleaks:allow", Files: []string{"a.go"}}, "secrets", "the text contains the gitleaks:allow marker"},
+	}
 
-			var b *egress.Blocked
-			if res != nil || !errors.As(err, &b) || b.Check != c.check || errors.Is(err, ErrExternalNotImplemented) {
-				t.Fatalf("Run = %+v, %v; want blocked by %s", res, err, c.check)
-			}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := f.runExternal(t, c.req)
+			sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: c.reason, Check: c.check})
 		})
+	}
+
+	if _, _, hits := f.llm.last(); hits != 0 {
+		t.Errorf("a blocked call reached llm.url (%d requests)", hits)
+	}
+
+	if _, _, calls := f.judge.seen(); calls != 0 {
+		t.Errorf("a blocked call asked the judge %d times", calls)
 	}
 
 	if f.claudeRan(t) {
 		t.Error("a blocked external call fell back to claude_p")
 	}
+
+	for i, l := range auditLines(t, f.audit) {
+		if l["verdict"] != "blocked" {
+			t.Errorf("audit line %d = %v, want blocked", i, l)
+		}
+	}
 }
 
-func TestLoopRunExternalStopsAfterTheChecks(t *testing.T) {
+func TestLoopRunExternalWithoutModelRoutesToClaude(t *testing.T) {
 	f := newFixture(t, answered, egress.BackendExternal)
+	f.l.Gate.Model = ""
 
-	res, err := f.l.Run(context.Background(), f.eff(egress.BackendExternal), Request{Prompt: "Summarize", Files: []string{"a.go"}})
-	if res != nil || !errors.Is(err, ErrExternalNotImplemented) {
-		t.Fatalf("Run = %+v, %v; want ErrExternalNotImplemented", res, err)
+	res := f.runExternal(t, summarizeReq)
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "no_model"})
+
+	if exists(t, f.audit) || f.gitleaksRan(t) {
+		t.Error("a call without a model ran the egress checks")
 	}
 
-	raw, err := os.ReadFile(f.audit)
-	if err != nil || !strings.Contains(string(raw), `"verdict":"allowed"`) {
-		t.Errorf("audit = %q (%v), want an allowed line", raw, err)
+	if _, _, hits := f.llm.last(); hits != 0 || f.claudeRan(t) {
+		t.Errorf("a call without a model reached llm.url (%d) or claude", hits)
+	}
+}
+
+func TestLoopRunExternalJudgeRejectFallsBackOnce(t *testing.T) {
+	cases := []struct {
+		name    string
+		p       float64
+		verdict string
+	}{
+		{"reject", 0.1, api.VerdictReject},
+		{"uncertain", 0.5, api.VerdictUncertain},
 	}
 
-	if !f.gitleaksRan(t) {
-		t.Error("the external call skipped gitleaks")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendExternal)
+			f.judge.p = c.p
+
+			res := f.runExternal(t, summarizeReq)
+			sameOutput(t, res, api.LoopOutput{Backend: "claude_p", Source: "daemon", Text: "a summary", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
+				Judge: &api.GateOutput{Verdict: c.verdict, P: c.p, Model: "judge-model"}})
+
+			if n := f.claudeRuns(t); n != 1 {
+				t.Errorf("claude ran %d times, want exactly once", n)
+			}
+
+			if got := f.claudeStdin(t); got != claudePromptOfSummarize {
+				t.Errorf("fallback prompt = %q, want the original request", got)
+			}
+
+			sentLine(t, f.audit, "real-model", "rejected")
+		})
 	}
+}
+
+func TestLoopRunExternalJudgeErrorFallsBack(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+	f.judge.err = errors.New("decision model unavailable (cooling down after an error)")
+
+	res := f.runExternal(t, summarizeReq)
+	sameOutput(t, res, api.LoopOutput{Backend: "claude_p", Source: "daemon", Text: "a summary", Fallback: "judge_failed", Model: "real-model", Bytes: 19})
+
+	if n := f.claudeRuns(t); n != 1 {
+		t.Errorf("claude ran %d times, want once", n)
+	}
+
+	sentLine(t, f.audit, "real-model", "judge_failed")
+}
+
+func TestLoopRunExternalLLMErrorFallsBack(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(f *fixture)
+		hits  int32
+	}{
+		{"status 500", func(f *fixture) { f.llm.set(func(m *llmMock) { m.status = http.StatusInternalServerError }) }, 1},
+		{"unreadable token file", func(f *fixture) { f.l.LLM.TokenFile = filepath.Join(f.home, "no-token") }, 0},
+		{"invalid url", func(f *fixture) { f.l.LLM.URL = "ftp://x" }, 0},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendExternal)
+			c.setup(f)
+
+			res := f.runExternal(t, summarizeReq)
+			sameOutput(t, res, api.LoopOutput{Backend: "claude_p", Source: "daemon", Text: "a summary", Fallback: "llm_failed", Bytes: 19})
+
+			if _, _, hits := f.llm.last(); hits != c.hits {
+				t.Errorf("llm.url got %d requests, want %d", hits, c.hits)
+			}
+
+			if _, _, calls := f.judge.seen(); calls != 0 {
+				t.Errorf("the judge ran %d times without an answer", calls)
+			}
+
+			if n := f.claudeRuns(t); n != 1 {
+				t.Errorf("claude ran %d times, want once", n)
+			}
+
+			sentLine(t, f.audit, "m1", "llm_failed")
+		})
+	}
+}
+
+func TestLoopRunExternalFallbackFailureRoutesToClaude(t *testing.T) {
+	f := newFixture(t, "exit 1", egress.BackendExternal)
+	f.judge.p = 0.1
+
+	res := f.runExternal(t, summarizeReq)
+	sameOutput(t, res, api.LoopOutput{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: "failed", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
+		Judge: &api.GateOutput{Verdict: api.VerdictReject, P: 0.1, Model: "judge-model"}})
+
+	if n := f.claudeRuns(t); n != 1 {
+		t.Errorf("claude ran %d times, want exactly one attempt", n)
+	}
+}
+
+func TestLoopRunExternalSkipsTheFallbackAfterTheDeadline(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+	f.llm.set(func(m *llmMock) { m.hang = true })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	res, err := f.l.Run(ctx, f.eff(egress.BackendExternal), summarizeReq)
+	if err != nil {
+		t.Fatalf("Run error = %v, want a route result", err)
+	}
+
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "timeout", Fallback: "llm_failed", Bytes: 19})
 
 	if f.claudeRan(t) {
-		t.Error("the external call started claude")
+		t.Error("claude started after the deadline")
+	}
+
+	sentLine(t, f.audit, "m1", "llm_failed")
+}
+
+func TestLoopRunExternalOversizeAnswerIsAJudgeFailure(t *testing.T) {
+	prefix := len("Instructions:\nSummarize\n\nAnswer:\n")
+
+	cases := []struct {
+		name     string
+		extra    int
+		fallback string
+		calls    int
+	}{
+		{"at the bound", 0, "", 1},
+		{"one byte over", 1, "judge_failed", 0},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendExternal)
+			f.llm.set(func(m *llmMock) { m.content = strings.Repeat("x", api.MaxRankState-prefix+c.extra) })
+
+			res := f.runExternal(t, summarizeReq)
+			if res.Fallback != c.fallback {
+				t.Errorf("fallback = %q, want %q", res.Fallback, c.fallback)
+			}
+
+			if _, _, calls := f.judge.seen(); calls != c.calls {
+				t.Errorf("judge calls = %d, want %d", calls, c.calls)
+			}
+		})
 	}
 }
 

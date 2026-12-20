@@ -109,7 +109,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Grace:     2 * time.Second,
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, d1: judge, loop: newLoop(cfg, concept, store, audit), lenses: &lens.Env{
+	return &loadedConfig{cfg: cfg, at: at, d1: judge, loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
@@ -228,6 +228,8 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/delegate/gate", serveDelegate(d, "gate", d.gate))
 	mux.HandleFunc("POST /v1/delegate/rank", serveDelegate(d, "rank", d.rank))
 	mux.HandleFunc("POST /v1/delegate/judge", serveDelegate(d, "judge", d.judge))
+	mux.HandleFunc("POST /v1/delegate/summarize", serveLoop(d, "summarize", summarizeLead))
+	mux.HandleFunc("POST /v1/delegate/draft", serveLoop(d, "draft", draftLead))
 	mux.HandleFunc("POST /v1/decide", serveDelegate(d, "decide", d.decide))
 
 	return checkProtocol(mux)

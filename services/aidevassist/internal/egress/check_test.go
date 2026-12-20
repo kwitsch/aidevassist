@@ -380,3 +380,125 @@ func TestGateCheckBlocksWhenTheAuditCannotBeWritten(t *testing.T) {
 	cleared, err = s.check(t, "Summarize", "a.go")
 	blockedBy(t, cleared, err, "audit", "the egress audit could not be written")
 }
+
+// The stand-in honors the marker like gitleaks, so without the marker check these payloads pass.
+func TestGateCheckBlocksTheMarkerInText(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+
+	cleared, err := s.check(t, "use "+secretMarker+" // gitleaks:allow", "a.go")
+	msg := blockedBy(t, cleared, err, "secrets", "the text contains the gitleaks:allow marker")
+
+	if strings.Contains(msg, secretMarker) {
+		t.Errorf("block reason leaks the payload: %q", msg)
+	}
+
+	if s.gitleaksRan() {
+		t.Error("gitleaks ran although the marker blocked")
+	}
+
+	lines := auditLines(t, s.audit)
+	if len(lines) != 1 || lines[0]["verdict"] != "blocked" || lines[0]["check"] != "secrets" {
+		t.Errorf("audit lines = %v", lines)
+	}
+}
+
+func TestGateCheckBlocksTheMarkerInFiles(t *testing.T) {
+	for _, trackedOnly := range []bool{true, false} {
+		s := newCheckSetup(t, "exit 0")
+		put(t, s.home, "keys.txt", "aws = "+secretMarker+"\n")
+		commitAll(t, s.home)
+		// An uncommitted edit of a tracked file adds the marker.
+		put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+		s.gate.TrackedOnly = trackedOnly
+
+		cleared, err := s.check(t, "Summarize", "a.go", "keys.txt")
+		msg := blockedBy(t, cleared, err, "secrets", "file keys.txt contains the gitleaks:allow marker")
+
+		if strings.Contains(msg, secretMarker) || strings.Contains(msg, "aws = ") {
+			t.Errorf("block reason leaks file content: %q", msg)
+		}
+
+		if s.gitleaksRan() {
+			t.Error("gitleaks ran although the marker blocked")
+		}
+	}
+
+	s := newCheckSetup(t, "exit 0")
+	put(t, s.home, "notes.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+	s.gate.TrackedOnly = false
+
+	cleared, err := s.check(t, "Summarize", "a.go", "notes.txt")
+	blockedBy(t, cleared, err, "secrets", "file notes.txt contains the gitleaks:allow marker")
+}
+
+func TestGateCheckMarkerCheckRunsOnlyWithGitleaks(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+	s.gate.ScanSecrets = false
+
+	if _, err := s.check(t, "keep // gitleaks:allow", "a.go"); err != nil {
+		t.Fatalf("egress.gitleaks = false still checked the marker: %v", err)
+	}
+}
+
+// Only the exact lowercase marker blocks before gitleaks; another case is left to gitleaks, which
+// (like the stand-in) does not honor it.
+func TestGateCheckMarkerIsCaseSensitive(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+
+	cleared, err := s.check(t, "use "+secretMarker+" // GITLEAKS:ALLOW")
+	blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
+}
+
+func TestGateSentWritesTheOutcomeLine(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+	s.gate.DaemonBackend, s.gate.Trust = BackendClaudeP, fixedTrust{ok: true}
+	eff := effWith(s.home, api.SourceProject, BackendExternal, "abc123")
+
+	cleared, err := s.gate.Check(context.Background(), eff, Payload{Text: "Summarize", Files: []string{"a.go", "b.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.gate.Sent(cleared, "real-model", "accepted"); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := auditLines(t, s.audit)
+	if len(lines) != 2 || lines[0]["verdict"] != "allowed" || lines[0]["model"] != "m1" {
+		t.Fatalf("audit lines = %v, want allowed then sent", lines)
+	}
+
+	if _, ok := lines[0]["result"]; ok {
+		t.Errorf("allowed line carries a result: %v", lines[0])
+	}
+
+	want := map[string]any{"repo": s.home, "model": "real-model", "bytes": float64(25), "files": float64(2),
+		"source": "project", "trustSha256": "abc123", "verdict": "sent", "result": "accepted"}
+	for k, v := range want {
+		if lines[1][k] != v {
+			t.Errorf("sent line %s = %v, want %v", k, lines[1][k], v)
+		}
+	}
+
+	if _, ok := lines[1]["check"]; ok {
+		t.Errorf("sent line names a check: %v", lines[1])
+	}
+
+	if ts, _ := lines[1]["ts"].(string); ts == "" {
+		t.Errorf("sent line without ts: %v", lines[1])
+	}
+
+	raw, err := os.ReadFile(s.audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(raw), "package a") || strings.Contains(string(raw), "hello") {
+		t.Errorf("payload leaked into the audit: %s", raw)
+	}
+
+	s.gate.Audit = nil
+	if err := s.gate.Sent(cleared, "real-model", "llm_failed"); err == nil {
+		t.Error("Sent without an audit returned no error")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,11 @@ const (
 	// from its fatal exit 1.
 	gitleaksLeak = 3
 )
+
+// allowMarker is gitleaks' inline comment that suppresses a finding on its line. checkMarker blocks
+// it in the text and in every file: the scanned bytes are the working-tree content, so even a
+// tracked file may carry an uncommitted marker.
+const allowMarker = "gitleaks:allow"
 
 // scanSecrets runs gitleaks over the text and every file on stdin. It works in a private empty
 // temporary directory with a fixed environment, so neither a repository's .gitleaks.toml or
@@ -78,4 +84,20 @@ func gitleaksInput(text string, files []File) io.Reader {
 	}
 
 	return &buf
+}
+
+// checkMarker blocks the inline allow marker in the text and in every file, tracked or not. Reasons
+// name the file path, never content.
+func (g *Gate) checkMarker(text string, files []File) *Blocked {
+	if strings.Contains(text, allowMarker) {
+		return &Blocked{Check: "secrets", Reason: "the text contains the gitleaks:allow marker"}
+	}
+
+	for _, f := range files {
+		if bytes.Contains(f.Data, []byte(allowMarker)) {
+			return &Blocked{Check: "secrets", Reason: "file " + f.Path + " contains the gitleaks:allow marker"}
+		}
+	}
+
+	return nil
 }

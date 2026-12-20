@@ -68,6 +68,8 @@ type Cleared struct {
 	Files []File
 	// Bytes is len(Text) plus the length of every file's Data.
 	Bytes int
+	// entry is the audit line of the allowed call, the base of its "sent" line.
+	entry auditEntry
 }
 
 // Blocked is a failed or erroring check. Reason never contains payload text, file content,
