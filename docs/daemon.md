@@ -110,7 +110,7 @@ The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge
 The daemon handles a request in this order: the body (as for gate), blank instructions (`bad_request`), a request from a nested agent (`scope.depth` above zero: `scope`, before anything else), an absolute `scope.projectDir`, the decision child check, the project file and repository (`config` or `bad_request`), one of the session's call slots, then the loop under a 5-minute deadline. An invalid file path is `bad_request`; any other loop error is `internal`. The daemon's HTTP server sets no read or write timeout, so the deadline is the only limit; an MCP client may give up earlier, and the daemon still finishes and writes the out file.
 
 ```bash
-echo '{"instructions":"the error handling","files":["internal/egress/check.go"]}' | aidevassist cli summarize
+echo '{"instructions":"the error handling","files":["services/aidevassist/internal/egress/check.go"]}' | aidevassist cli summarize
 echo '{"instructions":"a release note for the egress fixes","files":["docs/daemon.md"]}' | aidevassist cli draft
 ```
 
