@@ -228,6 +228,8 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/delegate/gate", serveDelegate(d, "gate", d.gate))
 	mux.HandleFunc("POST /v1/delegate/rank", serveDelegate(d, "rank", d.rank))
 	mux.HandleFunc("POST /v1/delegate/judge", serveDelegate(d, "judge", d.judge))
+	mux.HandleFunc("POST /v1/delegate/summarize", serveLoop(d, "summarize", summarizeLead))
+	mux.HandleFunc("POST /v1/delegate/draft", serveLoop(d, "draft", draftLead))
 	mux.HandleFunc("POST /v1/decide", serveDelegate(d, "decide", d.decide))
 
 	return checkProtocol(mux)

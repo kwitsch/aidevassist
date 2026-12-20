@@ -20,30 +20,14 @@ import (
 // decision step is upstream (502). Delegate calls write no journal line and no file.
 func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *loadedConfig, I) (*O, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req api.DelegateRequest[I]
-
-		// The body is read to its end before any work starts, as for explore.
-		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
-		if err == nil {
-			dec := json.NewDecoder(bytes.NewReader(data))
-			dec.DisallowUnknownFields()
-			err = dec.Decode(&req)
-
-			// Trailing whitespace is valid; any further value is not.
-			if err == nil && dec.Decode(&struct{}{}) != io.EOF {
-				err = errors.New("unexpected data after the request object")
-			}
-		}
-
-		if err != nil {
-			writeError(w, http.StatusBadRequest, api.CodeBadRequest, "invalid request body: "+err.Error())
-
+		req, ok := decodeDelegate[I](w, r)
+		if !ok {
 			return
 		}
 
 		ctx := r.Context()
 
-		state, release, err := d.admitDelegate(ctx, tool, req.Scope)
+		state, _, release, err := d.admitDelegate(ctx, tool, req.Scope)
 		if err != nil {
 			writeAdmitError(w, tool, req.Scope, err)
 
@@ -69,32 +53,61 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 	}
 }
 
-// admitDelegate settles everything before the decision, in this order: an absolute project
-// directory, the refusal of a decision child (before any configuration or decision request), the
-// project file and repository check of explore, and one of the session's call slots. The project's
-// effective configuration is otherwise unused: decide.* and gates.* are strict.
-func (d *Daemon) admitDelegate(ctx context.Context, tool string, scope api.Scope) (*loadedConfig, func(), error) {
+// decodeDelegate reads an api.DelegateRequest[I]: the whole body (at most maxRequestBody) before
+// any work starts, unknown fields rejected, nothing but whitespace after the object. A bad body is
+// answered with 400 bad_request here; ok is false then.
+func decodeDelegate[I any](w http.ResponseWriter, r *http.Request) (api.DelegateRequest[I], bool) {
+	var req api.DelegateRequest[I]
+
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	if err == nil {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		err = dec.Decode(&req)
+
+		// Trailing whitespace is valid; any further value is not.
+		if err == nil && dec.Decode(&struct{}{}) != io.EOF {
+			err = errors.New("unexpected data after the request object")
+		}
+	}
+
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.CodeBadRequest, "invalid request body: "+err.Error())
+
+		return req, false
+	}
+
+	return req, true
+}
+
+// admitDelegate settles everything before the work, in this order: an absolute project directory,
+// the refusal of a decision child (before any configuration or decision request), the project file
+// and repository check of explore (one Resolve on one configuration snapshot), and one of the
+// session's call slots. It returns the snapshot, the project's effective configuration and the
+// slot's release.
+func (d *Daemon) admitDelegate(ctx context.Context, tool string, scope api.Scope) (*loadedConfig, *api.EffectiveConfig, func(), error) {
 	if !filepath.IsAbs(scope.ProjectDir) {
-		return nil, nil, badRequest("scope.projectDir must be an absolute path")
+		return nil, nil, nil, badRequest("scope.projectDir must be an absolute path")
 	}
 
 	if scope.DecideChild {
-		return nil, nil, outOfScope("%s: decision requests from a decision child are refused", tool)
+		return nil, nil, nil, outOfScope("%s: decision requests from a decision child are refused", tool)
 	}
 
 	state := d.state.Load()
 	git := projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}
 
-	if _, err := projcfg.Resolve(ctx, state.cfg, d.trust, git, scope.ProjectDir); err != nil {
-		return nil, nil, err
+	eff, err := projcfg.Resolve(ctx, state.cfg, d.trust, git, scope.ProjectDir)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	release, err := d.calls.Acquire(ctx, connOf(ctx))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return state, release, nil
+	return state, eff, release, nil
 }
 
 // writeAdmitError answers an error of admitDelegate the way handleExplore answers the same errors.

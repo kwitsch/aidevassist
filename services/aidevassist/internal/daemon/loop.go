@@ -2,7 +2,16 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
@@ -12,6 +21,16 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+)
+
+const (
+	// loopTimeout bounds one summarize or draft call: the LLM request, the judge and the fallback.
+	loopTimeout = 5 * time.Minute
+	// summarizeLead and draftLead go in front of the caller's instructions.
+	summarizeLead = "Summarize the material below as these instructions ask:\n\n"
+	draftLead     = "Write a draft as these instructions ask, from the material below:\n\n"
+	// outDir holds the full answers, relative to the git common directory.
+	outDir = "aidevassist/out"
 )
 
 // newLoop builds the generative loop of a configuration: claude is the concept lenses' runner, the
@@ -43,28 +62,121 @@ func newLoop(cfg *config.Config, claude *claudep.Runner, judge delegate.Decider,
 	}
 }
 
-// runLoop is the entry point of the generative tools. It refuses recursion before any
-// configuration is read, resolves the project file and trust from one configuration snapshot, and
-// runs the loop.
-func (d *Daemon) runLoop(ctx context.Context, scope api.Scope, req loop.Request) (*api.LoopOutput, error) {
-	if !filepath.IsAbs(scope.ProjectDir) {
-		return nil, badRequest("scope.projectDir must be an absolute path")
-	}
+// serveLoop answers POST /v1/delegate/<tool> for a generative tool: the body as for gate, blank
+// instructions as bad_request, then runLoop with lead in front of the instructions. Route results,
+// egress blocks included, are 200.
+func serveLoop(d *Daemon, tool, lead string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		req, ok := decodeDelegate[api.LoopInput](w, r)
+		if !ok {
+			return
+		}
 
-	if scope.DecideChild {
-		return nil, outOfScope("loop: requests from a decision or loop child are refused")
-	}
+		if strings.TrimSpace(req.Input.Instructions) == "" {
+			writeError(w, http.StatusBadRequest, api.CodeBadRequest, "instructions must not be blank")
 
+			return
+		}
+
+		out, err := d.runLoop(r.Context(), tool, req.Scope, loop.Request{Prompt: lead + req.Input.Instructions, Files: req.Input.Files})
+
+		var (
+			reqErr *requestError
+			cfgErr *projcfg.Error
+		)
+
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusOK, out)
+		case errors.As(err, &reqErr), errors.As(err, &cfgErr), errors.Is(err, projcfg.ErrNotRepo):
+			writeAdmitError(w, tool, req.Scope, err)
+		case errors.Is(err, loop.ErrInvalidRequest):
+			writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+		default:
+			log.Printf("%s: %v", tool, err)
+			writeError(w, http.StatusInternalServerError, api.CodeInternal, err.Error())
+		}
+	}
+}
+
+// runLoop runs one generative call. A nested agent is refused before anything else; admitDelegate
+// then settles scope, project file and the call slot from one configuration snapshot. The loop runs
+// under loopTimeout. Its answer goes to an out file below the git common directory and only the
+// path is returned; the text stays inline only when that write fails.
+func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req loop.Request) (*api.LoopOutput, error) {
 	if scope.Depth > 0 {
-		return nil, outOfScope("loop: requests from a nested agent (depth %d) are refused", scope.Depth)
+		return nil, outOfScope("%s: requests from a nested agent (depth %d) are refused", tool, scope.Depth)
 	}
 
-	state := d.state.Load()
-
-	eff, err := projcfg.Resolve(ctx, state.cfg, d.trust, projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}, scope.ProjectDir)
+	state, eff, release, err := d.admitDelegate(ctx, tool, scope)
 	if err != nil {
 		return nil, err
 	}
 
-	return state.loop.Run(ctx, eff, req)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(ctx, loopTimeout)
+	defer cancel()
+
+	out, err := state.loop.Run(ctx, eff, req)
+	if err != nil {
+		return nil, err
+	}
+
+	if out.Text != "" {
+		path, werr := writeOut(eff.CommonDir, tool, out.Text)
+		if werr != nil {
+			// The text is never logged; the caller keeps it inline.
+			log.Printf("%s: out file: %v", tool, werr)
+		} else {
+			out.Path, out.Text = path, ""
+		}
+	}
+
+	return out, nil
+}
+
+// writeOut writes text to <commonDir>/aidevassist/out/<tool>-<UTC time>-<8 hex>.md through an
+// os.Root on commonDir (directory 0700, file 0600, exclusive create, no symlink followed) and
+// returns the file's absolute path. A partly written file is removed.
+func writeOut(commonDir, tool, text string) (string, error) {
+	root, err := os.OpenRoot(commonDir)
+	if err != nil {
+		return "", err
+	}
+
+	defer func() {
+		if err := root.Close(); err != nil {
+			log.Printf("%s: out file: %v", tool, err)
+		}
+	}()
+
+	if err := root.MkdirAll(outDir, 0o700); err != nil {
+		return "", err
+	}
+
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", err
+	}
+
+	rel := filepath.Join(outDir, tool+"-"+time.Now().UTC().Format("20060102T150405Z")+"-"+hex.EncodeToString(suffix[:])+".md")
+
+	f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return "", err
+	}
+
+	_, werr := f.WriteString(text)
+	cerr := f.Close()
+
+	if err := errors.Join(werr, cerr); err != nil {
+		if rerr := root.Remove(rel); rerr != nil {
+			log.Printf("%s: removing a partial out file: %v", tool, rerr)
+		}
+
+		return "", err
+	}
+
+	return filepath.Join(commonDir, rel), nil
 }
