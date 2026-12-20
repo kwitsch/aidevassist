@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -163,5 +165,91 @@ func TestErrorTextHasCodeAndMessage(t *testing.T) {
 	err := &Error{Status: 403, Code: "scope", Message: "outside"}
 	if err.Error() != "scope: outside" {
 		t.Errorf("Error() = %q", err.Error())
+	}
+}
+
+func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		paths  []string
+		bodies []string
+	)
+
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		mu.Lock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+
+		switch r.URL.Path {
+		case "/v1/delegate/gate":
+			_, _ = w.Write([]byte(`{"verdict":"accept","p":0.9,"model":"m"}`))
+		case "/v1/delegate/rank":
+			_, _ = w.Write([]byte(`{"items":[{"index":1,"score":2,"confidence":0.5}],"levels":5,"model":"m"}`))
+		case "/v1/delegate/judge":
+			_, _ = w.Write([]byte(`{"score":1,"confidence":0.5,"level":"mid","model":"m"}`))
+		case "/v1/decide":
+			_, _ = w.Write([]byte(`{"model":"m","type":"noul","noul":0.7}`))
+		default:
+			http.Error(w, "unexpected request", http.StatusTeapot)
+		}
+	})
+
+	ctx := context.Background()
+	scope := api.Scope{ProjectDir: "/r"}
+
+	gate, err := c.Gate(ctx, api.DelegateRequest[api.GateInput]{Scope: scope, Input: api.GateInput{Question: "q", Text: "t"}})
+	if err != nil || *gate != (api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "m"}) {
+		t.Errorf("Gate = %+v, %v", gate, err)
+	}
+
+	rank, err := c.Rank(ctx, api.DelegateRequest[api.RankInput]{Scope: scope, Input: api.RankInput{Criterion: "c", Items: []string{"x"}}})
+	if err != nil || rank.Levels != 5 || len(rank.Items) != 1 || rank.Items[0].Index != 1 {
+		t.Errorf("Rank = %+v, %v", rank, err)
+	}
+
+	judge, err := c.Judge(ctx, api.DelegateRequest[api.JudgeInput]{Scope: scope, Input: api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"lo"}}})
+	if err != nil || judge.Level != "mid" {
+		t.Errorf("Judge = %+v, %v", judge, err)
+	}
+
+	decide, err := c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: api.DecideInput{State: "s", Type: "noul", Instructions: "i"}})
+	if err != nil || decide.Noul == nil || *decide.Noul != 0.7 {
+		t.Errorf("Decide = %+v, %v", decide, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	wantPaths := []string{"POST /v1/delegate/gate", "POST /v1/delegate/rank", "POST /v1/delegate/judge", "POST /v1/decide"}
+	if !slices.Equal(paths, wantPaths) {
+		t.Errorf("paths = %v, want %v", paths, wantPaths)
+	}
+
+	wantBodies := []string{
+		`{"scope":{"projectDir":"/r"},"input":{"question":"q","text":"t"}}`,
+		`{"scope":{"projectDir":"/r"},"input":{"criterion":"c","items":["x"]}}`,
+		`{"scope":{"projectDir":"/r"},"input":{"text":"t","criterion":"c","rubric":["lo"]}}`,
+		`{"scope":{"projectDir":"/r"},"input":{"state":"s","type":"noul","instructions":"i"}}`,
+	}
+	if !slices.Equal(bodies, wantBodies) {
+		t.Errorf("bodies = %q\nwant %q", bodies, wantBodies)
+	}
+}
+
+func TestDelegateKeepsTheUpstreamCode(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":{"code":"upstream","message":"gate: decision model unavailable (cooling down after an error)"}}`))
+	})
+
+	_, err := c.Gate(context.Background(), api.DelegateRequest[api.GateInput]{})
+
+	var rpcErr *Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != api.CodeUpstream || rpcErr.Status != http.StatusBadGateway ||
+		rpcErr.Message != "gate: decision model unavailable (cooling down after an error)" {
+		t.Errorf("err = %#v, want code upstream with status 502", err)
 	}
 }
