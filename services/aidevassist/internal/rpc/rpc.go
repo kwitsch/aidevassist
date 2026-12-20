@@ -90,6 +90,34 @@ func (c *Client) Explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	return &out, c.do(ctx, http.MethodPost, "/v1/explore", req, &out)
 }
 
+// Gate runs the gate tool: POST /v1/delegate/gate.
+func (c *Client) Gate(ctx context.Context, req api.DelegateRequest[api.GateInput]) (*api.GateOutput, error) {
+	var out api.GateOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/gate", req, &out)
+}
+
+// Rank runs the rank tool: POST /v1/delegate/rank.
+func (c *Client) Rank(ctx context.Context, req api.DelegateRequest[api.RankInput]) (*api.RankOutput, error) {
+	var out api.RankOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/rank", req, &out)
+}
+
+// Judge runs the judge tool: POST /v1/delegate/judge.
+func (c *Client) Judge(ctx context.Context, req api.DelegateRequest[api.JudgeInput]) (*api.JudgeOutput, error) {
+	var out api.JudgeOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/judge", req, &out)
+}
+
+// Decide asks one System One question: POST /v1/decide.
+func (c *Client) Decide(ctx context.Context, req api.DelegateRequest[api.DecideInput]) (*api.DecideOutput, error) {
+	var out api.DecideOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/decide", req, &out)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 
