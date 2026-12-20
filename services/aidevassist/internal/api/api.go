@@ -48,6 +48,9 @@ const (
 	// CodeScope means the requested root lies outside the session's scope.
 	CodeScope    = "scope"
 	CodeInternal = "internal"
+	// CodeUpstream (HTTP 502) means the decision backend failed: an invalid answer, the cooldown, an
+	// endpoint status, a timeout or a failed claude child.
+	CodeUpstream = "upstream"
 )
 
 // Error is the error of a failed daemon request.
