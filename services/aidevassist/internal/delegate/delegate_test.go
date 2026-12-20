@@ -1,0 +1,199 @@
+package delegate
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+)
+
+// fakeDecider records the last question set and answers with fixed answers or err.
+type fakeDecider struct {
+	model   string
+	answers map[string]d1.Answer
+	err     error
+
+	calls int
+	state string
+	qs    map[string]d1.Question
+}
+
+func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Question) (string, map[string]d1.Answer, error) {
+	f.calls++
+	f.state, f.qs = state, qs
+
+	if f.err != nil {
+		return "", nil, f.err
+	}
+
+	return f.model, f.answers, nil
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func noulAnswer(p float64) map[string]d1.Answer {
+	return map[string]d1.Answer{"q0": {Type: "noul", Noul: ptr(p)}}
+}
+
+func scoreAnswer(s, conf float64) d1.Answer {
+	return d1.Answer{Type: "score", Score: ptr(s), Confidence: ptr(conf)}
+}
+
+// assertInput checks that the input was accepted (one decider call) or rejected with an
+// InputError before any call.
+func assertInput(t *testing.T, err error, f *fakeDecider, ok bool) {
+	t.Helper()
+
+	if ok {
+		if err != nil || f.calls != 1 {
+			t.Errorf("err %v, %d calls; want the input accepted", err, f.calls)
+		}
+
+		return
+	}
+
+	var inErr *InputError
+	if !errors.As(err, &inErr) || f.calls != 0 {
+		t.Errorf("err %v, %d calls; want an InputError without a call", err, f.calls)
+	}
+}
+
+func TestGateVerdicts(t *testing.T) {
+	usual := Thresholds{Accept: 0.85, Reject: 0.35}
+
+	cases := []struct {
+		name string
+		th   Thresholds
+		p    float64
+		want string
+	}{
+		{"at accept", usual, 0.85, api.VerdictAccept},
+		{"below accept", usual, 0.8499, api.VerdictUncertain},
+		{"at reject", usual, 0.35, api.VerdictReject},
+		{"above reject", usual, 0.3501, api.VerdictUncertain},
+		{"inverted thresholds", Thresholds{Accept: 0.3, Reject: 0.6}, 0.5, api.VerdictAccept},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDecider{model: "m", answers: noulAnswer(tc.p)}
+
+			out, err := Gate(context.Background(), f, tc.th, api.GateInput{Question: "ok?", Text: "body"})
+			if err != nil || out.Verdict != tc.want || out.P != tc.p || out.Model != "m" {
+				t.Errorf("out %+v, err %v; want %s with p %v", out, err, tc.want, tc.p)
+			}
+		})
+	}
+}
+
+func TestGatePassesQuestionAndText(t *testing.T) {
+	f := &fakeDecider{model: "m", answers: noulAnswer(0.9)}
+
+	if _, err := Gate(context.Background(), f, Thresholds{Accept: 0.85, Reject: 0.35}, api.GateInput{Question: "ok?", Text: "body"}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]d1.Question{"q0": {Type: "noul", Instructions: "ok?"}}
+	if f.state != "body" || !reflect.DeepEqual(f.qs, want) {
+		t.Errorf("state %q, questions %+v", f.state, f.qs)
+	}
+}
+
+func TestGateRejectsInvalidInput(t *testing.T) {
+	cases := []struct {
+		name string
+		in   api.GateInput
+		ok   bool
+	}{
+		{"blank question", api.GateInput{Question: " ", Text: "t"}, false},
+		{"question over the limit", api.GateInput{Question: strings.Repeat("q", api.MaxInstructionLength+1), Text: "t"}, false},
+		{"question at the limit", api.GateInput{Question: strings.Repeat("q", api.MaxInstructionLength), Text: "t"}, true},
+		{"blank text", api.GateInput{Question: "q", Text: "\n\t"}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDecider{model: "m", answers: noulAnswer(0.5)}
+
+			_, err := Gate(context.Background(), f, Thresholds{Accept: 0.85, Reject: 0.35}, tc.in)
+			assertInput(t, err, f, tc.ok)
+		})
+	}
+}
+
+func TestGateWrapsDeciderErrors(t *testing.T) {
+	f := &fakeDecider{err: d1.ErrCoolingDown}
+
+	_, err := Gate(context.Background(), f, Thresholds{Accept: 0.85, Reject: 0.35}, api.GateInput{Question: "q", Text: "t"})
+
+	var inErr *InputError
+	if !errors.Is(err, d1.ErrCoolingDown) || errors.As(err, &inErr) || err.Error() != "gate: decision model unavailable (cooling down after an error)" {
+		t.Errorf("err = %v", err)
+	}
+
+	f = &fakeDecider{model: "m", answers: map[string]d1.Answer{}}
+	if _, err := Gate(context.Background(), f, Thresholds{Accept: 0.85, Reject: 0.35}, api.GateInput{Question: "q", Text: "t"}); err == nil || errors.As(err, &inErr) {
+		t.Errorf("missing answer: err = %v, want a decision error", err)
+	}
+}
+
+func TestJudgeLevelFromRoundedScore(t *testing.T) {
+	rubric := []string{"poor", "fair", "good"}
+
+	for score, want := range map[float64]string{0: "poor", 0.49: "poor", 0.5: "fair", 1.4: "fair", 2: "good"} {
+		f := &fakeDecider{model: "m", answers: map[string]d1.Answer{"q0": scoreAnswer(score, 0.6)}}
+
+		out, err := Judge(context.Background(), f, api.JudgeInput{Text: "body", Criterion: "clarity", Rubric: rubric})
+		if err != nil || out.Level != want || out.Score != score || out.Confidence != 0.6 || out.Model != "m" {
+			t.Errorf("score %v: out %+v, err %v; want level %s", score, out, err, want)
+		}
+
+		wantQs := map[string]d1.Question{"q0": {Type: "score", Instructions: "clarity", Levels: rubric}}
+		if f.state != "body" || !reflect.DeepEqual(f.qs, wantQs) {
+			t.Errorf("state %q, questions %+v", f.state, f.qs)
+		}
+	}
+}
+
+func TestJudgeRejectsInvalidInput(t *testing.T) {
+	ten := []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+
+	cases := []struct {
+		name string
+		in   api.JudgeInput
+		ok   bool
+	}{
+		{"blank text", api.JudgeInput{Text: " ", Criterion: "c", Rubric: []string{"a"}}, false},
+		{"blank criterion", api.JudgeInput{Text: "t", Criterion: "", Rubric: []string{"a"}}, false},
+		{"criterion over the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength+1), Rubric: []string{"a"}}, false},
+		{"criterion at the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength), Rubric: []string{"a"}}, true},
+		{"no rubric", api.JudgeInput{Text: "t", Criterion: "c"}, false},
+		{"ten levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: ten}, true},
+		{"eleven levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: append(append([]string{}, ten...), "10")}, false},
+		{"blank level", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", " "}}, false},
+		{"level at the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{strings.Repeat("l", api.MaxInstructionLength)}}, true},
+		{"level over the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{strings.Repeat("l", api.MaxInstructionLength+1)}}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDecider{model: "m", answers: map[string]d1.Answer{"q0": scoreAnswer(0, 0.5)}}
+
+			_, err := Judge(context.Background(), f, tc.in)
+			assertInput(t, err, f, tc.ok)
+		})
+	}
+}
+
+func TestJudgeWrapsDeciderErrors(t *testing.T) {
+	f := &fakeDecider{err: errors.New("decision model: status 500")}
+
+	_, err := Judge(context.Background(), f, api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a"}})
+	if err == nil || err.Error() != "judge: decision model: status 500" {
+		t.Errorf("err = %v", err)
+	}
+}
