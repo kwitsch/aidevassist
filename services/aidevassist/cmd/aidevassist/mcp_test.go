@@ -112,3 +112,27 @@ func TestMCPUsage(t *testing.T) {
 		t.Errorf("exit %d, want %d", code, exitUsage)
 	}
 }
+
+func TestMCPGateThroughTheDaemon(t *testing.T) {
+	socket := delegateDaemon(t)
+
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+
+	s := mcpSession(t, socket, gitRepo(t, ""))
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "gate", Arguments: map[string]any{"question": "Is this ok?", "text": "GOOD"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	var out api.GateOutput
+
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil || out.Verdict != api.VerdictAccept || out.Model != "claude-haiku-5-5" {
+		t.Errorf("output = %s (%v), want accept from the claude decision model", raw, err)
+	}
+}
