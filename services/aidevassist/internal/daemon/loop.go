@@ -24,11 +24,13 @@ import (
 )
 
 const (
-	// loopTimeout bounds one summarize or draft call: the LLM request, the judge and the fallback.
+	// loopTimeout bounds one summarize, draft or run_task call: the LLM request, the judge and the
+	// fallback.
 	loopTimeout = 5 * time.Minute
-	// summarizeLead and draftLead go in front of the caller's instructions.
+	// summarizeLead, draftLead and runTaskLead go in front of the caller's instructions.
 	summarizeLead = "Summarize the material below as these instructions ask:\n\n"
 	draftLead     = "Write a draft as these instructions ask, from the material below:\n\n"
+	runTaskLead   = "Carry out the task below as these instructions ask, from the material below. You cannot run commands or change files: answer with the finished result only, for code changes as a unified diff against the given files or as the complete changed files.\n\n"
 	// outDir holds the full answers, relative to the git common directory.
 	outDir = "aidevassist/out"
 )
@@ -63,9 +65,10 @@ func newLoop(cfg *config.Config, claude *claudep.Runner, judge delegate.Decider,
 }
 
 // serveLoop answers POST /v1/delegate/<tool> for a generative tool: the body as for gate, blank
-// instructions as bad_request, then runLoop with lead in front of the instructions. Route results,
-// egress blocks included, are 200.
-func serveLoop(d *Daemon, tool, lead string) http.HandlerFunc {
+// instructions as bad_request, then runLoop with lead in front of the instructions. With subagent
+// the loop never starts a claude_p child and hands the call to the controlling session instead
+// (run_task). Route results, egress blocks included, are 200.
+func serveLoop(d *Daemon, tool, lead string, subagent bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		req, ok := decodeDelegate[api.LoopInput](w, r)
 		if !ok {
@@ -78,7 +81,7 @@ func serveLoop(d *Daemon, tool, lead string) http.HandlerFunc {
 			return
 		}
 
-		out, err := d.runLoop(r.Context(), tool, req.Scope, loop.Request{Prompt: lead + req.Input.Instructions, Files: req.Input.Files})
+		out, err := d.runLoop(r.Context(), tool, req.Scope, loop.Request{Prompt: lead + req.Input.Instructions, Files: req.Input.Files, Subagent: subagent})
 
 		var (
 			reqErr *requestError

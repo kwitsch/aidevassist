@@ -31,9 +31,10 @@ const loopProjectFile = "[loop]\nbackend = \"external\"\n"
 // externalAnswer is the answer of the llm.url stand-in.
 const externalAnswer = "an external draft"
 
-// loopEnv is a daemon (not serving) whose [llm] endpoint answers and counts requests, whose
-// decision endpoint is typedD1 (accepts with 0.9), and whose claude and gitleaks are stand-ins,
-// plus a repository (a.ts tracked) whose project file asks for external.
+// loopEnv is a daemon (not serving) whose [llm] endpoint answers (or fails with 500 while llmFail
+// is set), counts requests and keeps the last body, whose decision endpoint is typedD1 (accepts
+// with 0.9), and whose claude and gitleaks are stand-ins, plus a repository (a.ts tracked) whose
+// project file asks for external.
 type loopEnv struct {
 	d         *Daemon
 	repo      string
@@ -43,6 +44,8 @@ type loopEnv struct {
 	trustPath string
 	hits      *atomic.Int32
 	decisions *atomic.Int32
+	llmFail   *atomic.Bool
+	llmBody   *atomic.Value
 }
 
 // shQuote single-quotes s for a POSIX shell script.
@@ -64,11 +67,20 @@ func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 
 	dir := t.TempDir()
 	e := &loopEnv{repo: repoWithCommit(t), claudeLog: filepath.Join(dir, "claude.log"), claudeIn: filepath.Join(dir, "claude.in"),
-		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, decisions: &atomic.Int32{}}
+		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, decisions: &atomic.Int32{}, llmFail: &atomic.Bool{}, llmBody: &atomic.Value{}}
 
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
-		_, _ = io.Copy(io.Discard, r.Body)
+
+		body, _ := io.ReadAll(r.Body)
+		e.llmBody.Store(string(body))
+
+		if e.llmFail.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+
+			return
+		}
+
 		_, _ = w.Write([]byte(`{"model":"real-model","choices":[{"message":{"role":"assistant","content":"` + externalAnswer + `"}}]}`))
 	}))
 	t.Cleanup(llm.Close)
@@ -552,15 +564,19 @@ func TestServeLoopRejectsBadRequests(t *testing.T) {
 		"decision child":     {child, http.StatusForbidden, api.CodeScope},
 	}
 
-	for name, c := range cases {
-		code, raw := e.post(t, "/v1/delegate/draft", c.body)
-		if got := decodeErr(t, raw); code != c.status || got.Code != c.code {
-			t.Errorf("%s: status %d, error %+v; want %d %s", name, code, got, c.status, c.code)
+	for _, path := range []string{"/v1/delegate/draft", "/v1/delegate/run_task"} {
+		for name, c := range cases {
+			code, raw := e.post(t, path, c.body)
+			if got := decodeErr(t, raw); code != c.status || got.Code != c.code {
+				t.Errorf("%s %s: status %d, error %+v; want %d %s", path, name, code, got, c.status, c.code)
+			}
 		}
 	}
 
-	if code, raw := e.post(t, "/v1/delegate/summarize", loopBody(e.repo, "\t")); code != http.StatusBadRequest || decodeErr(t, raw).Message != "instructions must not be blank" {
-		t.Errorf("blank instructions: %d %s", code, raw)
+	for _, path := range []string{"/v1/delegate/summarize", "/v1/delegate/run_task"} {
+		if code, raw := e.post(t, path, loopBody(e.repo, "\t")); code != http.StatusBadRequest || decodeErr(t, raw).Message != "instructions must not be blank" {
+			t.Errorf("%s blank instructions: %d %s", path, code, raw)
+		}
 	}
 
 	if e.claudeRan() {
@@ -615,4 +631,112 @@ func TestWriteOutCreatesPrivateFilesInsideTheCommonDir(t *testing.T) {
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("files written outside the common dir: %v", entries)
 	}
+}
+
+// Spec criterion 2: in claude_p mode run_task hands the task to the controller; no child, no out file.
+func TestServeRunTaskRoutesToTheControllerWithoutAChild(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	code, raw := e.post(t, "/v1/delegate/run_task", loopBody(e.repo, "add a test", "a.ts"))
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+
+	out := decodeOut(t, raw)
+	if want := (api.LoopOutput{Backend: egress.BackendClaudeP, Source: api.SourceProjectUntrusted, Route: loop.RouteClaude, Reason: "subagent"}); *out != want {
+		t.Errorf("answer = %+v, want %+v", *out, want)
+	}
+
+	if !strings.Contains(string(raw), `"bytes":0`) {
+		t.Errorf("answer lacks bytes 0: %s", raw)
+	}
+
+	if e.claudeRan() {
+		t.Error("claude started for run_task")
+	}
+
+	if n := e.hits.Load(); n != 0 {
+		t.Errorf("[llm] got %d requests, want 0", n)
+	}
+
+	e.noOutDir(t)
+}
+
+// Spec criterion 3: with an approved external project the answer goes to a run_task out file.
+func TestServeRunTaskExternalReturnsOnlyThePath(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+
+	code, raw := e.post(t, "/v1/delegate/run_task", loopBody(e.repo, "add a test", "a.ts"))
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+
+	out := decodeOut(t, raw)
+	if out.Backend != egress.BackendExternal || out.Source != api.SourceProject || out.Path == "" || out.Text != "" || out.Route != "" ||
+		out.Judge == nil || out.Judge.Verdict != api.VerdictAccept || out.Bytes != len(runTaskLead+"add a test")+len("export const a = 1;\n") {
+		t.Fatalf("answer = %+v", out)
+	}
+
+	if strings.Contains(string(raw), `"text"`) {
+		t.Errorf("answer carries text: %s", raw)
+	}
+
+	if got := e.readOut(t, "run_task", out.Path); got != externalAnswer {
+		t.Errorf("out file = %q", got)
+	}
+
+	var sent struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+
+	body, _ := e.llmBody.Load().(string)
+	if err := json.Unmarshal([]byte(body), &sent); err != nil || len(sent.Messages) != 1 || !strings.HasPrefix(sent.Messages[0].Content, runTaskLead+"add a test") {
+		t.Errorf("[llm] request %q (%v), want the run_task lead and the instructions", body, err)
+	}
+
+	raw, err := os.ReadFile(e.audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{`"verdict":"allowed"`, `"verdict":"sent"`, `"result":"accepted"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("audit lacks %s:\n%s", want, raw)
+		}
+	}
+
+	if e.claudeRan() {
+		t.Error("claude ran for an accepted external run_task")
+	}
+}
+
+// Spec criterion 4: a failed external attempt routes to the controller instead of a claude_p child.
+func TestServeRunTaskExternalFailureRoutesWithoutAChild(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+	e.llmFail.Store(true)
+
+	code, raw := e.post(t, "/v1/delegate/run_task", loopBody(e.repo, "add a test", "a.ts"))
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, raw)
+	}
+
+	out := decodeOut(t, raw)
+	if out.Backend != egress.BackendExternal || out.Route != loop.RouteClaude || out.Reason != "subagent" || out.Fallback != "llm_failed" || out.Path != "" || out.Text != "" {
+		t.Fatalf("answer = %+v, want a route to claude with reason subagent and fallback llm_failed", out)
+	}
+
+	if e.claudeRan() {
+		t.Error("claude started for a failed external run_task")
+	}
+
+	raw, err := os.ReadFile(e.audit)
+	if err != nil || !strings.Contains(string(raw), `"result":"llm_failed"`) {
+		t.Errorf("audit = %q (%v), want a sent line with llm_failed", raw, err)
+	}
+
+	e.noOutDir(t)
 }
