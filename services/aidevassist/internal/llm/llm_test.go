@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -26,10 +28,92 @@ func writeToken(t *testing.T, content string) string {
 	return path
 }
 
-func TestFromFileReadsTheToken(t *testing.T) {
-	c, err := FromFile("http://x/", writeToken(t, " "+token+"\n"))
-	if err != nil || c.Token != token || c.URL != "http://x" {
+func TestNewKeepsTheTokenFileAndReadsNothing(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none")
+
+	c, err := New("http://x/", missing)
+	if err != nil || c.TokenFile != missing || c.URL != "http://x" {
 		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestNewRefusals(t *testing.T) {
+	cases := map[string]struct{ url, want string }{
+		"non-http url":     {"ftp://x", "http"},
+		"url without host": {"http://", "host"},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := New(c.url, ""); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// An unreadable token file fails the call before any request leaves the machine.
+func TestUnreadableTokenFileFailsBeforeTheRequest(t *testing.T) {
+	var hits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	c := &Client{URL: srv.URL, TokenFile: filepath.Join(t.TempDir(), "none")}
+
+	_, err := c.Chat(context.Background(), Request{Model: "m"})
+	if err == nil || !strings.Contains(err.Error(), "llm: token file: read the token file") {
+		t.Fatalf("err = %v", err)
+	}
+
+	if hits.Load() != 0 {
+		t.Errorf("%d requests sent without a token", hits.Load())
+	}
+}
+
+// A rotated token applies to the next request without a new client.
+func TestTokenIsReadOnEveryRequest(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		auths []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+
+		_, _ = w.Write([]byte(`{"model":"m","choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	path := writeToken(t, "first-token\n")
+
+	c, err := New(srv.URL, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.Chat(context.Background(), Request{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := c.Chat(context.Background(), Request{Model: "m"}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if len(auths) != 2 || auths[0] != "Bearer first-token" || auths[1] != "Bearer second-token" {
+		t.Errorf("authorization headers = %q", auths)
 	}
 }
 
@@ -43,8 +127,8 @@ func TestNoTokenFileSendsNoBearer(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := FromFile(srv.URL, "")
-	if err != nil || c.Token != "" {
+	c, err := New(srv.URL, "")
+	if err != nil || c.TokenFile != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
 
@@ -54,22 +138,6 @@ func TestNoTokenFileSendsNoBearer(t *testing.T) {
 
 	if sawAuth {
 		t.Fatal("an Authorization header was sent without a token")
-	}
-}
-
-func TestFromFileRefusals(t *testing.T) {
-	cases := map[string]struct{ url, path, want string }{
-		"unreadable token file": {"http://x", filepath.Join(t.TempDir(), "none"), "read the token"},
-		"non-http url":          {"ftp://x", "", "http"},
-		"url without host":      {"http://", "", "host"},
-	}
-
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := FromFile(c.url, c.path); err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("err = %v, want %q", err, c.want)
-			}
-		})
 	}
 }
 
@@ -89,7 +157,7 @@ func TestChatSendsOpenAIRequestWithBearerToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{URL: srv.URL, Token: token}
+	c := &Client{URL: srv.URL, TokenFile: writeToken(t, " "+token+"\n")}
 
 	r, err := c.Chat(context.Background(), Request{Model: "auto", MaxTokens: 20, Messages: []Message{{Role: "user", Content: "ping"}}})
 	if err != nil {
@@ -117,7 +185,7 @@ func TestChatErrorsNameTheStatusAndNeverTheToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{URL: srv.URL, Token: token}
+	c := &Client{URL: srv.URL, TokenFile: writeToken(t, token)}
 
 	_, err := c.Chat(context.Background(), Request{Model: "auto", Messages: []Message{{Role: "user", Content: "private prompt"}}})
 	if err == nil || !strings.Contains(err.Error(), "401") {
@@ -135,7 +203,7 @@ func TestChatRejectsAnswersWithoutContent(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
 			defer srv.Close()
 
-			if _, err := (&Client{URL: srv.URL, Token: token}).Chat(context.Background(), Request{Model: "m"}); err == nil {
+			if _, err := (&Client{URL: srv.URL, TokenFile: writeToken(t, token)}).Chat(context.Background(), Request{Model: "m"}); err == nil {
 				t.Fatal("want an error")
 			}
 		})
@@ -150,7 +218,7 @@ func TestChatTimeout(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	if _, err := (&Client{URL: srv.URL, Token: token, Timeout: 50 * time.Millisecond}).Chat(context.Background(), Request{Model: "m"}); err == nil {
+	if _, err := (&Client{URL: srv.URL, TokenFile: writeToken(t, token), Timeout: 50 * time.Millisecond}).Chat(context.Background(), Request{Model: "m"}); err == nil {
 		t.Fatal("want a timeout")
 	}
 
@@ -161,9 +229,9 @@ func TestChatTimeout(t *testing.T) {
 
 // A redirect would carry the credential to another host; the client refuses to follow one.
 func TestTokenIsNeverSentToARedirectTarget(t *testing.T) {
-	var leaked bool
+	var leaked atomic.Bool
 
-	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { leaked = r.Header.Get("Authorization") != "" }))
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { leaked.Store(r.Header.Get("Authorization") != "") }))
 	defer other.Close()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,11 +239,11 @@ func TestTokenIsNeverSentToARedirectTarget(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := (&Client{URL: srv.URL, Token: token}).Chat(context.Background(), Request{Model: "m"}); err == nil {
+	if _, err := (&Client{URL: srv.URL, TokenFile: writeToken(t, token)}).Chat(context.Background(), Request{Model: "m"}); err == nil {
 		t.Fatal("want an error")
 	}
 
-	if leaked {
+	if leaked.Load() {
 		t.Fatal("the token reached the redirect target")
 	}
 }
@@ -192,7 +260,7 @@ func TestModels(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got, err := (&Client{URL: srv.URL, Token: token}).Models(context.Background())
+	got, err := (&Client{URL: srv.URL, TokenFile: writeToken(t, token)}).Models(context.Background())
 	if err != nil || len(got) != 2 || got[0] != "auto" {
 		t.Fatalf("%v %v", got, err)
 	}
@@ -205,7 +273,7 @@ func TestLive(t *testing.T) {
 		t.Skip("AIDEVASSIST_LLM_LIVE_URL is not set")
 	}
 
-	c, err := FromFile(url, os.Getenv("AIDEVASSIST_LLM_LIVE_TOKEN_FILE"))
+	c, err := New(url, os.Getenv("AIDEVASSIST_LLM_LIVE_TOKEN_FILE"))
 	if err != nil {
 		t.Fatal(err)
 	}

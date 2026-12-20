@@ -48,17 +48,18 @@ type Reply struct {
 type Client struct {
 	// URL is the base URL (`llm.url`) without a trailing slash.
 	URL string
-	// Token is sent as a bearer token; empty means none.
-	Token   string
-	Timeout time.Duration
+	// TokenFile is `llm.token_file`. The bearer token is read from it on every request, so a rotated
+	// token applies at once; empty means the endpoint needs none and no Authorization header is sent.
+	TokenFile string
+	Timeout   time.Duration
 	// MaxTokens is the max_tokens of requests that set none (`llm.max_tokens`); 0 sends none.
 	MaxTokens int
 	HTTP      *http.Client
 }
 
-// FromFile builds a client. The token is read from path (`llm.token_file`); an empty path means
-// the endpoint needs none and no Authorization header is sent. See secret.Read for the file rules.
-func FromFile(baseURL, path string) (*Client, error) {
+// New builds a client of baseURL (`llm.url`) whose token lives in tokenFile (`llm.token_file`,
+// empty for none). It reads nothing; see secret.Read for the rules the file must meet per request.
+func New(baseURL, tokenFile string) (*Client, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, fmt.Errorf("llm.url must be an http or https URL, got %q", baseURL)
@@ -68,12 +69,7 @@ func FromFile(baseURL, path string) (*Client, error) {
 		return nil, fmt.Errorf("llm.url %q has no host", baseURL)
 	}
 
-	token, err := secret.Read(path)
-	if err != nil {
-		return nil, err
-	}
-
-	return &Client{URL: strings.TrimRight(baseURL, "/"), Token: token}, nil
+	return &Client{URL: strings.TrimRight(baseURL, "/"), TokenFile: tokenFile}, nil
 }
 
 // Chat sends one chat completion request. An unset MaxTokens becomes the client's, an unset
@@ -125,14 +121,19 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-// do sends the request. Errors carry the status and the endpoint's own error text, never the token
-// and never the request body (it holds prompts).
+// do sends the request with the token read from TokenFile now. Errors carry the status and the
+// endpoint's own error text, never the token and never the request body (it holds prompts).
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
 
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
 		defer cancel()
+	}
+
+	token, err := secret.Read(c.TokenFile)
+	if err != nil {
+		return fmt.Errorf("llm: token file: %w", err)
 	}
 
 	var body io.Reader
@@ -151,8 +152,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return fmt.Errorf("llm: build request: %w", err)
 	}
 
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	if in != nil {
@@ -161,7 +162,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 	resp, err := c.client().Do(req)
 	if err != nil {
-		return fmt.Errorf("llm: %s %s: %w", method, path, scrub(err, c.Token))
+		return fmt.Errorf("llm: %s %s: %w", method, path, scrub(err, token))
 	}
 	defer resp.Body.Close()
 
@@ -171,7 +172,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("llm: %s %s: status %d%s", method, path, resp.StatusCode, reason(data, c.Token))
+		return fmt.Errorf("llm: %s %s: status %d%s", method, path, resp.StatusCode, reason(data, token))
 	}
 
 	if err := json.Unmarshal(data, out); err != nil {
