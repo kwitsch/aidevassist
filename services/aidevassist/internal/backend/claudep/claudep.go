@@ -47,6 +47,16 @@ type Runner struct {
 // Ask runs one question with cwd = root and returns the findings. The wait for a child slot and
 // the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, error) {
+	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), r.readOnlyArgs(), prompt(task, query))
+	if err != nil {
+		return nil, err
+	}
+
+	return parse(out)
+}
+
+// readOnlyArgs is the argv of a child that works in a working tree with read-only tools.
+func (r *Runner) readOnlyArgs() []string {
 	args := []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
 		"--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob"}
 	if r.Model != "" {
@@ -57,12 +67,37 @@ func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, 
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
 	}
 
-	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), args, prompt(task, query))
+	return args
+}
+
+// Generate runs one generative prompt with cwd = root and read-only tools and returns the
+// envelope's result text. The child carries EXPLORE_DEPTH=1 and AIDEVASSIST_DECIDE_CHILD=1 and no
+// CLAUDECODE. Errors of the slot wait and the run keep ctx's error, so callers can classify them.
+func (r *Runner) Generate(ctx context.Context, root, input string) (string, error) {
+	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), EnvDepth+"=1"), r.readOnlyArgs(), input)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
-	return parse(out)
+	return generated(out)
+}
+
+// generated reads the result text of a claude JSON envelope.
+func generated(raw []byte) (string, error) {
+	var env envelope
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
+		return "", errors.New("claude answered something other than JSON")
+	}
+
+	if env.IsError {
+		return "", errors.New("claude reported an error" + tail(env.Result))
+	}
+
+	if strings.TrimSpace(env.Result) == "" {
+		return "", errors.New("claude's answer is empty")
+	}
+
+	return env.Result, nil
 }
 
 // run acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
