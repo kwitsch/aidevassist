@@ -81,6 +81,16 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Timeout:   time.Duration(cfg.Int("decide.timeout_ms")) * time.Millisecond,
 		Model:     cfg.String("decide.model"),
 		Limit:     int(cfg.Int("explore.limits.d1")),
+		Backend:   cfg.String("decide.backend"),
+		Fallback:  cfg.String("decide.fallback") == d1.BackendClaudeP,
+		// Always built; no child starts until a decision needs one. Its slots are the concept lenses'.
+		Claude: &claudep.Runner{
+			Bin:       cfg.String("explore.bin.claude"),
+			Model:     cfg.String("decide.claude_p.model"),
+			BudgetUSD: cfg.Float("loop.claude_p.max_budget_usd"),
+			Limit:     children,
+			Grace:     2 * time.Second,
+		},
 	}
 
 	return &loadedConfig{cfg: cfg, at: at, d1: judge, lenses: &lens.Env{

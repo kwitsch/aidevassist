@@ -220,3 +220,28 @@ func TestExploreSendsTheConfiguredDecideModel(t *testing.T) {
 		t.Errorf("model on the wire = %q, want jev-preview", got)
 	}
 }
+
+func TestExploreRefusesDecisionsOfADecisionChild(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := fakeD1(t, &calls)
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	req := request(d1Repo(t), "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req.Scope.DecideChild = true
+
+	l := exploreOK(t, in, req).Lenses[0]
+
+	if l.Filtered || l.Status != api.LensResolved || len(l.Evidence) != 2 {
+		t.Fatalf("lens = %+v, want both hits unfiltered", l)
+	}
+
+	if !strings.Contains(strings.Join(l.Gaps, "|"), "not filtered: decision requests from a decision child are refused") {
+		t.Errorf("gaps %v", l.Gaps)
+	}
+
+	if calls.Load() != 0 {
+		t.Errorf("%d decision requests, want none", calls.Load())
+	}
+}

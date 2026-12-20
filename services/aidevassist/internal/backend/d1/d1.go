@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/secret"
 )
 
@@ -32,6 +33,17 @@ const (
 
 // ErrCoolingDown is returned while a recent failure keeps the client from calling the endpoint.
 var ErrCoolingDown = errors.New("decision model unavailable (cooling down after an error)")
+
+// Decision backends (decide.backend).
+const (
+	BackendTypesafe = "typesafe"
+	BackendClaudeP  = "claude_p"
+)
+
+// StatusError is a non-200 answer of the endpoint.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string { return fmt.Sprintf("decision model: status %d", e.Code) }
 
 // Client talks to the decision model. The zero value of the optional fields picks the defaults.
 type Client struct {
@@ -51,6 +63,12 @@ type Client struct {
 	TokenFile string
 	// Model is the model alias sent with each request (`decide.model`).
 	Model string
+	// Backend is decide.backend: "" or BackendTypesafe asks the endpoint, BackendClaudeP sends every decision to Claude.
+	Backend string
+	// Fallback (decide.fallback = claude_p) answers an HTTP 4xx/5xx of the endpoint through Claude.
+	Fallback bool
+	// Claude runs the decision children (model decide.claude_p.model); needed when Backend is claude_p or Fallback is set.
+	Claude *claudep.Runner
 
 	once sync.Once
 	sem  chan struct{}
@@ -60,7 +78,11 @@ type Client struct {
 	lru      *list.List
 	model    string
 	downTill time.Time
-	stats    Stats
+	// downStatus is true when the open cooldown was caused by an HTTP 4xx/5xx.
+	downStatus bool
+	// fallbackDownTill closes the claude_p fallback after it failed, apart from the endpoint's cooldown.
+	fallbackDownTill time.Time
+	stats            Stats
 }
 
 // Stats are counters for the daemon's status and KPIs.
@@ -86,11 +108,21 @@ type wireRequest struct {
 type wireQuestion struct {
 	Type         string `json:"type"`
 	Instructions string `json:"instructions"`
+	// Criteria is optional for noul (map[string]string with "true" and "false"), the options of a
+	// choice (map[string]string option -> description, 1..255) and the levels of a score
+	// ([]string, 1..10, lowest first). Noul questions of the typesafe path carry none, so their
+	// wire bytes are unchanged.
+	Criteria any `json:"criteria,omitempty"`
 }
 
 type wireAnswer struct {
-	Type string   `json:"type"`
-	Noul *float64 `json:"noul"`
+	Type          string             `json:"type"`
+	Noul          *float64           `json:"noul"`
+	Choice        *string            `json:"choice,omitempty"`
+	Confidence    *float64           `json:"confidence,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	Score         *float64           `json:"score,omitempty"`
+	Legend        map[string]string  `json:"legend,omitempty"`
 }
 
 type wireResponse struct {
@@ -187,29 +219,94 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 	return scores, nil
 }
 
+// request answers body through the configured backend. With the typesafe backend and Fallback, an
+// HTTP 4xx/5xx (and the cooldown it opens) is answered by Claude within the time left of Timeout.
 func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, error) {
 	c.mu.Lock()
 	if time.Now().Before(c.downTill) {
+		viaClaude := c.Backend != BackendClaudeP && c.Fallback && c.downStatus
+		if !viaClaude {
+			c.mu.Unlock()
+
+			return nil, ErrCoolingDown
+		}
+
+		c.stats.Requests++
 		c.mu.Unlock()
 
-		return nil, ErrCoolingDown
+		return c.fallback(ctx, body, time.Now().Add(c.Timeout))
 	}
 
 	c.stats.Requests++
 	c.mu.Unlock()
 
+	if c.Backend == BackendClaudeP {
+		resp, err := c.ask(ctx, body, time.Now().Add(c.Timeout))
+		if err != nil {
+			// A caller that gave up says nothing about the backend.
+			if ctx.Err() == nil {
+				c.fail(false)
+			}
+
+			return nil, err
+		}
+
+		return resp, nil
+	}
+
 	select {
 	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 
+	start := time.Now()
 	resp, err := c.post(ctx, body)
+	<-c.sem
+
+	if err == nil {
+		return resp, nil
+	}
+
+	var se *StatusError
+
+	isStatus := errors.As(err, &se) && se.Code >= 400 && se.Code <= 599
+
+	// A caller that gave up says nothing about the endpoint.
+	if ctx.Err() == nil {
+		c.fail(isStatus)
+	}
+
+	if c.Fallback && isStatus {
+		return c.fallback(ctx, body, start.Add(c.Timeout))
+	}
+
+	return nil, err
+}
+
+// fallback answers through Claude after the endpoint failed with a status. A failed answer counts
+// as a failure and closes the fallback for its own cooldown; the endpoint's cooldown stays as it is.
+func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.Time) (*wireResponse, error) {
+	c.mu.Lock()
+	open := time.Now().Before(c.fallbackDownTill)
+	c.mu.Unlock()
+
+	if open {
+		return nil, ErrCoolingDown
+	}
+
+	resp, err := c.ask(ctx, body, deadline)
 	if err != nil {
-		// A caller that gave up says nothing about the endpoint.
 		if ctx.Err() == nil {
-			c.fail()
+			cool := c.Cooldown
+			if cool == 0 {
+				cool = 15 * time.Second
+			}
+
+			c.mu.Lock()
+			c.stats.Failures++
+			c.fallbackDownTill = time.Now().Add(cool)
+			c.mu.Unlock()
 		}
 
 		return nil, err
@@ -218,7 +315,9 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	return resp, nil
 }
 
-func (c *Client) fail() {
+// fail counts a failure and closes the backend for the cooldown; status says whether an HTTP
+// 4xx/5xx caused it.
+func (c *Client) fail(status bool) {
 	cool := c.Cooldown
 	if cool == 0 {
 		cool = 15 * time.Second
@@ -227,6 +326,7 @@ func (c *Client) fail() {
 	c.mu.Lock()
 	c.stats.Failures++
 	c.downTill = time.Now().Add(cool)
+	c.downStatus = status
 	c.mu.Unlock()
 }
 
@@ -272,7 +372,7 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("decision model: status %d", res.StatusCode)
+		return nil, &StatusError{Code: res.StatusCode}
 	}
 
 	var out wireResponse
