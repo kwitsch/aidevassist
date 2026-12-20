@@ -366,3 +366,32 @@ func TestFallbackFailureOpensItsOwnCooldown(t *testing.T) {
 		t.Errorf("%d HTTP requests, want 1", calls.Load())
 	}
 }
+
+func TestAskClaudeBackend(t *testing.T) {
+	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"score","score":1.2,"confidence":0.6,"probabilities":{"0":0.2,"1":0.2,"2":0.6}}}`)
+	c := &Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
+
+	model, answers, err := c.Ask(context.Background(), "a text", map[string]Question{
+		"q0": {Type: "score", Instructions: "how much?", Levels: []string{"low", "mid", "high"}},
+	})
+	if err != nil || model != "claude-haiku-5-5" {
+		t.Fatalf("model %q, err %v", model, err)
+	}
+
+	a := answers["q0"]
+	if a.Type != "score" || a.Score == nil || *a.Score != 1.4 || a.Confidence == nil || *a.Confidence != 0.6 {
+		t.Errorf("answer = %+v, want the normalized score 1.4", a)
+	}
+
+	if len(a.Legend) != 3 || a.Legend["0"] != "low" || a.Legend["2"] != "high" {
+		t.Errorf("legend = %v", a.Legend)
+	}
+
+	if n := len(starts(t, logf)); n != 1 {
+		t.Errorf("%d children, want 1", n)
+	}
+
+	if st := c.Stats(); st.Requests != 1 || st.Hits != 0 || st.Misses != 0 {
+		t.Errorf("stats = %+v", st)
+	}
+}

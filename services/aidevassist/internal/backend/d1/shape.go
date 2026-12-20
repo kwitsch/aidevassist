@@ -133,7 +133,7 @@ func levels(q wireQuestion) ([]string, bool) {
 
 // checkAnswers checks and calibrates the answer to every question in qs; one invalid, missing or
 // unknown answer fails the whole call.
-func checkAnswers(qs map[string]wireQuestion, raw json.RawMessage) (map[string]wireAnswer, error) {
+func checkAnswers(qs map[string]wireQuestion, raw json.RawMessage) (map[string]Answer, error) {
 	var body struct {
 		Answers map[string]json.RawMessage `json:"answers"`
 	}
@@ -148,7 +148,7 @@ func checkAnswers(qs map[string]wireQuestion, raw json.RawMessage) (map[string]w
 		}
 	}
 
-	out := make(map[string]wireAnswer, len(qs))
+	out := make(map[string]Answer, len(qs))
 
 	for _, id := range slices.Sorted(maps.Keys(qs)) {
 		q := qs[id]
@@ -180,41 +180,41 @@ type rawAnswer struct {
 
 // checkAnswer checks one answer against the System One shape of q and calibrates it. It never
 // makes up an answer: anything off returns "no valid <type> answer".
-func checkAnswer(q wireQuestion, raw json.RawMessage) (wireAnswer, error) {
+func checkAnswer(q wireQuestion, raw json.RawMessage) (Answer, error) {
 	invalid := fmt.Errorf("no valid %s answer", q.Type)
 
 	var a rawAnswer
 	if err := json.Unmarshal(raw, &a); err != nil || a.Type != q.Type {
-		return wireAnswer{}, invalid
+		return Answer{}, invalid
 	}
 
 	switch q.Type {
 	case "noul":
 		if !inUnit(a.Noul) {
-			return wireAnswer{}, invalid
+			return Answer{}, invalid
 		}
 
 		v := stretch(*a.Noul)
 
-		return wireAnswer{Type: "noul", Noul: &v}, nil
+		return Answer{Type: "noul", Noul: &v}, nil
 	case "choice":
 		return checkChoice(q, a, invalid)
 	case "score":
 		return checkScore(q, a, invalid)
 	}
 
-	return wireAnswer{}, invalid
+	return Answer{}, invalid
 }
 
-func checkChoice(q wireQuestion, a rawAnswer, invalid error) (wireAnswer, error) {
+func checkChoice(q wireQuestion, a rawAnswer, invalid error) (Answer, error) {
 	opts, ok := options(q)
 	if !ok || a.Choice == nil || !slices.Contains(opts, *a.Choice) || !inUnit(a.Confidence) {
-		return wireAnswer{}, invalid
+		return Answer{}, invalid
 	}
 
 	n, ok := normalized(a.Probabilities, opts)
 	if !ok {
-		return wireAnswer{}, invalid
+		return Answer{}, invalid
 	}
 
 	probs := make(map[string]float64, len(n))
@@ -222,14 +222,14 @@ func checkChoice(q wireQuestion, a rawAnswer, invalid error) (wireAnswer, error)
 		probs[k] = round4(v)
 	}
 
-	return wireAnswer{Type: "choice", Choice: a.Choice, Confidence: a.Confidence, Probabilities: probs}, nil
+	return Answer{Type: "choice", Choice: a.Choice, Confidence: a.Confidence, Probabilities: probs}, nil
 }
 
-func checkScore(q wireQuestion, a rawAnswer, invalid error) (wireAnswer, error) {
+func checkScore(q wireQuestion, a rawAnswer, invalid error) (Answer, error) {
 	lv, ok := levels(q)
 	if !ok || !inUnit(a.Confidence) || a.Score == nil || math.IsNaN(*a.Score) || math.IsInf(*a.Score, 0) ||
 		*a.Score < 0 || *a.Score > float64(len(lv)-1) {
-		return wireAnswer{}, invalid
+		return Answer{}, invalid
 	}
 
 	keys := make([]string, len(lv))
@@ -239,7 +239,7 @@ func checkScore(q wireQuestion, a rawAnswer, invalid error) (wireAnswer, error) 
 
 	n, ok := normalized(a.Probabilities, keys)
 	if !ok {
-		return wireAnswer{}, invalid
+		return Answer{}, invalid
 	}
 
 	var mean float64
@@ -255,7 +255,7 @@ func checkScore(q wireQuestion, a rawAnswer, invalid error) (wireAnswer, error) 
 
 	score := round4(mean)
 
-	return wireAnswer{Type: "score", Score: &score, Confidence: a.Confidence, Probabilities: probs, Legend: legend}, nil
+	return Answer{Type: "score", Score: &score, Confidence: a.Confidence, Probabilities: probs, Legend: legend}, nil
 }
 
 // normalized reads the probability of every key (each in 0..1; other keys are ignored) and divides

@@ -115,7 +115,19 @@ type wireQuestion struct {
 	Criteria any `json:"criteria,omitempty"`
 }
 
-type wireAnswer struct {
+// Question is one System One question. Options are the choices of a "choice" question (name ->
+// description, 1..255), Levels the levels of a "score" question (1..10, lowest first).
+type Question struct {
+	Type         string // "noul" | "choice" | "score"
+	Instructions string
+	Options      map[string]string
+	Levels       []string
+}
+
+// Answer is one checked System One answer: Noul for a noul question; Choice, Confidence and
+// Probabilities for a choice; Score, Confidence, Probabilities and Legend (level index -> level)
+// for a score.
+type Answer struct {
 	Type          string             `json:"type"`
 	Noul          *float64           `json:"noul"`
 	Choice        *string            `json:"choice,omitempty"`
@@ -126,8 +138,8 @@ type wireAnswer struct {
 }
 
 type wireResponse struct {
-	Model   string                `json:"model"`
-	Answers map[string]wireAnswer `json:"answers"`
+	Model   string            `json:"model"`
+	Answers map[string]Answer `json:"answers"`
 }
 
 // buildRequest states task and query once and asks one question per hit.
@@ -383,7 +395,8 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	return validate(&out, body)
 }
 
-// validate checks that the answer scores exactly the items that were sent.
+// validate checks that the answer holds exactly one valid answer per question that was sent. A
+// score answer without a legend gets one from the levels.
 func validate(out *wireResponse, body wireRequest) (*wireResponse, error) {
 	if out.Model == "" {
 		return nil, errors.New("decision model: answer names no model")
@@ -399,13 +412,12 @@ func validate(out *wireResponse, body wireRequest) (*wireResponse, error) {
 			return nil, fmt.Errorf("decision model: answer to unknown question %q", id)
 		}
 
-		if a.Type != "noul" || a.Noul == nil {
-			return nil, fmt.Errorf("decision model: answer %q is not a yes/no probability", id)
+		checked, err := checkTypesafe(id, body.Questions[id], a)
+		if err != nil {
+			return nil, err
 		}
 
-		if *a.Noul < 0 || *a.Noul > 1 {
-			return nil, errors.New("decision model: probability outside 0..1")
-		}
+		out.Answers[id] = checked
 
 		delete(asked, id)
 	}

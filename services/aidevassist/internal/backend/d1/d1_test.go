@@ -34,7 +34,7 @@ func server(t *testing.T, scores map[string]float64, calls *atomic.Int32) *httpt
 			return
 		}
 
-		resp := wireResponse{Model: "m1", Answers: map[string]wireAnswer{}}
+		resp := wireResponse{Model: "m1", Answers: map[string]Answer{}}
 
 		for id := range req.Questions {
 			sc, ok := scores[hitText(req, id)]
@@ -42,7 +42,7 @@ func server(t *testing.T, scores map[string]float64, calls *atomic.Int32) *httpt
 				sc = 0.5
 			}
 
-			resp.Answers[id] = wireAnswer{Type: "noul", Noul: &sc}
+			resp.Answers[id] = Answer{Type: "noul", Noul: &sc}
 		}
 
 		_ = json.NewEncoder(w).Encode(resp)
@@ -245,11 +245,11 @@ func TestLimitBoundsConcurrency(t *testing.T) {
 		var req wireRequest
 
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		resp := wireResponse{Model: "m", Answers: map[string]wireAnswer{}}
+		resp := wireResponse{Model: "m", Answers: map[string]Answer{}}
 
 		for id := range req.Questions {
 			half := 0.5
-			resp.Answers[id] = wireAnswer{Type: "noul", Noul: &half}
+			resp.Answers[id] = Answer{Type: "noul", Noul: &half}
 		}
 
 		_ = json.NewEncoder(w).Encode(resp)
@@ -285,11 +285,11 @@ func TestBearerTokenOnlyWhenConfigured(t *testing.T) {
 		var req wireRequest
 
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		resp := wireResponse{Model: "m", Answers: map[string]wireAnswer{}}
+		resp := wireResponse{Model: "m", Answers: map[string]Answer{}}
 
 		for id := range req.Questions {
 			half := 0.5
-			resp.Answers[id] = wireAnswer{Type: "noul", Noul: &half}
+			resp.Answers[id] = Answer{Type: "noul", Noul: &half}
 		}
 
 		_ = json.NewEncoder(w).Encode(resp)
