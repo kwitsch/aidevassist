@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -21,7 +22,11 @@ import (
 
 const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
+       aidevassist cli gate|rank|judge|decide [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
+
+// cliCommands are the subcommands of `aidevassist cli`.
+var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "measure"}
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -49,7 +54,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	subagentMs := flags.Int64("subagent-ms", 0, "measured wall time of one explore subagent, for the savings estimate")
 	coldMs := flags.Int64("cold-start-ms", 0, "measured cold start of a session without the daemon, for the savings estimate")
 
-	if (args[0] != "health" && args[0] != "explore" && args[0] != "measure") || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
+	if !slices.Contains(cliCommands, args[0]) || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
 		fmt.Fprintln(stderr, cliUsage)
 
 		return exitUsage
@@ -68,8 +73,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		out, err = cliHealth(ctx, *socket)
 	case "measure":
 		out, err = cliMeasure(*journal, obs.Baseline{SubagentMs: *subagentMs, ColdStartMs: *coldMs})
-	default:
+	case "explore":
 		out, err = cliExplore(ctx, *socket, *project, *input)
+	default:
+		out, err = cliDelegate(ctx, args[0], *socket, *project, *input)
 	}
 
 	if err == nil {
@@ -131,7 +138,7 @@ func cliExplore(ctx context.Context, socket, project, inputPath string) (any, er
 		return nil, err
 	}
 
-	in, err := readInput(inputPath)
+	in, err := readInput[api.ExploreInput](inputPath)
 	if err != nil {
 		return nil, err
 	}
@@ -143,6 +150,46 @@ func cliExplore(ctx context.Context, socket, project, inputPath string) (any, er
 	defer c.Close()
 
 	return c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
+}
+
+// cliDelegate runs one of gate, rank, judge and decide with the typed input of that tool.
+func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (any, error) {
+	scope, err := cliScope(project)
+	if err != nil {
+		return nil, err
+	}
+
+	c, err := client(socket)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+
+	switch tool {
+	case "gate":
+		return delegateCall(ctx, scope, inputPath, c.Gate)
+	case "rank":
+		return delegateCall(ctx, scope, inputPath, c.Rank)
+	case "judge":
+		return delegateCall(ctx, scope, inputPath, c.Judge)
+	default:
+		return delegateCall(ctx, scope, inputPath, c.Decide)
+	}
+}
+
+// delegateCall reads the input of one delegate call and sends it with scope.
+func delegateCall[I, O any](ctx context.Context, scope api.Scope, inputPath string, call func(context.Context, api.DelegateRequest[I]) (*O, error)) (any, error) {
+	in, err := readInput[I](inputPath)
+	if err != nil {
+		return nil, err
+	}
+
+	out, err := call(ctx, api.DelegateRequest[I]{Scope: scope, Input: in})
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 func cliScope(project string) (api.Scope, error) {
@@ -162,9 +209,9 @@ func cliScope(project string) (api.Scope, error) {
 	return scope, nil
 }
 
-func readInput(path string) (api.ExploreInput, error) {
+func readInput[T any](path string) (T, error) {
 	var (
-		in  api.ExploreInput
+		in  T
 		src = stdin
 	)
 

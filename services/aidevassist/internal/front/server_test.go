@@ -17,7 +17,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
-// fakeDaemon records the requests it gets and answers with a fixed result.
+// fakeDaemon records the requests it gets and answers with fixed results.
 type fakeDaemon struct {
 	mu   sync.Mutex
 	reqs []api.ExploreRequest
@@ -27,6 +27,12 @@ type fakeDaemon struct {
 	block   bool
 	started chan struct{}
 	ctxErr  chan error
+
+	// delegated records the delegate requests in order; gate, rank and judge answer them.
+	delegated []any
+	gate      *api.GateOutput
+	rank      *api.RankOutput
+	judge     *api.JudgeOutput
 }
 
 func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
@@ -45,11 +51,43 @@ func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.
 	return f.out, f.err
 }
 
+func (f *fakeDaemon) record(req any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.delegated = append(f.delegated, req)
+}
+
+func (f *fakeDaemon) Gate(_ context.Context, req api.DelegateRequest[api.GateInput]) (*api.GateOutput, error) {
+	f.record(req)
+
+	return f.gate, f.err
+}
+
+func (f *fakeDaemon) Rank(_ context.Context, req api.DelegateRequest[api.RankInput]) (*api.RankOutput, error) {
+	f.record(req)
+
+	return f.rank, f.err
+}
+
+func (f *fakeDaemon) Judge(_ context.Context, req api.DelegateRequest[api.JudgeInput]) (*api.JudgeOutput, error) {
+	f.record(req)
+
+	return f.judge, f.err
+}
+
 func (f *fakeDaemon) requests() []api.ExploreRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	return append([]api.ExploreRequest(nil), f.reqs...)
+}
+
+func (f *fakeDaemon) delegateRequests() []any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return append([]any(nil), f.delegated...)
 }
 
 func sampleOutput() *api.ExploreOutput {
@@ -68,19 +106,19 @@ func sampleOutput() *api.ExploreOutput {
 // legacyProtocol is the last protocol version with a standalone roots/list request.
 const legacyProtocol = "2025-11-25"
 
-func connect(t *testing.T, ex Explorer, scope api.Scope, roots ...string) *mcp.ClientSession {
+func connect(t *testing.T, d Daemon, scope api.Scope, roots ...string) *mcp.ClientSession {
 	t.Helper()
 
-	return connectVersion(t, ex, scope, legacyProtocol, roots...)
+	return connectVersion(t, d, scope, legacyProtocol, roots...)
 }
 
-func connectVersion(t *testing.T, ex Explorer, scope api.Scope, version string, roots ...string) *mcp.ClientSession {
+func connectVersion(t *testing.T, d Daemon, scope api.Scope, version string, roots ...string) *mcp.ClientSession {
 	t.Helper()
 
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	server := NewServer(ex, scope)
+	server := NewServer(d, scope)
 
 	go func() { _ = server.Run(ctx, serverTransport) }()
 
@@ -123,13 +161,23 @@ func TestToolListing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(list.Tools) != 1 || list.Tools[0].Name != "explore" {
-		t.Fatalf("tools = %+v, want exactly explore", list.Tools)
+	tools := map[string]*mcp.Tool{}
+	names := []string{}
+
+	for _, tool := range list.Tools {
+		tools[tool.Name] = tool
+		names = append(names, tool.Name)
 	}
 
-	tool := list.Tools[0]
+	slices.Sort(names)
+
+	if strings.Join(names, ",") != "explore,gate,judge,rank" {
+		t.Fatalf("tools = %v, want explore, gate, judge and rank", names)
+	}
+
+	tool := tools[ToolName]
 	if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint {
-		t.Errorf("annotations = %+v, want readOnly and idempotent", tool.Annotations)
+		t.Errorf("explore annotations = %+v, want readOnly and idempotent", tool.Annotations)
 	}
 
 	in, _ := json.Marshal(tool.InputSchema)
@@ -143,6 +191,34 @@ func TestToolListing(t *testing.T) {
 	for _, status := range []api.LensStatus{api.LensResolved, api.LensPartial, api.LensUnresolved, api.LensError} {
 		if !strings.Contains(string(out), `"`+string(status)+`"`) {
 			t.Errorf("output schema lacks status %q: %s", status, out)
+		}
+	}
+
+	descriptions := map[string]string{
+		GateTool:  "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds.",
+		RankTool:  "Order up to 64 short items by how well each meets a criterion, scored by the decision model.",
+		JudgeTool: "Score a text against an ordered rubric of 1 to 10 levels with the decision model.",
+	}
+
+	for name, want := range descriptions {
+		tool := tools[name]
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint || tool.Annotations.IdempotentHint {
+			t.Errorf("%s annotations = %+v, want readOnly and not idempotent", name, tool.Annotations)
+		}
+
+		if tool.Description != want {
+			t.Errorf("%s description = %q", name, tool.Description)
+		}
+
+		if tool.InputSchema == nil || tool.OutputSchema == nil {
+			t.Errorf("%s has no input or output schema", name)
+		}
+	}
+
+	gateOut, _ := json.Marshal(tools[GateTool].OutputSchema)
+	for _, v := range []string{api.VerdictAccept, api.VerdictReject, api.VerdictUncertain} {
+		if !strings.Contains(string(gateOut), `"`+v+`"`) {
+			t.Errorf("gate output schema lacks verdict %q: %s", v, gateOut)
 		}
 	}
 }

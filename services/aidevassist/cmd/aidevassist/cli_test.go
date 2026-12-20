@@ -17,10 +17,25 @@ import (
 func startDaemon(t *testing.T) string {
 	t.Helper()
 
+	return startDaemonWith(t, "")
+}
+
+// startDaemonWith runs a foreground daemon with the given configuration file content (empty means
+// defaults) and returns its socket path.
+func startDaemonWith(t *testing.T, configTOML string) string {
+	t.Helper()
+
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "daemon.sock")
+	configPath := filepath.Join(dir, "config.toml")
 
-	d, err := daemon.New(daemon.Options{ConfigPath: filepath.Join(dir, "config.toml"), TrustPath: filepath.Join(dir, "trust.json")})
+	if configTOML != "" {
+		if err := os.WriteFile(configPath, []byte(configTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	d, err := daemon.New(daemon.Options{ConfigPath: configPath, TrustPath: filepath.Join(dir, "trust.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,10 +156,18 @@ func TestCLIWithoutDaemon(t *testing.T) {
 }
 
 func TestCLIUsage(t *testing.T) {
-	for _, args := range [][]string{{"cli"}, {"cli", "nonsense"}, {"cli", "health", "extra"}, {"cli", "explore", "--nope"}} {
+	for _, args := range [][]string{{"cli"}, {"cli", "nonsense"}, {"cli", "health", "extra"}, {"cli", "explore", "--nope"}, {"cli", "gate", "extra"}, {"cli", "decide", "--nope"}} {
 		if code, _, _ := exec1(t, args...); code != exitUsage {
 			t.Errorf("aidevassist %s: exit %d, want %d", strings.Join(args, " "), code, exitUsage)
 		}
+	}
+
+	if _, _, stderr := exec1(t, "cli", "nonsense"); !strings.Contains(stderr, "aidevassist cli gate|rank|judge|decide [--project <dir>] [--input <file>] [--socket <path>]") {
+		t.Errorf("usage = %q, want the delegate line", stderr)
+	}
+
+	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gate|rank|judge|decide") {
+		t.Errorf("help = %q, want the delegate subcommands", stdout)
 	}
 }
 

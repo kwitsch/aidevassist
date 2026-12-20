@@ -1,0 +1,167 @@
+package front
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
+)
+
+func delegateFake() *fakeDaemon {
+	return &fakeDaemon{
+		gate:  &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "m"},
+		rank:  &api.RankOutput{Items: []api.RankedItem{{Index: 1, Score: 2, Confidence: 0.5}}, Levels: 5, Model: "m"},
+		judge: &api.JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m"},
+	}
+}
+
+var validDelegateArgs = map[string]map[string]any{
+	GateTool:  {"question": "ok?", "text": "body"},
+	RankTool:  {"criterion": "c", "items": []any{"a", "b"}},
+	JudgeTool: {"text": "t", "criterion": "c", "rubric": []any{"lo", "mid"}},
+}
+
+func callTool(t *testing.T, s *mcp.ClientSession, name string, args any) *mcp.CallToolResult {
+	t.Helper()
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("call %s: %v", name, err)
+	}
+
+	return res
+}
+
+func structured(t *testing.T, res *mcp.CallToolResult, out any) {
+	t.Helper()
+
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, out); err != nil {
+		t.Fatalf("structured content %s: %v", raw, err)
+	}
+}
+
+func TestDelegateCallsForwardScopeAndInput(t *testing.T) {
+	d := delegateFake()
+	scope := api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, DecideChild: true}
+	s := connect(t, d, scope, "file:///work/a")
+
+	for _, name := range []string{GateTool, RankTool, JudgeTool} {
+		if res := callTool(t, s, name, validDelegateArgs[name]); res.IsError {
+			t.Fatalf("%s: tool error %+v", name, res.Content)
+		}
+	}
+
+	var gate api.GateOutput
+
+	structured(t, callTool(t, s, GateTool, validDelegateArgs[GateTool]), &gate)
+
+	if gate != *d.gate {
+		t.Errorf("gate structured content = %+v", gate)
+	}
+
+	var rank api.RankOutput
+
+	structured(t, callTool(t, s, RankTool, validDelegateArgs[RankTool]), &rank)
+
+	if rank.Levels != 5 || len(rank.Items) != 1 || rank.Items[0].Index != 1 {
+		t.Errorf("rank structured content = %+v", rank)
+	}
+
+	var judge api.JudgeOutput
+
+	structured(t, callTool(t, s, JudgeTool, validDelegateArgs[JudgeTool]), &judge)
+
+	if judge != *d.judge {
+		t.Errorf("judge structured content = %+v", judge)
+	}
+
+	reqs := d.delegateRequests()
+	if len(reqs) != 6 {
+		t.Fatalf("daemon got %d delegate requests, want 6", len(reqs))
+	}
+
+	g, ok := reqs[0].(api.DelegateRequest[api.GateInput])
+	if !ok || g.Input != (api.GateInput{Question: "ok?", Text: "body"}) {
+		t.Errorf("gate request = %+v", reqs[0])
+	}
+
+	// The scope goes out as it is: delegate tools take texts, so the client's roots are not asked for.
+	if g.Scope.ProjectDir != "/repo" || g.Scope.PID != 7 || !g.Scope.DecideChild || g.Scope.Client != api.ClientMCP || len(g.Scope.ExtraDirs) != 0 {
+		t.Errorf("gate scope = %+v", g.Scope)
+	}
+
+	r, ok := reqs[1].(api.DelegateRequest[api.RankInput])
+	if !ok || r.Input.Criterion != "c" || !slices.Equal(r.Input.Items, []string{"a", "b"}) || len(r.Input.Levels) != 0 {
+		t.Errorf("rank request = %+v", reqs[1])
+	}
+
+	j, ok := reqs[2].(api.DelegateRequest[api.JudgeInput])
+	if !ok || j.Input.Text != "t" || !slices.Equal(j.Input.Rubric, []string{"lo", "mid"}) {
+		t.Errorf("judge request = %+v", reqs[2])
+	}
+}
+
+func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&rpc.Error{Status: 502, Code: api.CodeUpstream, Message: "decision model unavailable"}, " failed (upstream): decision model unavailable"},
+		{errors.New("boom"), " failed: boom"},
+	}
+
+	for _, tc := range cases {
+		for _, name := range []string{GateTool, RankTool, JudgeTool} {
+			d := delegateFake()
+			d.err = tc.err
+
+			res := callTool(t, connect(t, d, api.Scope{ProjectDir: "/repo"}), name, validDelegateArgs[name])
+			if !res.IsError {
+				t.Fatalf("%s: want a tool error", name)
+			}
+
+			if text := res.Content[0].(*mcp.TextContent).Text; text != name+tc.want {
+				t.Errorf("%s: error text %q, want %q", name, text, name+tc.want)
+			}
+		}
+	}
+}
+
+func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
+	d := delegateFake()
+	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
+
+	cases := map[string]struct {
+		tool string
+		args any
+	}{
+		"gate question not a string": {GateTool, map[string]any{"question": 5, "text": "t"}},
+		"gate without text":          {GateTool, map[string]any{"question": "q"}},
+		"rank items not a list":      {RankTool, map[string]any{"criterion": "c", "items": "a"}},
+		"judge unknown field":        {JudgeTool, map[string]any{"text": "t", "criterion": "c", "rubric": []any{"a"}, "extra": 1}},
+	}
+
+	for name, tc := range cases {
+		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err == nil && !res.IsError {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	if n := len(d.delegateRequests()); n != 0 {
+		t.Errorf("daemon got %d delegate requests, want 0", n)
+	}
+}
+
+func TestNewServerBuildsEverySchema(t *testing.T) {
+	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}) == nil {
+		t.Fatal("NewServer returned nil")
+	}
+}

@@ -23,17 +23,21 @@ const toolDescription = "Explore a code repository with several lenses at once (
 	"impact, text search, outline) and get compact evidence: places in files, never source text. " +
 	"Use it instead of many separate searches."
 
-// Explorer runs one explore call; *rpc.Client implements it.
-type Explorer interface {
+// Daemon answers the tool calls of a session; *rpc.Client implements it.
+type Daemon interface {
 	Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error)
+	Gate(ctx context.Context, req api.DelegateRequest[api.GateInput]) (*api.GateOutput, error)
+	Rank(ctx context.Context, req api.DelegateRequest[api.RankInput]) (*api.RankOutput, error)
+	Judge(ctx context.Context, req api.DelegateRequest[api.JudgeInput]) (*api.JudgeOutput, error)
 }
 
-// NewServer returns the MCP server of one session. The tool passes each call to the daemon with the
-// session's scope, extended by the client's roots. The server holds no domain logic.
-func NewServer(ex Explorer, scope api.Scope) *mcp.Server {
+// NewServer returns the MCP server of one session with the tools explore, gate, rank and judge.
+// Each call goes to the daemon with the session's scope; explore extends it by the client's roots.
+// The server holds no domain logic.
+func NewServer(d Daemon, scope api.Scope) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, nil)
 
-	t := &session{explorer: ex, scope: scope}
+	t := &session{daemon: d, scope: scope}
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:         ToolName,
@@ -43,12 +47,16 @@ func NewServer(ex Explorer, scope api.Scope) *mcp.Server {
 		OutputSchema: outputSchema(),
 	}, t.explore)
 
+	addDelegate(server, GateTool, gateDescription, gateOutputSchema(), scope, d.Gate)
+	addDelegate(server, RankTool, rankDescription, schemaFor[api.RankOutput]("rank output"), scope, d.Rank)
+	addDelegate(server, JudgeTool, judgeDescription, schemaFor[api.JudgeOutput]("judge output"), scope, d.Judge)
+
 	return server
 }
 
 type session struct {
-	explorer Explorer
-	scope    api.Scope
+	daemon Daemon
+	scope  api.Scope
 
 	rootsOnce sync.Once
 	extraDirs []string
@@ -58,9 +66,9 @@ func (s *session) explore(ctx context.Context, req *mcp.CallToolRequest, in api.
 	scope := s.scope
 	scope.ExtraDirs = s.roots(ctx, req.Session)
 
-	out, err := s.explorer.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
+	out, err := s.daemon.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
 	if err != nil {
-		return nil, api.ExploreOutput{}, errors.New(describe(err))
+		return nil, api.ExploreOutput{}, errors.New(describe(ToolName, err))
 	}
 
 	return nil, *out, nil
@@ -95,15 +103,15 @@ func (s *session) roots(ctx context.Context, ss *mcp.ServerSession) []string {
 	return s.extraDirs
 }
 
-// describe turns a client error into the text of a tool error. rpc errors for an unreachable
-// daemon already carry the systemd hint.
-func describe(err error) string {
+// describe turns a client error of tool into the text of a tool error. rpc errors for an
+// unreachable daemon already carry the systemd hint.
+func describe(tool string, err error) string {
 	var rpcErr *rpc.Error
 	if errors.As(err, &rpcErr) {
-		return fmt.Sprintf("explore failed (%s): %s", rpcErr.Code, rpcErr.Message)
+		return fmt.Sprintf("%s failed (%s): %s", tool, rpcErr.Code, rpcErr.Message)
 	}
 
-	return "explore failed: " + err.Error()
+	return tool + " failed: " + err.Error()
 }
 
 // fileURIPath returns the cleaned absolute path of a file:// URI, or "" for anything else.
