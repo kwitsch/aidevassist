@@ -20,8 +20,9 @@ func shQuote(s string) string {
 }
 
 // fakeGitleaks writes a gitleaks stand-in into its own directory: it records its working directory,
-// its arguments and GITLEAKS_CONFIG (file log) and its stdin (file stdin), exits 3 when stdin holds
-// secretMarker and otherwise runs body.
+// its arguments and GITLEAKS_CONFIG (file log) and its stdin (file stdin), exits 3 when a stdin
+// line without the inline marker gitleaks:allow holds secretMarker (like gitleaks, it honors the
+// marker) and otherwise runs body.
 func fakeGitleaks(t *testing.T, body string) (bin, dir string) {
 	t.Helper()
 
@@ -31,7 +32,7 @@ func fakeGitleaks(t *testing.T, body string) (bin, dir string) {
 	script := "#!/bin/sh\n" +
 		"{ echo \"cwd=$(pwd)\"; echo \"args=$*\"; echo \"config=${GITLEAKS_CONFIG-unset}\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
 		"cat > " + shQuote(in) + "\n" +
-		"grep -q " + secretMarker + " " + shQuote(in) + " && exit 3\n" +
+		"grep -v 'gitleaks:allow' " + shQuote(in) + " | grep -q " + secretMarker + " && exit 3\n" +
 		body + "\n"
 
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
