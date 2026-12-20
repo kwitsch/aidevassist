@@ -3,7 +3,9 @@
 // controlling session is told to do the work itself ({route:"claude"}). external sends exactly the
 // bytes the egress gate cleared to llm.url, has the decision backend judge the answer, audits the
 // outcome, and runs claude_p once when the request or the judge fails. An egress block sends
-// nothing and routes to claude without trying claude_p: no backend is switched silently.
+// nothing and routes to claude without trying claude_p: no backend is switched silently. With
+// Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
+// subagent.
 package loop
 
 import (
@@ -36,6 +38,8 @@ const (
 	judgeQuestion = "Does the answer carry out the instructions completely and correctly, as a finished result without placeholders or refusals?"
 	// reasonNoModel routes an external call to claude when llm.models is empty.
 	reasonNoModel = "no_model"
+	// reasonSubagent routes a Request.Subagent call to claude wherever claude_p would run a child.
+	reasonSubagent = "subagent"
 )
 
 // Outcomes of a cleared external call: the result of its "sent" audit line, and the fallback
@@ -54,6 +58,9 @@ type Request struct {
 	Prompt string
 	// Files are paths relative to the repository root.
 	Files []string
+	// Subagent hands the call to the controlling session wherever claude_p would run a child:
+	// in claude_p mode and as the fallback after external. No child is started.
+	Subagent bool
 }
 
 // LLM holds the settings of the external endpoint as plain values; the client is built per call.
@@ -90,7 +97,19 @@ func (l *Loop) Run(ctx context.Context, eff *api.EffectiveConfig, req Request) (
 }
 
 // runClaude runs one claude_p child and fills out with its answer, or with the route to claude.
+// With req.Subagent no child starts: the call routes to claude with the reason subagent, and a
+// backend already set (external, before a fallback) is kept.
 func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
+	if req.Subagent {
+		if out.Backend == "" {
+			out.Backend = egress.BackendClaudeP
+		}
+
+		out.Route, out.Reason = RouteClaude, reasonSubagent
+
+		return out
+	}
+
 	out.Backend = egress.BackendClaudeP
 
 	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req))
@@ -201,8 +220,9 @@ func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.Gat
 	return delegate.Gate(ctx, l.Judge, l.Thresholds, api.GateInput{Question: judgeQuestion, Text: state})
 }
 
-// fallback runs claude_p exactly once after a failed external call, unless ctx is already done;
-// then the call routes to claude with the reason of ctx.
+// fallback runs claude_p exactly once after a failed external call (with req.Subagent it routes to
+// claude with the reason subagent instead), unless ctx is already done; then the call routes to
+// claude with the reason of ctx.
 func (l *Loop) fallback(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
 	if err := ctx.Err(); err != nil {
 		out.Route, out.Reason = RouteClaude, failureClass(err)
