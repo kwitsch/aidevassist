@@ -19,9 +19,9 @@ const (
 	gitleaksLeak = 3
 )
 
-// allowMarker is gitleaks' inline comment that suppresses a finding on its line. It is honored only
-// where the repository controls it (tracked files with egress.tracked_only on); checkMarker blocks
-// it everywhere else.
+// allowMarker is gitleaks' inline comment that suppresses a finding on its line. checkMarker blocks
+// it in the text and in every file: the scanned bytes are the working-tree content, so even a
+// tracked file may carry an uncommitted marker.
 const allowMarker = "gitleaks:allow"
 
 // scanSecrets runs gitleaks over the text and every file on stdin. It works in a private empty
@@ -86,21 +86,16 @@ func gitleaksInput(text string, files []File) io.Reader {
 	return &buf
 }
 
-// checkMarker blocks the inline allow marker where the caller controls it: in the text always, and
-// in any file while egress.tracked_only is off. With tracked_only on, every file is a tracked path
-// and the marker keeps its effect in gitleaks. Reasons name the file path, never content.
+// checkMarker blocks the inline allow marker in the text and in every file, tracked or not. Reasons
+// name the file path, never content.
 func (g *Gate) checkMarker(text string, files []File) *Blocked {
 	if strings.Contains(text, allowMarker) {
 		return &Blocked{Check: "secrets", Reason: "the text contains the gitleaks:allow marker"}
 	}
 
-	if g.TrackedOnly {
-		return nil
-	}
-
 	for _, f := range files {
 		if bytes.Contains(f.Data, []byte(allowMarker)) {
-			return &Blocked{Check: "secrets", Reason: "file " + f.Path + " contains the gitleaks:allow marker and egress.tracked_only is off"}
+			return &Blocked{Check: "secrets", Reason: "file " + f.Path + " contains the gitleaks:allow marker"}
 		}
 	}
 

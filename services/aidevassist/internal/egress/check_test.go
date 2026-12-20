@@ -402,40 +402,33 @@ func TestGateCheckBlocksTheMarkerInText(t *testing.T) {
 	}
 }
 
-func TestGateCheckBlocksTheMarkerInFilesWhenTrackedOnlyIsOff(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
-	put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
-	commitAll(t, s.home)
-	put(t, s.home, "notes.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
-	s.gate.TrackedOnly = false
+func TestGateCheckBlocksTheMarkerInFiles(t *testing.T) {
+	for _, trackedOnly := range []bool{true, false} {
+		s := newCheckSetup(t, "exit 0")
+		put(t, s.home, "keys.txt", "aws = "+secretMarker+"\n")
+		commitAll(t, s.home)
+		// An uncommitted edit of a tracked file adds the marker.
+		put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+		s.gate.TrackedOnly = trackedOnly
 
-	for _, p := range []string{"notes.txt", "keys.txt"} {
-		cleared, err := s.check(t, "Summarize", "a.go", p)
-		msg := blockedBy(t, cleared, err, "secrets", "file "+p+" contains the gitleaks:allow marker and egress.tracked_only is off")
+		cleared, err := s.check(t, "Summarize", "a.go", "keys.txt")
+		msg := blockedBy(t, cleared, err, "secrets", "file keys.txt contains the gitleaks:allow marker")
 
 		if strings.Contains(msg, secretMarker) || strings.Contains(msg, "aws = ") {
 			t.Errorf("block reason leaks file content: %q", msg)
 		}
+
+		if s.gitleaksRan() {
+			t.Error("gitleaks ran although the marker blocked")
+		}
 	}
 
-	if s.gitleaksRan() {
-		t.Error("gitleaks ran although the marker blocked")
-	}
-}
-
-func TestGateCheckHonorsTheMarkerInTrackedFiles(t *testing.T) {
 	s := newCheckSetup(t, "exit 0")
-	put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
-	commitAll(t, s.home)
+	put(t, s.home, "notes.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+	s.gate.TrackedOnly = false
 
-	cleared, err := s.check(t, "Summarize", "keys.txt")
-	if err != nil || len(cleared.Files) != 1 {
-		t.Fatalf("Check = %+v, %v; want the tracked file with the marker cleared by gitleaks", cleared, err)
-	}
-
-	if !s.gitleaksRan() {
-		t.Error("gitleaks did not run")
-	}
+	cleared, err := s.check(t, "Summarize", "a.go", "notes.txt")
+	blockedBy(t, cleared, err, "secrets", "file notes.txt contains the gitleaks:allow marker")
 }
 
 func TestGateCheckMarkerCheckRunsOnlyWithGitleaks(t *testing.T) {
