@@ -80,7 +80,9 @@ type Client struct {
 	downTill time.Time
 	// downStatus is true when the open cooldown was caused by an HTTP 4xx/5xx.
 	downStatus bool
-	stats      Stats
+	// fallbackDownTill closes the claude_p fallback after it failed, apart from the endpoint's cooldown.
+	fallbackDownTill time.Time
+	stats            Stats
 }
 
 // Stats are counters for the daemon's status and KPIs.
@@ -283,13 +285,27 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 }
 
 // fallback answers through Claude after the endpoint failed with a status. A failed answer counts
-// as a failure but leaves the endpoint's cooldown as it is.
+// as a failure and closes the fallback for its own cooldown; the endpoint's cooldown stays as it is.
 func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.Time) (*wireResponse, error) {
+	c.mu.Lock()
+	open := time.Now().Before(c.fallbackDownTill)
+	c.mu.Unlock()
+
+	if open {
+		return nil, ErrCoolingDown
+	}
+
 	resp, err := c.ask(ctx, body, deadline)
 	if err != nil {
 		if ctx.Err() == nil {
+			cool := c.Cooldown
+			if cool == 0 {
+				cool = 15 * time.Second
+			}
+
 			c.mu.Lock()
 			c.stats.Failures++
+			c.fallbackDownTill = time.Now().Add(cool)
 			c.mu.Unlock()
 		}
 

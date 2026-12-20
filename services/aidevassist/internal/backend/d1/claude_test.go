@@ -335,3 +335,34 @@ func TestFallbackGetsOnlyTheTimeLeft(t *testing.T) {
 		gone(t, pid)
 	}
 }
+
+func TestFallbackFailureOpensItsOwnCooldown(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
+	defer srv.Close()
+
+	dir := t.TempDir()
+	bin, logf := filepath.Join(dir, "claude"), filepath.Join(dir, "log")
+	script := "#!/bin/sh\necho \"pid=$$\" >> " + logf + "\ncat > /dev/null\nexit 1\n"
+
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+
+	for _, item := range []string{"a", "b", "c"} {
+		if _, err := c.Score(context.Background(), "t", "q", []string{item}); err == nil {
+			t.Fatalf("item %s: want an error", item)
+		}
+	}
+
+	if n := len(starts(t, logf)); n != 1 {
+		t.Errorf("%d children, want 1: the failed fallback keeps claude closed for the cooldown", n)
+	}
+
+	if calls.Load() != 1 {
+		t.Errorf("%d HTTP requests, want 1", calls.Load())
+	}
+}
