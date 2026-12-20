@@ -118,6 +118,20 @@ func (c *Client) Decide(ctx context.Context, req api.DelegateRequest[api.DecideI
 	return &out, c.do(ctx, http.MethodPost, "/v1/decide", req, &out)
 }
 
+// Summarize runs the summarize tool: POST /v1/delegate/summarize.
+func (c *Client) Summarize(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
+	var out api.LoopOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/summarize", req, &out)
+}
+
+// Draft runs the draft tool: POST /v1/delegate/draft.
+func (c *Client) Draft(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
+	var out api.LoopOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/draft", req, &out)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 

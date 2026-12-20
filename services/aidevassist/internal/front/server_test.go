@@ -28,11 +28,12 @@ type fakeDaemon struct {
 	started chan struct{}
 	ctxErr  chan error
 
-	// delegated records the delegate requests in order; gate, rank and judge answer them.
+	// delegated records the delegate requests in order; gate, rank, judge, summarize and draft answer them.
 	delegated []any
 	gate      *api.GateOutput
 	rank      *api.RankOutput
 	judge     *api.JudgeOutput
+	loop      *api.LoopOutput
 }
 
 func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
@@ -74,6 +75,18 @@ func (f *fakeDaemon) Judge(_ context.Context, req api.DelegateRequest[api.JudgeI
 	f.record(req)
 
 	return f.judge, f.err
+}
+
+func (f *fakeDaemon) Summarize(_ context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
+	f.record(req)
+
+	return f.loop, f.err
+}
+
+func (f *fakeDaemon) Draft(_ context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
+	f.record(req)
+
+	return f.loop, f.err
 }
 
 func (f *fakeDaemon) requests() []api.ExploreRequest {
@@ -171,8 +184,8 @@ func TestToolListing(t *testing.T) {
 
 	slices.Sort(names)
 
-	if strings.Join(names, ",") != "explore,gate,judge,rank" {
-		t.Fatalf("tools = %v, want explore, gate, judge and rank", names)
+	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,summarize" {
+		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank and summarize", names)
 	}
 
 	tool := tools[ToolName]
@@ -219,6 +232,26 @@ func TestToolListing(t *testing.T) {
 	for _, v := range []string{api.VerdictAccept, api.VerdictReject, api.VerdictUncertain} {
 		if !strings.Contains(string(gateOut), `"`+v+`"`) {
 			t.Errorf("gate output schema lacks verdict %q: %s", v, gateOut)
+		}
+	}
+
+	loopDescriptions := map[string]string{SummarizeTool: summarizeDescription, DraftTool: draftDescription}
+
+	for name, want := range loopDescriptions {
+		tool := tools[name]
+		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.IdempotentHint {
+			t.Errorf("%s annotations = %+v, want neither readOnly nor idempotent", name, tool.Annotations)
+		}
+
+		if tool.Description != want || !strings.Contains(want, ".git/aidevassist/out/") || !strings.Contains(want, `route "claude"`) {
+			t.Errorf("%s description = %q", name, tool.Description)
+		}
+
+		out, _ := json.Marshal(tool.OutputSchema)
+		for _, field := range []string{`"path"`, `"route"`, `"check"`, `"fallback"`} {
+			if !strings.Contains(string(out), field) {
+				t.Errorf("%s output schema lacks %s: %s", name, field, out)
+			}
 		}
 	}
 }

@@ -18,13 +18,16 @@ func delegateFake() *fakeDaemon {
 		gate:  &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "m"},
 		rank:  &api.RankOutput{Items: []api.RankedItem{{Index: 1, Score: 2, Confidence: 0.5}}, Levels: 5, Model: "m"},
 		judge: &api.JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m"},
+		loop:  &api.LoopOutput{Backend: "claude_p", Source: "default", Path: "/repo/.git/aidevassist/out/summarize-x.md"},
 	}
 }
 
 var validDelegateArgs = map[string]map[string]any{
-	GateTool:  {"question": "ok?", "text": "body"},
-	RankTool:  {"criterion": "c", "items": []any{"a", "b"}},
-	JudgeTool: {"text": "t", "criterion": "c", "rubric": []any{"lo", "mid"}},
+	GateTool:      {"question": "ok?", "text": "body"},
+	RankTool:      {"criterion": "c", "items": []any{"a", "b"}},
+	JudgeTool:     {"text": "t", "criterion": "c", "rubric": []any{"lo", "mid"}},
+	SummarizeTool: {"instructions": "the parser", "files": []any{"a.go"}},
+	DraftTool:     {"instructions": "a note"},
 }
 
 func callTool(t *testing.T, s *mcp.ClientSession, name string, args any) *mcp.CallToolResult {
@@ -118,7 +121,7 @@ func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, name := range []string{GateTool, RankTool, JudgeTool} {
+		for _, name := range []string{GateTool, RankTool, JudgeTool, SummarizeTool, DraftTool} {
 			d := delegateFake()
 			d.err = tc.err
 
@@ -142,10 +145,11 @@ func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 		tool string
 		args any
 	}{
-		"gate question not a string": {GateTool, map[string]any{"question": 5, "text": "t"}},
-		"gate without text":          {GateTool, map[string]any{"question": "q"}},
-		"rank items not a list":      {RankTool, map[string]any{"criterion": "c", "items": "a"}},
-		"judge unknown field":        {JudgeTool, map[string]any{"text": "t", "criterion": "c", "rubric": []any{"a"}, "extra": 1}},
+		"gate question not a string":     {GateTool, map[string]any{"question": 5, "text": "t"}},
+		"gate without text":              {GateTool, map[string]any{"question": "q"}},
+		"rank items not a list":          {RankTool, map[string]any{"criterion": "c", "items": "a"}},
+		"judge unknown field":            {JudgeTool, map[string]any{"text": "t", "criterion": "c", "rubric": []any{"a"}, "extra": 1}},
+		"summarize without instructions": {SummarizeTool, map[string]any{"files": []any{"a.go"}}},
 	}
 
 	for name, tc := range cases {
@@ -163,5 +167,41 @@ func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 func TestNewServerBuildsEverySchema(t *testing.T) {
 	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}) == nil {
 		t.Fatal("NewServer returned nil")
+	}
+}
+
+func TestLoopToolsForwardScopeAndInput(t *testing.T) {
+	d := delegateFake()
+	s := connect(t, d, api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, Depth: 1})
+
+	for _, name := range []string{SummarizeTool, DraftTool} {
+		res := callTool(t, s, name, validDelegateArgs[name])
+		if res.IsError {
+			t.Fatalf("%s: tool error %+v", name, res.Content)
+		}
+
+		var out api.LoopOutput
+
+		structured(t, res, &out)
+
+		if out.Path != d.loop.Path || out.Backend != d.loop.Backend || out.Text != "" {
+			t.Errorf("%s structured content = %+v", name, out)
+		}
+	}
+
+	reqs := d.delegateRequests()
+	if len(reqs) != 2 {
+		t.Fatalf("daemon got %d requests, want 2", len(reqs))
+	}
+
+	sum, ok := reqs[0].(api.DelegateRequest[api.LoopInput])
+	if !ok || sum.Input.Instructions != "the parser" || !slices.Equal(sum.Input.Files, []string{"a.go"}) ||
+		sum.Scope.ProjectDir != "/repo" || sum.Scope.Depth != 1 || sum.Scope.PID != 7 || sum.Scope.Client != api.ClientMCP {
+		t.Errorf("summarize request = %+v", reqs[0])
+	}
+
+	draft, ok := reqs[1].(api.DelegateRequest[api.LoopInput])
+	if !ok || draft.Input.Instructions != "a note" || len(draft.Input.Files) != 0 {
+		t.Errorf("draft request = %+v", reqs[1])
 	}
 }
