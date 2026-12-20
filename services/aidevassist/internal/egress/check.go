@@ -87,6 +87,10 @@ func (g *Gate) checks(ctx context.Context, home string, p Payload, entry *auditE
 	}
 
 	if g.ScanSecrets {
+		if b := g.checkMarker(p.Text, files); b != nil {
+			return nil, b
+		}
+
 		if b := g.scanSecrets(ctx, p.Text, files); b != nil {
 			return nil, b
 		}

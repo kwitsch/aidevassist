@@ -380,3 +380,78 @@ func TestGateCheckBlocksWhenTheAuditCannotBeWritten(t *testing.T) {
 	cleared, err = s.check(t, "Summarize", "a.go")
 	blockedBy(t, cleared, err, "audit", "the egress audit could not be written")
 }
+
+// The stand-in honors the marker like gitleaks, so without the marker check these payloads pass.
+func TestGateCheckBlocksTheMarkerInText(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+
+	cleared, err := s.check(t, "use "+secretMarker+" // gitleaks:allow", "a.go")
+	msg := blockedBy(t, cleared, err, "secrets", "the text contains the gitleaks:allow marker")
+
+	if strings.Contains(msg, secretMarker) {
+		t.Errorf("block reason leaks the payload: %q", msg)
+	}
+
+	if s.gitleaksRan() {
+		t.Error("gitleaks ran although the marker blocked")
+	}
+
+	lines := auditLines(t, s.audit)
+	if len(lines) != 1 || lines[0]["verdict"] != "blocked" || lines[0]["check"] != "secrets" {
+		t.Errorf("audit lines = %v", lines)
+	}
+}
+
+func TestGateCheckBlocksTheMarkerInFilesWhenTrackedOnlyIsOff(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+	put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+	commitAll(t, s.home)
+	put(t, s.home, "notes.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+	s.gate.TrackedOnly = false
+
+	for _, p := range []string{"notes.txt", "keys.txt"} {
+		cleared, err := s.check(t, "Summarize", "a.go", p)
+		msg := blockedBy(t, cleared, err, "secrets", "file "+p+" contains the gitleaks:allow marker and egress.tracked_only is off")
+
+		if strings.Contains(msg, secretMarker) || strings.Contains(msg, "aws = ") {
+			t.Errorf("block reason leaks file content: %q", msg)
+		}
+	}
+
+	if s.gitleaksRan() {
+		t.Error("gitleaks ran although the marker blocked")
+	}
+}
+
+func TestGateCheckHonorsTheMarkerInTrackedFiles(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+	put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
+	commitAll(t, s.home)
+
+	cleared, err := s.check(t, "Summarize", "keys.txt")
+	if err != nil || len(cleared.Files) != 1 {
+		t.Fatalf("Check = %+v, %v; want the tracked file with the marker cleared by gitleaks", cleared, err)
+	}
+
+	if !s.gitleaksRan() {
+		t.Error("gitleaks did not run")
+	}
+}
+
+func TestGateCheckMarkerCheckRunsOnlyWithGitleaks(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+	s.gate.ScanSecrets = false
+
+	if _, err := s.check(t, "keep // gitleaks:allow", "a.go"); err != nil {
+		t.Fatalf("egress.gitleaks = false still checked the marker: %v", err)
+	}
+}
+
+// Only the exact lowercase marker blocks before gitleaks; another case is left to gitleaks, which
+// (like the stand-in) does not honor it.
+func TestGateCheckMarkerIsCaseSensitive(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+
+	cleared, err := s.check(t, "use "+secretMarker+" // GITLEAKS:ALLOW")
+	blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
+}
