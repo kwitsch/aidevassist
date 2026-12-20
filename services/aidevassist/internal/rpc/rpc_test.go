@@ -300,3 +300,42 @@ func TestLoopMethodsSendScopeAndInput(t *testing.T) {
 		t.Errorf("bodies = %q\nwant %q", bodies, wantBodies)
 	}
 }
+
+func TestRunTaskSendsScopeInputAndProtocol(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		gotPath  string
+		gotBody  string
+		protocol string
+	)
+
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+
+		mu.Lock()
+		gotPath, gotBody, protocol = r.Method+" "+r.URL.Path, string(raw), r.Header.Get(api.HeaderProtocol)
+		mu.Unlock()
+
+		_, _ = w.Write([]byte(`{"backend":"claude_p","source":"default","route":"claude","reason":"subagent","bytes":0}`))
+	})
+
+	out, err := c.RunTask(context.Background(), api.DelegateRequest[api.LoopInput]{Scope: api.Scope{ProjectDir: "/r"}, Input: api.LoopInput{Instructions: "add a test", Files: []string{"a.go"}}})
+	if err != nil || out.Backend != "claude_p" || out.Route != "claude" || out.Reason != "subagent" || out.Path != "" {
+		t.Errorf("RunTask = %+v, %v", out, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if gotPath != "POST /v1/delegate/run_task" {
+		t.Errorf("path = %q, want POST /v1/delegate/run_task", gotPath)
+	}
+
+	if want := `{"scope":{"projectDir":"/r"},"input":{"instructions":"add a test","files":["a.go"]}}`; gotBody != want {
+		t.Errorf("body = %q, want %q", gotBody, want)
+	}
+
+	if protocol != strconv.Itoa(api.Protocol) {
+		t.Errorf("protocol header = %q, want %d", protocol, api.Protocol)
+	}
+}

@@ -22,11 +22,11 @@ import (
 
 const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
-       aidevassist cli gate|rank|judge|decide|summarize|draft [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
+       aidevassist cli gate|rank|judge|decide|summarize|draft|run_task [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
 
 // cliCommands are the subcommands of `aidevassist cli`.
-var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "summarize", "draft", "measure"}
+var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "summarize", "draft", "run_task", "measure"}
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -152,8 +152,9 @@ func cliExplore(ctx context.Context, socket, project, inputPath string) (any, er
 	return c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
 }
 
-// cliDelegate runs one of gate, rank, judge, decide, summarize and draft with the typed input of
-// that tool. summarize and draft print the out file's path, not the text.
+// cliDelegate runs one of gate, rank, judge, decide, summarize, draft and run_task with the typed
+// input of that tool. summarize, draft and run_task print the out file's path, not the text; a
+// run_task the controlling session has to carry out itself prints the route to claude.
 func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (any, error) {
 	scope, err := cliScope(project)
 	if err != nil {
@@ -179,6 +180,8 @@ func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (
 		return delegateCall(ctx, scope, inputPath, c.Summarize)
 	case "draft":
 		return delegateCall(ctx, scope, inputPath, c.Draft)
+	case "run_task":
+		return delegateCall(ctx, scope, inputPath, c.RunTask)
 	default:
 		return nil, fmt.Errorf("unknown delegate tool %s\n%s", tool, cliUsage)
 	}

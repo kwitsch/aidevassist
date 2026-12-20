@@ -132,6 +132,13 @@ func (c *Client) Draft(ctx context.Context, req api.DelegateRequest[api.LoopInpu
 	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/draft", req, &out)
 }
 
+// RunTask runs the run_task tool: POST /v1/delegate/run_task.
+func (c *Client) RunTask(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
+	var out api.LoopOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/run_task", req, &out)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 

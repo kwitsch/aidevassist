@@ -715,3 +715,119 @@ func TestLoopRunRejectsInvalidRequests(t *testing.T) {
 		t.Error("an invalid request started claude")
 	}
 }
+
+// taskReq is summarizeReq handed to the controlling session instead of a claude_p child.
+var taskReq = Request{Prompt: "Summarize", Files: []string{"a.go"}, Subagent: true}
+
+func TestLoopRunSubagentClaudePRoutesWithoutAChild(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendClaudeP)
+
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendClaudeP), taskReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := (api.LoopOutput{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: "subagent"}); *res != want {
+		t.Errorf("Run = %+v, want %+v", *res, want)
+	}
+
+	if f.claudeRan(t) {
+		t.Error("a subagent call started claude")
+	}
+
+	if _, _, hits := f.llm.last(); hits != 0 {
+		t.Errorf("llm.url got %d requests", hits)
+	}
+
+	if exists(t, f.audit) || f.gitleaksRan(t) {
+		t.Error("a claude_p subagent call ran egress checks")
+	}
+}
+
+func TestLoopRunSubagentExternalAcceptReturnsTheAnswer(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+
+	res := f.runExternal(t, taskReq)
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Text: externalAnswer, Model: "real-model", Bytes: 19,
+		Judge: &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "judge-model"}})
+
+	if f.claudeRan(t) {
+		t.Error("an accepted external subagent call started claude")
+	}
+
+	sentLine(t, f.audit, "real-model", "accepted")
+}
+
+func TestLoopRunSubagentExternalFailureRoutesWithoutAChild(t *testing.T) {
+	cases := []struct {
+		name          string
+		setup         func(f *fixture)
+		want          api.LoopOutput
+		model, result string
+	}{
+		{"llm failed", func(f *fixture) { f.llm.set(func(m *llmMock) { m.status = http.StatusInternalServerError }) },
+			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "llm_failed", Bytes: 19},
+			"m1", "llm_failed"},
+		{"judge rejected", func(f *fixture) { f.judge.p = 0.1 },
+			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
+				Judge: &api.GateOutput{Verdict: api.VerdictReject, P: 0.1, Model: "judge-model"}},
+			"real-model", "rejected"},
+		{"judge uncertain", func(f *fixture) { f.judge.p = 0.5 },
+			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
+				Judge: &api.GateOutput{Verdict: api.VerdictUncertain, P: 0.5, Model: "judge-model"}},
+			"real-model", "rejected"},
+		{"judge failed", func(f *fixture) { f.judge.err = errors.New("decision model unavailable") },
+			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "judge_failed", Model: "real-model", Bytes: 19},
+			"real-model", "judge_failed"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendExternal)
+			c.setup(f)
+
+			res := f.runExternal(t, taskReq)
+			sameOutput(t, res, c.want)
+
+			if n := f.claudeRuns(t); n != 0 {
+				t.Errorf("claude ran %d times, want 0", n)
+			}
+
+			sentLine(t, f.audit, c.model, c.result)
+		})
+	}
+}
+
+func TestLoopRunSubagentAfterTheDeadlineKeepsTheTimeoutReason(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+	f.llm.set(func(m *llmMock) { m.hang = true })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	res, err := f.l.Run(ctx, f.eff(egress.BackendExternal), taskReq)
+	if err != nil {
+		t.Fatalf("Run error = %v, want a route result", err)
+	}
+
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "timeout", Fallback: "llm_failed", Bytes: 19})
+
+	if f.claudeRan(t) {
+		t.Error("claude started after the deadline")
+	}
+
+	sentLine(t, f.audit, "m1", "llm_failed")
+}
+
+func TestLoopRunSubagentStillRejectsInvalidPaths(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendClaudeP)
+
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"../x"}, Subagent: true})
+	if res != nil || !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("Run = %+v, %v; want ErrInvalidRequest", res, err)
+	}
+
+	if f.claudeRan(t) {
+		t.Error("an invalid subagent request started claude")
+	}
+}
