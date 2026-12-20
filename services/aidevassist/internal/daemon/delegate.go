@@ -28,6 +28,11 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 			dec := json.NewDecoder(bytes.NewReader(data))
 			dec.DisallowUnknownFields()
 			err = dec.Decode(&req)
+
+			// Trailing whitespace is valid; any further value is not.
+			if err == nil && dec.Decode(&struct{}{}) != io.EOF {
+				err = errors.New("unexpected data after the request object")
+			}
 		}
 
 		if err != nil {

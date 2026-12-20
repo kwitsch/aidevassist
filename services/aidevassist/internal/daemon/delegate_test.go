@@ -316,6 +316,8 @@ func TestDelegateRejectsBadRequests(t *testing.T) {
 		"no repository":       {"/v1/delegate/gate", delegateReq(t.TempDir(), sampleGate)},
 		"unknown body field":  {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"},"extra":1}`)},
 		"unknown input field": {"/v1/delegate/judge", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"text":"t","criterion":"c","rubric":["a"],"x":1}}`)},
+		"trailing garbage":    {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"}} x`)},
+		"second JSON value":   {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"}} {}`)},
 		"no JSON":             {"/v1/decide", []byte(`{`)},
 		"blank question":      {"/v1/delegate/gate", delegateReq(repo, api.GateInput{Question: " ", Text: "t"})},
 		"no items":            {"/v1/delegate/rank", delegateReq(repo, api.RankInput{Criterion: "c"})},

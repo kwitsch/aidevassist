@@ -78,6 +78,11 @@ func checkRank(in api.RankInput) ([]string, error) {
 			return nil, err
 		}
 
+		// A line break would let an item forge further "i<k>:" lines of the state.
+		if strings.ContainsAny(item, "\r\n") {
+			return nil, invalid("%s must not contain line breaks", field)
+		}
+
 		if len(item) > api.MaxItemLength {
 			return nil, invalid("%s is longer than %d bytes", field, api.MaxItemLength)
 		}
