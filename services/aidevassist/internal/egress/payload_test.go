@@ -7,7 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -152,6 +154,28 @@ func TestGateReadFilesRefusesWhatIsNotARegularFileInsideTheRepository(t *testing
 	for _, p := range []string{"out.link", "in.link", "dir", "dirlink/x.go", "missing.txt"} {
 		_, _, b := readFiles(home, []string{p}, 0)
 		wantBlocked(t, b, "origin", "cannot read "+p+" as a regular file inside the repository")
+	}
+}
+
+func TestGateReadFilesRefusesAFifoWithoutBlocking(t *testing.T) {
+	home := newRepo(t)
+
+	if err := syscall.Mkfifo(filepath.Join(home, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan *Blocked, 1)
+
+	go func() {
+		_, _, b := readFiles(home, []string{"pipe"}, 0)
+		done <- b
+	}()
+
+	select {
+	case b := <-done:
+		wantBlocked(t, b, "origin", "cannot read pipe as a regular file inside the repository")
+	case <-time.After(5 * time.Second):
+		t.Fatal("readFiles blocked on a FIFO without a writer")
 	}
 }
 

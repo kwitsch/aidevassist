@@ -82,7 +82,7 @@ func readFile(home, p string, remaining int) ([]byte, *Blocked) {
 		return nil, refused
 	}
 
-	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, refused
 	}

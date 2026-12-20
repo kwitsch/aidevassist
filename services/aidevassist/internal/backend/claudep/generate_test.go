@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+// shQuote single-quotes s for a POSIX shell script.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // generateFake writes a claude stand-in into its own directory: it records every argument on its
 // own line (file args), its working directory, EXPLORE_DEPTH, the decision marker and CLAUDECODE
 // (file log) and its stdin (file stdin), then runs body.
@@ -20,9 +25,9 @@ func generateFake(t *testing.T, body string) (bin, dir string) {
 	dir = t.TempDir()
 	bin = filepath.Join(dir, "claude")
 	script := "#!/bin/sh\n" +
-		"for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > " + filepath.Join(dir, "args") + "\n" +
-		"{ echo \"cwd=$(pwd)\"; echo \"depth=$EXPLORE_DEPTH\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; } > " + filepath.Join(dir, "log") + "\n" +
-		"cat > " + filepath.Join(dir, "stdin") + "\n" +
+		"for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > " + shQuote(filepath.Join(dir, "args")) + "\n" +
+		"{ echo \"cwd=$(pwd)\"; echo \"depth=$EXPLORE_DEPTH\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
+		"cat > " + shQuote(filepath.Join(dir, "stdin")) + "\n" +
 		body + "\n"
 
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {

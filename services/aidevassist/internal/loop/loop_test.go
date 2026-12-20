@@ -31,6 +31,11 @@ type fixture struct {
 	l           *Loop
 }
 
+// shQuote single-quotes s for a POSIX shell script.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
 
@@ -62,11 +67,11 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 	f := &fixture{home: home, claudeDir: t.TempDir(), gitleaksDir: t.TempDir(), audit: filepath.Join(t.TempDir(), "egress.jsonl")}
 
 	claudeBin := filepath.Join(f.claudeDir, "claude")
-	writeTestFile(t, claudeBin, "#!/bin/sh\necho \"cwd=$(pwd)\" > "+filepath.Join(f.claudeDir, "log")+"\ncat > "+filepath.Join(f.claudeDir, "stdin")+"\n"+claudeBody+"\n", 0o755)
+	writeTestFile(t, claudeBin, "#!/bin/sh\necho \"cwd=$(pwd)\" > "+shQuote(filepath.Join(f.claudeDir, "log"))+"\ncat > "+shQuote(filepath.Join(f.claudeDir, "stdin"))+"\n"+claudeBody+"\n", 0o755)
 
 	gitleaksIn := filepath.Join(f.gitleaksDir, "stdin")
 	gitleaksBin := filepath.Join(f.gitleaksDir, "gitleaks")
-	writeTestFile(t, gitleaksBin, "#!/bin/sh\ncat > "+gitleaksIn+"\ngrep -q AKIA_FAKE_SECRET "+gitleaksIn+" && exit 3\nexit 0\n", 0o755)
+	writeTestFile(t, gitleaksBin, "#!/bin/sh\ncat > "+shQuote(gitleaksIn)+"\ngrep -q AKIA_FAKE_SECRET "+shQuote(gitleaksIn)+" && exit 3\nexit 0\n", 0o755)
 
 	f.l = &Loop{
 		Claude: &claudep.Runner{Bin: claudeBin, Model: "haiku", Limit: sched.New(1), Grace: 200 * time.Millisecond},
@@ -104,7 +109,9 @@ func exists(t *testing.T, path string) bool {
 
 func (f *fixture) claudeRan(t *testing.T) bool { return exists(t, filepath.Join(f.claudeDir, "log")) }
 
-func (f *fixture) gitleaksRan(t *testing.T) bool { return exists(t, filepath.Join(f.gitleaksDir, "stdin")) }
+func (f *fixture) gitleaksRan(t *testing.T) bool {
+	return exists(t, filepath.Join(f.gitleaksDir, "stdin"))
+}
 
 func TestLoopRunClaudePReturnsTheAnswer(t *testing.T) {
 	f := newFixture(t, answered, egress.BackendClaudeP)

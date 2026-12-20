@@ -14,6 +14,11 @@ import (
 // secretMarker is what the gitleaks stand-in treats as a leak.
 const secretMarker = "AKIA_FAKE_SECRET"
 
+// shQuote single-quotes s for a POSIX shell script.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // fakeGitleaks writes a gitleaks stand-in into its own directory: it records its working directory,
 // its arguments and GITLEAKS_CONFIG (file log) and its stdin (file stdin), exits 3 when stdin holds
 // secretMarker and otherwise runs body.
@@ -24,9 +29,9 @@ func fakeGitleaks(t *testing.T, body string) (bin, dir string) {
 	bin = filepath.Join(dir, "gitleaks")
 	in := filepath.Join(dir, "stdin")
 	script := "#!/bin/sh\n" +
-		"{ echo \"cwd=$(pwd)\"; echo \"args=$*\"; echo \"config=${GITLEAKS_CONFIG-unset}\"; } > " + filepath.Join(dir, "log") + "\n" +
-		"cat > " + in + "\n" +
-		"grep -q " + secretMarker + " " + in + " && exit 3\n" +
+		"{ echo \"cwd=$(pwd)\"; echo \"args=$*\"; echo \"config=${GITLEAKS_CONFIG-unset}\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
+		"cat > " + shQuote(in) + "\n" +
+		"grep -q " + secretMarker + " " + shQuote(in) + " && exit 3\n" +
 		body + "\n"
 
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
