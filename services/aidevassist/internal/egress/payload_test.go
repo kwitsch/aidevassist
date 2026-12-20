@@ -3,6 +3,7 @@ package egress
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,5 +194,79 @@ func TestGateReadFilesNeverTruncates(t *testing.T) {
 
 	if files != nil || total != 101 {
 		t.Errorf("over the cap: files %d, total %d; want none and the bytes before the file", len(files), total)
+	}
+}
+
+// The state after a parent directory was swapped for a symlink past the EvalSymlinks precheck:
+// the directory sub of the repository points to a directory outside it that holds secret.
+func TestOpenConfinedRefusesAParentSymlinkThatLeavesTheRoot(t *testing.T) {
+	home := newRepo(t)
+	outside := t.TempDir()
+	put(t, outside, "secret", "outside\n")
+	mustSymlink(t, outside, filepath.Join(home, "sub"))
+
+	// The open the old code did reaches the file outside the repository.
+	old, err := os.OpenFile(filepath.Join(home, "sub", "secret"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatalf("plain open: %v; the fixture must reach the outside file", err)
+	}
+
+	data, err := io.ReadAll(old)
+	old.Close()
+
+	if err != nil || string(data) != "outside\n" {
+		t.Fatalf("plain open read %q (%v), want the outside file", data, err)
+	}
+
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = root.Close() })
+
+	if f, err := openConfined(root, filepath.Join("sub", "secret")); err == nil {
+		f.Close()
+		t.Fatal("openConfined followed a parent symlink out of the repository")
+	}
+}
+
+func TestOpenConfinedRefusesAFinalSymlink(t *testing.T) {
+	home := newRepo(t)
+	put(t, home, "a.txt", "inside\n")
+	mustSymlink(t, "a.txt", filepath.Join(home, "link"))
+
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = root.Close() })
+
+	f, err := openConfined(root, "a.txt")
+	if err != nil {
+		t.Fatalf("regular file: %v", err)
+	}
+	f.Close()
+
+	if f, err := openConfined(root, "link"); err == nil {
+		f.Close()
+		t.Fatal("openConfined followed a final symlink (O_NOFOLLOW not honored)")
+	}
+}
+
+func TestGateReadFilesBlocksWhenTheRepositoryCannotBeOpened(t *testing.T) {
+	files, total, b := readFiles(filepath.Join(t.TempDir(), "missing"), []string{"a.go"}, 3)
+	wantBlocked(t, b, "origin", "cannot open the repository")
+
+	if files != nil || total != 3 {
+		t.Errorf("files %v, total %d; want none and the bytes before", files, total)
+	}
+}
+
+func TestGateReadFilesWithoutPathsOpensNothing(t *testing.T) {
+	files, total, b := readFiles(filepath.Join(t.TempDir(), "missing"), nil, 5)
+	if b != nil || len(files) != 0 || total != 5 {
+		t.Errorf("readFiles without paths = %v, %d, %+v", files, total, b)
 	}
 }
