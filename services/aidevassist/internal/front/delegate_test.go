@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,6 +29,7 @@ var validDelegateArgs = map[string]map[string]any{
 	JudgeTool:     {"text": "t", "criterion": "c", "rubric": []any{"lo", "mid"}},
 	SummarizeTool: {"instructions": "the parser", "files": []any{"a.go"}},
 	DraftTool:     {"instructions": "a note"},
+	RunTaskTool:   {"instructions": "add a test", "files": []any{"a.go"}},
 }
 
 func callTool(t *testing.T, s *mcp.ClientSession, name string, args any) *mcp.CallToolResult {
@@ -121,7 +123,7 @@ func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, name := range []string{GateTool, RankTool, JudgeTool, SummarizeTool, DraftTool} {
+		for _, name := range []string{GateTool, RankTool, JudgeTool, SummarizeTool, DraftTool, RunTaskTool} {
 			d := delegateFake()
 			d.err = tc.err
 
@@ -174,7 +176,7 @@ func TestLoopToolsForwardScopeAndInput(t *testing.T) {
 	d := delegateFake()
 	s := connect(t, d, api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, Depth: 1})
 
-	for _, name := range []string{SummarizeTool, DraftTool} {
+	for _, name := range []string{SummarizeTool, DraftTool, RunTaskTool} {
 		res := callTool(t, s, name, validDelegateArgs[name])
 		if res.IsError {
 			t.Fatalf("%s: tool error %+v", name, res.Content)
@@ -190,8 +192,8 @@ func TestLoopToolsForwardScopeAndInput(t *testing.T) {
 	}
 
 	reqs := d.delegateRequests()
-	if len(reqs) != 2 {
-		t.Fatalf("daemon got %d requests, want 2", len(reqs))
+	if len(reqs) != 3 {
+		t.Fatalf("daemon got %d requests, want 3", len(reqs))
 	}
 
 	sum, ok := reqs[0].(api.DelegateRequest[api.LoopInput])
@@ -203,5 +205,46 @@ func TestLoopToolsForwardScopeAndInput(t *testing.T) {
 	draft, ok := reqs[1].(api.DelegateRequest[api.LoopInput])
 	if !ok || draft.Input.Instructions != "a note" || len(draft.Input.Files) != 0 {
 		t.Errorf("draft request = %+v", reqs[1])
+	}
+
+	task, ok := reqs[2].(api.DelegateRequest[api.LoopInput])
+	if !ok || task.Input.Instructions != "add a test" || !slices.Equal(task.Input.Files, []string{"a.go"}) ||
+		task.Scope.ProjectDir != "/repo" || task.Scope.Depth != 1 || task.Scope.PID != 7 || task.Scope.Client != api.ClientMCP {
+		t.Errorf("run_task request = %+v", reqs[2])
+	}
+}
+
+func TestRunTaskToolHandsTheTaskBackWithoutAChild(t *testing.T) {
+	s := connect(t, delegateFake(), api.Scope{ProjectDir: "/repo"})
+
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tool *mcp.Tool
+
+	for _, tl := range list.Tools {
+		if tl.Name == RunTaskTool {
+			tool = tl
+		}
+	}
+
+	if tool == nil {
+		t.Fatalf("no %s tool listed", RunTaskTool)
+	}
+
+	if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.IdempotentHint {
+		t.Errorf("run_task annotations = %+v, want neither readOnly nor idempotent", tool.Annotations)
+	}
+
+	if tool.Description != runTaskDescription || strings.Contains(tool.Description, "claude -p") ||
+		!strings.Contains(tool.Description, `reason "subagent"`) || !strings.Contains(tool.Description, "as a subagent") {
+		t.Errorf("run_task description = %q", tool.Description)
+	}
+
+	in, _ := json.Marshal(tool.InputSchema)
+	if !strings.Contains(string(in), "What to do: the summary's focus, the draft's task, or the task to carry out.") {
+		t.Errorf("run_task input schema lacks the instructions text: %s", in)
 	}
 }

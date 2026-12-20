@@ -18,6 +18,7 @@ const (
 	JudgeTool     = "judge"
 	SummarizeTool = "summarize"
 	DraftTool     = "draft"
+	RunTaskTool   = "run_task"
 )
 
 const (
@@ -32,12 +33,16 @@ const (
 		` route "claude" means: do the work yourself; this also follows an egress block (see check and reason).`
 	summarizeDescription = "Summarize repository files or a topic as the instructions ask." + loopNote
 	draftDescription     = "Write a draft (text, code or a message) as the instructions ask, from repository files." + loopNote
+	runTaskDescription   = "Carry out a task (a code change, a fix, a write-up) from repository files." +
+		" In the default mode the daemon does not run it: the answer is route \"claude\" with reason \"subagent\", and you then run the same task yourself as a subagent with the same instructions and files." +
+		" With the external backend the daemon sends the instructions and files to the external LLM after the egress checks; the result is text you apply yourself (nothing in the repository is changed), written to the file at `path` under .git/aidevassist/out/, which must be read from there; `text` appears only when that file could not be written." +
+		" Any other route \"claude\" (a failed external attempt, see fallback, or an egress block, see check and reason) also means: run it yourself as a subagent."
 )
 
 // addDelegate registers one delegate tool. Its calls go to the daemon with the session's scope as
 // it is: delegate tools take texts and file names, not roots, so the client's roots are not asked
-// for. Gate, rank and judge only read (readOnly); summarize and draft write their out file. Model
-// answers can vary, so no tool is idempotent.
+// for. Gate, rank and judge only read (readOnly); summarize, draft and run_task write their out
+// file. Model answers can vary, so no tool is idempotent.
 func addDelegate[I, O any](server *mcp.Server, name, description string, output *jsonschema.Schema, readOnly bool, scope api.Scope,
 	call func(context.Context, api.DelegateRequest[I]) (*O, error),
 ) {

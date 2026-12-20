@@ -28,7 +28,7 @@ type fakeDaemon struct {
 	started chan struct{}
 	ctxErr  chan error
 
-	// delegated records the delegate requests in order; gate, rank, judge, summarize and draft answer them.
+	// delegated records the delegate requests in order; gate, rank, judge, summarize, draft and run_task answer them.
 	delegated []any
 	gate      *api.GateOutput
 	rank      *api.RankOutput
@@ -84,6 +84,12 @@ func (f *fakeDaemon) Summarize(_ context.Context, req api.DelegateRequest[api.Lo
 }
 
 func (f *fakeDaemon) Draft(_ context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
+	f.record(req)
+
+	return f.loop, f.err
+}
+
+func (f *fakeDaemon) RunTask(_ context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
 	f.record(req)
 
 	return f.loop, f.err
@@ -184,8 +190,8 @@ func TestToolListing(t *testing.T) {
 
 	slices.Sort(names)
 
-	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,summarize" {
-		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank and summarize", names)
+	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,run_task,summarize" {
+		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank, run_task and summarize", names)
 	}
 
 	tool := tools[ToolName]
@@ -235,7 +241,7 @@ func TestToolListing(t *testing.T) {
 		}
 	}
 
-	loopDescriptions := map[string]string{SummarizeTool: summarizeDescription, DraftTool: draftDescription}
+	loopDescriptions := map[string]string{SummarizeTool: summarizeDescription, DraftTool: draftDescription, RunTaskTool: runTaskDescription}
 
 	for name, want := range loopDescriptions {
 		tool := tools[name]
