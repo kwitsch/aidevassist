@@ -168,7 +168,12 @@ func daemonOptions() (daemon.Options, error) {
 		return daemon.Options{}, err
 	}
 
-	return daemon.Options{ConfigPath: configPath, TrustPath: trustPath, LogPath: filepath.Join(stateDir, "explore.jsonl")}, nil
+	return daemon.Options{
+		ConfigPath: configPath,
+		TrustPath:  trustPath,
+		LogPath:    filepath.Join(stateDir, "explore.jsonl"),
+		AuditPath:  filepath.Join(stateDir, "egress.jsonl"),
+	}, nil
 }
 
 // serve runs the daemon until SIGTERM or SIGINT; SIGHUP reloads the configuration.

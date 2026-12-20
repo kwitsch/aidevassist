@@ -138,3 +138,27 @@ aidevassist trust --revoke
 ```
 
 An approval pins the SHA-256 of the file under the repository's git common directory in `~/.local/state/aidevassist/trust.json`. It covers every worktree whose file has the same content, and any change to the file withdraws it. `aidevassist trust` needs a terminal, so an agent session cannot approve a file for itself. The store belongs to the same user: it protects against loosening through a pull, a merge or a foreign repository, not against a process that edits the store.
+
+## Generative loops and egress
+
+The daemon holds the building blocks of the generative tools (`summarize`, `draft`, `run_task`, ensemble review): a loop that picks the backend per call, and an egress gate that checks every call to a recipient other than this machine and Claude. Nothing reaches the loop yet: no HTTP route, MCP tool or CLI command calls it, and the external request path comes with milestone D4. The egress gate does not cover `decide.url`.
+
+The backend of a call follows the effective `loop.backend`:
+
+- `external` from the daemon configuration applies, recorded with the source `daemon`.
+- `external` from the project file applies when the daemon configuration is `external` itself (recorded as `daemon`), when `project.require_trust = false` (recorded as `project`), or when the trust store approves the file's current SHA-256 at the time of the call (recorded as `project`). The gate asks the trust store again and does not rely on the source label; a store that cannot be read counts as no approval.
+- Every other case runs `claude_p`.
+
+`claude_p` runs one `claude -p` child (`explore.bin.claude`, model `loop.claude_p.model`, at most `loop.claude_p.max_budget_usd`) in the repository root with read-only tools (`Read`, `Grep`, `Glob`), `EXPLORE_DEPTH=1` and `AIDEVASSIST_DECIDE_CHILD=1`, in one of the `loop.claude_p.max_children` slots it shares with concept lenses and decision children. When the child fails (slot wait, timeout, cancel, exit status, error answer, empty answer), the answer is `{"route":"claude"}` with the reason `timeout`, `canceled` or `failed`: the controlling session does the work itself. A failed child never switches to external. The loop sets no deadline of its own; the caller's request carries it. A request from a decision or loop child (`scope.decideChild`) or from a nested agent (`scope.depth` above zero) is refused before anything runs.
+
+`external` runs the egress checks in this order. Every check fails closed: an error counts as a failure, and a blocked call is an error, never a fallback to `claude_p`.
+
+1. `policy`: the backend rule above, run again.
+2. `origin`: every file path must be relative, clean and inside the repository. With `egress.tracked_only` (default true) it must be an exact name in the output of `git ls-files --cached` (the index counts; a directory or a glob never matches; 30 s timeout).
+3. `payload`: the caller's text and all files together hold at most 1 MiB (1048576 bytes). Files are never truncated.
+4. `origin`: the gate reads every file itself. A symlink anywhere in the path is refused, and only regular files are read, opened with `O_NOFOLLOW`. What was checked is exactly what may be sent.
+5. `secrets` (with `egress.gitleaks`, default true): `gitleaks stdin --no-banner --log-level error --redact --exit-code 3` (`explore.bin.gitleaks`) scans the text and every file over stdin. It runs in a private empty temporary directory, removed afterwards, with only `LC_ALL`, `PATH` and `HOME` in its environment, so a `.gitleaks.toml` or `.gitleaksignore` of the repository and an inherited `GITLEAKS_CONFIG` do not apply. Exit 0 passes, exit 3 blocks as a secret, and anything else (including the 30 s timeout) blocks as `gitleaks failed`. An inline `gitleaks:allow` comment in a tracked file still suppresses a finding.
+6. `strict_public_remote` (with `llm.strict_public_remote`, default false): any configured git remote blocks with the reason `remote <name> may be public; with llm.strict_public_remote = true every configured remote blocks because publicity cannot be decided offline`. A repository without a remote passes.
+7. `audit`: one line in `$XDG_STATE_HOME/aidevassist/egress.jsonl` (default `~/.local/state/aidevassist/egress.jsonl`; directory 0700, file 0600). If the line cannot be written, the call is blocked.
+
+An audit line holds `ts`, `repo`, `model` (the first entry of `llm.models`), `bytes`, `files`, `source`, `trustSha256` (the approved file hash when the source is `project`), `verdict` (`allowed` or `blocked`) and `check` (the blocking check). Blocked calls are written too, except policy blocks. No audit line, log message or block reason contains payload text, file content, secrets, gitleaks output, remote URLs or Claude's error output. In this milestone `verdict: "allowed"` means that every check passed and nothing was sent: the loop then returns "backend external is not implemented yet".
