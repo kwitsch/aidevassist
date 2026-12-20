@@ -64,3 +64,74 @@ func TestLensStatusAndKindWireNames(t *testing.T) {
 		t.Errorf("lens result JSON = %s", s)
 	}
 }
+
+func TestDelegateWireNames(t *testing.T) {
+	half := 0.5
+	choice := "a"
+
+	cases := map[string]struct {
+		v    any
+		want string
+	}{
+		"request": {
+			DelegateRequest[GateInput]{Scope: Scope{ProjectDir: "/p"}, Input: GateInput{Question: "q", Text: "t"}},
+			`{"scope":{"projectDir":"/p"},"input":{"question":"q","text":"t"}}`,
+		},
+		"gate output":            {GateOutput{Verdict: VerdictAccept, P: 0.9, Model: "m"}, `{"verdict":"accept","p":0.9,"model":"m"}`},
+		"rank input":             {RankInput{Criterion: "c", Items: []string{"x"}}, `{"criterion":"c","items":["x"]}`},
+		"rank input with levels": {RankInput{Criterion: "c", Items: []string{"x"}, Levels: []string{"lo", "hi"}}, `{"criterion":"c","items":["x"],"levels":["lo","hi"]}`},
+		"rank output": {
+			RankOutput{Items: []RankedItem{{Index: 1, Score: 2.5, Confidence: 0.5}}, Levels: 5, Model: "m"},
+			`{"items":[{"index":1,"score":2.5,"confidence":0.5}],"levels":5,"model":"m"}`,
+		},
+		"judge input":  {JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"lo"}}, `{"text":"t","criterion":"c","rubric":["lo"]}`},
+		"judge output": {JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m"}, `{"score":1,"confidence":0.5,"level":"mid","model":"m"}`},
+		"decide input": {
+			DecideInput{State: "s", Type: "choice", Instructions: "i", Options: map[string]string{"a": "first"}},
+			`{"state":"s","type":"choice","instructions":"i","options":{"a":"first"}}`,
+		},
+		"decide score input": {
+			DecideInput{State: "s", Type: "score", Instructions: "i", Levels: []string{"lo"}},
+			`{"state":"s","type":"score","instructions":"i","levels":["lo"]}`,
+		},
+		"decide noul output": {DecideOutput{Model: "m", Type: "noul", Noul: &half}, `{"model":"m","type":"noul","noul":0.5}`},
+		"decide choice output": {
+			DecideOutput{Model: "m", Type: "choice", Choice: &choice, Confidence: &half, Probabilities: map[string]float64{"a": 1}},
+			`{"model":"m","type":"choice","choice":"a","confidence":0.5,"probabilities":{"a":1}}`,
+		},
+		"decide score output": {
+			DecideOutput{Model: "m", Type: "score", Confidence: &half, Score: &half, Legend: map[string]string{"0": "lo"}},
+			`{"model":"m","type":"score","confidence":0.5,"score":0.5,"legend":{"0":"lo"}}`,
+		},
+	}
+
+	for name, c := range cases {
+		data, err := json.Marshal(c.v)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if string(data) != c.want {
+			t.Errorf("%s JSON = %s\nwant %s", name, data, c.want)
+		}
+	}
+}
+
+func TestDelegateConstants(t *testing.T) {
+	if CodeUpstream != "upstream" {
+		t.Errorf("CodeUpstream = %q", CodeUpstream)
+	}
+
+	if VerdictAccept != "accept" || VerdictReject != "reject" || VerdictUncertain != "uncertain" {
+		t.Errorf("verdicts = %q %q %q", VerdictAccept, VerdictReject, VerdictUncertain)
+	}
+
+	got := [...]int{MaxInstructionLength, MaxRankItems, MaxItemLength, MaxRankState, MaxChoiceOptions, MaxScoreLevels}
+	if want := [...]int{2000, 64, 4000, 100000, 255, 10}; got != want {
+		t.Errorf("limits = %v, want %v", got, want)
+	}
+
+	if Protocol != 1 {
+		t.Errorf("Protocol = %d, want 1", Protocol)
+	}
+}
