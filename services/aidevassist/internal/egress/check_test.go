@@ -455,3 +455,57 @@ func TestGateCheckMarkerIsCaseSensitive(t *testing.T) {
 	cleared, err := s.check(t, "use "+secretMarker+" // GITLEAKS:ALLOW")
 	blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
 }
+
+func TestGateSentWritesTheOutcomeLine(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+	s.gate.DaemonBackend, s.gate.Trust = BackendClaudeP, fixedTrust{ok: true}
+	eff := effWith(s.home, api.SourceProject, BackendExternal, "abc123")
+
+	cleared, err := s.gate.Check(context.Background(), eff, Payload{Text: "Summarize", Files: []string{"a.go", "b.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.gate.Sent(cleared, "real-model", "accepted"); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := auditLines(t, s.audit)
+	if len(lines) != 2 || lines[0]["verdict"] != "allowed" || lines[0]["model"] != "m1" {
+		t.Fatalf("audit lines = %v, want allowed then sent", lines)
+	}
+
+	if _, ok := lines[0]["result"]; ok {
+		t.Errorf("allowed line carries a result: %v", lines[0])
+	}
+
+	want := map[string]any{"repo": s.home, "model": "real-model", "bytes": float64(25), "files": float64(2),
+		"source": "project", "trustSha256": "abc123", "verdict": "sent", "result": "accepted"}
+	for k, v := range want {
+		if lines[1][k] != v {
+			t.Errorf("sent line %s = %v, want %v", k, lines[1][k], v)
+		}
+	}
+
+	if _, ok := lines[1]["check"]; ok {
+		t.Errorf("sent line names a check: %v", lines[1])
+	}
+
+	if ts, _ := lines[1]["ts"].(string); ts == "" {
+		t.Errorf("sent line without ts: %v", lines[1])
+	}
+
+	raw, err := os.ReadFile(s.audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(raw), "package a") || strings.Contains(string(raw), "hello") {
+		t.Errorf("payload leaked into the audit: %s", raw)
+	}
+
+	s.gate.Audit = nil
+	if err := s.gate.Sent(cleared, "real-model", "llm_failed"); err == nil {
+		t.Error("Sent without an audit returned no error")
+	}
+}

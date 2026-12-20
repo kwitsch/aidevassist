@@ -13,7 +13,7 @@ import (
 var errNoAudit = errors.New("no egress audit is configured")
 
 // auditEntry is one line of the egress audit. It never holds payload text, file content, secrets,
-// remote URLs or tool output.
+// remote URLs, answers or tool output.
 type auditEntry struct {
 	Time        string `json:"ts"`
 	Repo        string `json:"repo"`
@@ -24,6 +24,8 @@ type auditEntry struct {
 	TrustSHA256 string `json:"trustSha256,omitempty"`
 	Verdict     string `json:"verdict"`
 	Check       string `json:"check,omitempty"`
+	// Result is the outcome of a "sent" line: accepted, rejected, judge_failed or llm_failed.
+	Result string `json:"result,omitempty"`
 }
 
 // Check runs every check of one outside call in this order: policy, origin (paths), payload size
@@ -58,7 +60,19 @@ func (g *Gate) Check(ctx context.Context, eff *api.EffectiveConfig, p Payload) (
 		return nil, &Blocked{Check: "audit", Reason: "the egress audit could not be written"}
 	}
 
+	cleared.entry = entry
+
 	return cleared, nil
+}
+
+// Sent records the outcome of a cleared call: a second audit line like the allowed one, with the
+// verdict "sent", the model that answered (or the requested one when no answer came) and result
+// (accepted, rejected, judge_failed or llm_failed).
+func (g *Gate) Sent(c *Cleared, model, result string) error {
+	e := c.entry
+	e.Verdict, e.Model, e.Result = "sent", model, result
+
+	return g.writeAudit(e)
 }
 
 // checks runs the steps between policy and audit and records the payload bytes read so far.
