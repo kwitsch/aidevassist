@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,5 +137,53 @@ func TestMCPGateThroughTheDaemon(t *testing.T) {
 	raw, _ := json.Marshal(res.StructuredContent)
 	if err := json.Unmarshal(raw, &out); err != nil || out.Verdict != api.VerdictAccept || out.Model != "claude-haiku-5-5" {
 		t.Errorf("output = %s (%v), want accept from the claude decision model", raw, err)
+	}
+}
+
+// Spec criterion 5: a stdio session lists run_task and gets the handoff in claude_p mode.
+func TestMCPRunTaskHandsTheTaskBack(t *testing.T) {
+	bin, log := recordingClaude(t)
+	socket := startDaemonWith(t, fmt.Sprintf("[explore.bin]\nclaude = %q\n", bin))
+
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+	t.Setenv("EXPLORE_DEPTH", "")
+
+	s := mcpSession(t, socket, gitRepo(t, ""))
+
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tool *mcp.Tool
+
+	for _, tl := range list.Tools {
+		if tl.Name == "run_task" {
+			tool = tl
+		}
+	}
+
+	if tool == nil || tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.IdempotentHint {
+		t.Fatalf("run_task tool = %+v, want it listed, neither readOnly nor idempotent", tool)
+	}
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "run_task", Arguments: map[string]any{"instructions": "add a test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	var out api.LoopOutput
+
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil || out.Backend != "claude_p" || out.Route != "claude" || out.Reason != "subagent" || out.Path != "" || out.Bytes != 0 {
+		t.Errorf("output = %s (%v), want the subagent route", raw, err)
+	}
+
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the claude stand-in ran for run_task (%v)", err)
 	}
 }

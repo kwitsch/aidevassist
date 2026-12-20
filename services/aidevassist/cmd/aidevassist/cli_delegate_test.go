@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -106,7 +107,7 @@ func TestCLIDelegateBrokenInput(t *testing.T) {
 const loopClaude = "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n"
 
 func TestCLICommandsIncludeTheLoopTools(t *testing.T) {
-	for _, name := range []string{"summarize", "draft"} {
+	for _, name := range []string{"summarize", "draft", "run_task"} {
 		if !slices.Contains(cliCommands, name) {
 			t.Errorf("cliCommands lacks %s: %v", name, cliCommands)
 		}
@@ -155,5 +156,52 @@ func TestCLISummarizeAndDraftPrintThePath(t *testing.T) {
 		if raw, err := os.ReadFile(out.Path); err != nil || string(raw) != "a summary" {
 			t.Errorf("%s out file = %q (%v)", tool, raw, err)
 		}
+	}
+}
+
+// recordingClaude writes a claude stand-in that appends one line to log per run and answers
+// "a summary"; it returns the binary and the log path.
+func recordingClaude(t *testing.T) (bin, log string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	bin, log = filepath.Join(dir, "claude"), filepath.Join(dir, "claude.log")
+
+	script := "#!/bin/sh\necho ran >> '" + log + "'\ncat >/dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	return bin, log
+}
+
+// Spec criterion 2: in claude_p mode run_task prints the route to the controller and starts no child.
+func TestCLIRunTaskRoutesToTheController(t *testing.T) {
+	bin, log := recordingClaude(t)
+	socket := startDaemonWith(t, fmt.Sprintf("[explore.bin]\nclaude = %q\n", bin))
+	repo := gitRepo(t, "")
+
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+	t.Setenv("EXPLORE_DEPTH", "")
+	withStdin(t, `{"instructions":"add a test"}`)
+
+	stdout := mustRun(t, "cli", "run_task", "--socket", socket)
+
+	var out api.LoopOutput
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("run_task: %v (%q)", err, stdout)
+	}
+
+	if out.Backend != "claude_p" || out.Route != "claude" || out.Reason != "subagent" || out.Path != "" || out.Text != "" || out.Bytes != 0 {
+		t.Errorf("run_task = %+v", out)
+	}
+
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the claude stand-in ran for run_task (%v)", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(repo, ".git", "aidevassist", "out")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("run_task wrote an out directory (%v)", err)
 	}
 }
