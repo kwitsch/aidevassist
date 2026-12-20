@@ -1,7 +1,7 @@
 package api
 
-// DelegateRequest is the body of POST /v1/delegate/gate, /v1/delegate/rank, /v1/delegate/judge
-// and POST /v1/decide.
+// DelegateRequest is the body of POST /v1/delegate/gate, /v1/delegate/rank, /v1/delegate/judge,
+// /v1/delegate/summarize, /v1/delegate/draft and POST /v1/decide.
 type DelegateRequest[I any] struct {
 	Scope Scope `json:"scope"`
 	Input I     `json:"input"`
@@ -100,4 +100,31 @@ type DecideOutput struct {
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
 	Score         *float64           `json:"score,omitempty"`
 	Legend        map[string]string  `json:"legend,omitempty"`
+}
+
+// LoopInput is the input of the summarize and draft tools.
+type LoopInput struct {
+	Instructions string   `json:"instructions" jsonschema:"What to write: the summary's focus or the draft's task."`
+	Files        []string `json:"files,omitempty" jsonschema:"Repository files to work from, relative to the repository root."`
+}
+
+// LoopOutput is the output of the summarize and draft tools. Backend is claude_p or external: the
+// backend that answered, or the last one tried. Source is the source of the effective loop.backend
+// (default, daemon, project, project-untrusted). Route "claude" means the controlling session does
+// the work; Reason is timeout, canceled, failed, no_model or the egress block reason, Check the
+// egress check that blocked. Fallback (llm_failed, judge_rejected, judge_failed) says why claude_p
+// ran (or was due) after external; Model is the external model that answered and Judge the judge
+// verdict on its answer. Bytes counts the cleared bytes sent to llm.url (0 when nothing was sent).
+type LoopOutput struct {
+	Backend  string      `json:"backend"`
+	Source   string      `json:"source"`
+	Path     string      `json:"path,omitempty" jsonschema:"Absolute path of the file under .git/aidevassist/out/ that holds the full answer; read the answer from there."`
+	Text     string      `json:"text,omitempty" jsonschema:"The answer, present only when the out file could not be written."`
+	Route    string      `json:"route,omitempty"`
+	Reason   string      `json:"reason,omitempty"`
+	Check    string      `json:"check,omitempty"`
+	Fallback string      `json:"fallback,omitempty"`
+	Model    string      `json:"model,omitempty"`
+	Judge    *GateOutput `json:"judge,omitempty"`
+	Bytes    int         `json:"bytes"`
 }

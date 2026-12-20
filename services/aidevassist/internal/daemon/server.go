@@ -109,7 +109,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Grace:     2 * time.Second,
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, d1: judge, loop: newLoop(cfg, concept, store, audit), lenses: &lens.Env{
+	return &loadedConfig{cfg: cfg, at: at, d1: judge, loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,

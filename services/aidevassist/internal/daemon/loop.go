@@ -7,38 +7,46 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-// newLoop builds the generative loop of a configuration: claude is the concept lenses' runner and
-// the egress gate reads its checks from the daemon configuration.
-func newLoop(cfg *config.Config, claude *claudep.Runner, store projcfg.Trust, audit *obs.Log) *loop.Loop {
+// newLoop builds the generative loop of a configuration: claude is the concept lenses' runner, the
+// egress gate reads its checks from the daemon configuration, the [llm] settings go in as plain
+// values (only internal/loop builds the client) and judge is the configuration's decision client.
+func newLoop(cfg *config.Config, claude *claudep.Runner, judge delegate.Decider, store projcfg.Trust, audit *obs.Log) *loop.Loop {
 	model := ""
 	if models := cfg.Strings("llm.models"); len(models) > 0 {
 		model = models[0]
 	}
 
-	return &loop.Loop{Claude: claude, Gate: &egress.Gate{
-		Git:                projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
-		Gitleaks:           cfg.String("explore.bin.gitleaks"),
-		TrackedOnly:        cfg.Bool("egress.tracked_only"),
-		ScanSecrets:        cfg.Bool("egress.gitleaks"),
-		StrictPublicRemote: cfg.Bool("llm.strict_public_remote"),
-		DaemonBackend:      cfg.String("loop.backend"),
-		RequireTrust:       cfg.Bool("project.require_trust"),
-		Trust:              store,
-		Audit:              audit,
-		Model:              model,
-	}}
+	return &loop.Loop{
+		Claude: claude,
+		Gate: &egress.Gate{
+			Git:                projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+			Gitleaks:           cfg.String("explore.bin.gitleaks"),
+			TrackedOnly:        cfg.Bool("egress.tracked_only"),
+			ScanSecrets:        cfg.Bool("egress.gitleaks"),
+			StrictPublicRemote: cfg.Bool("llm.strict_public_remote"),
+			DaemonBackend:      cfg.String("loop.backend"),
+			RequireTrust:       cfg.Bool("project.require_trust"),
+			Trust:              store,
+			Audit:              audit,
+			Model:              model,
+		},
+		LLM:        loop.LLM{URL: cfg.String("llm.url"), TokenFile: cfg.String("llm.token_file"), MaxTokens: int(cfg.Int("llm.max_tokens"))},
+		Judge:      judge,
+		Thresholds: delegate.Thresholds{Accept: cfg.Float("gates.accept"), Reject: cfg.Float("gates.reject")},
+	}
 }
 
-// runLoop is the entry point of the D4 generative tools. It refuses recursion before any
+// runLoop is the entry point of the generative tools. It refuses recursion before any
 // configuration is read, resolves the project file and trust from one configuration snapshot, and
-// runs the loop. No HTTP route calls it yet; the D4 handler takes the per-connection call slot.
-func (d *Daemon) runLoop(ctx context.Context, scope api.Scope, req loop.Request) (*loop.Result, error) {
+// runs the loop.
+func (d *Daemon) runLoop(ctx context.Context, scope api.Scope, req loop.Request) (*api.LoopOutput, error) {
 	if !filepath.IsAbs(scope.ProjectDir) {
 		return nil, badRequest("scope.projectDir must be an absolute path")
 	}
