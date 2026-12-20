@@ -13,27 +13,38 @@ import (
 
 // Names of the delegate tools. /v1/decide has no MCP tool.
 const (
-	GateTool  = "gate"
-	RankTool  = "rank"
-	JudgeTool = "judge"
+	GateTool      = "gate"
+	RankTool      = "rank"
+	JudgeTool     = "judge"
+	SummarizeTool = "summarize"
+	DraftTool     = "draft"
 )
 
 const (
 	gateDescription  = "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds."
 	rankDescription  = "Order up to 64 short items by how well each meets a criterion, scored by the decision model."
 	judgeDescription = "Score a text against an ordered rubric of 1 to 10 levels with the decision model."
+
+	// loopNote is the shared part of the generative tools' descriptions.
+	loopNote = " The daemon chooses the backend (a claude -p child, or the external LLM after the egress checks)." +
+		" The full result is written to the file at `path` under .git/aidevassist/out/ and must be read from there;" +
+		" `text` appears only when that file could not be written." +
+		` route "claude" means: do the work yourself; this also follows an egress block (see check and reason).`
+	summarizeDescription = "Summarize repository files or a topic as the instructions ask." + loopNote
+	draftDescription     = "Write a draft (text, code or a message) as the instructions ask, from repository files." + loopNote
 )
 
 // addDelegate registers one delegate tool. Its calls go to the daemon with the session's scope as
-// it is: delegate tools take texts, not roots, so the client's roots are not asked for. Model
-// answers can vary, so the tools are not idempotent.
-func addDelegate[I, O any](server *mcp.Server, name, description string, output *jsonschema.Schema, scope api.Scope,
+// it is: delegate tools take texts and file names, not roots, so the client's roots are not asked
+// for. Gate, rank and judge only read (readOnly); summarize and draft write their out file. Model
+// answers can vary, so no tool is idempotent.
+func addDelegate[I, O any](server *mcp.Server, name, description string, output *jsonschema.Schema, readOnly bool, scope api.Scope,
 	call func(context.Context, api.DelegateRequest[I]) (*O, error),
 ) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:         name,
 		Description:  description,
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: false},
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: false},
 		InputSchema:  schemaFor[I](name + " input"),
 		OutputSchema: output,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in I) (*mcp.CallToolResult, O, error) {

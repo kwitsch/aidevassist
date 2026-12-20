@@ -29,11 +29,13 @@ type Daemon interface {
 	Gate(ctx context.Context, req api.DelegateRequest[api.GateInput]) (*api.GateOutput, error)
 	Rank(ctx context.Context, req api.DelegateRequest[api.RankInput]) (*api.RankOutput, error)
 	Judge(ctx context.Context, req api.DelegateRequest[api.JudgeInput]) (*api.JudgeOutput, error)
+	Summarize(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
+	Draft(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 }
 
-// NewServer returns the MCP server of one session with the tools explore, gate, rank and judge.
-// Each call goes to the daemon with the session's scope; explore extends it by the client's roots.
-// The server holds no domain logic.
+// NewServer returns the MCP server of one session with the tools explore, gate, rank, judge,
+// summarize and draft. Each call goes to the daemon with the session's scope; explore extends it by
+// the client's roots. The server holds no domain logic.
 func NewServer(d Daemon, scope api.Scope) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, nil)
 
@@ -47,9 +49,11 @@ func NewServer(d Daemon, scope api.Scope) *mcp.Server {
 		OutputSchema: outputSchema(),
 	}, t.explore)
 
-	addDelegate(server, GateTool, gateDescription, gateOutputSchema(), scope, d.Gate)
-	addDelegate(server, RankTool, rankDescription, schemaFor[api.RankOutput]("rank output"), scope, d.Rank)
-	addDelegate(server, JudgeTool, judgeDescription, schemaFor[api.JudgeOutput]("judge output"), scope, d.Judge)
+	addDelegate(server, GateTool, gateDescription, gateOutputSchema(), true, scope, d.Gate)
+	addDelegate(server, RankTool, rankDescription, schemaFor[api.RankOutput]("rank output"), true, scope, d.Rank)
+	addDelegate(server, JudgeTool, judgeDescription, schemaFor[api.JudgeOutput]("judge output"), true, scope, d.Judge)
+	addDelegate(server, SummarizeTool, summarizeDescription, schemaFor[api.LoopOutput]("summarize output"), false, scope, d.Summarize)
+	addDelegate(server, DraftTool, draftDescription, schemaFor[api.LoopOutput]("draft output"), false, scope, d.Draft)
 
 	return server
 }
