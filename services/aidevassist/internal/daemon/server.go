@@ -23,6 +23,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
@@ -42,6 +43,8 @@ type Options struct {
 	TrustPath string
 	// LogPath is the explore journal (JSONL). Empty disables it.
 	LogPath string
+	// AuditPath is the egress audit (JSONL). Empty disables it, and then every outside call is blocked.
+	AuditPath string
 	// Reload asks for a configuration reload with every value received (SIGHUP).
 	Reload <-chan struct{}
 }
@@ -54,6 +57,8 @@ type Daemon struct {
 	state atomic.Pointer[loadedConfig]
 	idle  idleTracker
 	log   *obs.Log
+	// audit is the egress audit; nil when Options.AuditPath is empty.
+	audit *obs.Log
 	pool  *lsp.Pool
 	cbm   *cbm.Frontends // nil in cli mode
 	graph *cbm.Service
@@ -72,9 +77,11 @@ type loadedConfig struct {
 	lenses *lens.Env
 	// d1 is the decision model client; its verdict cache lives as long as the configuration.
 	d1 *d1.Client
+	// loop runs the generative calls of this configuration.
+	loop *loop.Loop
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children *sched.Sched) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children *sched.Sched, store projcfg.Trust, audit *obs.Log) *loadedConfig {
 	judge := &d1.Client{
 		URL:       cfg.String("decide.url"),
 		TokenFile: cfg.String("decide.token_file"),
@@ -93,19 +100,22 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		},
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, d1: judge, lenses: &lens.Env{
-		Search: rg.Searcher{Bin: cfg.String("explore.bin.rg")},
-		LSP:    lens.PoolProvider{Pool: pool},
-		Graph:  graph,
-		Judge:  judge,
-		Concept: &claudep.Runner{
-			Bin:       cfg.String("explore.bin.claude"),
-			Model:     cfg.String("loop.claude_p.model"),
-			BudgetUSD: cfg.Float("loop.claude_p.max_budget_usd"),
-			Limit:     children,
-			Grace:     2 * time.Second,
-		},
-		Slots: make(chan struct{}, cfg.Int("explore.limits.rg")),
+	// One runner serves concept lenses and generative loops: same binary, model, budget and slots.
+	concept := &claudep.Runner{
+		Bin:       cfg.String("explore.bin.claude"),
+		Model:     cfg.String("loop.claude_p.model"),
+		BudgetUSD: cfg.Float("loop.claude_p.max_budget_usd"),
+		Limit:     children,
+		Grace:     2 * time.Second,
+	}
+
+	return &loadedConfig{cfg: cfg, at: at, d1: judge, loop: newLoop(cfg, concept, store, audit), lenses: &lens.Env{
+		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
+		LSP:     lens.PoolProvider{Pool: pool},
+		Graph:   graph,
+		Judge:   judge,
+		Concept: concept,
+		Slots:   make(chan struct{}, cfg.Int("explore.limits.rg")),
 	}}
 }
 
@@ -176,11 +186,17 @@ func New(opts Options) (*Daemon, error) {
 
 	now := time.Now()
 	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath), pool: newPool(cfg)}
+	// obs.Open("") writes nothing and reports success, so an empty path must stay nil: the gate
+	// blocks every outside call without an audit.
+	if opts.AuditPath != "" {
+		d.audit = obs.Open(opts.AuditPath)
+	}
+
 	d.graph, d.cbm = newGraph(cfg)
 	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.trust, d.audit))
 	d.idle.since = now
 
 	return d, nil
@@ -198,7 +214,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.trust, d.audit))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 
