@@ -38,12 +38,12 @@ Commands:
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
   cli health                              ask the daemon for its health
   cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
-  cli gate|rank|judge|decide [--project <dir>]
+  cli gate|rank|judge|decide|summarize|draft [--project <dir>]
                                           run a delegate tool, or one decision, with the JSON input from stdin
   cli measure [--journal <file>]           summarize the journal: error rate, warm share, latency, savings estimate
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   lsp warm                                fetch the TypeScript language server packages into the npx cache
-  mcp [--socket <path>]                   serve explore, gate, rank and judge to one Claude Code session over stdio
+  mcp [--socket <path>]                   serve explore, gate, rank, judge, summarize and draft to one Claude Code session over stdio
 
 `
 

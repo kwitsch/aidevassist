@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,5 +99,61 @@ func TestCLIDelegateBrokenInput(t *testing.T) {
 
 	if code, _, stderr := exec1(t, "cli", "rank", "--socket", socket); code != exitFailure || !strings.Contains(stderr, "not valid JSON") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+// loopClaude is a claude stand-in for generative calls: it answers "a summary".
+const loopClaude = "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n"
+
+func TestCLICommandsIncludeTheLoopTools(t *testing.T) {
+	for _, name := range []string{"summarize", "draft"} {
+		if !slices.Contains(cliCommands, name) {
+			t.Errorf("cliCommands lacks %s: %v", name, cliCommands)
+		}
+	}
+}
+
+func TestCLIDelegateUnknownToolIsAUsageError(t *testing.T) {
+	withStdin(t, "{}")
+
+	_, err := cliDelegate(context.Background(), "nonsense", filepath.Join(t.TempDir(), "none.sock"), t.TempDir(), "-")
+	if err == nil || !strings.Contains(err.Error(), "unknown delegate tool nonsense") || !strings.Contains(err.Error(), "usage:") {
+		t.Errorf("err = %v, want a usage error", err)
+	}
+}
+
+func TestCLISummarizeAndDraftPrintThePath(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte(loopClaude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	socket := startDaemonWith(t, fmt.Sprintf("[explore.bin]\nclaude = %q\n", bin))
+
+	t.Setenv("CLAUDE_PROJECT_DIR", gitRepo(t, ""))
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+	t.Setenv("EXPLORE_DEPTH", "")
+
+	for _, tool := range []string{"summarize", "draft"} {
+		withStdin(t, `{"instructions":"the parser"}`)
+
+		stdout := mustRun(t, "cli", tool, "--socket", socket)
+
+		var out api.LoopOutput
+		if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+			t.Fatalf("%s: %v (%q)", tool, err, stdout)
+		}
+
+		if out.Backend != "claude_p" || out.Path == "" || out.Text != "" || out.Route != "" || !strings.HasPrefix(filepath.Base(out.Path), tool+"-") {
+			t.Errorf("%s = %+v", tool, out)
+		}
+
+		if strings.Contains(stdout, `"text"`) {
+			t.Errorf("%s printed the text: %s", tool, stdout)
+		}
+
+		if raw, err := os.ReadFile(out.Path); err != nil || string(raw) != "a summary" {
+			t.Errorf("%s out file = %q (%v)", tool, raw, err)
+		}
 	}
 }
