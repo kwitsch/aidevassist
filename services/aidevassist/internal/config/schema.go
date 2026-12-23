@@ -65,6 +65,7 @@ func (k Key) IsExternal(value any) bool {
 const (
 	backendClaudeP  = "claude_p"
 	backendExternal = "external"
+	backendRoute    = "route"
 	backendTypesafe = "typesafe"
 )
 
@@ -84,8 +85,8 @@ var schema = []Key{
 	{Name: "llm.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "llm.models", Class: Strict, Kind: KindStrings, Default: []string{}},
 	{Name: "llm.strict_public_remote", Class: Strict, Kind: KindBool, Default: false},
-	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}, External: []string{backendExternal}},
-	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal}, Enum: []string{backendClaudeP, backendExternal}},
+	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal, backendRoute}, External: []string{backendExternal}},
+	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal, backendRoute}, Enum: []string{backendClaudeP, backendExternal, backendRoute}},
 	{Name: "loop.claude_p.model", Class: Strict, Default: "haiku"},
 	{Name: "loop.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 0.25, check: checkBudget},
 	{Name: "loop.claude_p.max_children", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},

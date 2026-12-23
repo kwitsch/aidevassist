@@ -805,3 +805,85 @@ func TestServeLoopRefusesAPayloadOverTheLimit(t *testing.T) {
 
 	e.noOutDir(t)
 }
+
+// routeBackend puts loop.backend = route into the daemon configuration and reloads it.
+func (e *loopEnv) routeBackend(t *testing.T) {
+	t.Helper()
+
+	raw, err := os.ReadFile(e.d.opts.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, e.d.opts.ConfigPath, "[loop]\nbackend = \"route\"\n\n"+string(raw))
+	e.d.reload()
+
+	if got := e.d.config().String("loop.backend"); got != egress.BackendRoute {
+		t.Fatalf("loop.backend = %q after the reload, want route", got)
+	}
+}
+
+// With the route backend every generative tool hands the work back: no child, nothing sent, no
+// audit line, no out file. The environment's project file asks for external, which is not approved.
+func TestServeLoopRouteHandsBackWithoutAChild(t *testing.T) {
+	for name, c := range map[string]struct {
+		source      string
+		projectFile bool
+	}{
+		"unapproved external project": {api.SourceProjectUntrusted, true},
+		"no project file":             {api.SourceDaemon, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLoopEnv(t, true)
+			e.routeBackend(t)
+
+			if !c.projectFile {
+				if err := os.Remove(filepath.Join(e.repo, ".aidevassist.toml")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			want := api.LoopOutput{Backend: "route", Source: c.source, Route: loop.RouteClaude, Reason: "policy"}
+			body := loopBody(e.repo, "add a test", "a.ts")
+			answers := func(path string) {
+				t.Helper()
+
+				// The first answer of an untrusted project file also carries its once-per-session note.
+				code, raw := e.post(t, path, body)
+				out := decodeOut(t, raw)
+				out.Note = ""
+
+				if code != http.StatusOK || *out != want {
+					t.Errorf("%s: status %d, answer %s; want %+v", path, code, raw, want)
+				}
+			}
+
+			answers("/v1/delegate/run_task")
+			e.refusesRepeat(t, body)
+
+			// summarize and draft are not remembered.
+			for range 2 {
+				answers("/v1/delegate/summarize")
+				answers("/v1/delegate/draft")
+			}
+
+			if e.claudeRan() {
+				t.Error("claude started with the route backend")
+			}
+
+			if n := e.hits.Load(); n != 0 {
+				t.Errorf("[llm] got %d requests, want 0", n)
+			}
+
+			if n := e.decisions.Load(); n != 0 {
+				t.Errorf("decide.url got %d requests, want 0", n)
+			}
+
+			if _, err := os.Stat(e.audit); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("audit: %v, want no audit file", err)
+			}
+
+			e.noOutDir(t)
+		})
+	}
+}
