@@ -14,6 +14,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -160,15 +161,15 @@ func writeAdmitError(w http.ResponseWriter, tool string, scope api.Scope, err er
 func (d *Daemon) gate(ctx context.Context, state *loadedConfig, in api.GateInput) (*api.GateOutput, error) {
 	t := delegate.Thresholds{Accept: state.cfg.Float("gates.accept"), Reject: state.cfg.Float("gates.reject")}
 
-	return delegate.Gate(ctx, state.d1, t, in)
+	return gates.Gate(ctx, state.d1, t, in)
 }
 
 func (d *Daemon) rank(ctx context.Context, state *loadedConfig, in api.RankInput) (*api.RankOutput, error) {
-	return delegate.Rank(ctx, state.d1, in)
+	return gates.Rank(ctx, state.d1, in)
 }
 
 func (d *Daemon) judge(ctx context.Context, state *loadedConfig, in api.JudgeInput) (*api.JudgeOutput, error) {
-	return delegate.Judge(ctx, state.d1, in)
+	return gates.Judge(ctx, state.d1, in)
 }
 
 func (d *Daemon) decide(ctx context.Context, state *loadedConfig, in api.DecideInput) (*api.DecideOutput, error) {
