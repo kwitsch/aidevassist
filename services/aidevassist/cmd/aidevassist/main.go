@@ -48,7 +48,7 @@ Commands:
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
   lsp warm                                fetch the TypeScript language server packages into the npx cache
-  mcp [--socket <path>]                   serve explore, gate, rank, judge, summarize, draft and run_task to one Claude Code session over stdio
+  mcp [--socket <path>]                   serve explore, gate, rank, judge, size, summarize, draft and run_task to one Claude Code session over stdio
 
 `
 

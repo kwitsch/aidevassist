@@ -167,8 +167,8 @@ func TestCLIUsage(t *testing.T) {
 		t.Errorf("usage = %q, want the delegate line", stderr)
 	}
 
-	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gate|rank|judge|size|decide|summarize|draft|run_task") || !strings.Contains(stdout, "serve explore, gate, rank, judge, summarize, draft and run_task") {
-		t.Errorf("help = %q, want the delegate subcommands and the seven MCP tools", stdout)
+	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gate|rank|judge|size|decide|summarize|draft|run_task") || !strings.Contains(stdout, "serve explore, gate, rank, judge, size, summarize, draft and run_task") {
+		t.Errorf("help = %q, want the delegate subcommands and the eight MCP tools", stdout)
 	}
 }
 

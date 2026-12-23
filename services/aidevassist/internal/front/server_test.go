@@ -29,11 +29,12 @@ type fakeDaemon struct {
 	started chan struct{}
 	ctxErr  chan error
 
-	// delegated records the delegate requests in order; gate, rank, judge, summarize, draft and run_task answer them.
+	// delegated records the delegate requests in order; gate, rank, judge, size, summarize, draft and run_task answer them.
 	delegated []any
 	gate      *api.GateOutput
 	rank      *api.RankOutput
 	judge     *api.JudgeOutput
+	size      *api.SizeOutput
 	loop      *api.LoopOutput
 	advise    *api.AdviseOutput
 }
@@ -83,6 +84,12 @@ func (f *fakeDaemon) Judge(_ context.Context, req api.DelegateRequest[api.JudgeI
 	f.record(req)
 
 	return f.judge, f.err
+}
+
+func (f *fakeDaemon) Size(_ context.Context, req api.DelegateRequest[api.SizeInput]) (*api.SizeOutput, error) {
+	f.record(req)
+
+	return f.size, f.err
 }
 
 func (f *fakeDaemon) Summarize(_ context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
@@ -198,8 +205,8 @@ func TestToolListing(t *testing.T) {
 
 	slices.Sort(names)
 
-	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,run_task,summarize" {
-		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank, run_task and summarize", names)
+	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,run_task,size,summarize" {
+		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank, run_task, size and summarize", names)
 	}
 
 	tool := tools[ToolName]
@@ -225,6 +232,7 @@ func TestToolListing(t *testing.T) {
 		GateTool:  "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds.",
 		RankTool:  "Order up to 64 short items by how well each meets a criterion, scored by the decision model.",
 		JudgeTool: "Score a text against an ordered rubric of 2 to 10 levels with the decision model.",
+		SizeTool:  "Say how large a task is (S, M, L or XL) or, with scale \"step\", how complex one plan step is (trivial, standard or complex), as picked by the decision model. confident is false when the probability of the answer is below 0.5: keep the answer or judge yourself.",
 	}
 
 	for name, want := range descriptions {
