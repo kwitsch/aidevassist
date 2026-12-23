@@ -52,6 +52,33 @@ func TestRedactHidesTheEndpoint(t *testing.T) {
 	}
 }
 
+// absoluteEndpoint reports whether the address is an http or https URL with a host. redact can
+// only find the host of such an address, and without a scheme the client quotes the host alone.
+func absoluteEndpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+}
+
+func TestAbsoluteEndpoint(t *testing.T) {
+	for endpoint, want := range map[string]bool{
+		"http://decide.test:8080/v1": true,
+		"https://decide.test":        true,
+		"decide.test:8080":           false,
+		"decide.test":                false,
+		"//decide.test:8080":         false,
+		"192.0.2.7:8080":             false,
+		"ftp://decide.test":          false,
+		"http://:8080":               false,
+		"http:decide.test":           false,
+		"http://decide.test:port/v1": false,
+	} {
+		if got := absoluteEndpoint(endpoint); got != want {
+			t.Errorf("absoluteEndpoint(%q) = %v, want %v", endpoint, got, want)
+		}
+	}
+}
+
 // TestLiveCatalog asks every fixture of policy/fixtures at the decision model named by
 // AIDEVASSIST_LIVE_DECIDE_URL. Run it with -count=1: the test cache knows neither the fixtures nor
 // the endpoint.
@@ -59,6 +86,11 @@ func TestLiveCatalog(t *testing.T) {
 	endpoint := os.Getenv("AIDEVASSIST_LIVE_DECIDE_URL")
 	if endpoint == "" {
 		t.Skip("AIDEVASSIST_LIVE_DECIDE_URL is not set")
+	}
+
+	// The message holds neither the value nor the parse error, which quotes it.
+	if !absoluteEndpoint(endpoint) {
+		t.Fatal("AIDEVASSIST_LIVE_DECIDE_URL is not an http or https URL with a host")
 	}
 
 	key, _ := config.Lookup("decide.model")
