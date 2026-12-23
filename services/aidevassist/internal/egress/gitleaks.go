@@ -109,7 +109,7 @@ func (g *Gate) runGitleaks(ctx context.Context, dir string, window []byte) error
 	cmd := exec.CommandContext(ctx, g.Gitleaks, "stdin", "--no-banner", "--log-level", "error", "--redact", "--exit-code", "3")
 	cmd.Dir = dir
 	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
-	cmd.Stdin = io.MultiReader(strings.NewReader(gitleaksPrefix), bytes.NewReader(window))
+	cmd.Stdin = gitleaksInput(window)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	// A child that keeps the output pipes open must not hold the call past the kill.
 	cmd.WaitDelay = time.Second
@@ -144,9 +144,9 @@ func gitleaksBody(text string, files []File) []byte {
 	return buf.Bytes()
 }
 
-// gitleaksInput is what gitleaks reads of an input that fits one window.
-func gitleaksInput(text string, files []File) io.Reader {
-	return io.MultiReader(strings.NewReader(gitleaksPrefix), bytes.NewReader(gitleaksBody(text, files)))
+// gitleaksInput is what gitleaks reads of one window: gitleaksPrefix, then the window.
+func gitleaksInput(window []byte) io.Reader {
+	return io.MultiReader(strings.NewReader(gitleaksPrefix), bytes.NewReader(window))
 }
 
 // gitleaksWindows splits body into windows that each fit, behind gitleaksPrefix, into one chunk of

@@ -111,7 +111,7 @@ func liveText(n, at int, token string) string {
 func liveInput(t *testing.T, jobs []*scanJob) string {
 	t.Helper()
 
-	raw, err := io.ReadAll(gitleaksInput("", sharedFiles(jobs)))
+	raw, err := io.ReadAll(gitleaksInput(gitleaksBody("", sharedFiles(jobs))))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -143,7 +143,7 @@ func TestGateScanSecretsStopsWithTheContext(t *testing.T) {
 // No file signature may sit at its expected offset, or gitleaks skips the input as a binary file.
 // The farthest one is that of tar, at offset 257.
 func TestGitleaksInputStartsWithNewlines(t *testing.T) {
-	raw, err := io.ReadAll(gitleaksInput("MZ", nil))
+	raw, err := io.ReadAll(gitleaksInput(gitleaksBody("MZ", nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

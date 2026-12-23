@@ -443,7 +443,7 @@ func TestScanQueueNext(t *testing.T) {
 					order = append(order, j.text)
 				}
 
-				raw, err := io.ReadAll(gitleaksInput("", sharedFiles(jobs)))
+				raw, err := io.ReadAll(gitleaksInput(gitleaksBody("", sharedFiles(jobs))))
 				if err != nil {
 					t.Fatal(err)
 				}

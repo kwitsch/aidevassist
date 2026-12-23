@@ -164,7 +164,7 @@ func (g *Gate) scanEach(jobs []*scanJob) {
 	wg.Wait()
 }
 
-// sharedFiles are the texts of a shared run as gitleaksInput takes them.
+// sharedFiles are the texts of a shared run as gitleaksBody takes them.
 func sharedFiles(jobs []*scanJob) []File {
 	files := make([]File, len(jobs))
 	for i, job := range jobs {
@@ -183,8 +183,8 @@ func (q *scanQueue) next() []*scanJob {
 
 	q.waiting = slices.DeleteFunc(q.waiting, func(job *scanJob) bool { return job.ctx.Err() != nil })
 
-	// What gitleaksInput writes: the prefix and a newline after the empty text, then each text with
-	// its gap and a newline.
+	// What gitleaks reads: the prefix, then gitleaksBody, that is a newline after the empty text and
+	// each text with its gap and a newline.
 	n, size := 0, len(gitleaksPrefix)+1
 
 	for n < len(q.waiting) && n < maxShared {
