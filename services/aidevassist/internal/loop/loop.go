@@ -8,9 +8,10 @@
 // backend is switched silently. The same holds when the check of a remote decision endpoint blocks the
 // judge: the task was sent then, but its answer stays unjudged and is not returned. With
 // Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
-// subagent. Before either backend is used, a prompt and files over 1 MiB, or a file that cannot be
-// read as a regular file, is refused with ErrInvalidRequest; only a claude_p call with
-// Request.Subagent has no such limit.
+// subagent. route runs no model at all: every call routes to claude with the reason policy, and it
+// has no size or file check. Before claude_p or external is used, a prompt and files over 1 MiB, or
+// a file that cannot be read as a regular file, is refused with ErrInvalidRequest; only a claude_p
+// call with Request.Subagent has no such limit.
 package loop
 
 import (
@@ -46,6 +47,8 @@ const (
 	reasonNoModel = "no_model"
 	// reasonSubagent routes a Request.Subagent call to claude wherever claude_p would run a child.
 	reasonSubagent = "subagent"
+	// reasonPolicy is the reason of the route backend: loop.backend hands every call to claude.
+	reasonPolicy = "policy"
 )
 
 // Judge questions about an external answer, asked together in one request.
@@ -114,6 +117,12 @@ func (l *Loop) Run(ctx context.Context, eff *api.EffectiveConfig, req Request) (
 	}
 
 	d := l.Gate.Policy(eff)
+
+	// The route backend starts no child and reads and sends nothing, so it has no limit.
+	if d.Backend == egress.BackendRoute {
+		return &api.LoopOutput{Backend: d.Backend, Source: d.Source, Route: RouteClaude, Reason: reasonPolicy}, nil
+	}
+
 	external := d.Backend == egress.BackendExternal
 
 	// A claude_p subagent call starts no child and sends nothing, so it has no limit.
