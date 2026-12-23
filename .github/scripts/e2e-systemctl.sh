@@ -2,9 +2,9 @@
 # Usage: systemctl --user [--quiet] <verb> [--now] <unit>
 # systemctl stub of the install E2E (.github/scripts/install-e2e.sh), copied into the test image as /opt/e2e/bin/systemctl because
 # the container has no systemd user manager. Every call is appended to /tmp/e2e-systemd/calls.log. The socket and service verbs
-# install.sh uses start, stop and signal `aidevassist daemon --foreground` (socket path from AIDEVASSIST_SOCKET); any other call
-# fails and is also appended to /tmp/e2e-systemd/unexpected.log, which the E2E checks after every run, because install.sh
-# calls systemctl inside conditions where a plain failure would read as "inactive".
+# install.sh uses start and stop `aidevassist daemon --foreground` (socket path from AIDEVASSIST_SOCKET); any other call fails and
+# is also appended to /tmp/e2e-systemd/unexpected.log, which the E2E checks after every run, because install.sh calls systemctl
+# inside conditions where a plain failure would read as "inactive".
 set -euo pipefail
 
 readonly S=/tmp/e2e-systemd
@@ -80,13 +80,17 @@ show-environment | daemon-reload) ;;
 "is-active aidevassist.service")
   running
   ;;
+# the foreground daemon stands for the socket: a listening socket is a running daemon
+"is-active aidevassist.socket")
+  running
+  ;;
+"reset-failed aidevassist.service aidevassist.socket") ;;
+"start aidevassist.socket")
+  running || start_daemon
+  ;;
 "restart aidevassist.service")
   stop_daemon
   start_daemon
-  ;;
-"reload aidevassist.service")
-  running || die "reload: the daemon is not running"
-  kill -HUP "$(cat "$S/pid")"
   ;;
 "stop aidevassist.service")
   stop_daemon

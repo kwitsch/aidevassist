@@ -69,8 +69,6 @@ Nothing here is started. Start only on the user's word.
 
 Recorded in the PR texts; there is no compatibility promise below 1.0.
 
-- R3c F1: strict `config show` blocks repair. R3c F2: the daemon is restarted before `configure`.
-- R3d F1 and F2 (see PR #30).
 - Binary PR F5: `lsp warm` uses the environment of the user, the daemon a minimal one (see PR #32).
 - D2c F2 and F3: no cap below the `claude_p` cut; the upstream error log may contain input through claude error tails.
 - D4a F1: an oversized judge prompt is still sent externally once.

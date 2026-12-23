@@ -89,10 +89,11 @@ TO_INSTALL=()
 PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
-BINARY_CHANGED=0
 SUMMARY=()       # "name<TAB>state" per step, filled by record_step
-CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
-CONFIG_ERROR=""  # message of the last failed config set
+CONFIG_CHANGED=0 # 1 when configure_repair changed the file or the `config show` snapshot differs after configure
+CONFIG_ERROR=""  # message of the last failed config set or config unset
+CHECK_OUT=""     # output of the last config_check
+GIVEN_VALUE=""   # value of the --set last found by config_value_given
 ENTRY_VALUE=""   # value and source of the key last found by config_entry
 ENTRY_SOURCE=""
 # uninstall plan, filled by plan_uninstall: 1 when ~/.local/bin/aidevassist exists
@@ -101,8 +102,10 @@ RM_BINARY=0
 RM_UNITS=()
 # uninstall plan: 1 when claude lists the plugin
 RM_PLUGIN=0
-# uninstall plan: why the plugin is left alone (claude is missing)
+# uninstall plan: why the plugin is left alone (claude is missing, or it cannot list its plugins)
 PLUGIN_NOTE=""
+# uninstall plan: 1 when `claude plugin list` failed, so that nobody knows whether the plugin is installed
+PLUGIN_UNKNOWN=0
 # uninstall plan (--purge): the existing configuration and state directories
 RM_DIRS=()
 # uninstall plan (--purge): logged tool paths that pass purge_path_ok and exist
@@ -128,7 +131,7 @@ Options:
   --purge             with --uninstall: also remove configuration, state and the tools this script installed
   -h, --help          show this help
 
-Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
+Exit codes: 1 a step failed after installation started or the uninstall could not tell whether the plugin is installed, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
 EOF
 }
 
@@ -460,10 +463,12 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
-# plugin_installed: succeeds when Claude Code lists the aidevassist plugin.
+# plugin_installed: 0 when Claude Code lists the aidevassist plugin, 1 when it does not, 2 when `claude plugin list` failed.
 plugin_installed() {
+  local out
   # claude reads stdin; in `curl | bash` that is the script itself
-  claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""
+  out=$(claude plugin list --json </dev/null) || return 2
+  grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\"" <<<"$out" || return 1
 }
 
 # decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
@@ -741,12 +746,26 @@ install_tools() {
   for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
+# restart_marker: path of the file that says a daemon restart is due. It lies next to the installed-tools log.
+restart_marker() {
+  local log
+  log=$(tools_log)
+  printf '%s\n' "${log%/*}/restart-pending"
+}
+
+# mark_restart: records that the running daemon has to be restarted. Called before each change that needs it, so that a run that stops
+# after the change leaves the restart to the next run (start_units removes the file). A failure ends the installation (exit 1).
+mark_restart() {
+  local marker
+  marker=$(restart_marker)
+  { mkdir -p "${marker%/*}" && : >"$marker"; } || die "$EXIT_FAILED" "could not write $marker"
+}
+
 # install_binary: stages the release binary next to its target, checks that it reports the release version, then moves it
 # into place (the probe runs next to the target because the temporary directory may be mounted noexec). A byte-equal
-# installed binary is left alone. Sets BINARY_CHANGED.
+# installed binary is left alone. Marks a restart before the replacement.
 install_binary() {
   local bin="$HOME/.local/bin" staged="$HOME/.local/bin/.aidevassist.new" had=0
-  BINARY_CHANGED=0
   if [ -e "$bin/aidevassist" ] && [ -x "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
     log "  aidevassist ${VERSION#v} unchanged"
     record_step aidevassist unchanged
@@ -760,8 +779,8 @@ install_binary() {
     rm -f -- "$staged"
     die "$EXIT_FAILED" "the downloaded aidevassist does not report version ${VERSION#v}"
   fi
+  mark_restart
   mv -fT "$staged" "$bin/aidevassist"
-  BINARY_CHANGED=1
   if [ "$had" = 1 ]; then
     log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
     record_step aidevassist updated
@@ -776,9 +795,9 @@ user_systemctl() {
   systemctl --user "$@" </dev/null || die "$EXIT_FAILED" "systemctl --user $* failed"
 }
 
-# install_units: replaces only the unit files that differ from the release (stage next to the target, then mv -f), reloads systemd
-# when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
-# changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
+# install_units: replaces only the unit files that differ from the release (stage next to the target, then mv -f) and reloads systemd when
+# a file changed; start_units activates them after the configuration. The units line of the installed-tools log is written last and only
+# when its value changes.
 install_units() {
   local dir unit verb changed=0 sums paths result=unchanged i=0
   dir=$(units_dir)
@@ -794,20 +813,40 @@ install_units() {
     # ask again only when the file changed since check_units approved it
     if [ "$(unit_state "$dir/$unit")" != "${APPROVED_UNIT_STATE[i-1]:-}" ]; then check_unit "$unit" $((i - 1)); fi
     cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
+    mark_restart
     mv -fT "$dir/.$unit.new" "$dir/$unit"
     changed=1
     log "  $unit $verb"
     if [ "$verb" = updated ] || [ "$result" = unchanged ]; then result=$verb; fi
   done
   if [ "$changed" = 1 ]; then user_systemctl daemon-reload; fi
-  systemctl --user is-enabled --quiet aidevassist.socket </dev/null || user_systemctl enable --now aidevassist.socket
-  if { [ "$BINARY_CHANGED" = 1 ] || [ "$changed" = 1 ]; } && systemctl --user is-active --quiet aidevassist.service </dev/null; then
-    user_systemctl restart aidevassist.service
-  fi
   sums="$(sha256_of "$dir/aidevassist.socket"),$(sha256_of "$dir/aidevassist.service")"
   paths="$dir/aidevassist.socket,$dir/aidevassist.service"
   if [ "$(log_entry units)" != "$(printf '%s\t%s' "$sums" "$paths")" ]; then write_log_entry units "$sums" "$paths"; fi
   record_step units "$result"
+}
+
+# start_units: makes sure that the socket is enabled and listening, and restarts an active daemon once if a restart is due.
+start_units() {
+  local active=0 marker
+  marker=$(restart_marker)
+  if systemctl --user is-active --quiet aidevassist.service </dev/null; then active=1; fi
+  if ! systemctl --user is-enabled --quiet aidevassist.socket </dev/null; then
+    user_systemctl enable --now aidevassist.socket
+  elif [ "$active" = 0 ] && ! systemctl --user is-active --quiet aidevassist.socket </dev/null; then
+    # A daemon that kept failing, for example on an invalid config.toml, takes its socket down with it. reset-failed clears the
+    # start limit; it fails for a unit that is not loaded, which has no limit to clear, so only start decides.
+    systemctl --user reset-failed aidevassist.service aidevassist.socket </dev/null 2>/dev/null || true
+    user_systemctl start aidevassist.socket
+    log "  aidevassist.socket started"
+  fi
+  if [ -e "$marker" ]; then
+    if [ "$active" = 1 ]; then
+      user_systemctl restart aidevassist.service
+      log "  aidevassist.service restarted"
+    fi
+    rm -f -- "$marker"
+  fi
 }
 
 # config_snapshot: prints the full `config show` output (key TAB value TAB source TAB class TAB note per line); a failure ends the
@@ -835,9 +874,10 @@ config_entry() {
   return 1
 }
 
-# config_set_raw <key> <value>: an unconditional `config set`; CONFIG_ERROR holds the message of a failed call.
+# config_set_raw <key> <value>: an unconditional `config set`, with a restart marked first; CONFIG_ERROR holds the message of a failed call.
 config_set_raw() {
   local bin="$HOME/.local/bin/aidevassist"
+  mark_restart
   CONFIG_ERROR=$("$bin" config set "$1" "$2" </dev/null 2>&1) || return 1
 }
 
@@ -861,13 +901,65 @@ logged_path() {
   done
 }
 
-# config_value_given <key>: succeeds when a --set names the key.
+# config_value_given <key>: succeeds when a --set names the key and sets GIVEN_VALUE to the value of the last one.
 config_value_given() {
-  local kv
+  local kv rc=1
+  GIVEN_VALUE=""
   for kv in "${CONFIG_VALUES[@]}"; do
-    if [ "${kv%%=*}" = "$1" ]; then return 0; fi
+    if [ "${kv%%=*}" = "$1" ]; then
+      GIVEN_VALUE=${kv#*=}
+      rc=0
+    fi
   done
-  return 1
+  return "$rc"
+}
+
+# config_check: runs `config check --format tsv` and stores its findings in CHECK_OUT, one line each: "invalid TAB key TAB reason" or
+# "missing TAB key TAB default TAB prompt". Exit 0 (none) and 3 (some) are answers, any other code is a step failure.
+config_check() {
+  local bin="$HOME/.local/bin/aidevassist" rc=0
+  CHECK_OUT=$("$bin" config check --format tsv </dev/null) || rc=$?
+  case $rc in
+  0 | 3) ;;
+  *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
+  esac
+}
+
+# configure_repair: the daemon and `config show` refuse a file with an unknown or invalid key, so these go first. A key named by --set gets
+# that value; the others are listed and removed after one question (--yes removes without asking). A declined removal, or no terminal
+# without --yes, exits 3 and removes nothing. Only keys `config check` calls invalid are removed.
+configure_repair() {
+  local bin="$HOME/.local/bin/aidevassist" line key rest i keys=() reasons=()
+  config_check
+  while IFS= read -r line; do
+    case $line in invalid$'\t'*) ;; *) continue ;; esac
+    rest=${line#*$'\t'}
+    key=${rest%%$'\t'*}
+    if config_value_given "$key"; then
+      config_set_raw "$key" "$GIVEN_VALUE" || die "$EXIT_USAGE" "--set $key=$GIVEN_VALUE: $CONFIG_ERROR"
+      CONFIG_CHANGED=1
+      log "  $key replaced by --set"
+      continue
+    fi
+    keys+=("$key")
+    reasons+=("${rest#*$'\t'}")
+  done <<<"$CHECK_OUT"
+  [ ${#keys[@]} -gt 0 ] || return 0
+  log "  The configuration file has keys this version does not accept:"
+  for i in "${!keys[@]}"; do log "    ${keys[i]}: ${reasons[i]}"; done
+  if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
+    die "$EXIT_CONFIG" "invalid configuration keys: ${keys[*]} (run the installer in a terminal or with --yes to remove them, or repair them with aidevassist config set or aidevassist config unset)"
+  fi
+  ask_yes_no "Remove them? Removed settings fall back to their defaults." ||
+    die "$EXIT_CONFIG" "the daemon does not start with these keys: ${keys[*]}; repair them with aidevassist config set or aidevassist config unset"
+  for key in "${keys[@]}"; do
+    mark_restart
+    CONFIG_ERROR=$("$bin" config unset "$key" </dev/null 2>&1) || die "$EXIT_FAILED" "config unset $key failed: $CONFIG_ERROR"
+    CONFIG_CHANGED=1
+    log "  removed $key"
+  done
+  config_check
+  case $'\n'$CHECK_OUT in *$'\n'invalid$'\t'*) die "$EXIT_FAILED" "aidevassist config check still reports invalid keys" ;; esac
 }
 
 # configure_tools: writes the paths of the tools in the installed-tools log. A key named by --set wins; a path that is not executable
@@ -923,32 +1015,29 @@ ask_value() {
   done
 }
 
-# configure_missing: loops over `config check --format tsv` (lines: key TAB default TAB prompt) until it reports nothing.
-# Exit 0 is done, 3 is a question round, any other code is a step failure. Without --yes and without a terminal it dies before
+# configure_missing: loops over the "missing TAB key TAB default TAB prompt" lines of config_check until there is none; each round is a
+# question round. A line of any other kind is a step failure. Without --yes and without a terminal it dies before
 # asking anything and lists every key of the round. A key that is still reported after its config set is a failure (progress guard).
 configure_missing() {
-  local bin="$HOME/.local/bin/aidevassist" asked=" " round out rc line key rest default prompt keys=()
+  local asked=" " round line key rest default prompt keys=()
   while :; do
-    rc=0
-    out=$("$bin" config check --format tsv </dev/null) || rc=$?
-    case $rc in
-    0) return 0 ;;
-    3) ;;
-    *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
-    esac
+    config_check
+    [ -n "$CHECK_OUT" ] || return 0
+    keys=()
+    while IFS= read -r line; do
+      case $line in missing$'\t'*) ;; *) die "$EXIT_FAILED" "unexpected output of aidevassist config check: $line" ;; esac
+      rest=${line#*$'\t'}
+      keys+=("${rest%%$'\t'*}")
+    done <<<"$CHECK_OUT"
     if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
-      keys=()
-      while IFS= read -r line; do
-        if [ -n "$line" ]; then keys+=("${line%%$'\t'*}"); fi
-      done <<<"$out"
       die "$EXIT_CONFIG" "configuration values are missing: ${keys[*]} (pass --set key=value for each, or run the installer in a terminal)"
     fi
     round=" "
     while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      key=${line%%$'\t'*}
-      case $round in *" $key "*) continue ;; esac
       rest=${line#*$'\t'}
+      key=${rest%%$'\t'*}
+      case $round in *" $key "*) continue ;; esac
+      rest=${rest#*$'\t'}
       default=${rest%%$'\t'*}
       prompt=${rest#*$'\t'}
       case $asked in *" $key "*) die "$EXIT_FAILED" "config set $key did not satisfy config check" ;; esac
@@ -959,33 +1048,35 @@ configure_missing() {
         ask_value "$key" "$default" "$prompt"
       fi
       round+="$key "
-    done <<<"$out"
+    done <<<"$CHECK_OUT"
     asked+=${round# }
   done
 }
 
-# configure: writes tool paths and --set values through the binary, asks for or defaults the keys `config check` still reports, then reloads an active daemon when the configuration changed
-# (compared by the `config show` output before and after). Every step is idempotent: a second run writes and reloads nothing.
+# configure: repairs a file the binary refuses, writes tool paths and --set values through the binary and asks for or defaults the keys
+# `config check` still reports. The first `config show` snapshot is possible only after the repair, so the summary reports a change when the
+# repair changed the file or the snapshots differ. Every step is idempotent: a second run writes nothing. start_units restarts the daemon.
 configure() {
-  local before after
+  local before after marker due=0
   log "Configuration:"
+  CONFIG_CHANGED=0
+  marker=$(restart_marker)
+  if [ -e "$marker" ]; then due=1; fi
+  configure_repair
   before=$(config_snapshot)
   configure_tools
   configure_values
   configure_missing
   after=$(config_snapshot)
-  CONFIG_CHANGED=0
   if [ "$after" != "$before" ]; then CONFIG_CHANGED=1; fi
   if [ "$CONFIG_CHANGED" = 1 ]; then
     log "  configuration updated"
     record_step config updated
   else
+    # config_set_raw marks before it writes; a write that changed nothing needs no restart.
+    if [ "$due" = 0 ]; then rm -f -- "$marker"; fi
     log "  configuration unchanged"
     record_step config unchanged
-  fi
-  if [ "$CONFIG_CHANGED" = 1 ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
-    user_systemctl reload aidevassist.service
-    log "  aidevassist.service reloaded"
   fi
 }
 
@@ -1063,10 +1154,11 @@ user_manager_reachable() {
 }
 
 # remove_units: stops and disables the units, removes the unit files and drops the units line of the log. Every systemctl call is
-# guarded per unit so that a half-removed installation still succeeds; without a reachable user manager the files are removed
+# guarded per unit so that a half-removed installation still succeeds. A dangling socket link cannot be disabled: systemd may still
+# hold the socket, so it is only stopped, and the enable link is removed here. Without a reachable user manager the files are removed
 # with a warning. Nothing to do (no unit file) is recorded as absent.
 remove_units() {
-  local dir path reachable=0
+  local dir path wants reachable=0
   if [ ${#RM_UNITS[@]} -eq 0 ]; then
     record_step units absent
     return 0
@@ -1074,7 +1166,11 @@ remove_units() {
   dir=$(units_dir)
   if user_manager_reachable; then
     reachable=1
-    if [ -e "$dir/aidevassist.socket" ] || [ -L "$dir/aidevassist.socket" ]; then user_systemctl disable --now aidevassist.socket; fi
+    if [ -e "$dir/aidevassist.socket" ]; then
+      user_systemctl disable --now aidevassist.socket
+    elif [ -L "$dir/aidevassist.socket" ] && systemctl --user is-active --quiet aidevassist.socket </dev/null; then
+      user_systemctl stop aidevassist.socket
+    fi
     if systemctl --user is-active --quiet aidevassist.service </dev/null; then user_systemctl stop aidevassist.service; fi
   else
     warn "systemd user manager not reachable: unit files are removed without stopping the daemon"
@@ -1082,6 +1178,9 @@ remove_units() {
   for path in "${RM_UNITS[@]}"; do
     rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
   done
+  # normally gone after disable; if it stayed, a later installation would take the socket for enabled
+  wants="$dir/sockets.target.wants/aidevassist.socket"
+  rm -f -- "$wants" || die "$EXIT_FAILED" "could not remove $wants"
   if [ "$reachable" = 1 ]; then user_systemctl daemon-reload; fi
   drop_log_entry units
   record_step units removed
@@ -1191,13 +1290,14 @@ purge() {
 
 # plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
 plan_uninstall() {
-  local dir unit bin
+  local dir unit bin listed=0
   RM_BINARY=0
   RM_PLUGIN=0
   RM_UNITS=()
   RM_DIRS=()
   RM_TOOLS=()
   PLUGIN_NOTE=""
+  PLUGIN_UNKNOWN=0
   dir=$(units_dir)
   for unit in aidevassist.socket aidevassist.service; do
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then RM_UNITS+=("$dir/$unit"); fi
@@ -1205,7 +1305,14 @@ plan_uninstall() {
   bin=$(binary_path)
   if [ -e "$bin" ] || [ -L "$bin" ]; then RM_BINARY=1; fi
   if command -v claude >/dev/null 2>&1; then
-    if plugin_installed; then RM_PLUGIN=1; fi
+    plugin_installed || listed=$?
+    case $listed in
+    0) RM_PLUGIN=1 ;;
+    2)
+      PLUGIN_UNKNOWN=1
+      PLUGIN_NOTE="claude plugin list failed: the plugin is left alone"
+      ;;
+    esac
   else
     PLUGIN_NOTE="claude not found: the plugin is left alone"
   fi
@@ -1247,7 +1354,7 @@ remove_binary() {
 }
 
 # remove_plugin: `claude plugin uninstall` when the plan lists the plugin (a failure ends the run with exit 1: the units and the
-# binary are already gone and a rerun retries only the plugin); skipped when claude is missing, absent when it is not listed.
+# binary are already gone and a rerun retries only the plugin); skipped when claude is missing or cannot list its plugins, absent when it is not listed.
 # The marketplace stays.
 remove_plugin() {
   if [ "$RM_PLUGIN" = 1 ]; then
@@ -1260,6 +1367,13 @@ remove_plugin() {
   fi
 }
 
+# check_plugin_unknown: ends the uninstall with a warning and exit 1 when `claude plugin list` failed: the plugin may still be installed.
+check_plugin_unknown() {
+  [ "$PLUGIN_UNKNOWN" = 1 ] || return 0
+  warn "claude plugin list failed, so the plugin may still be installed; remove it by hand: claude plugin uninstall $PLUGIN_ID"
+  exit "$EXIT_FAILED"
+}
+
 # uninstall_hints: what stays behind.
 uninstall_hints() {
   log ""
@@ -1269,10 +1383,12 @@ uninstall_hints() {
 
 # uninstall: --uninstall. One plan, one confirmation (--yes skips it; no terminal without --yes and a declined answer exit 64
 # before anything is removed), then the steps. An empty plan is success (a second run changes nothing).
+# An unknown plugin state is reported last, with exit 1; a rerun then removes only the plugin.
 uninstall() {
   check_user
   plan_uninstall
   if nothing_to_remove; then
+    check_plugin_unknown
     log "Nothing to remove."
     return 0
   fi
@@ -1287,6 +1403,7 @@ uninstall() {
   if [ "$PURGE" = 1 ]; then purge; fi
   print_summary
   uninstall_hints
+  check_plugin_unknown
 }
 
 main() {
@@ -1306,6 +1423,7 @@ main() {
   install_binary
   install_units
   configure
+  start_units
   warm_lsp
   install_plugin
   verify

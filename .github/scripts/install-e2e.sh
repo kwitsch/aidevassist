@@ -2,7 +2,8 @@
 # Usage: bash .github/scripts/install-e2e.sh
 # End-to-end test of install/install.sh: builds a v0.0.1 release of this checkout, serves it over local HTTPS (self-signed
 # certificate trusted inside the image) and runs the real installer in an ubuntu:26.04 container as a non-root user with
-# /usr/local mounted read-only: install, a second install that changes nothing, --uninstall --purge and a second uninstall.
+# /usr/local mounted read-only: install, a second install that changes nothing, two installs that repair a config.toml with a removed key
+# (daemon running, daemon given up), --uninstall --purge and a second uninstall.
 # systemctl is a stub (.github/scripts/e2e-systemctl.sh) that runs the daemon in foreground mode. Tools come from their real
 # upstream URLs. Needs docker, go, openssl, python3, curl, tar, sha256sum and network access.
 set -euo pipefail
@@ -71,6 +72,19 @@ expect_rows() {
   for row in "$@"; do
     grep -Eq "^  ${row% *} +${row##* }\$" "$work/$label.out" || fail "$label: no summary row '$row'"
   done
+}
+
+# expect_calls <label> <count> <arguments>: the last run called systemctl exactly <count> times with exactly these arguments.
+expect_calls() {
+  local log n
+  log=$(cx cat "$STUB_DIR/calls.log")
+  n=$(grep -cxF -- "$3" <<<"$log" || true)
+  [ "$n" = "$2" ] || fail "$1: $n calls of 'systemctl $3', expected $2"
+}
+
+# add_removed_key: appends the s1 table, which no longer exists in the schema, to the container's config.toml.
+add_removed_key() {
+  cx sh -c "printf '\n[s1]\nurl = \"http://127.0.0.1:1\"\n' >>$HOME_DIR/.config/aidevassist/config.toml"
 }
 
 for tool in docker go openssl python3 curl tar sha256sum; do
@@ -169,10 +183,29 @@ pid=$(cx cat "$STUB_DIR/pid") || fail "install1: no daemon PID in $STUB_DIR/pid"
 run install2 0 --version "$TAG" --yes --no-plugin
 expect_rows install2 "tools unchanged" "aidevassist unchanged" "units unchanged" "config unchanged"
 calls=$(cx cat "$STUB_DIR/calls.log")
-if grep -E '^--user (enable|disable|start|stop|restart|reload|daemon-reload)( |$)' <<<"$calls"; then
+if grep -E '^--user (enable|disable|start|stop|restart|reload|daemon-reload|reset-failed)( |$)' <<<"$calls"; then
   fail "install2: mutating systemctl call (above)"
 fi
 [ "$(cx cat "$STUB_DIR/pid")" = "$pid" ] || fail "install2: the daemon was restarted"
+
+add_removed_key
+run install3 0 --version "$TAG" --yes --no-plugin
+expect_rows install3 "aidevassist unchanged" "units unchanged" "config updated"
+grep -qxF '  removed s1.url' "$work/install3.out" || fail "install3: no line 'removed s1.url'"
+expect_calls install3 1 '--user restart aidevassist.service'
+expect_calls install3 0 '--user reload aidevassist.service'
+cx "$HOME_DIR/.local/bin/aidevassist" config show >/dev/null || fail "install3: config show still refuses the file"
+
+# the daemon has already given up on the broken file: service and socket are down, the socket is still enabled
+cx systemctl --user stop aidevassist.service
+add_removed_key
+run install4 0 --version "$TAG" --yes --no-plugin
+expect_rows install4 "config updated"
+grep -qxF '  removed s1.url' "$work/install4.out" || fail "install4: no line 'removed s1.url'"
+expect_calls install4 1 '--user start aidevassist.socket'
+expect_calls install4 0 '--user restart aidevassist.service'
+expect_calls install4 0 '--user enable --now aidevassist.socket'
+pid=$(cx cat "$STUB_DIR/pid") || fail "install4: no daemon PID in $STUB_DIR/pid"
 
 run uninstall1 0 --uninstall --purge --yes
 expect_rows uninstall1 "units removed" "aidevassist removed" "plugin skipped" "tools removed" "config removed" "state removed"

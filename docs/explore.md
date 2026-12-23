@@ -125,7 +125,7 @@ Claude Code session A          Claude Code session B          shell / hooks
 
 Principles (in addition to Spec v1 §4):
 
-- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`, `doctor`. `mcp` is in the repository.
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|unset|show`, `trust`, `cli health|explore|measure`, `doctor`. `mcp` is in the repository.
 - Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
 - The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
 - The daemon starts with the environment of the systemd unit, never with that of a session.
@@ -322,12 +322,12 @@ The earlier auto-spawn design is rejected (decision in §17).
 
 ### 7.3 Versions
 
-| Case                                  | Behavior                                                                                                                 |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Same build                            | continue                                                                                                                 |
-| Different build, same protocol number | continue (a stderr note of the wrapper is not implemented)                                                               |
-| Different protocol number             | HTTP 409, code `protocol`; error "update in progress, restart the session"                                               |
-| Update                                | `install.sh` replaces the binary and runs `systemctl --user restart aidevassist.service`; drain through `SIGTERM` (§7.5) |
+| Case                                  | Behavior                                                                                                                                                                                            |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Same build                            | continue                                                                                                                                                                                            |
+| Different build, same protocol number | continue (a stderr note of the wrapper is not implemented)                                                                                                                                          |
+| Different protocol number             | HTTP 409, code `protocol`; error "update in progress, restart the session"                                                                                                                          |
+| Update                                | `install.sh` replaces the binary and the units, writes the configuration and then runs `systemctl --user restart aidevassist.service` once if the service is active; drain through `SIGTERM` (§7.5) |
 
 CBM rule: all CBM processes need the same version. Update order per Repo spec §7.6: `systemctl --user stop aidevassist.service`, replace CBM, replace the daemon binary; the socket stays active.
 
@@ -593,10 +593,10 @@ gitleaks = "gitleaks"
 | Item                                       | Decision                                                                                                                                                                                                                                                                                                           |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Keys of other sections that `explore` uses | `decide.backend`, `decide.url`, `decide.model`, `decide.token_file`, `decide.timeout_ms`, `decide.fallback`, `decide.claude_p.model`, `decide.egress`, `explore.bin.claude`, `explore.bin.gitleaks`, `gates.accept`, `gates.reject`, `loop.claude_p.*`, `project.file`, `project.require_trust` (Daemon spec §4.2) |
-| Required keys                              | `decide.url` (while `decide.backend` = `typesafe`), `llm.url` (while `loop.backend` = `external`), `embed.url` (while `explore.plan.mode` = `local`); `config check` lists missing ones (exit 3)                                                                                                                   |
+| Required keys                              | `decide.url` (while `decide.backend` = `typesafe`), `llm.url` (while `loop.backend` = `external`), `embed.url` (while `explore.plan.mode` = `local`); `config check` lists missing ones, and invalid or unknown keys (exit 3)                                                                                      |
 | Settable from `.aidevassist.toml`          | `explore.tokens_per_lens`, `explore.evidence_per_lens`, `explore.timeout_ms` (clamped to min/max), `explore.concept.mode`, `explore.plan.mode`                                                                                                                                                                     |
 | Read                                       | at start and on `systemctl --user reload aidevassist.service`                                                                                                                                                                                                                                                      |
-| Written                                    | `aidevassist config set <key> <value>`; the file is rewritten and comments are lost                                                                                                                                                                                                                                |
+| Written                                    | `aidevassist config set <key> <value>`, removed with `aidevassist config unset <key>`; the file is rewritten and comments are lost                                                                                                                                                                                 |
 | Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                                                                                                                                                                                               |
 
 Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.*`, `explore.lsp.*`, `explore.bin.npx`, `explore.bin.node`, `explore.bin.go`, `explore.evidence_per_lens` and `explore.timeout_ms`.
