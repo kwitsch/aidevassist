@@ -92,8 +92,15 @@ type Params struct {
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
-// milliseconds. A lens never fails the call: every problem becomes a status and a gap.
+// milliseconds. A lens never fails the call: every problem becomes a status and a gap. A lens that
+// names a C3 file is refused, and no search looks into one.
 func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
+	if reason := namedSecret(p, l); reason != "" {
+		return api.LensResult{ID: l.ID, Kind: resolve(l), Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(reason)}}, Stats{}
+	}
+
+	e = e.withoutSecrets(p.Classes.C3)
+
 	res, stats := e.run(ctx, p, l)
 	start := time.Now()
 	res = e.refine(ctx, p, l, res, &stats)
