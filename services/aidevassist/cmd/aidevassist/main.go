@@ -38,10 +38,11 @@ Commands:
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
   cli health                              ask the daemon for its health
   cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
-  cli gate|rank|judge|decide|summarize|draft|run_task [--project <dir>]
+  cli gate|rank|judge|decide|summarize|draft|run_task|advise [--project <dir>]
                                           run a delegate tool, or one decision, with the JSON input from stdin
   cli measure [--journal <file>]           summarize the journal: error rate, warm share, latency, savings estimate
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
+  hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
   lsp warm                                fetch the TypeScript language server packages into the npx cache
   mcp [--socket <path>]                   serve explore, gate, rank, judge, summarize, draft and run_task to one Claude Code session over stdio
 
@@ -77,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "doctor":
 		return runDoctor(rest, stdout, stderr)
+	case "hook":
+		return runHook(rest, stdin, stdout, stderr)
 	case "lsp":
 		return runLSP(rest, stdout, stderr)
 	default:
@@ -173,6 +176,7 @@ func daemonOptions() (daemon.Options, error) {
 		TrustPath:  trustPath,
 		LogPath:    filepath.Join(stateDir, "explore.jsonl"),
 		AuditPath:  filepath.Join(stateDir, "egress.jsonl"),
+		AdvisePath: filepath.Join(stateDir, "advise.jsonl"),
 	}, nil
 }
 

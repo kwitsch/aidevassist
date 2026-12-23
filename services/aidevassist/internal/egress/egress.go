@@ -32,6 +32,8 @@ type Gate struct {
 	StrictPublicRemote bool
 	// DaemonBackend is loop.backend of the daemon configuration.
 	DaemonBackend string
+	// Fixed is for a backend key no project file can set (advise.backend): DaemonBackend decides.
+	Fixed bool
 	// RequireTrust is project.require_trust.
 	RequireTrust bool
 	// Trust is the trust store.
@@ -83,6 +85,10 @@ func (b *Blocked) Error() string { return "egress blocked by " + b.Check + ": " 
 // project.require_trust is off, or the trust store approves the file's hash now. The source label
 // alone is never enough.
 func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
+	if g.Fixed {
+		return Decision{g.DaemonBackend, api.SourceDaemon}
+	}
+
 	if eff == nil {
 		return Decision{BackendClaudeP, api.SourceDefault}
 	}

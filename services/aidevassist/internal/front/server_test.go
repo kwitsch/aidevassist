@@ -35,6 +35,7 @@ type fakeDaemon struct {
 	rank      *api.RankOutput
 	judge     *api.JudgeOutput
 	loop      *api.LoopOutput
+	advise    *api.AdviseOutput
 }
 
 func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
@@ -51,6 +52,12 @@ func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.
 	}
 
 	return f.out, f.err
+}
+
+func (f *fakeDaemon) Advise(_ context.Context, req api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error) {
+	f.record(req)
+
+	return f.advise, f.err
 }
 
 func (f *fakeDaemon) record(req any) {
@@ -138,7 +145,7 @@ func connectVersion(t *testing.T, d Daemon, scope api.Scope, version string, roo
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	server := NewServer(d, scope)
+	server := NewServer(d, scope, false)
 
 	go func() { _ = server.Run(ctx, serverTransport) }()
 

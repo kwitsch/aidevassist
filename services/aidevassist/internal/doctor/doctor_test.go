@@ -248,3 +248,37 @@ func TestLanguageServerCacheWithoutNPX(t *testing.T) {
 		t.Errorf("without npx: %+v", c)
 	}
 }
+
+func TestAdviseCheck(t *testing.T) {
+	dir := t.TempDir()
+	load := func(toml string) *config.Config {
+		path := filepath.Join(dir, "c.toml")
+		_ = os.WriteFile(path, []byte(toml), 0o600)
+
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cfg
+	}
+
+	if c := checkAdvise(config.Defaults()); c.Status != Skip || !strings.Contains(c.Detail, "config set advise.mode") {
+		t.Errorf("off: %+v", c)
+	}
+
+	if c := checkAdvise(load("[advise]\nmode = \"brief\"\n")); c.Status != OK || !strings.Contains(c.Detail, "auto") {
+		t.Errorf("brief: %+v", c)
+	}
+
+	full := "[advise]\nmode = \"full\"\n[advise.full]\nconfig_dir = \"" + dir + "\"\n"
+	if c := checkAdvise(load(full)); c.Status != Warn {
+		t.Errorf("full without transcripts: %+v", c)
+	}
+
+	_ = os.Mkdir(filepath.Join(dir, "projects"), 0o700)
+
+	if c := checkAdvise(load(full)); c.Status != OK {
+		t.Errorf("full: %+v", c)
+	}
+}

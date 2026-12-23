@@ -36,6 +36,7 @@ HTTP/1.1 with JSON bodies over the unix socket, for example `curl --unix-socket 
 | `POST /v1/delegate/summarize`     | the summarize tool: body `{scope, input}`, see [Summarize and draft](#summarize-and-draft) |
 | `POST /v1/delegate/draft`         | the draft tool: body `{scope, input}`, see [Summarize and draft](#summarize-and-draft)     |
 | `POST /v1/delegate/run_task`      | the run_task tool: body `{scope, input}`, see [Run task](#run-task)                        |
+| `POST /v1/delegate/advise`        | the advise tool: body `{scope, input}`, see [advise.md](advise.md)                         |
 | `POST /v1/decide`                 | one System One question of the caller's type, see [Delegate](#delegate)                    |
 
 Errors are `{"error": {"code", "message"}}`. A client that sends `X-Aidevassist-Protocol` with a number other than the daemon's gets `409` with code `protocol`: the binary was updated and the session has to be restarted.
@@ -94,7 +95,7 @@ echo '{"text":"...","criterion":"clarity","rubric":["unclear","mostly clear","cl
 echo '{"state":"...","type":"choice","instructions":"Which area does it touch?","options":{"api":"the public API","internal":"internals only"}}' | aidevassist cli decide
 ```
 
-The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge` next to `explore` (`readOnlyHint`, not idempotent), and `summarize`, `draft` and `run_task` (not `readOnlyHint`, because they write their out file; not idempotent).
+The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge` next to `explore` (`readOnlyHint`, not idempotent), and `summarize`, `draft` and `run_task` (not `readOnlyHint`, because they write their out file; not idempotent). With `advise.mode` other than `off` it also offers `advise`, see [advise.md](advise.md); it asks the daemon once at the start.
 
 ### Summarize and draft
 

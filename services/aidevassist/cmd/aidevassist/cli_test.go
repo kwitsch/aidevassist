@@ -162,7 +162,7 @@ func TestCLIUsage(t *testing.T) {
 		}
 	}
 
-	if _, _, stderr := exec1(t, "cli", "nonsense"); !strings.Contains(stderr, "aidevassist cli gate|rank|judge|decide|summarize|draft|run_task [--project <dir>] [--input <file>] [--socket <path>]") {
+	if _, _, stderr := exec1(t, "cli", "nonsense"); !strings.Contains(stderr, "aidevassist cli gate|rank|judge|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]") {
 		t.Errorf("usage = %q, want the delegate line", stderr)
 	}
 

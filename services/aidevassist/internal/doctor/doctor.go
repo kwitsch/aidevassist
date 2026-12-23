@@ -95,6 +95,7 @@ func Run(ctx context.Context, o Options) Report {
 	add(checkGo(cctx, o.Config.String("explore.bin.go")))
 	add(checkServerCache(cctx, o.Config, lsp.TypeScript))
 	add(checkServerCache(cctx, o.Config, lsp.Shell))
+	add(checkAdvise(o.Config))
 	add(checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir()))
 
 	return r
@@ -246,6 +247,28 @@ func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language
 	}
 
 	return Check{name, OK, strings.TrimSpace(string(out))}
+}
+
+// checkAdvise reports how the tool advise is set up. It asks no model: that would cost a consult.
+func checkAdvise(cfg *config.Config) Check {
+	mode := cfg.String("advise.mode")
+	if mode == "off" {
+		return Check{"advise", Skip, "switched off; `aidevassist config set advise.mode brief` turns it on"}
+	}
+
+	if mode == api.LevelFull {
+		dir := cfg.String("advise.full.config_dir")
+		if dir == "" {
+			home, _ := os.UserHomeDir()
+			dir = filepath.Join(home, ".claude")
+		}
+
+		if _, err := os.Stat(filepath.Join(dir, "projects")); err != nil {
+			return Check{"advise", Warn, "mode full finds no transcripts in " + filepath.Join(dir, "projects") + ", so it answers with level brief"}
+		}
+	}
+
+	return Check{"advise", OK, fmt.Sprintf("mode %s, backend %s, reviewer %s, %d calls per session", mode, cfg.String("advise.backend"), cfg.String("advise.claude_p.model"), cfg.Int("advise.max_calls"))}
 }
 
 // checkCBM starts the graph binary as an MCP server and compares its tool list with what the adapter calls.

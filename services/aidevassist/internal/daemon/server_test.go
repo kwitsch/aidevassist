@@ -63,7 +63,7 @@ func start(t *testing.T, configTOML string) *instance {
 
 	writeFile(t, in.configPath, withoutRealBinaries(configTOML))
 
-	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, Reload: in.reload})
+	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, AdvisePath: filepath.Join(filepath.Dir(in.logPath), "advise.jsonl"), Reload: in.reload})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

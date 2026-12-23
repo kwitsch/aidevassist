@@ -12,6 +12,9 @@ type Scope struct {
 	// DecideChild is true when the caller runs inside a decision child (AIDEVASSIST_DECIDE_CHILD);
 	// the daemon refuses its decision requests.
 	DecideChild bool `json:"decideChild,omitempty"`
+	// SessionID is CLAUDE_CODE_SESSION_ID of the wrapper. It can be older than the conversation
+	// (after /clear or /resume), so it only serves to count calls.
+	SessionID string `json:"sessionId,omitempty"`
 	// Client is "mcp" or "cli".
 	Client string `json:"client,omitempty"`
 	PID    int    `json:"pid,omitempty"`

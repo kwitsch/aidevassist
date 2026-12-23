@@ -1,0 +1,405 @@
+// Package advise asks a stronger model for a second opinion at a decision point of a session. It
+// decides whether a consult may run (once at a time, a few per session, only for the main session,
+// only with a model above the caller's), collects the context and turns the answer into a verdict
+// with advice. A refused or failed consult is an answer too: the caller goes on without advice.
+package advise
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
+)
+
+// Backends of a consult (advise.backend).
+const (
+	backendClaudeP  = "claude_p"
+	backendExternal = "external"
+)
+
+// minRetry is the time a second attempt needs to be worth starting.
+const minRetry = 20 * time.Second
+
+// Reviewer runs one consult; *claudep.Runner implements it.
+type Reviewer interface {
+	Consult(ctx context.Context, c claudep.Consult) (*claudep.Reply, error)
+}
+
+// External sends a consult through the egress checks to the external model; *loop.Loop implements it.
+type External interface {
+	Run(ctx context.Context, eff *api.EffectiveConfig, req loop.Request) (*api.LoopOutput, error)
+}
+
+// Changes reads git status and the diff against HEAD; projcfg.ExecGit implements it.
+type Changes interface {
+	Changes(ctx context.Context, dir string) (status, diff string, err error)
+}
+
+// Advisor holds the settings of one loaded configuration (advise.*).
+type Advisor struct {
+	Mode      string
+	Backend   string
+	MaxCalls  int
+	Subagents bool
+	Timeout   time.Duration
+	MaxAdvice int
+	DiffBytes int
+	Model     string
+	Effort    string
+	MaxTurns  int
+	ConfigDir string
+	Settle    time.Duration
+
+	Claude   Reviewer
+	External External
+	Git      Changes
+}
+
+// Call is one advise call after the scope checks.
+type Call struct {
+	// Session is the key the calls are counted by.
+	Session any
+	// Nested is true for a call from an agent the daemon started itself.
+	Nested bool
+	Eff    *api.EffectiveConfig
+	Root   string
+	In     api.AdviseInput
+}
+
+// Result is the answer with what only the journal needs. Full is the uncut advice.
+type Result struct {
+	Out api.AdviseOutput
+	// Repeated is true for the stored answer of a call that was sent again.
+	Repeated bool
+	Full     string
+	CostUSD  float64
+}
+
+// Check validates an input. Its error is a *delegate.InputError.
+func Check(in api.AdviseInput) error {
+	bad := func(format string, args ...any) error {
+		return &delegate.InputError{Msg: fmt.Sprintf(format, args...)}
+	}
+
+	switch in.Stage {
+	case api.StagePlan, api.StageStuck, api.StageVerify:
+	default:
+		return bad("stage must be plan, stuck or verify")
+	}
+
+	switch {
+	case strings.TrimSpace(in.Question) == "":
+		return bad("question must not be blank")
+	case len(in.Question) > api.MaxAdviseQuestion:
+		return bad("question is longer than %d bytes", api.MaxAdviseQuestion)
+	case len(in.Context) > api.MaxAdviseContext:
+		return bad("context is longer than %d bytes", api.MaxAdviseContext)
+	case len(in.Files) > api.MaxAdviseFiles:
+		return bad("files must hold at most %d entries", api.MaxAdviseFiles)
+	}
+
+	for _, p := range in.Files {
+		if !filepath.IsLocal(p) || p != filepath.Clean(p) || strings.ContainsFunc(p, unicode.IsControl) {
+			return bad("invalid file path %q: files are relative to the root", p)
+		}
+	}
+
+	return nil
+}
+
+// Run answers one checked call.
+func (a *Advisor) Run(ctx context.Context, s *Sessions, c Call) *Result {
+	begin := time.Now()
+
+	if out, ok := s.stored(c.In.ToolUseID); ok {
+		return &Result{Out: out, Repeated: true}
+	}
+
+	model, notes, reason := a.admit(c)
+	if reason == "" {
+		if left, busy, ok := s.begin(c.Session, a.MaxCalls); !ok {
+			reason = api.AdviseLimit
+			if busy {
+				reason = api.AdviseBusy
+			}
+
+			res := refused(reason)
+			res.Out.CallsLeft = left
+
+			return res
+		}
+
+		defer s.end(c.Session)
+	} else {
+		res := refused(reason)
+		res.Out.CallsLeft = s.left(c.Session, a.MaxCalls)
+
+		return res
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
+	defer cancel()
+
+	res := a.consult(ctx, c, model)
+	res.Out.Notes = append(notes, res.Out.Notes...)
+	res.Out.CallsLeft = s.left(c.Session, a.MaxCalls)
+	res.Out.Ms = time.Since(begin).Milliseconds()
+
+	if res.Out.Status == api.AdviseOK {
+		res.Full = res.Out.Advice
+		if len(res.Full) > a.MaxAdvice {
+			res.Out.Advice = strings.ToValidUTF8(res.Full[:a.MaxAdvice], "")
+			res.Out.Notes = append(res.Out.Notes, "the advice is cut, the file at path has all of it")
+		}
+	}
+
+	return res
+}
+
+// Store keeps the finished answer for a repeated call with the same tool use id.
+func (s *Sessions) Store(toolUseID string, out api.AdviseOutput) { s.store(toolUseID, out) }
+
+// admit applies the rules that need no counter. It returns the reviewer model and notes, or the
+// reason of a refusal.
+func (a *Advisor) admit(c Call) (model string, notes []string, reason string) {
+	switch {
+	case a.Mode == "off":
+		return "", nil, api.AdviseOff
+	case c.Nested:
+		return "", nil, api.AdviseNested
+	case c.In.AgentID != "" && !a.Subagents:
+		return "", nil, api.AdviseSubagent
+	}
+
+	model, note, ok := reviewer(a.Model, c.In.CallerModel)
+	if a.Backend == backendExternal {
+		// Models of other families have no order; the choice is the user's.
+		return model, nil, ""
+	}
+
+	if !ok {
+		return "", nil, api.AdviseNotStronger
+	}
+
+	if note != "" {
+		notes = append(notes, note)
+	}
+
+	return model, notes, ""
+}
+
+func (a *Advisor) consult(ctx context.Context, c Call, model string) *Result {
+	var notes []string
+
+	if a.Backend == backendExternal {
+		res, note := a.external(ctx, c)
+		if res != nil {
+			return res
+		}
+
+		if model == "" {
+			res = &Result{Out: api.AdviseOutput{Level: api.LevelBrief, Backend: backendExternal, Notes: []string{"the external model failed and no Claude model is stronger than yours"}}}
+
+			return unavailable(res, api.AdviseUpstream)
+		}
+
+		notes = append(notes, note)
+	} else if a.Mode == api.LevelFull {
+		res, note := a.full(ctx, c, model)
+		if res != nil {
+			return res
+		}
+
+		notes = append(notes, note)
+	}
+
+	res := a.brief(ctx, c, model)
+	res.Out.Notes = append(notes, res.Out.Notes...)
+
+	return res
+}
+
+// full forks the calling session. It returns no result, and a note, when the consult should go on
+// with level brief.
+func (a *Advisor) full(ctx context.Context, c Call, model string) (*Result, string) {
+	if c.In.AgentID != "" {
+		return nil, "level brief: a subagent has no session of its own to fork"
+	}
+
+	transcript, err := checkTranscript(a.ConfigDir, c.In.TranscriptPath)
+	if err != nil {
+		log.Printf("advise: %v", err)
+
+		return nil, "level brief: no session reference (is the aidevassist plugin installed?)"
+	}
+
+	settle(ctx, transcript, a.Settle)
+
+	reply, err := a.Claude.Consult(ctx, claudep.Consult{
+		Dir: c.Eff.Home, Model: model, Effort: a.Effort, Transcript: transcript, ConfigDir: a.ConfigDir,
+		Input: prompt(c.In, api.LevelFull, ""), Schema: schema,
+	})
+	if err != nil {
+		if deadline, ok := ctx.Deadline(); ctx.Err() == nil && ok && time.Until(deadline) > minRetry {
+			log.Printf("advise: forking the session failed: %s", class(err))
+
+			return nil, "level brief: the session could not be forked"
+		}
+
+		return a.failed(err, api.LevelFull, model), ""
+	}
+
+	return a.answered(reply, api.LevelFull, model), ""
+}
+
+func (a *Advisor) brief(ctx context.Context, c Call, model string) *Result {
+	changes, notes := a.changes(ctx, c)
+
+	reply, err := a.Claude.Consult(ctx, claudep.Consult{
+		Dir: c.Root, Model: model, Effort: a.Effort, MaxTurns: a.MaxTurns, ConfigDir: a.ConfigDir,
+		Input: prompt(c.In, api.LevelBrief, changes), Schema: schema,
+	})
+
+	var res *Result
+	if err != nil {
+		res = a.failed(err, api.LevelBrief, model)
+	} else {
+		res = a.answered(reply, api.LevelBrief, model)
+	}
+
+	res.Out.Notes = append(notes, res.Out.Notes...)
+
+	return res
+}
+
+// external asks the external model. It returns no result, and a note, when a Claude model should
+// answer instead: the endpoint failed or its answer was rejected.
+func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
+	changes, notes := a.changes(ctx, c)
+
+	// The Claude model that steps in needs time too.
+	first, cancel := context.WithTimeout(ctx, a.Timeout*6/10)
+	defer cancel()
+
+	// Subagent: the loop must not start a child of its own in place of the external model.
+	out, err := a.External.Run(first, c.Eff, loop.Request{Prompt: prompt(c.In, backendExternal, changes), Files: c.In.Files, Subagent: true})
+
+	res := &Result{Out: api.AdviseOutput{Level: api.LevelBrief, Backend: backendExternal, Notes: notes}}
+
+	switch {
+	case err != nil:
+		log.Printf("advise: external: %s", class(err))
+
+		return unavailable(res, api.AdviseUpstream), ""
+	case out.Check != "":
+		res.Out.Notes = append(res.Out.Notes, "blocked by the egress check "+out.Check+": "+out.Reason)
+
+		return unavailable(res, api.AdviseEgress), ""
+	case out.Text == "" && out.Fallback == "":
+		res.Out.Notes = append(res.Out.Notes, "no external model is configured (advise.external.model or llm.models)")
+
+		return unavailable(res, api.AdviseUpstream), ""
+	case out.Text == "":
+		return nil, "answered by Claude: the external model failed (" + out.Fallback + ")"
+	}
+
+	res.Out.Status, res.Out.Model = api.AdviseOK, out.Model
+	res.Out.Verdict, res.Out.Advice = splitVerdict(out.Text)
+
+	return res, ""
+}
+
+// changes returns the text about uncommitted work for the prompt, empty when it was not asked for.
+func (a *Advisor) changes(ctx context.Context, c Call) (text string, notes []string) {
+	if !c.In.Diff {
+		return "", nil
+	}
+
+	status, diff, err := a.Git.Changes(ctx, c.Root)
+	if err != nil {
+		log.Printf("advise: %v", err)
+
+		return "", []string{"git status and diff could not be read"}
+	}
+
+	cut, was := cutMiddle(diff, a.DiffBytes)
+	if was {
+		notes = append(notes, "the diff was cut in the middle for the reviewer")
+	}
+
+	return "git status --porcelain:\n" + status + "\n\ngit diff HEAD:\n" + cut, notes
+}
+
+func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
+	res := &Result{CostUSD: r.CostUSD, Out: api.AdviseOutput{Status: api.AdviseOK, Level: level, Backend: backendClaudeP, Model: r.Model}}
+
+	if res.Out.Model == "" {
+		res.Out.Model = requested
+		res.Out.Notes = append(res.Out.Notes, "the answer does not confirm the requested model")
+	}
+
+	var ok bool
+	if res.Out.Verdict, res.Out.Advice, ok = structured(r.Structured); !ok {
+		res.Out.Verdict, res.Out.Advice = splitVerdict(r.Text)
+		res.Out.Notes = append(res.Out.Notes, "the reviewer did not follow the answer format")
+	}
+
+	if strings.TrimSpace(res.Out.Advice) == "" {
+		return unavailable(res, api.AdviseEmpty)
+	}
+
+	return res
+}
+
+func (a *Advisor) failed(err error, level, model string) *Result {
+	// The class only: the error text can quote the conversation.
+	log.Printf("advise: %s: %s", level, class(err))
+
+	res := &Result{Out: api.AdviseOutput{Level: level, Backend: backendClaudeP, Model: model}}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return unavailable(res, api.AdviseTimeout)
+	}
+
+	return unavailable(res, api.AdviseChild)
+}
+
+func class(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return "failed"
+	}
+}
+
+func unavailable(res *Result, reason string) *Result {
+	res.Out.Status, res.Out.Reason, res.Out.Verdict, res.Out.Advice = api.AdviseUnavailable, reason, "", ""
+	res.Out.Message = "No advice this time. Go on without it and do not ask the same question again."
+
+	return res
+}
+
+var refusals = map[string]string{
+	api.AdviseOff:         "The advisor is switched off (advise.mode).",
+	api.AdviseLimit:       "This session has used all its consults (advise.max_calls).",
+	api.AdviseSubagent:    "Only the main session may ask for advice (advise.subagents).",
+	api.AdviseNotStronger: "There is no stronger model than yours to ask (advise.claude_p.model).",
+	api.AdviseBusy:        "Another consult of this session is still running.",
+	api.AdviseNested:      "An agent started by the daemon may not ask for advice.",
+}
+
+func refused(reason string) *Result {
+	return &Result{Out: api.AdviseOutput{Status: api.AdviseRefused, Reason: reason,
+		Message: refusals[reason] + " Go on without advice and do not ask again."}}
+}

@@ -139,6 +139,20 @@ func (c *Client) RunTask(ctx context.Context, req api.DelegateRequest[api.LoopIn
 	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/run_task", req, &out)
 }
 
+// Advise asks for a second opinion: POST /v1/delegate/advise.
+func (c *Client) Advise(ctx context.Context, req api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error) {
+	var out api.AdviseOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/advise", req, &out)
+}
+
+// Config returns the configuration of the daemon, without a project.
+func (c *Client) Config(ctx context.Context) (*api.EffectiveConfig, error) {
+	var out api.EffectiveConfig
+
+	return &out, c.do(ctx, http.MethodGet, "/v1/config", nil, &out)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 

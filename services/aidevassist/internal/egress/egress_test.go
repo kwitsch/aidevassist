@@ -74,3 +74,13 @@ func TestGateBlockedError(t *testing.T) {
 		t.Errorf("errors.As(%v) = %+v", err, target)
 	}
 }
+
+// A key no project can set needs neither an entry nor trust.
+func TestPolicyOfAFixedBackend(t *testing.T) {
+	for _, backend := range []string{BackendExternal, BackendClaudeP} {
+		g := Gate{DaemonBackend: backend, Fixed: true, RequireTrust: true}
+		if got := g.Policy(effWith("/r", api.SourceProject, BackendExternal, "abc")); got != (Decision{backend, api.SourceDaemon}) {
+			t.Errorf("Policy = %+v, want %s from the daemon", got, backend)
+		}
+	}
+}
