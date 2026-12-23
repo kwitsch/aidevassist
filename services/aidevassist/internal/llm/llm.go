@@ -46,7 +46,7 @@ type Reply struct {
 
 // Client talks to one endpoint.
 type Client struct {
-	// URL is the base URL (`llm.url`) without a trailing slash.
+	// URL is the base URL (`llm.url`) without a trailing slash and without /v1.
 	URL string
 	// TokenFile is `llm.token_file`. The bearer token is read from it on every request, so a rotated
 	// token applies at once; empty means the endpoint needs none and no Authorization header is sent.
@@ -57,7 +57,7 @@ type Client struct {
 	HTTP      *http.Client
 }
 
-// New builds a client of baseURL (`llm.url`) whose token lives in tokenFile (`llm.token_file`,
+// New builds a client of baseURL (`llm.url`, with or without a trailing /v1) whose token lives in tokenFile (`llm.token_file`,
 // empty for none). It reads nothing; see secret.Read for the rules the file must meet per request.
 func New(baseURL, tokenFile string) (*Client, error) {
 	u, err := url.Parse(baseURL)
@@ -69,7 +69,7 @@ func New(baseURL, tokenFile string) (*Client, error) {
 		return nil, fmt.Errorf("llm.url %q has no host", baseURL)
 	}
 
-	return &Client{URL: strings.TrimRight(baseURL, "/"), TokenFile: tokenFile}, nil
+	return &Client{URL: strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1"), TokenFile: tokenFile}, nil
 }
 
 // Chat sends one chat completion request. An unset MaxTokens becomes the client's, an unset

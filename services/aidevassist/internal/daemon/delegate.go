@@ -9,8 +9,10 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -47,10 +49,21 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 			writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		default:
 			// The error names tool and cause, never the input text.
-			log.Printf("%s: %v", tool, err)
+			log.Printf("%s: %s", tool, withoutReason(err))
 			writeError(w, http.StatusBadGateway, api.CodeUpstream, err.Error())
 		}
 	}
+}
+
+// withoutReason is the text of err without the decision endpoint's own reason, which may quote the
+// request.
+func withoutReason(err error) string {
+	var se *d1.StatusError
+	if errors.As(err, &se) {
+		return strings.ReplaceAll(err.Error(), se.Error(), se.Status())
+	}
+
+	return err.Error()
 }
 
 // decodeDelegate reads an api.DelegateRequest[I]: the whole body (at most maxRequestBody) before
