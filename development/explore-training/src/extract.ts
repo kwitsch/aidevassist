@@ -1,4 +1,4 @@
-import type { Found, Location } from "./types.ts";
+import type { Evidence, Found, Location } from "./types.ts";
 
 const PATH_WITH_LINES = /(?<path>[\w./@-]*[\w@-]\.\w+|[\w./@-]+\/[\w.@-]+)(?::(?<start>\d+)(?:-(?<end>\d+))?)?/g;
 
@@ -39,12 +39,6 @@ export const fromReport = (tracked: ReadonlyArray<string>, text: string): Found 
   return { files: [...files], locations, text };
 };
 
-interface Evidence {
-  path: string;
-  line: number;
-  endLine?: number;
-}
-
 interface ExploreOutput {
   lenses: Array<{ evidence: Array<Evidence> }>;
 }
@@ -58,6 +52,7 @@ export const fromExplore = (json: string): Found => {
   return {
     files: [...new Set(evidence.map(({ path }) => path))],
     locations: evidence.filter(({ line }) => line > 0).map(({ path, line, endLine }) => ({ path, start: line, end: endLine ?? line })),
+    evidence,
     text: json,
   };
 };

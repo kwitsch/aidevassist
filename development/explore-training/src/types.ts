@@ -34,10 +34,19 @@ export interface Location {
   end: number;
 }
 
+export interface Evidence {
+  path: string;
+  line: number;
+  endLine?: number;
+  symbol?: string;
+}
+
 /** What an exploration gives to the designer, reduced to what can be scored. */
 export interface Found {
   files: Array<string>;
   locations: Array<Location>;
+  /** The places as explore returned them. */
+  evidence?: Array<Evidence>;
   /** The full text the caller reads. */
   text: string;
 }

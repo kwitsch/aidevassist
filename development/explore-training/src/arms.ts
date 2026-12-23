@@ -1,15 +1,20 @@
+import { describe } from "./map.ts";
 import { askClaude, askExternal } from "./models.ts";
 import type { Answer } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
 import { reference } from "./reference.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Case, Exploration, Lens, Truth } from "./types.ts";
+import type { Case, Exploration, Found, Lens, Truth, Usage } from "./types.ts";
 import type { Daemon } from "./workspace.ts";
 
 /** What training changes: the planner prompt, the models' effort, the budget of the call and daemon settings. */
 export interface Candidate {
   template: string;
+  /** Prompt of a second round that sees what the first one found; without it there is one round. */
+  followUp?: string;
   maxLenses: number;
+  /** What the planner sees of the repository: file names, or a line per file with its declarations. */
+  files: "paths" | "described";
   claude_p: { model: string; effort?: string };
   external: { reasoningEffort: string };
   budget: { tokensPerLens?: number; timeoutMs?: number };
@@ -44,20 +49,64 @@ const explore = async ({ daemon, cwd, task, candidate }: Context, lenses: Array<
   lenses,
 });
 
-/** A planner with explore behind it. Gateways answer an equal prompt from a cache, so every run marks its prompt; otherwise repeated runs would only look stable. */
-export const planned = (ask: (context: Context, prompt: string) => Promise<Answer>): Arm => async (context) => {
-  const { candidate, task, truth } = context;
-  const plan = fillPrompt(candidate.template, { TASK: task.task, MAX_LENSES: String(candidate.maxLenses), FILES: truth.tracked.join("\n") });
-  const prompt = `${plan}\n\n(run ${context.run})`;
+const add = (a: Usage, b: Usage): Usage => ({
+  claudeTokens: a.claudeTokens + b.claudeTokens,
+  costUsd: a.costUsd + b.costUsd,
+  externalTokens: a.externalTokens + b.externalTokens,
+});
 
-  const answer = await ask(context, prompt);
+const merge = (a: Found, b: Found): Found => ({
+  files: [...new Set([...a.files, ...b.files])],
+  locations: [...a.locations, ...b.locations],
+  text: `${a.text}\n${b.text}`,
+});
+
+/**
+ * A planner with explore behind it, in one or two rounds. Gateways answer an equal prompt from a
+ * cache, so every run marks its prompt; otherwise repeated runs would only look stable. A second
+ * round without a usable plan leaves the result of the first.
+ */
+export const planned = (ask: (context: Context, prompt: string) => Promise<Answer>): Arm => async (context) => {
+  const { candidate, task, truth, cwd, run } = context;
+  const files = candidate.files === "described" ? describe(cwd, truth.tracked) : truth.tracked.join("\n");
+  const values = { TASK: task.task, MAX_LENSES: String(candidate.maxLenses), FILES: files };
+
+  const plan = async (template: string, more: Record<string, string>) => await ask(context, `${fillPrompt(template, { ...values, ...more })}\n\n(run ${run})`);
+
+  const first = await plan(candidate.template, {});
+
+  let result: Result;
 
   try {
-    return await explore(context, parsePlan(answer.text, candidate.maxLenses), answer.usage);
+    result = await explore(context, parsePlan(first.text, candidate.maxLenses), first.usage);
   } catch (error) {
-    return { found: NOTHING, usage: answer.usage, error: error instanceof Error ? error.message : String(error) };
+    return { found: NOTHING, usage: first.usage, error: error instanceof Error ? error.message : String(error) };
+  }
+
+  if (candidate.followUp === undefined) {
+    return result;
+  }
+
+  const second = await plan(candidate.followUp, { FOUND: outlineOf(result.found) });
+
+  const usage = add(result.usage, second.usage);
+
+  try {
+    const more = await explore(context, parsePlan(second.text, candidate.maxLenses));
+
+    return { found: merge(result.found, more.found), usage, lenses: [...result.lenses ?? [], ...more.lenses ?? []] };
+  } catch {
+    return { ...result, usage };
   }
 };
+
+/** What a round found, one line per file with the names and lines of its evidence. */
+export const outlineOf = ({ files, evidence = [] }: Found) =>
+  files.map((file) => {
+    const places = evidence.filter((item) => item.path === file && item.line > 0).map(({ line, symbol }) => (symbol === undefined ? String(line) : `${symbol}:${line}`));
+
+    return places.length === 0 ? file : `${file} | ${[...new Set(places)].slice(0, 20).join(" ")}`;
+  }).join("\n");
 
 /** The words of the task as text searches: what a caller gets without any model. */
 export const wordLenses = (task: string, maxLenses: number): Array<Lens> => {

@@ -1,25 +1,25 @@
-You plan a code search. A developer will design the change described in the task and needs to know which files, functions and types it touches. You do not answer the task. You choose the searches that find those places.
+You plan a code search. A developer will design the change described in the task and needs every source file the change has to touch. You do not solve the task. You choose the searches that show those files.
 
 Task:
 {{TASK}}
 
+The repository, one file per line: path | what it is | names it declares
+{{FILES}}
+
+Work in this order:
+
+1. Find where the behavior in the task lives now. Trust descriptions and names over file names: the word in the task and the word in the code often differ.
+2. Follow the behavior through every layer it passes and take each file on the way: where a request enters, the types it carries, the client or transport, the logic, the wiring that builds the parts, the settings.
+3. Think of what always changes together. A new or changed setting: its declaration and the place that reads it and builds the part. A new tool or command: every surface that lists the existing ones. A changed answer or question format: its types, its checks and both sides that use it.
+4. Leave out files that only look related.
+
 Searches (at most {{MAX_LENSES}}):
 
-- `outline`: lists the declarations of one file. `target` is an exact path from the file list.
-- `symbol`: finds a function, type or constant by its exact name as a whole word. `target` is the name.
-- `text`: finds a literal string, not a regular expression. `target` is the string. Keep it short and specific.
+- `outline`: the declarations of one file. `target` is an exact path from the list. Use one for each file you expect to change.
+- `symbol`: every use of a function, type or constant. `target` is a name from the list. Use it when you cannot tell who uses it.
+- `text`: a literal string, not a regular expression, such as the name of a setting. Never a common word.
 
-`symbol` and `text` may carry `scope`, a list of path globs that limits the search.
-
-How to plan:
-
-- Read the file list and follow the task through the layers it passes: entry point, transport, logic, configuration, storage.
-- Prefer `outline` for a file whose name shows that it has to change.
-- Use `symbol` and `text` for places you cannot tell from the file names, such as every user of a setting.
-- Tests and manifests next to a file that was found are added for you. Do not spend searches on them.
-
-Files of the repository:
-{{FILES}}
+`symbol` and `text` may carry `scope`, a list of path globs. Tests and manifests are added for you.
 
 Answer with one JSON object and nothing else:
 {"lenses":[{"kind":"outline","target":"path/from/the/list"},{"kind":"symbol","target":"Name"},{"kind":"text","target":"literal","scope":["dir/**"]}]}

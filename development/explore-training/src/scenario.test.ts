@@ -88,7 +88,7 @@ test("a value in the prompt is inserted as it is and an unknown placeholder is a
 
 test("every run of a planner sends its own prompt", async () => {
   const prompts: Array<string> = [];
-  const candidate = { template: "{{TASK}}", maxLenses: 1, claude_p: { model: "m" }, external: { reasoningEffort: "low" }, budget: {}, config: {} };
+  const candidate = { template: "{{TASK}}", maxLenses: 1, files: "paths" as const, claude_p: { model: "m" }, external: { reasoningEffort: "low" }, budget: {}, config: {} };
 
   const daemon = { explore: async () => await Promise.resolve({ files: [], locations: [], text: "" }) };
 
