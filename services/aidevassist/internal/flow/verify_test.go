@@ -2,6 +2,7 @@ package flow
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -96,5 +97,114 @@ func TestEncodeJSONKeepsCommandsReadable(t *testing.T) {
 
 	if _, err := EncodeJSON(func() {}); err == nil {
 		t.Error("a value JSON cannot hold must give an error")
+	}
+}
+
+// tools returns a toolchain; an empty command is none.
+func tools(setup []string, test, lint, format, coverage string) *Toolchain {
+	optional := func(command string) *string {
+		if command == "" {
+			return nil
+		}
+
+		return &command
+	}
+
+	return &Toolchain{Setup: setup, Test: optional(test), Lint: optional(lint), Format: optional(format), Coverage: optional(coverage)}
+}
+
+func TestPlanSteps(t *testing.T) {
+	all := tools([]string{"s1", "s2"}, "t", "l", "f <files>", "c")
+
+	cases := []struct {
+		name    string
+		tc      *Toolchain
+		final   bool
+		changed []string
+		want    []step
+	}{
+		{"baseline", all, false, nil, []step{{"setup", "s1", "s1"}, {"setup", "s2", "s2"}, {"test", "t", "t"}, {"lint", "l", "l"}, {"format", "f <files>", ""}}},
+		{"final", all, true, []string{"a", "b"}, []step{
+			{"setup", "s1", "s1"}, {"setup", "s2", "s2"}, {"test", "t", "t"}, {"lint", "l", "l"}, {"format", "f <files>", "f 'a' 'b'"}, {"coverage", "c", "c"},
+		}},
+		{"final without changed files", all, true, []string{}, []step{
+			{"setup", "s1", "s1"}, {"setup", "s2", "s2"}, {"test", "t", "t"}, {"lint", "l", "l"}, {"format", "f <files>", ""}, {"coverage", "c", "c"},
+		}},
+		{"baseline of none", tools(nil, "", "", "", ""), false, nil, []step{{"setup", "", ""}, {"test", "", ""}, {"lint", "", ""}, {"format", "", ""}}},
+		{"final of none", tools(nil, "", "", "", ""), true, []string{"a"}, []step{{"setup", "", ""}, {"test", "", ""}, {"lint", "", ""}, {"format", "", ""}, {"coverage", "", ""}}},
+		{"coverage without a test", tools(nil, "", "", "", "c"), true, []string{"a"}, []step{{"setup", "", ""}, {"test", "", ""}, {"lint", "", ""}, {"format", "", ""}, {"coverage", "c", ""}}},
+	}
+
+	for _, c := range cases {
+		if got := planSteps(*c.tc, c.final, c.changed, 1000); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: steps = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestFormatScripts(t *testing.T) {
+	cases := []struct {
+		name, command string
+		files         []string
+		limit         int
+		want          []string
+	}{
+		{"no placeholder", "f .", []string{"a", "b"}, 1, []string{"f ."}},
+		{"quoting", "f <files>", []string{"a b", "q'q", "-x", "n\nl", "<files>"}, 1000, []string{`f 'a b' 'q'\''q' './-x' 'n` + "\n" + `l' '<files>'`}},
+		{"exactly the limit", "f <files>", []string{"a", "b", "c"}, len("f 'a' 'b'"), []string{"f 'a' 'b'", "f 'c'"}},
+		{"one byte less", "f <files>", []string{"a", "b"}, len("f 'a' 'b'") - 1, []string{"f 'a'", "f 'b'"}},
+		{"at least one file", "f <files>", []string{"long", "b"}, 1, []string{"f 'long'", "f 'b'"}},
+		{"placeholder twice", "f <files> && g <files>", []string{"a", "b"}, len("f 'a' && g 'a'"), []string{"f 'a' && g 'a'", "f 'b' && g 'b'"}},
+	}
+
+	for _, c := range cases {
+		if got := formatScripts(c.command, c.files, c.limit); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: scripts = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestResolveToolchain(t *testing.T) {
+	dir := t.TempDir()
+
+	const testLine = "- Test: `go test ./...`"
+
+	cases := []struct {
+		name    string
+		edits   []string
+		problem string // empty: usable
+	}{
+		{"valid", nil, ""},
+		{"findings of other checks", []string{`"id": 1`, `"id": 0`, "## Global Constraints", "## Constraints"}, ""},
+		{"no section", []string{"## Verification toolchain", "## Toolchain"}, "is missing"},
+		{"missing line", []string{testLine + "\n", ""}, `"Test" is missing`},
+		{"line without a command", []string{testLine, "- Test: run it"}, "neither none"},
+	}
+
+	for _, c := range cases {
+		writeFile(t, dir, "plan.md", edited(t, c.edits...))
+
+		tc, problem := resolveToolchain(VerifyInput{Plan: filepath.Join(dir, "plan.md")})
+		if (problem == "") != (c.problem == "") || !strings.Contains(problem, c.problem) {
+			t.Errorf("%s: problem = %q, want %q", c.name, problem, c.problem)
+		}
+
+		if c.problem == "" && (tc.Test == nil || *tc.Test != "go test ./...") {
+			t.Errorf("%s: toolchain = %+v", c.name, tc)
+		}
+	}
+
+	if _, problem := resolveToolchain(VerifyInput{Plan: filepath.Join(dir, "missing.md")}); !strings.Contains(problem, "no such file") {
+		t.Errorf("missing plan: problem = %q", problem)
+	}
+
+	if _, problem := resolveToolchain(VerifyInput{Toolchain: tools([]string{"a"}, "b", "", "", "")}); problem != "" {
+		t.Errorf("toolchain of the caller: problem = %q", problem)
+	}
+
+	for _, tc := range []*Toolchain{tools([]string{"a", " "}, "b", "", "", ""), tools(nil, "\t\n", "", "", ""), {Coverage: ptr("")}} {
+		if _, problem := resolveToolchain(VerifyInput{Toolchain: tc}); !strings.Contains(problem, "is empty") {
+			t.Errorf("blank command: problem = %q", problem)
+		}
 	}
 }

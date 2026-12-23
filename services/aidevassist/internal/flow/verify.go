@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 const (
@@ -120,4 +121,159 @@ func EncodeJSON(v any) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
+}
+
+// The checks, in the order they run.
+const (
+	checkSetup    = "setup"
+	checkTest     = "test"
+	checkLint     = "lint"
+	checkFormat   = "format"
+	checkCoverage = "coverage"
+)
+
+// filesPlaceholder stands for the changed files in the format command.
+const filesPlaceholder = "<files>"
+
+// step is one command of a run, or a check that has none.
+type step struct {
+	check   string
+	command string // as the toolchain has it
+	script  string // what bash runs; empty: the check is skipped
+}
+
+// resolveToolchain returns the commands of the plan or the caller, or why they cannot be used.
+// Findings of the plan about anything but its toolchain do not matter here.
+func resolveToolchain(in VerifyInput) (tc Toolchain, problem string) {
+	if in.Toolchain != nil {
+		tc = *in.Toolchain
+	} else {
+		plan, err := LoadPlan(in.Plan)
+		if err != nil {
+			return Toolchain{}, err.Error()
+		}
+
+		var details []string
+
+		for _, f := range plan.Findings {
+			if f.Severity == severityBlocking && f.Check == "toolchain" {
+				details = append(details, f.Detail)
+			}
+		}
+
+		if len(details) > 0 {
+			return Toolchain{}, "the toolchain of the plan is incomplete: " + strings.Join(details, "; ")
+		}
+
+		tc = plan.Toolchain
+	}
+
+	blank := func(name, command string) {
+		if problem == "" && strings.TrimSpace(command) == "" {
+			problem = fmt.Sprintf("the command of %s is empty", name)
+		}
+	}
+
+	for _, command := range tc.Setup {
+		blank(checkSetup, command)
+	}
+
+	for _, c := range []struct {
+		name    string
+		command *string
+	}{{checkTest, tc.Test}, {checkLint, tc.Lint}, {checkFormat, tc.Format}, {checkCoverage, tc.Coverage}} {
+		if c.command != nil {
+			blank(c.name, *c.command)
+		}
+	}
+
+	return tc, problem
+}
+
+// planSteps lists what a run does. A check without a command has one skipped step.
+func planSteps(tc Toolchain, final bool, changed []string, limit int) []step {
+	var steps []step
+
+	for _, command := range tc.Setup {
+		steps = append(steps, step{checkSetup, command, command})
+	}
+
+	if len(tc.Setup) == 0 {
+		steps = append(steps, step{check: checkSetup})
+	}
+
+	add := func(check string, command *string, runs bool) {
+		s := step{check: check}
+
+		if command != nil {
+			s.command = *command
+
+			if runs {
+				s.script = *command
+			}
+		}
+
+		steps = append(steps, s)
+	}
+
+	add(checkTest, tc.Test, true)
+	add(checkLint, tc.Lint, true)
+
+	if tc.Format != nil && final && len(changed) > 0 {
+		for _, script := range formatScripts(*tc.Format, changed, limit) {
+			steps = append(steps, step{checkFormat, *tc.Format, script})
+		}
+	} else {
+		add(checkFormat, tc.Format, false)
+	}
+
+	if final {
+		add(checkCoverage, tc.Coverage, tc.Test != nil)
+	}
+
+	return steps
+}
+
+// formatScripts puts the files into the format command. A command gets as many files as fit into
+// limit bytes, but at least one.
+func formatScripts(command string, files []string, limit int) []string {
+	places := strings.Count(command, filesPlaceholder)
+	if places == 0 {
+		return []string{command}
+	}
+
+	var (
+		scripts []string
+		list    string
+	)
+
+	for _, file := range files {
+		quoted := shellQuote(file)
+
+		if list == "" {
+			list = quoted
+
+			continue
+		}
+
+		if len(command)+places*(len(list)+1+len(quoted)-len(filesPlaceholder)) > limit {
+			scripts = append(scripts, strings.ReplaceAll(command, filesPlaceholder, list))
+			list = quoted
+
+			continue
+		}
+
+		list += " " + quoted
+	}
+
+	return append(scripts, strings.ReplaceAll(command, filesPlaceholder, list))
+}
+
+// shellQuote quotes path as one argument that no tool takes for an option.
+func shellQuote(path string) string {
+	if strings.HasPrefix(path, "-") {
+		path = "./" + path
+	}
+
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
