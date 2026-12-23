@@ -399,3 +399,29 @@ func TestSessionPIDAndDigest(t *testing.T) {
 		t.Error("the same fields give two digests")
 	}
 }
+
+// A route answer of run_task is remembered for the same window as every other hand-back.
+func TestServeRunTaskRemembersARouteAnswerForTheWindow(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.routeBackend(t)
+
+	now := time.Now()
+	e.d.handBacks.now = func() time.Time { return now }
+	body := loopBody(e.repo, "add a test", "a.ts")
+	routes := func() {
+		t.Helper()
+
+		code, raw := e.post(t, "/v1/delegate/run_task", body)
+		if out := decodeOut(t, raw); code != http.StatusOK || out.Route != loop.RouteClaude || out.Reason != "policy" {
+			t.Errorf("status %d, answer %s; want the route answer", code, raw)
+		}
+	}
+
+	routes()
+
+	now = now.Add(handBackKeep - time.Second)
+	e.refusesRepeat(t, body)
+
+	now = now.Add(time.Second)
+	routes()
+}
