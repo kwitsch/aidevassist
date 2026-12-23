@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -11,10 +12,13 @@ import (
 	"syscall"
 )
 
-// maxPayload caps one outside call: the caller's text plus all file content. Files are never truncated.
+// maxPayload caps the prompt plus the named files of one generative call. Files are never truncated.
 const maxPayload = 1 << 20
 
-const reasonTooLarge = "payload exceeds 1048576 bytes"
+// reasonNoRepository refuses a call whose repository root cannot be opened.
+const reasonNoRepository = "cannot open the repository"
+
+var reasonTooLarge = fmt.Sprintf("payload exceeds %d bytes", maxPayload)
 
 // checkPaths blocks a path that is empty, absolute, leaves the repository or is not clean.
 func checkPaths(paths []string) *Blocked {
@@ -70,7 +74,7 @@ func readFiles(home string, paths []string, used int) ([]File, int, *Blocked) {
 	if err != nil {
 		log.Printf("egress: %v", err)
 
-		return nil, used, &Blocked{Check: "origin", Reason: "cannot open the repository"}
+		return nil, used, &Blocked{Check: "origin", Reason: reasonNoRepository}
 	}
 
 	defer func() {
@@ -93,25 +97,13 @@ func readFiles(home string, paths []string, used int) ([]File, int, *Blocked) {
 }
 
 func readFile(root *os.Root, home, p string, remaining int) ([]byte, *Blocked) {
-	refused := &Blocked{Check: "origin", Reason: "cannot read " + p + " as a regular file inside the repository"}
-	full := filepath.Join(home, p)
+	refused := &Blocked{Check: "origin", Reason: unreadable(p)}
 
-	// The static precheck refuses a symlink anywhere below home; the confined open below keeps a
-	// later swap inside the repository.
-	if real, err := filepath.EvalSymlinks(full); err != nil || real != full {
-		return nil, refused
-	}
-
-	f, err := openConfined(root, p)
-	if err != nil {
+	f, _, ok := openRegular(root, home, p)
+	if !ok {
 		return nil, refused
 	}
 	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, refused
-	}
 
 	data, err := io.ReadAll(io.LimitReader(f, int64(remaining)+1))
 	if err != nil {
@@ -123,6 +115,76 @@ func readFile(root *os.Root, home, p string, remaining int) ([]byte, *Blocked) {
 	}
 
 	return data, nil
+}
+
+// unreadable is the refusal of a path openRegular rejects.
+func unreadable(p string) string {
+	return "cannot read " + p + " as a regular file inside the repository"
+}
+
+// openRegular opens p below home as a regular file with no symlink anywhere in its path and
+// returns its size. ok is false for every other case; then there is no file to close.
+func openRegular(root *os.Root, home, p string) (f *os.File, size int64, ok bool) {
+	full := filepath.Join(home, p)
+
+	// The static precheck refuses a symlink anywhere below home; the confined open below keeps a
+	// later swap inside the repository.
+	if real, err := filepath.EvalSymlinks(full); err != nil || real != full {
+		return nil, 0, false
+	}
+
+	f, err := openConfined(root, p)
+	if err != nil {
+		return nil, 0, false
+	}
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		f.Close()
+
+		return nil, 0, false
+	}
+
+	return f, info.Size(), true
+}
+
+// CheckPayload refuses a generative call before anything runs: when one of paths is not a readable
+// regular file inside home with no symlink in its path, or when prompt and files together hold more
+// than maxPayload bytes. It takes the sizes from stat and reads no file content.
+func CheckPayload(home, prompt string, paths []string) error {
+	total := int64(len(prompt))
+
+	if len(paths) > 0 {
+		root, err := os.OpenRoot(home)
+		if err != nil {
+			log.Printf("egress: %v", err)
+
+			return errors.New(reasonNoRepository)
+		}
+
+		defer func() {
+			if err := root.Close(); err != nil {
+				log.Printf("egress: %v", err)
+			}
+		}()
+
+		for _, p := range paths {
+			f, size, ok := openRegular(root, home, p)
+			if !ok {
+				return errors.New(unreadable(p))
+			}
+
+			f.Close()
+
+			total += size
+		}
+	}
+
+	if total > maxPayload {
+		return fmt.Errorf("prompt and files hold %d bytes, at most %d are allowed", total, maxPayload)
+	}
+
+	return nil
 }
 
 // openConfined opens p below root without following a final symlink and without blocking on a

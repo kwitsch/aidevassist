@@ -3,6 +3,8 @@ package egress
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -268,5 +270,123 @@ func TestGateReadFilesWithoutPathsOpensNothing(t *testing.T) {
 	files, total, b := readFiles(filepath.Join(t.TempDir(), "missing"), nil, 5)
 	if b != nil || len(files) != 0 || total != 5 {
 		t.Errorf("readFiles without paths = %v, %d, %+v", files, total, b)
+	}
+}
+
+// errText is the text of err, "" for nil.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	return err.Error()
+}
+
+func TestCheckPayloadLimitsPromptPlusFiles(t *testing.T) {
+	home := newRepo(t)
+	put(t, home, "big.txt", strings.Repeat("x", maxPayload-100))
+	put(t, home, "small.txt", strings.Repeat("y", 10))
+
+	over := func(total int) string {
+		return fmt.Sprintf("prompt and files hold %d bytes, at most 1048576 are allowed", total)
+	}
+
+	for name, c := range map[string]struct {
+		prompt string
+		paths  []string
+		want   string
+	}{
+		"exact fit":          {strings.Repeat("p", 100), []string{"big.txt"}, ""},
+		"one byte more":      {strings.Repeat("p", 101), []string{"big.txt"}, over(maxPayload + 1)},
+		"several files fit":  {strings.Repeat("p", 90), []string{"big.txt", "small.txt"}, ""},
+		"several files over": {strings.Repeat("p", 91), []string{"big.txt", "small.txt"}, over(maxPayload + 1)},
+		"a repeated path":    {"p", []string{"big.txt", "big.txt"}, over(2*(maxPayload-100) + 1)},
+		"prompt alone fits":  {strings.Repeat("p", maxPayload), nil, ""},
+		"prompt alone over":  {strings.Repeat("p", maxPayload+1), nil, over(maxPayload + 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := CheckPayload(home, c.prompt, c.paths)
+			if got := errText(err); got != c.want {
+				t.Errorf("CheckPayload = %q, want %q", got, c.want)
+			}
+
+			var b *Blocked
+			if errors.As(err, &b) {
+				t.Errorf("CheckPayload returned an egress block: %+v", b)
+			}
+		})
+	}
+}
+
+func TestCheckPayloadRefusesWhatIsNotARegularFileInsideTheRepository(t *testing.T) {
+	home := newRepo(t)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+
+	if err := os.WriteFile(outside, []byte("outside content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	put(t, home, "secret.txt", "inside content\n")
+	put(t, home, "dir/x.go", "package dir\n")
+	mustSymlink(t, outside, filepath.Join(home, "out.link"))
+	mustSymlink(t, "secret.txt", filepath.Join(home, "in.link"))
+	mustSymlink(t, "dir", filepath.Join(home, "dirlink"))
+
+	for _, p := range []string{"out.link", "in.link", "dir", "dirlink/x.go", "missing.txt"} {
+		// The exact text: the caller's path and nothing of a file's content or an OS error.
+		want := "cannot read " + p + " as a regular file inside the repository"
+		if got := errText(CheckPayload(home, "q", []string{"secret.txt", p})); got != want {
+			t.Errorf("%s: CheckPayload = %q, want %q", p, got, want)
+		}
+	}
+}
+
+func TestCheckPayloadRefusesAFifoWithoutBlocking(t *testing.T) {
+	home := newRepo(t)
+
+	if err := syscall.Mkfifo(filepath.Join(home, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- CheckPayload(home, "q", []string{"pipe"}) }()
+
+	select {
+	case err := <-done:
+		if got := errText(err); got != "cannot read pipe as a regular file inside the repository" {
+			t.Errorf("CheckPayload = %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CheckPayload blocked on a FIFO without a writer")
+	}
+}
+
+func TestCheckPayloadRefusesAnUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without read permission")
+	}
+
+	home := newRepo(t)
+	put(t, home, "locked.txt", "x\n")
+
+	if err := os.Chmod(filepath.Join(home, "locked.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := errText(CheckPayload(home, "q", []string{"locked.txt"})); got != "cannot read locked.txt as a regular file inside the repository" {
+		t.Errorf("CheckPayload = %q", got)
+	}
+}
+
+func TestCheckPayloadNeedsTheRepositoryOnlyForFiles(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+
+	if got := errText(CheckPayload(missing, "q", []string{"a.go"})); got != "cannot open the repository" {
+		t.Errorf("CheckPayload = %q", got)
+	}
+
+	if err := CheckPayload(missing, "q", nil); err != nil {
+		t.Errorf("CheckPayload without paths = %v, want nil", err)
 	}
 }
