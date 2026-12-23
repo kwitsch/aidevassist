@@ -3,7 +3,9 @@ const SUMMARY = /^\[[^\n]*?\b([0-9a-f]{7,40})\] /gm;
 const ERROR_CODE = /^aidevassist cli gate: (bad_request|config|protocol|scope|internal|upstream): /;
 const MAX_TEXT = 8000;
 const MAX_MESSAGE = 2000;
-const MIN_SHARE = 80;
+// The header of a file with a long path takes about 250 characters; the rest is room for changed lines.
+const MIN_SHARE = 400;
+const COMBINED = /^diff --(?:cc|combined) /;
 const CUT = "\n[cut]\n";
 
 /**
@@ -34,14 +36,14 @@ export const showArgs = (sha: string): ReadonlyArray<string> => ["git", "show", 
  * The JSON input of `cli gate`. A long text is cut, because the decision model takes longer for a longer text (docs/llm-endpoints.md).
  *
  * @param shown - What git printed for `showArgs`.
- * @returns The input, or undefined when message or diff is empty.
+ * @returns The input, or undefined when message or diff is empty or the commit is a merge: git shows only the resolved conflicts of a merge.
  */
 export const gateInput = (shown: string): string | undefined => {
   const end = shown.indexOf("\u0000");
   const message = shown.slice(0, Math.max(end, 0)).trim();
   const diff = shown.slice(end + 1).trim();
 
-  if (message === "" || diff === "") {
+  if (message === "" || diff === "" || COMBINED.test(diff)) {
     return undefined;
   }
 

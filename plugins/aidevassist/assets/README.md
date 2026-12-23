@@ -19,8 +19,8 @@ Connects Claude Code to the local `aidevassist` daemon.
 
 Switch it on with the plugin option `commitCheck` (`/config`, default off). After each `git commit` by Claude it asks the decision model whether the message describes the diff. Only when the model rejects the message, Claude gets a note with the hash of the commit; the commit itself stays as it is.
 
-- **What is sent:** the commit message (up to 2,000 characters) and the diff, together at most 8,000 characters, to the decision backend configured for the daemon, one decision per commit. Of a longer diff each file gets an equal share; with more than about 70 files only the first ones are sent.
+- **What is sent:** the commit message (up to 2,000 characters) and the diff, together at most 8,000 characters, to the decision backend configured for the daemon, one decision per commit. Of a longer diff each file gets an equal share; with more than about 15 files only the first ones are sent.
 - **Time:** the command waits for the answer, normally about 2 seconds. Reading the commit gives up after 3 seconds, the question after 8; with the decision backend `claude_p` a decision can take longer, and the check is then skipped.
-- **Not checked:** commits whose output does not show git's summary line, for example with `git commit -q`, and commits in another repository.
+- **Not checked:** commits whose output does not show git's summary line, for example with `git commit -q`, merge commits, and commits in another repository.
 - **Failures:** without a daemon, with an older binary or after a timeout the check is skipped with a line in the debug log. The line never contains text of the commit; run `aidevassist cli gate` by hand for the full error.
 - **Older binary:** with a binary older than 0.3.0 the start of a session shows a hint when the option is on, and no commit is checked. Everything else works from 0.2.0 on.

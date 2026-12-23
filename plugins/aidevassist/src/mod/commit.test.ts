@@ -60,12 +60,23 @@ describe("gateInput", () => {
     expect(textOf(gateInput(shown("Add a file", fileDiff("a.txt", "x".repeat(20_000)))))).toHaveLength(8000);
   });
 
-  test("of 500 files as many are sent as fit with 80 characters each", () => {
-    const files = Array.from({ length: 500 }, (_, i) => fileDiff(`f${i}`, "x".repeat(200)));
-    const text = textOf(gateInput(shown("Add files", files.join(""))));
+  test("of many files with long paths as many are sent as fit with their changed lines", () => {
+    const files = Array.from({ length: 60 }, (_, i) => {
+      const path = `services/aidevassist/internal/daemon/file_${i}.go`;
+
+      return `diff --git a/${path} b/${path}\nindex 1a2b3c4..5d6e7f8 100644\n--- a/${path}\n+++ b/${path}\n@@ -10,3 +10,3 @@ func f() {\n-old${i}\n+new${i}\n${" context\n".repeat(50)}`;
+    });
+
+    const text = textOf(gateInput(shown("Change files", files.join(""))));
+    const sent = text.split("diff --git ").slice(1);
 
     expect(text.length).toBeLessThanOrEqual(8000);
-    expect(text.split("diff --git ")).toHaveLength(100);
+    expect(sent).toHaveLength(19);
+    expect(sent.every((file, i) => file.includes(`\n+new${i}\n`))).toBe(true);
+  });
+
+  test.each(["diff --cc a.txt\n++one", "diff --combined a.txt\n++one"])("the combined diff of a merge, %j, gives nothing to ask", (diff) => {
+    expect(gateInput(shown("Merge branch 'x'", diff))).toBeUndefined();
   });
 
   test.each([shown("", DIFF), shown("Merge a branch", ""), "no separator", ""])("%j gives nothing to ask", (text) => {
