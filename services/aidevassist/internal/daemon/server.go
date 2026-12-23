@@ -76,6 +76,8 @@ type Daemon struct {
 	children *sched.Sched
 	// handBacks refuses repeated run_task tasks; it lives here so that a reload keeps it.
 	handBacks *handBacks
+	// trustNoted holds the sessions already told about an untrusted project file; a reload keeps it.
+	trustNoted *handBacks
 	// advice counts the consults per session, advisors limits their claude children: a consult must
 	// not wait for concept lenses or loops, because Claude Code waits only two minutes for a tool.
 	advice    *advise.Sessions
@@ -212,6 +214,8 @@ func New(opts Options) (*Daemon, error) {
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
 	d.handBacks = newHandBacks()
+	d.trustNoted = newHandBacks()
+	d.trustNoted.keep = trustNoteKeep
 	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit))
 	d.idle.since = now
 

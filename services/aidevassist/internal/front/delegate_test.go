@@ -354,3 +354,61 @@ func TestRunTaskToolHandsTheTaskBackWithoutAChild(t *testing.T) {
 		t.Errorf("run_task input schema lacks the instructions text: %s", in)
 	}
 }
+
+// Every tool offers the optional note and passes on what the daemon puts there.
+func TestEveryToolOffersAndPassesOnTheNote(t *testing.T) {
+	const note = "the project file is not trusted"
+
+	d := delegateFake()
+	d.out = sampleOutput()
+	d.advise = &api.AdviseOutput{Status: api.AdviseOK, CallsLeft: 1}
+	d.out.Note, d.gate.Note, d.rank.Note, d.judge.Note, d.loop.Note, d.advise.Note = note, note, note, note, note, note
+
+	args := map[string]any{ToolName: validArgs, AdviseTool: map[string]any{"stage": "plan", "question": "q"}}
+	for name, a := range validDelegateArgs {
+		args[name] = a
+	}
+
+	s := adviseSession(t, d, true)
+
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(list.Tools) != 8 || len(args) != 8 {
+		t.Fatalf("%d tools listed, %d with arguments; want 8", len(list.Tools), len(args))
+	}
+
+	for _, tool := range list.Tools {
+		var schema struct {
+			Properties map[string]any `json:"properties"`
+			Required   []string       `json:"required"`
+		}
+
+		raw, err := json.Marshal(tool.OutputSchema)
+		if err == nil {
+			err = json.Unmarshal(raw, &schema)
+		}
+
+		if err != nil {
+			t.Fatalf("%s: output schema: %v", tool.Name, err)
+		}
+
+		if _, ok := schema.Properties["note"]; !ok || slices.Contains(schema.Required, "note") {
+			t.Errorf("%s: want an optional note in the output schema: %s", tool.Name, raw)
+		}
+
+		res := callTool(t, s, tool.Name, args[tool.Name])
+
+		var out struct {
+			Note string `json:"note"`
+		}
+
+		structured(t, res, &out)
+
+		if res.IsError || out.Note != note {
+			t.Errorf("%s: note %q in the structured content, want %q", tool.Name, out.Note, note)
+		}
+	}
+}

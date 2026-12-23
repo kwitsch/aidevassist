@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -294,5 +296,106 @@ func TestRunLoopForgetsACanceledCall(t *testing.T) {
 	out, err = e.run(t, "run_task", scope, req)
 	if err != nil || out.Route != "" || out.Path == "" {
 		t.Fatalf("next call = %+v, %v; want it to run", out, err)
+	}
+}
+
+func TestHandBackFirst(t *testing.T) {
+	h, _ := clockedHandBacks()
+
+	if !h.first(handBackID{1}) {
+		t.Fatal("the first call is not new")
+	}
+
+	if h.first(handBackID{1}) {
+		t.Error("the second call is new")
+	}
+
+	if !h.first(handBackID{2}) {
+		t.Error("another id is not new")
+	}
+}
+
+func TestHandBackFirstSlidesTheWindow(t *testing.T) {
+	h, now := clockedHandBacks()
+	h.keep = time.Hour
+	id := handBackID{1}
+	h.first(id)
+
+	// Each call comes just before the end of the window that the one before it opened.
+	for range 2 {
+		*now = now.Add(h.keep - time.Second)
+
+		if h.first(id) {
+			t.Fatal("new although asked for within the window")
+		}
+	}
+
+	*now = now.Add(h.keep)
+
+	if !h.first(id) {
+		t.Error("still known after a gap of the whole window")
+	}
+}
+
+func TestHandBackFirstOnAStoredIDEvictsNothing(t *testing.T) {
+	h, now := clockedHandBacks()
+	ids := make([]handBackID, handBackMax)
+
+	for i := range ids {
+		ids[i] = handBackID{byte(i), byte(i >> 8)}
+		*now = now.Add(time.Second)
+		h.first(ids[i])
+	}
+
+	*now = now.Add(time.Second)
+
+	if h.first(ids[handBackMax-1]) {
+		t.Error("a stored id is new")
+	}
+
+	if len(h.at) != handBackMax || !h.seen(ids[0]) {
+		t.Errorf("%d entries, oldest kept = %v; want nothing evicted", len(h.at), h.seen(ids[0]))
+	}
+}
+
+func TestHandBackFirstIsAtomic(t *testing.T) {
+	h := newHandBacks()
+
+	var (
+		wg     sync.WaitGroup
+		firsts atomic.Int32
+	)
+
+	for range 64 {
+		wg.Go(func() {
+			if h.first(handBackID{1}) {
+				firsts.Add(1)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if n := firsts.Load(); n != 1 {
+		t.Errorf("%d callers were first, want exactly 1", n)
+	}
+}
+
+func TestSessionPIDAndDigest(t *testing.T) {
+	if got := sessionPID(api.Scope{PID: 7}); got != 7 {
+		t.Errorf("without a session id: %d, want 7", got)
+	}
+
+	if got := sessionPID(api.Scope{SessionID: "s", PID: 7}); got != 0 {
+		t.Errorf("with a session id: %d, want 0", got)
+	}
+
+	if digest("ab", "c") == digest("a", "bc") {
+		t.Error("the fields run into each other")
+	}
+
+	x, y := digest("a", "b"), digest("a", "b")
+	if x != y {
+		t.Error("the same fields give two digests")
 	}
 }

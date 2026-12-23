@@ -217,6 +217,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	tr.cold = coldLSP.Load() > 0
 	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
 
+	d.noteTrust(ctx, req.Scope, eff, &out.Note)
+
 	return out, tr, nil
 }
 

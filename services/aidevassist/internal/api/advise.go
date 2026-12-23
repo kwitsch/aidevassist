@@ -80,4 +80,6 @@ type AdviseOutput struct {
 	Notes     []string `json:"notes,omitempty"`
 	CallsLeft int      `json:"callsLeft"`
 	Ms        int64    `json:"ms"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
 }
