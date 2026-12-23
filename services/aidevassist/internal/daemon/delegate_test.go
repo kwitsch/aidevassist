@@ -20,6 +20,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 )
 
 // delegateScript is a claude stand-in for delegate decisions. It logs the decision child marker and
@@ -355,6 +356,107 @@ func TestDelegateRejectedProjectFile(t *testing.T) {
 
 	if code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repo, sampleGate)); code != http.StatusUnprocessableEntity || e.Code != api.CodeConfig {
 		t.Errorf("%d %+v, want 422 config", code, e)
+	}
+
+	if calls.Load() != 0 {
+		t.Errorf("%d requests to decide.url, want none", calls.Load())
+	}
+}
+
+func TestDelegateCatalog(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := typedD1(t, &calls)
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	repo := repoWithCommit(t)
+
+	hashes := map[string]string{}
+	for _, e := range gates.All() {
+		hashes[e.Name] = e.Hash
+	}
+
+	var gate api.GateOutput
+	if code := in.post(t, "/v1/delegate/gate", delegateReq(repo, api.GateInput{Catalog: "answer-complete", Text: "GOOD"}), &gate); code != http.StatusOK ||
+		gate != (api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "fake", Catalog: "answer-complete", CatalogHash: hashes["answer-complete"]}) {
+		t.Errorf("gate: %d %+v", code, gate)
+	}
+
+	var rank api.RankOutput
+	if code := in.post(t, "/v1/delegate/rank", delegateReq(repo, api.RankInput{Catalog: "relevance-to-task", Context: "a task", Items: []string{"slow", "BEST fast"}}), &rank); code != http.StatusOK ||
+		len(rank.Items) != 2 || rank.Items[0].Index != 1 || rank.Catalog != "relevance-to-task" || rank.CatalogHash != hashes["relevance-to-task"] {
+		t.Errorf("rank: %d %+v", code, rank)
+	}
+
+	// The level comes from the entry's rubric.
+	var judge api.JudgeOutput
+	if code := in.post(t, "/v1/delegate/judge", delegateReq(repo, api.JudgeInput{Catalog: "summary-faithfulness", Text: "a text"}), &judge); code != http.StatusOK ||
+		judge.Level != "the summary adds a claim that the source does not make" || judge.Catalog != "summary-faithfulness" || judge.CatalogHash != hashes["summary-faithfulness"] {
+		t.Errorf("judge: %d %+v", code, judge)
+	}
+
+	if calls.Load() != 3 {
+		t.Errorf("%d requests to decide.url, want 3", calls.Load())
+	}
+}
+
+func TestDelegateCatalogErrorsListTheEntries(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := typedD1(t, &calls)
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	repo := repoWithCommit(t)
+
+	const (
+		gateList  = "entries for gate: answer-complete, commit-message-matches-diff, question-is-about-the-program"
+		rankList  = "entries for rank: relevance-to-task"
+		judgeList = "entries for judge: summary-faithfulness"
+	)
+
+	cases := []struct {
+		path string
+		body any
+		want string
+	}{
+		{"/v1/delegate/gate", delegateReq(repo, api.GateInput{Catalog: "nope", Text: "t"}), "unknown catalog entry; " + gateList},
+		{"/v1/delegate/gate", delegateReq(repo, api.GateInput{Catalog: "answer-complete", Question: "q", Text: "t"}), "catalog replaces question, set only one; " + gateList},
+		{"/v1/delegate/rank", delegateReq(repo, api.RankInput{Catalog: "nope", Context: "c", Items: []string{"a"}}), "unknown catalog entry; " + rankList},
+		{"/v1/delegate/rank", delegateReq(repo, api.RankInput{Catalog: "relevance-to-task", Criterion: "c", Items: []string{"a"}}), "catalog replaces criterion and levels, set only one; " + rankList},
+		{"/v1/delegate/rank", delegateReq(repo, api.RankInput{Catalog: "relevance-to-task", Items: []string{"a"}}), "context must not be blank with a catalog entry"},
+		{"/v1/delegate/judge", delegateReq(repo, api.JudgeInput{Catalog: "nope", Text: "t"}), "unknown catalog entry; " + judgeList},
+		{"/v1/delegate/judge", delegateReq(repo, api.JudgeInput{Catalog: "summary-faithfulness", Criterion: "c", Text: "t"}), "catalog replaces criterion and rubric, set only one; " + judgeList},
+	}
+
+	for _, tc := range cases {
+		if code, e := in.failed(t, tc.path, tc.body); code != http.StatusBadRequest || e.Code != api.CodeBadRequest || e.Message != tc.want {
+			t.Errorf("%s: %d %+v, want 400 %q", tc.path, code, e, tc.want)
+		}
+	}
+
+	if calls.Load() != 0 {
+		t.Errorf("%d requests to decide.url, want none", calls.Load())
+	}
+}
+
+// The catalog ships with the binary: a project file can neither add nor change an entry.
+func TestDelegateProjectFileCannotTouchTheCatalog(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := typedD1(t, &calls)
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+
+	for _, content := range []string{"[gates]\naccept = 0.1\n", "[gates.answer-complete]\nquestion = \"ok?\"\n"} {
+		repo := repoWithCommit(t)
+		writeFile(t, filepath.Join(repo, ".aidevassist.toml"), content)
+
+		if code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repo, api.GateInput{Catalog: "answer-complete", Text: "t"})); code != http.StatusUnprocessableEntity || e.Code != api.CodeConfig {
+			t.Errorf("%q: %d %+v, want 422 config", content, code, e)
+		}
 	}
 
 	if calls.Load() != 0 {
