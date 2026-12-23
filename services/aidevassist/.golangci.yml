@@ -71,3 +71,10 @@ linters:
           deny:
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/llm
               desc: only internal/loop may import internal/llm
+        # Session commands run with the rights of the session, never in the daemon or the wrapper.
+        flow:
+          files:
+            - "!**/cmd/aidevassist/**"
+          deny:
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/flow
+              desc: only cmd/aidevassist may import internal/flow

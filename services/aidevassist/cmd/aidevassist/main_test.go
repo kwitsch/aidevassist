@@ -40,6 +40,9 @@ func TestExitCodes(t *testing.T) {
 		{"lsp without subcommand", []string{"lsp"}, exitUsage, "usage: aidevassist lsp warm"},
 		{"lsp unknown subcommand", []string{"lsp", "cool"}, exitUsage, "usage: aidevassist lsp warm"},
 		{"lsp warm extra arg", []string{"lsp", "warm", "x"}, exitUsage, "usage: aidevassist lsp warm"},
+		{"flow without subcommand", []string{"flow"}, exitUsage, "usage: aidevassist flow plan_load"},
+		{"flow unknown subcommand", []string{"flow", "nope"}, exitUsage, "usage: aidevassist flow plan_load"},
+		{"flow plan_load extra arg", []string{"flow", "plan_load", "extra"}, exitUsage, "usage: aidevassist flow plan_load"},
 	}
 
 	for _, c := range cases {

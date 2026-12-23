@@ -42,6 +42,7 @@ Commands:
   cli gate|rank|judge|decide|summarize|draft|run_task|advise [--project <dir>]
                                           run a delegate tool, or one decision, with the JSON input from stdin
   cli measure [--journal <file>]           summarize the journal: error rate, warm share, latency, savings estimate
+  flow plan_load                          parse and check a plan file named by the JSON input from stdin (no daemon)
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
   lsp warm                                fetch the TypeScript language server packages into the npx cache
@@ -83,6 +84,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runHook(rest, stdin, stdout, stderr)
 	case "lsp":
 		return runLSP(rest, stdout, stderr)
+	case "flow":
+		return runFlow(rest, stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "aidevassist: unknown command %q\n\n%s", cmd, usage)
 

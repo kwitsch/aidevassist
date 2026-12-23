@@ -57,6 +57,12 @@ aidevassist cli measure --subagent-ms 20000 --cold-start-ms 8000   # journal rep
 
 `aidevassist cli` is a thin client: it reports the scope (`CLAUDE_PROJECT_DIR`, else the working directory, or `--project`) and passes the input on. It never starts a daemon; without the socket it fails with a hint at the socket unit. `AIDEVASSIST_SOCKET` or `--socket` select another socket.
 
+`aidevassist flow plan_load` is a session command: it runs with the rights of the session, never contacts the daemon and writes nothing. It parses an implementation plan, checks its structure and prints its tasks, waves and toolchain as JSON, see [specs/plan_load.md](specs/plan_load.md).
+
+```bash
+echo '{"plan":"/abs/path/plan-x.md"}' | aidevassist flow plan_load
+```
+
 The daemon decides what a session may look at, in this order:
 
 1. The project file of the session's repository is merged. A rejected file ends the call with `config`.
