@@ -115,6 +115,15 @@ test("binary-release.yml attests dist/* with a pinned action after the build and
   assert.match(workflow, /^ {2}check:\n {4}needs: release\n {4}permissions:\n {6}contents: read\n {6}attestations: read\n/m);
 });
 
+test("every action of the workflow that signs is pinned by commit SHA", () => {
+  const uses = [...readFileSync(repoFile(".github/workflows/binary-release.yml"), "utf8").matchAll(/uses: (\S+)/g)].map((m) => m[1] ?? "");
+  const actions = uses.filter((name) => !name.startsWith("./"));
+
+  assert.ok(actions.length >= 3, uses.join(", "));
+
+  assert.deepEqual(actions.filter((name) => !/@[0-9a-f]{40}$/.test(name)), []);
+});
+
 test("release-check.yml may read attestations and hands the script a token", () => {
   const workflow = readFileSync(repoFile(".github/workflows/release-check.yml"), "utf8");
 
