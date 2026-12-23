@@ -70,6 +70,7 @@ type Pool struct {
 
 	mu      sync.Mutex
 	entries map[key]*entry
+	starts  int
 	closed  bool
 	stop    chan struct{}
 	wg      sync.WaitGroup
@@ -146,6 +147,7 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 
 			e = &entry{key: k, ready: make(chan struct{}), lastUse: time.Now()}
 			p.entries[k] = e
+			p.starts++
 			p.wg.Add(1)
 
 			go p.start(e)
@@ -339,6 +341,14 @@ func (p *Pool) Ready() int {
 	return n
 }
 
+// Starts counts the servers started so far, failed starts included.
+func (p *Pool) Starts() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.starts
+}
+
 // Snapshot describes the instances, ordered by root and language.
 func (p *Pool) Snapshot() []Info {
 	p.mu.Lock()
@@ -384,15 +394,15 @@ func groupRSSKB(pgid int) int {
 
 		// A process that ends in between has no group.
 		if g, err := syscall.Getpgid(pid); err == nil && g == pgid {
-			sum += rssKB(pid)
+			sum += RSSKB(pid)
 		}
 	}
 
 	return sum
 }
 
-// rssKB reads the resident set size of a process from /proc, 0 if unknown.
-func rssKB(pid int) int {
+// RSSKB reads the resident set size of a process from /proc, 0 if unknown.
+func RSSKB(pid int) int {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", pid))
 	if err != nil {
 		return 0

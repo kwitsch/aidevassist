@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"time"
 )
 
 // Baseline holds costs measured outside the journal. Zero values mean "not measured".
@@ -27,20 +28,27 @@ type Savings struct {
 
 // Report summarizes a journal.
 type Report struct {
-	Calls       int      `json:"calls"`
-	Errors      int      `json:"errors"`
-	Skipped     int      `json:"skipped"`
-	ErrorRate   float64  `json:"errorRate"`
-	WarmShare   float64  `json:"warmShare"`
-	CachedShare float64  `json:"cachedShare"`
-	P50Ms       int64    `json:"p50Ms"`
-	P95Ms       int64    `json:"p95Ms"`
-	P95QueueMs  int64    `json:"p95QueueMs"`
-	Baseline    Baseline `json:"baseline"`
-	Savings     *Savings `json:"savings,omitempty"`
+	Calls       int     `json:"calls"`
+	Errors      int     `json:"errors"`
+	Skipped     int     `json:"skipped"`
+	ErrorRate   float64 `json:"errorRate"`
+	WarmShare   float64 `json:"warmShare"`
+	CachedShare float64 `json:"cachedShare"`
+	// ColdCalls had to start a language server or waited for one that was starting. ColdCallsPerDay
+	// divides them by Days, the days (UTC) with at least one call.
+	ColdCalls       int      `json:"coldCalls"`
+	Days            int      `json:"days"`
+	ColdCallsPerDay float64  `json:"coldCallsPerDay"`
+	P50Ms           int64    `json:"p50Ms"`
+	P95Ms           int64    `json:"p95Ms"`
+	P95QueueMs      int64    `json:"p95QueueMs"`
+	Baseline        Baseline `json:"baseline"`
+	Savings         *Savings `json:"savings,omitempty"`
 }
 
 type record struct {
+	Time   string `json:"ts"`
+	Cold   bool   `json:"cold"`
 	Ms     int64  `json:"ms"`
 	Warm   bool   `json:"warm"`
 	Cached bool   `json:"cached"`
@@ -59,6 +67,7 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 		all, queue          []int64
 		answered, warm, hit int
 		spent               int64
+		days                = map[string]bool{}
 	)
 
 	sc := bufio.NewScanner(r)
@@ -75,6 +84,10 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 		rep.Calls++
 		all = append(all, rec.Ms)
 
+		if ts, err := time.Parse(time.RFC3339Nano, rec.Time); err == nil {
+			days[ts.UTC().Format(time.DateOnly)] = true
+		}
+
 		if rec.Error != "" {
 			rep.Errors++
 
@@ -86,6 +99,10 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 
 		if rec.Warm {
 			warm++
+		}
+
+		if rec.Cold {
+			rep.ColdCalls++
 		}
 
 		if rec.Cached {
@@ -103,6 +120,10 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 
 	if rep.Calls > 0 {
 		rep.ErrorRate = float64(rep.Errors) / float64(rep.Calls)
+	}
+
+	if rep.Days = len(days); rep.Days > 0 {
+		rep.ColdCallsPerDay = float64(rep.ColdCalls) / float64(rep.Days)
 	}
 
 	if answered > 0 {

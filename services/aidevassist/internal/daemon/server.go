@@ -70,6 +70,8 @@ type Daemon struct {
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
+	// running counts the explore calls being answered.
+	running atomic.Int32
 }
 
 type loadedConfig struct {
@@ -278,6 +280,9 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		ConfigLoadedAt: state.at.UTC().Format(time.RFC3339),
 		MissingKeys:    missing,
 		TrustStore:     d.trust.Path(),
+		RSSKB:          lsp.RSSKB(os.Getpid()),
+		Calls:          int(d.running.Load()),
+		LSPStarts:      d.pool.Starts(),
 		LSP:            d.instances(),
 		CBM:            d.frontends(),
 		CBMCache:       d.graph.CacheSize(),

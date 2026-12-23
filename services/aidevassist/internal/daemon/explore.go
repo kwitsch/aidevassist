@@ -41,6 +41,9 @@ func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	d.running.Add(1)
+	defer d.running.Add(-1)
+
 	start := time.Now()
 	out, tr, err := d.explore(r.Context(), req)
 
@@ -207,6 +210,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	out.Index = <-prepared
 
 	// Warm means a language server answered and none had to be started for this call.
+	tr.cold = coldLSP.Load() > 0
 	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
 
 	return out, tr, nil

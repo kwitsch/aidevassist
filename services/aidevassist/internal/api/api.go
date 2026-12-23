@@ -115,6 +115,12 @@ type Status struct {
 	ConfigLoadedAt string   `json:"configLoadedAt"`
 	MissingKeys    []string `json:"missingKeys"`
 	TrustStore     string   `json:"trustStore"`
+	// RSSKB is the memory of the daemon process itself, without its children.
+	RSSKB int `json:"rssKb"`
+	// Calls is the number of explore calls being answered, those that wait for a slot included.
+	Calls int `json:"calls"`
+	// LSPStarts counts the language servers started since the daemon started.
+	LSPStarts int `json:"lspStarts"`
 	// LSP lists the running language server instances.
 	LSP []LSPInstance `json:"lsp"`
 	// CBM lists the running code graph frontends (mode `mcp`); CBMCache counts cached graph answers.

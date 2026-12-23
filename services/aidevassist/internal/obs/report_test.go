@@ -67,3 +67,25 @@ func TestSummarizeEmptyJournal(t *testing.T) {
 		t.Fatalf("%+v %v", r, err)
 	}
 }
+
+func TestSummarizeColdCallsPerDay(t *testing.T) {
+	r, err := Summarize(strings.NewReader(`{"ts":"2026-12-18T10:00:00Z","ms":1,"cold":true}
+{"ts":"2026-12-18T23:59:59Z","ms":1,"cold":true}
+{"ts":"2026-12-18T12:00:00Z","ms":1,"warm":true}
+{"ts":"2026-12-20T10:00:00Z","ms":1,"cold":true}
+{"ts":"2026-12-21T10:00:00Z","ms":1,"error":"scope"}
+{"ts":"garbled","ms":1}
+`), Baseline{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Days without a call do not count: nobody worked on them.
+	if r.ColdCalls != 3 || r.Days != 3 || r.ColdCallsPerDay != 1 {
+		t.Errorf("cold calls = %d on %d days, %v per day; want 3, 3, 1", r.ColdCalls, r.Days, r.ColdCallsPerDay)
+	}
+
+	if r, _ := Summarize(strings.NewReader(""), Baseline{}); r.Days != 0 || r.ColdCallsPerDay != 0 {
+		t.Errorf("empty journal = %+v", r)
+	}
+}
