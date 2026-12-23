@@ -7,10 +7,10 @@
 // failure. An egress block sends nothing and routes to claude without trying claude_p: no backend
 // is switched silently. The same holds when the check of a remote decision endpoint blocks the
 // judge: the task was sent then, but its answer stays unjudged and is not returned. With
-// Request.Subagent, claude_p never runs a child
-// and routes the call to claude with the reason subagent. Before either backend is used, a prompt
-// and files over 1 MiB, or a file that cannot be read as a regular file, is refused with
-// ErrInvalidRequest; only a claude_p call with Request.Subagent has no such limit.
+// Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
+// subagent. Before either backend is used, a prompt and files over 1 MiB, or a file that cannot be
+// read as a regular file, is refused with ErrInvalidRequest; only a claude_p call with
+// Request.Subagent has no such limit.
 package loop
 
 import (
@@ -316,9 +316,9 @@ func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.Loo
 	return out, nil
 }
 
-// fallback runs claude_p exactly once after a failed or unsent external call (with req.Subagent it routes to
-// claude with the reason subagent instead), unless ctx is already done; then the call routes to
-// claude with the reason of ctx.
+// fallback runs claude_p exactly once after a failed or unsent external call (with req.Subagent it
+// routes to claude with the reason subagent instead), unless ctx is already done; then the call
+// routes to claude with the reason of ctx.
 func (l *Loop) fallback(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
 	if err := ctx.Err(); err != nil {
 		out.Route, out.Reason = RouteClaude, FailureClass(err)
