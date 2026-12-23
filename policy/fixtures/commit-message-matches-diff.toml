@@ -1,0 +1,33 @@
+[[case]]
+name = "message names the change"
+text = '''
+Commit message:
+Add a 10 second timeout to the HTTP client
+
+Diff:
+--- a/client.go
++++ b/client.go
+@@ -10,3 +10,3 @@
+ func newClient() *http.Client {
+-    return &http.Client{}
++    return &http.Client{Timeout: 10 * time.Second}
+ }
+'''
+want = "accept"
+
+[[case]]
+name = "message about another change"
+text = '''
+Commit message:
+Add a 10 second timeout to the HTTP client
+
+Diff:
+--- a/README.md
++++ b/README.md
+@@ -1,3 +1,3 @@
+-# Getting started
++# Installation
+
+ Run the install script.
+'''
+want = "reject"
