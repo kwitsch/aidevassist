@@ -37,7 +37,7 @@ const (
 		" In the default mode the daemon does not run it: the answer is route \"claude\" with reason \"subagent\", and you then run the same task yourself as a subagent with the same instructions and files." +
 		" With the external backend the daemon sends the instructions and files to the external LLM after the egress checks; the result is text you apply yourself (nothing in the repository is changed), written to the file at `path` under .git/aidevassist/out/, which must be read from there; `text` appears only when that file could not be written." +
 		" Any other route \"claude\" (a failed external attempt, see fallback, or an egress block, see check and reason) also means: run it yourself as a subagent." +
-		" That subagent does the work with its own tools and must not call run_task: the call would only hand the task back, or send it out a second time."
+		" That subagent does the work with its own tools and must not call run_task: the daemon refuses the same task from this session for 30 minutes."
 )
 
 // addDelegate registers one delegate tool. Its calls go to the daemon with the session's scope as
