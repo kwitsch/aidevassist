@@ -271,3 +271,49 @@ test("no call merges a pull request or enables auto-merge, the script never forc
 
   assert.doesNotMatch(readFileSync(script, "utf8"), /--force|pr merge/);
 });
+
+const workflow = (name: string) => readFileSync(repoFile(`.github/workflows/${name}`), "utf8");
+
+test("pin-update.yml has one matrix job per installable tool of install.sh", () => {
+  const installable = [...real.matchAll(/^ {2}"([^|"]+)\|[^|"]+\|yes"$/gm)].map((match) => match[1]);
+  const matrix = /^ {8}tool: \[([^\]]+)\]$/m.exec(workflow("pin-update.yml"))?.[1]?.split(", ") ?? [];
+
+  assert.equal(installable.length, 4);
+
+  assert.equal(matrix.length, installable.length);
+
+  assert.deepEqual(new Set(matrix), new Set(installable));
+});
+
+test("pin-update.yml reads by default, its job has exactly three write permissions and no secret", () => {
+  const text = workflow("pin-update.yml");
+  const granted = /^ {4}permissions:\n((?: {6}\S.*\n)+)/m.exec(text)?.[1] ?? "";
+
+  assert.match(text, /^permissions:\n {2}contents: read\n\njobs:$/m);
+
+  assert.deepEqual(granted.trimEnd().split("\n").map((line) => line.replace(/ #.*$/, "").trim()), ["contents: write", "pull-requests: write", "actions: write"]);
+
+  assert.equal([...text.matchAll(/permissions:/g)].length, 2);
+
+  assert.doesNotMatch(text, /secrets\b|RELEASE_TOKEN/);
+
+  assert.match(text, /^ {4}if: github\.ref == 'refs\/heads\/main'$/m);
+
+  assert.match(text, /^ {8}run: bash \.github\/scripts\/pin-pr\.sh "\$TOOL"$/m);
+});
+
+test("pr.yml can be dispatched and takes the base branch from one fallback expression", () => {
+  const text = workflow("pr.yml");
+
+  assert.match(text, /^on:\n {2}pull_request:\n {2}workflow_dispatch:$/m);
+
+  assert.match(text, /^env:\n(?: {2}#.*\n)* {2}BASE: \$\{\{ github\.base_ref \|\| 'main' \}\}$/m);
+
+  assert.equal([...text.matchAll(/github\.base_ref/g)].length, 1);
+
+  assert.equal([...text.matchAll(/^ *BASE:/gm)].length, 1);
+
+  assert.match(text, /&& env\.BASE == 'main'$/m);
+
+  assert.match(text, /^ {2}changed-plugins:$/m);
+});

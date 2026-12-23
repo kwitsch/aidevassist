@@ -1,0 +1,32 @@
+name: pin-update
+
+on:
+  schedule:
+    - cron: "43 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [rg, codebase-memory-mcp, node, gitleaks]
+    concurrency:
+      group: pin-update-${{ matrix.tool }}
+      cancel-in-progress: false
+    permissions:
+      contents: write # push the branch
+      pull-requests: write # open or edit the pull request
+      actions: write # start pr.yml and pins.yml on the branch
+    steps:
+      - uses: actions/checkout@v7
+      - name: Update the pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOL: ${{ matrix.tool }}
+        run: bash .github/scripts/pin-pr.sh "$TOOL"
