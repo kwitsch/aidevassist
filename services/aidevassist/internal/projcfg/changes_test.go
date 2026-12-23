@@ -73,6 +73,16 @@ func TestChangedLinesCoversCommittedStagedUnstagedAndUntracked(t *testing.T) {
 	})
 }
 
+func TestChangedLinesListsAFileThatOnlyLeftTheIndexOnce(t *testing.T) {
+	dir := repo(t, "")
+
+	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
+	commitAll(t, dir, "base")
+	git(t, dir, "rm", "-q", "--cached", "a.go")
+
+	wantChanges(t, dir, "base", []ChangedFile{{Path: "a.go", Lines: []LineRange{{1, math.MaxInt}}}})
+}
+
 func TestChangedLinesStartsAtTheMergeBase(t *testing.T) {
 	dir := repo(t, "")
 

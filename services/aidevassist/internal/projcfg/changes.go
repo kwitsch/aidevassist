@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -59,6 +60,9 @@ func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) ([]ChangedF
 
 		return nil, err
 	}
+
+	// A file that only left the index is still there: it is listed as untracked, not as deleted.
+	files = slices.DeleteFunc(files, func(f ChangedFile) bool { return f.Deleted && slices.Contains(names, f.Path) })
 
 	for _, name := range names {
 		// A name that ends in a slash is a nested repository.

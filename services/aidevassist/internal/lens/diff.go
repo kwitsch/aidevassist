@@ -424,7 +424,7 @@ func (e *Env) mapperOf(ctx context.Context, p Params, langs *languages, rel stri
 		}
 	}
 
-	lines, err := readLines(path)
+	lines, err := readLines(p.Root, rel)
 	if err != nil {
 		return mapper{}, cause, err
 	}
@@ -432,8 +432,10 @@ func (e *Env) mapperOf(ctx context.Context, p Params, langs *languages, rel stri
 	return declarationMapper(rel, lines), cause, nil
 }
 
-func readLines(path string) ([]string, error) {
-	f, err := os.Open(path)
+// readLines reads a file of the repository. A link that replaced it since it was checked is followed
+// inside root only.
+func readLines(root, rel string) ([]string, error) {
+	f, err := os.OpenInRoot(root, rel)
 	if err != nil {
 		return nil, err
 	}

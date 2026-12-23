@@ -664,3 +664,20 @@ func TestImpactWithoutABaseIsUnchanged(t *testing.T) {
 		t.Errorf("result = %+v after %d traces; want one trace and no gap", got, len(g.reqs))
 	}
 }
+
+// A link that replaces a changed file must not make the scan read a file outside the repository.
+func TestReadLinesStaysInTheRepository(t *testing.T) {
+	root, outside := t.TempDir(), filepath.Join(t.TempDir(), "secret.py")
+
+	if err := os.WriteFile(outside, []byte("def secret():\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(outside, filepath.Join(root, "a.py")); err != nil {
+		t.Fatal(err)
+	}
+
+	if lines, err := readLines(root, "a.py"); err == nil {
+		t.Errorf("readLines = %q, want an error", lines)
+	}
+}
