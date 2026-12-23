@@ -125,7 +125,7 @@ Claude Code session A          Claude Code session B          shell / hooks
 
 Principles (in addition to Spec v1 §4):
 
-- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`, `flow plan_load`, `doctor`. `mcp` is in the repository.
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|unset|show`, `trust`, `cli health|explore|measure`, `flow plan_load`, `doctor`. `mcp` is in the repository.
 - Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
 - The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
 - The daemon starts with the environment of the systemd unit, never with that of a session.
