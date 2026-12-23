@@ -57,6 +57,11 @@ func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 		t.Errorf("stdout = %q, want the missing go named", stdout)
 	}
 
+	// The test helper moves the configuration with XDG_CONFIG_HOME, which the daemon does not see.
+	if !strings.Contains(stdout, "XDG_CONFIG_HOME (not supported by the daemon)") {
+		t.Errorf("stdout = %q, want the notice about XDG_CONFIG_HOME", stdout)
+	}
+
 	data, err := os.ReadFile(argv)
 	if err != nil {
 		t.Fatal(err)
@@ -154,5 +159,142 @@ func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
 	data, err := os.ReadFile(argv)
 	if err != nil || string(data) != "run\ngolang.org/x/tools/gopls@v0.25.0\nversion\n" {
 		t.Errorf("go argv = %q (%v)", data, err)
+	}
+}
+
+// The caches that are filled must be the ones the daemon starts from, so the children get the daemon's
+// environment, and the user learns which settings that leaves out.
+func TestLSPWarmUsesTheEnvironmentOfTheDaemon(t *testing.T) {
+	dir := t.TempDir()
+	config := "[explore.bin]\n"
+
+	for _, name := range []string{"npx", "go"} {
+		bin := filepath.Join(dir, name)
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nenv >>'"+bin+".env'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		config += name + " = \"" + bin + "\"\n"
+	}
+
+	warmConfig(t, config)
+	t.Setenv("HOME", dir)
+	t.Setenv("npm_config_cache", "/hidden/npm")
+	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.example/private")
+	t.Setenv("GOCACHE", "/hidden/go")
+
+	code, stdout, stderr := exec1(t, "lsp", "warm")
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+
+	hidden := []string{"npm_config_cache", "NPM_CONFIG_REGISTRY", "GOCACHE"}
+
+	for _, name := range []string{"npx", "go"} {
+		data, err := os.ReadFile(filepath.Join(dir, name+".env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		lines := strings.Split(string(data), "\n")
+		if !slices.Contains(lines, "HOME="+dir) {
+			t.Errorf("%s does not see HOME", name)
+		}
+
+		for _, setting := range hidden {
+			if slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, setting+"=") }) {
+				t.Errorf("%s sees %s, which the daemon's child does not", name, setting)
+			}
+		}
+	}
+
+	notice, _, found := strings.Cut(stdout, "typescript: ")
+	if !found || !strings.HasPrefix(notice, "note: ") || strings.Count(notice, "\n") != 1 {
+		t.Errorf("stdout = %q, want one line of notice before the first server", stdout)
+	}
+
+	for _, setting := range hidden {
+		if !strings.Contains(notice, setting+" (") {
+			t.Errorf("notice = %q, want %s named", notice, setting)
+		}
+	}
+
+	// A registry or proxy address can hold credentials.
+	if strings.Contains(stdout+stderr, "registry.example") || strings.Contains(stdout+stderr, "/hidden/") {
+		t.Errorf("a value is printed: stdout %q, stderr %q", stdout, stderr)
+	}
+}
+
+func TestLSPWarmIsSilentWithoutHiddenSettings(t *testing.T) {
+	userHome := t.TempDir()
+
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+
+		for _, s := range cacheSettings {
+			if strings.EqualFold(name, s.name) {
+				t.Setenv(name, "")
+			}
+		}
+	}
+
+	t.Setenv("HOME", userHome)
+	// The default location: the daemon reads the same files.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(userHome, ".config"))
+
+	bin, _ := fakeNPX(t, 0)
+
+	dir := filepath.Join(userHome, ".config", "aidevassist")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	content := "[explore.bin]\nnpx = \"" + bin + "\"\ngo = \"/nonexistent/go\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, stdout, stderr := exec1(t, "lsp", "warm"); code != 0 || strings.Contains(stdout, "note:") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want no notice", code, stdout, stderr)
+	}
+}
+
+func TestHiddenSettings(t *testing.T) {
+	const (
+		npmrc = " (set it in ~/.npmrc)"
+		goEnv = " (set it with `go env -w`)"
+		none  = " (not supported by the daemon)"
+	)
+
+	cases := []struct {
+		name    string
+		environ []string
+		want    []string
+	}{
+		{"nothing set", nil, nil},
+		{"unrelated", []string{"PATH=/bin", "HOME=/home/u", "EDITOR=vi", "GOROOT=/opt/go", "npm_config_loglevel=silent"}, nil},
+		{"empty values", []string{"HTTPS_PROXY=", "GOCACHE=", "npm_config_cache="}, nil},
+		{"defaults", []string{"GOPATH=/home/u/go", "GOMODCACHE=/home/u/go/pkg/mod/", "GOCACHE=/home/u/.cache/go-build", "GOENV=/home/u/.config/go/env", "XDG_CONFIG_HOME=/home/u/.config", "XDG_CACHE_HOME=/home/u/.cache", "npm_config_cache=/home/u/.npm", "npm_config_userconfig=/home/u/.npmrc"}, nil},
+		{"other than the default", []string{"GOPATH=/srv/go"}, []string{"GOPATH" + goEnv}},
+		{"value with an equals sign", []string{"GOFLAGS=-tags=x"}, []string{"GOFLAGS" + goEnv}},
+		{"go", []string{"GOTOOLCHAIN=local", "GOPROXY=direct", "GOMODCACHE=/x", "GOCACHE=/x"}, []string{"GOCACHE" + goEnv, "GOMODCACHE" + goEnv, "GOPROXY" + goEnv, "GOTOOLCHAIN" + goEnv}},
+		{"npm in both spellings", []string{"npm_config_registry=https://registry.example", "NPM_CONFIG_CACHE=/x"}, []string{"NPM_CONFIG_CACHE" + npmrc, "npm_config_registry" + npmrc}},
+		{
+			"unsupported",
+			[]string{"npm_config_userconfig=/x", "npm_config_globalconfig=/x", "https_proxy=http://proxy.example", "HTTPS_PROXY=http://proxy.example", "HTTP_PROXY=http://proxy.example", "NO_PROXY=x", "XDG_CONFIG_HOME=/x", "XDG_CACHE_HOME=/x", "GOENV=off"},
+			[]string{"GOENV" + none, "HTTPS_PROXY" + none, "HTTP_PROXY" + none, "NO_PROXY" + none, "XDG_CACHE_HOME" + none, "XDG_CONFIG_HOME" + none, "https_proxy" + none, "npm_config_globalconfig" + none, "npm_config_userconfig" + none},
+		},
+	}
+
+	for _, c := range cases {
+		if got := hiddenSettings(c.environ, "/home/u"); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestUsageOfLSPWarm(t *testing.T) {
+	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "fetch and build the language servers in the npx and Go caches the daemon uses") {
+		t.Errorf("help = %q", stdout)
 	}
 }
