@@ -11,6 +11,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
@@ -103,6 +104,7 @@ func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
 
 		var root string
 		if root, err = resolveRoot(ctx, projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}, eff.Home, eff.CommonDir, scope, req.Input.Root); err == nil {
+			r = r.WithContext(egress.WithCaller(ctx, "advise", eff.Home))
 			writeJSON(w, http.StatusOK, d.advise(r, state, eff, scope, root, nested, req.Input))
 
 			return
