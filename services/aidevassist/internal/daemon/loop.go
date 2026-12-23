@@ -103,9 +103,10 @@ func serveLoop(d *Daemon, tool, lead string, subagent bool) http.HandlerFunc {
 }
 
 // runLoop runs one generative call. A nested agent is refused before anything else; admitDelegate
-// then settles scope, project file and the call slot from one configuration snapshot. The loop runs
-// under loopTimeout. Its answer goes to an out file below the git common directory and only the
-// path is returned; the text stays inline only when that write fails.
+// then settles scope, project file and the call slot from one configuration snapshot. A run_task
+// task that went back to the same session less than handBackKeep ago is refused before the loop.
+// The loop runs under loopTimeout. Its answer goes to an out file below the git common directory
+// and only the path is returned; the text stays inline only when that write fails.
 func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req loop.Request) (*api.LoopOutput, error) {
 	if scope.Depth > 0 {
 		return nil, outOfScope("%s: requests from a nested agent (depth %d) are refused", tool, scope.Depth)
@@ -118,12 +119,23 @@ func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req 
 
 	defer release()
 
-	ctx, cancel := context.WithTimeout(egress.WithCaller(ctx, tool, eff.Home), loopTimeout)
+	id, tracked := handBackKey(scope, eff.CommonDir, req)
+	if tracked && d.handBacks.seen(id) {
+		return nil, outOfScope("%s: this task was already handed back to this session: do the work yourself with your own tools and do not call %s for it again", tool, tool)
+	}
+
+	runCtx, cancel := context.WithTimeout(egress.WithCaller(ctx, tool, eff.Home), loopTimeout)
 	defer cancel()
 
-	out, err := state.loop.Run(ctx, eff, req)
+	out, err := state.loop.Run(runCtx, eff, req)
 	if err != nil {
 		return nil, err
+	}
+
+	// A caller that gave up received nothing, so nothing was handed back to it. This asks ctx, not
+	// runCtx: a run that hit loopTimeout still reaches the caller.
+	if tracked && out.Route == loop.RouteClaude && ctx.Err() == nil {
+		d.handBacks.add(id)
 	}
 
 	if out.Text != "" {

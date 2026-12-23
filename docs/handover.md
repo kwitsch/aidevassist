@@ -37,16 +37,15 @@ A blocked decision request (`decide.egress`) sends nothing, opens no cooldown an
 
 Nothing here is started. Start only on the user's word.
 
-| Item                               | Detail                                                                                                                                                                                                    |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_task` repeat call (PR #38 F1) | The tool description now forbids it (#51); the daemon does not refuse a repeated call                                                                                                                     |
-| Gate catalogs                      | `internal/gates` and `policy/` catalogs for `gate`, `rank`, `judge` (daemon design D2, deferred)                                                                                                          |
-| Design §9 item 6                   | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                 |
-| Design §9 item 7                   | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                    |
-| Design §9 item 9                   | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                        |
-| Design §9 item 10                  | Form and frequency of the "not trusted" note in tool results; proposal: once per session, today only as `note` in `config show` and `/v1/config`                                                          |
-| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
-| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+| Item              | Detail                                                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gate catalogs     | `internal/gates` and `policy/` catalogs for `gate`, `rank`, `judge` (daemon design D2, deferred)                                                                                                          |
+| Design §9 item 6  | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                 |
+| Design §9 item 7  | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                    |
+| Design §9 item 9  | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                        |
+| Design §9 item 10 | Form and frequency of the "not trusted" note in tool results; proposal: once per session, today only as `note` in `config show` and `/v1/config`                                                          |
+| Unmerged branch   | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
+| Stale branches    | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
 
 ### Tools taken from `build-task`
 

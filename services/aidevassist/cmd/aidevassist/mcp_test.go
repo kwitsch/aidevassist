@@ -148,6 +148,7 @@ func TestMCPRunTaskHandsTheTaskBack(t *testing.T) {
 
 	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
 	t.Setenv("EXPLORE_DEPTH", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "mcp-test-session")
 
 	s := mcpSession(t, socket, gitRepo(t, ""))
 
@@ -182,6 +183,16 @@ func TestMCPRunTaskHandsTheTaskBack(t *testing.T) {
 	raw, _ := json.Marshal(res.StructuredContent)
 	if err := json.Unmarshal(raw, &out); err != nil || out.Backend != "claude_p" || out.Route != "claude" || out.Reason != "subagent" || out.Path != "" || out.Bytes != 0 {
 		t.Errorf("output = %s (%v), want the subagent route", raw, err)
+	}
+
+	// The wrapper's session identity reaches the daemon: the same task is refused the second time.
+	again, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "run_task", Arguments: map[string]any{"instructions": "add a test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !again.IsError || !strings.Contains(again.Content[0].(*mcp.TextContent).Text, "already handed back") {
+		t.Errorf("repeat = %+v, want a tool error that refuses it", again.Content)
 	}
 
 	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {

@@ -45,7 +45,8 @@ const (
 	CodeBadRequest = "bad_request"
 	CodeConfig     = "config"
 	CodeProtocol   = "protocol"
-	// CodeScope means the requested root lies outside the session's scope.
+	// CodeScope means the daemon refuses the call: a root outside the session's scope, a nested
+	// agent or decision child, or a repeated run_task task that was already handed back.
 	CodeScope    = "scope"
 	CodeInternal = "internal"
 	// CodeUpstream (HTTP 502) means the decision backend failed: an invalid answer, the cooldown, an
