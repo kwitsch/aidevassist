@@ -176,6 +176,58 @@ func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 	}
 }
 
+// A catalog entry replaces the caller's question, so the schema must not require one.
+func TestCatalogCallsNeedNoQuestion(t *testing.T) {
+	d := delegateFake()
+	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
+
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{GateTool, map[string]any{"catalog": "e", "text": "t"}},
+		{RankTool, map[string]any{"catalog": "e", "context": "a task", "items": []any{"a"}}},
+		{JudgeTool, map[string]any{"catalog": "e", "text": "t"}},
+	} {
+		if res := callTool(t, s, c.tool, c.args); res.IsError {
+			t.Fatalf("%s: tool error %+v", c.tool, res.Content)
+		}
+	}
+
+	reqs := d.delegateRequests()
+	if len(reqs) != 3 {
+		t.Fatalf("daemon got %d requests, want 3", len(reqs))
+	}
+
+	if g, ok := reqs[0].(api.DelegateRequest[api.GateInput]); !ok || g.Input != (api.GateInput{Text: "t", Catalog: "e"}) {
+		t.Errorf("gate request = %+v", reqs[0])
+	}
+
+	if r, ok := reqs[1].(api.DelegateRequest[api.RankInput]); !ok || r.Input.Catalog != "e" || r.Input.Context != "a task" {
+		t.Errorf("rank request = %+v", reqs[1])
+	}
+
+	if j, ok := reqs[2].(api.DelegateRequest[api.JudgeInput]); !ok || j.Input.Catalog != "e" || j.Input.Text != "t" {
+		t.Errorf("judge request = %+v", reqs[2])
+	}
+
+	// The text and the items stay required.
+	for tool, args := range map[string]map[string]any{
+		GateTool:  {"catalog": "e"},
+		RankTool:  {"catalog": "e", "context": "a task"},
+		JudgeTool: {"catalog": "e"},
+	} {
+		res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err == nil && !res.IsError {
+			t.Errorf("%s without its text or items: accepted", tool)
+		}
+	}
+
+	if n := len(d.delegateRequests()); n != 3 {
+		t.Errorf("daemon got %d requests, want still 3", n)
+	}
+}
+
 func TestNewServerBuildsEverySchema(t *testing.T) {
 	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, true) == nil {
 		t.Fatal("NewServer returned nil")
