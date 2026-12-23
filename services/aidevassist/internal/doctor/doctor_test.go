@@ -316,3 +316,24 @@ func TestDecideEgressCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestLoopCheck(t *testing.T) {
+	if got, want := checkLoop(config.Defaults()), (Check{"loop", OK, "backend claude_p"}); got != want {
+		t.Errorf("default: %+v, want %+v", got, want)
+	}
+
+	path := filepath.Join(t.TempDir(), "c.toml")
+	if err := os.WriteFile(path, []byte("[loop]\nbackend = \"route\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := Check{"loop", OK, "backend route: summarize, draft and run_task hand the work back to the session"}
+	if got := checkLoop(cfg); got != want {
+		t.Errorf("route: %+v, want %+v", got, want)
+	}
+}
