@@ -83,6 +83,8 @@ type Result struct {
 	Total     int
 	Truncated bool
 	Gaps      []string
+	// Cached is true when the answer came from the cache.
+	Cached bool
 }
 
 // Service answers graph questions for any root.
@@ -101,6 +103,8 @@ type Service struct {
 	order []string
 	fresh map[string]freshness
 	locks map[string]*sync.Mutex
+	// hits and misses count the questions answered with and without the cache.
+	hits, misses int64
 }
 
 type freshness struct {
@@ -119,6 +123,25 @@ func (s *Service) CacheSize() int {
 	defer s.mu.Unlock()
 
 	return len(s.cache)
+}
+
+// CacheLookups returns how many questions were answered from the cache and how many were not.
+func (s *Service) CacheLookups() (hits, misses int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.hits, s.misses
+}
+
+func (s *Service) count(hit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if hit {
+		s.hits++
+	} else {
+		s.misses++
+	}
 }
 
 // Prepare makes sure the root is indexed and not stale, building the index when Reindex allows it.
@@ -140,15 +163,20 @@ func (s *Service) Prepare(ctx context.Context, root string) (string, error) {
 }
 
 // Trace returns the callers or callees of a symbol with their hop distance.
-func (s *Service) Trace(ctx context.Context, root string, r Request) (Result, error) {
+func (s *Service) Trace(ctx context.Context, root string, r Request) (res Result, err error) {
+	// Every question is a hit or a miss; one that fails was not answered from the cache.
+	defer func() { s.count(res.Cached) }()
+
 	stamp, err := s.Stamper.Stamp(ctx, root)
 	if err != nil {
 		return Result{}, fmt.Errorf("working tree state: %w", err)
 	}
 
 	key := fmt.Sprintf("%s|%s|%s|%s|%s|%t|%s|%d|%d", root, stamp.Key, r.Name, r.Path, r.Container, r.StrictFile, r.Dir, r.Depth, r.Limit)
-	if res, ok := s.cached(key); ok {
-		return res, nil
+	if hit, ok := s.cached(key); ok {
+		hit.Cached = true
+
+		return hit, nil
 	}
 
 	c, release, err := s.Open(ctx, root)
@@ -164,7 +192,7 @@ func (s *Service) Trace(ctx context.Context, root string, r Request) (Result, er
 		return Result{}, err
 	}
 
-	res, err := s.trace(ctx, c, project, root, r)
+	res, err = s.trace(ctx, c, project, root, r)
 	if err != nil {
 		return Result{}, err
 	}
