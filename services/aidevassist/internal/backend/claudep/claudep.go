@@ -23,6 +23,9 @@ const EnvDepth = "EXPLORE_DEPTH"
 
 const maxOutput = 1 << 20
 
+// noAdvisor keeps Claude Code from adding its own advisor, a second model without a cap, to a child.
+const noAdvisor = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
+
 // Finding is one location the agent named.
 type Finding struct {
 	Path   string `json:"path"`
@@ -55,9 +58,10 @@ func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, 
 	return parse(out)
 }
 
-// readOnlyArgs is the argv of a child that works in a working tree with read-only tools.
+// readOnlyArgs is the argv of a child that works in a working tree with read-only tools. It loads
+// no settings: `-p` asks for no trust, so the hooks in a repository's .claude/settings.json would run.
 func (r *Runner) readOnlyArgs() []string {
-	args := []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
+	args := []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources=",
 		"--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob"}
 	if r.Model != "" {
 		args = append(args, "--model", r.Model)
@@ -115,7 +119,7 @@ func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin 
 
 	cmd := exec.Command(r.Bin, args...)
 	cmd.Dir = dir
-	cmd.Env = env
+	cmd.Env = append(env, noAdvisor)
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 
