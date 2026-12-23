@@ -70,8 +70,6 @@ Nothing here is started. Start only on the user's word.
 
 Recorded in the PR texts; there is no compatibility promise below 1.0.
 
-- Binary PR F5: `lsp warm` uses the environment of the user, the daemon a minimal one (see PR #32).
-
 ## Standing decisions
 
 - **PRs:** after creating any PR run `gh pr merge <n> --auto --squash`. Everything with version 0.x.y may merge to `main` once CI is green. A PR counts as finished only when `gh pr checks` is green. Exception: pin pull requests (branches `pins/*`) are never set to auto-merge; a person reviews and merges them.

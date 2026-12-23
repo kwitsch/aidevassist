@@ -17,7 +17,7 @@ Lets Claude Code hand work to cheaper local executors: a per-user Go daemon for 
 curl -fsSL https://github.com/kwitsch/aidevassist/releases/latest/download/install.sh | bash
 ```
 
-It needs an installed Claude Code (or `--no-plugin`) and asks before it installs missing tools or the plugin. `aidevassist doctor` checks the result.
+It needs an installed Claude Code (or `--no-plugin`) and asks before it installs missing tools or the plugin. `aidevassist doctor` checks the result, including whether each language server is already in its cache (`aidevassist lsp warm` fills a cold one).
 
 Linux with systemd only.
 
