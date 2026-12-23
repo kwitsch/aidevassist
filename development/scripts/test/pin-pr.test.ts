@@ -150,11 +150,19 @@ const refusedTip = refusedProject.tip(BRANCH);
 const retried = refusedProject.run({ releases: RELEASES });
 const retriedTip = refusedProject.tip(BRANCH);
 
+const staleProject = project();
+
+staleProject.pushBranch(BRANCH, [["first", [["install/install.sh", rgAt("10.0.0")]]]]);
+
+const staleTip = staleProject.tip(BRANCH);
+const stale = staleProject.run({ releases: RELEASES });
+const staleTipAfter = staleProject.tip(BRANCH);
+
 const firstDispatchFails = project().run({ releases: RELEASES, fail: ["pr.yml"] });
 const bothDispatchesFail = project().run({ releases: RELEASES, fail: ["pr.yml", "pins.yml"] });
 const updateFails = project().run({ releases: RELEASES, fail: ["releases"] });
 
-const RUNS = [fresh, older, current, forkOpen, forkClosed, closed, afterClosed, refused, retried, firstDispatchFails, bothDispatchesFail, updateFails, closedAfterUpdate, merged, interrupted, repaired];
+const RUNS = [fresh, older, current, forkOpen, forkClosed, closed, afterClosed, refused, retried, firstDispatchFails, bothDispatchesFail, updateFails, closedAfterUpdate, merged, interrupted, repaired, stale];
 
 test("no pull request -> one commit on a new branch, a pull request and both dispatches", () => {
   assert.equal(fresh.status, 0, fresh.output);
@@ -278,6 +286,16 @@ test("a refused creation -> exit 1 with the compare link, no dispatch; the next 
   assert.notEqual(refusedTip, "");
 
   assert.equal(retriedTip, refusedTip);
+});
+
+test("a leftover branch with other hashes -> exit 1, nothing pushed or opened", () => {
+  assert.equal(stale.status, 1, stale.output);
+
+  assert.match(stale.output, /^::error::rg: the branch pins\/rg-10\.0\.0 of an earlier run holds other hashes than the release has now; look into it, then delete the branch$/m);
+
+  assert.deepEqual(stale.writes, []);
+
+  assert.equal(staleTipAfter, staleTip);
 });
 
 test("a failed dispatch -> exit 1, the other workflow is still tried, every failed one is named", () => {

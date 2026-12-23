@@ -67,6 +67,17 @@ pushed=''
 if [ -z "$number" ]; then
   pushed=$(git ls-remote origin "refs/heads/$branch") || fail "cannot read the branches of origin"
 fi
+# A branch without a pull request was pushed by an earlier run that could not open the pull request. Its hashes were true then;
+# upstream may have replaced an archive since.
+if [ -n "$pushed" ]; then
+  git fetch --quiet --depth 1 origin "refs/heads/$branch" || fail "cannot fetch $branch"
+  leftover=$(git show FETCH_HEAD:install/install.sh) || fail "cannot read install/install.sh of $branch"
+  pins=$(git -C "$tree" show --format= --unified=0 HEAD -- install/install.sh | sed -n 's/^+\(readonly PIN_\)/\1/p')
+  while IFS= read -r line; do
+    grep -qxF -- "$line" <<<"$leftover" ||
+      fail "the branch $branch of an earlier run holds other hashes than the release has now; look into it, then delete the branch"
+  done <<<"$pins"
+fi
 body=$(
   cat <<EOF
 Updates the pin of \`$tool\` in \`install/install.sh\` to $new: $page
@@ -90,7 +101,6 @@ if [ -n "$number" ]; then
   gh api --method PATCH "repos/$repo/pulls/$number" -f title="$title" -f body="$body" >/dev/null || fail "cannot edit pull request $number"
 fi
 
-# A branch without a pull request was pushed by an earlier run that could not open the pull request.
 if [ -z "$pushed" ]; then
   git -C "$tree" push --quiet origin "HEAD:refs/heads/$branch" || fail "cannot push $branch"
 fi
