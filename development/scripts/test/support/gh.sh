@@ -37,7 +37,7 @@ case "$1 $2" in
   ;;
 "pr list")
   jq --arg state "$(option --state "$@")" --arg head "$(option --head "$@")" \
-    'map(select(($state == "all" or .state == ($state | ascii_upcase)) and ($head == "" or .headRefName == $head)))' "$STUB_DIR/prs.json"
+    'map(select(($state == "all" or .state == ($state | ascii_upcase) or ($state == "closed" and .state == "MERGED")) and ($head == "" or .headRefName == $head)))' "$STUB_DIR/prs.json"
   ;;
 "pr create")
   refuse_listed "pr create"
