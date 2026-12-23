@@ -17,16 +17,19 @@ readonly MARKETPLACE_SOURCE="kwitsch/claude-plugins"
 readonly PLUGIN_ID="aidevassist@$MARKETPLACE_NAME"
 readonly RELEASE_REPO_URL="https://github.com/kwitsch/aidevassist"
 
-# Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml (R3e).
+# Pins: upstream versions and sha256 of the linux archives; checked weekly by pins.yml, updated by pull requests of pin-update.yml.
 readonly PIN_NODE_VERSION="26.15.1"
 readonly PIN_NODE_SHA256_AMD64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
 readonly PIN_NODE_SHA256_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
+
 readonly PIN_RG_VERSION="16.0.0"
 readonly PIN_RG_SHA256_AMD64="54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
 readonly PIN_RG_SHA256_ARM64="0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740"
+
 readonly PIN_CBM_VERSION="0.13.0"
 readonly PIN_CBM_SHA256_AMD64="1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
 readonly PIN_CBM_SHA256_ARM64="499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
+
 readonly PIN_GITLEAKS_VERSION="8.30.1"
 readonly PIN_GITLEAKS_SHA256_AMD64="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 readonly PIN_GITLEAKS_SHA256_ARM64="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
