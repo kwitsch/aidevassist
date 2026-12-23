@@ -36,10 +36,61 @@ func Set(path, name, value string) error {
 		return err
 	}
 
+	// A quoted duplicate ("decide.url" = ...) would keep its old value next to the new one.
+	removeKey(tree, "", name)
+
 	if err := setPath(tree, strings.Split(name, "."), v); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
+	return writeTree(path, tree)
+}
+
+// Unset removes a key from the configuration file. The key need not be in the schema and other keys may be invalid.
+// Comments are not preserved.
+func Unset(path, name string) error {
+	tree, err := readTree(path)
+	if err != nil {
+		return err
+	}
+
+	if !removeKey(tree, "", name) {
+		return fmt.Errorf("%s: not set in %s", name, path)
+	}
+
+	return writeTree(path, tree)
+}
+
+// removeKey deletes every leaf whose dotted name is name, and the tables this empties. It reports whether it found one.
+// The names are those LoadLenient reports, so the nested and the quoted form of a key are both removed.
+func removeKey(tree map[string]any, prefix, name string) bool {
+	found := false
+
+	for part, v := range tree {
+		if sub, ok := v.(map[string]any); ok {
+			if removeKey(sub, prefix+part+".", name) {
+				found = true
+
+				if len(sub) == 0 {
+					delete(tree, part)
+				}
+			}
+
+			continue
+		}
+
+		if displayKey(prefix+part) == name {
+			delete(tree, part)
+
+			found = true
+		}
+	}
+
+	return found
+}
+
+// writeTree encodes the tree as TOML and replaces the configuration file with it.
+func writeTree(path string, tree map[string]any) error {
 	var buf bytes.Buffer
 
 	enc := toml.NewEncoder(&buf)
@@ -53,7 +104,7 @@ func Set(path, name, value string) error {
 }
 
 func setPath(tree map[string]any, parts []string, v any) error {
-	for _, part := range parts[:len(parts)-1] {
+	for i, part := range parts[:len(parts)-1] {
 		next, ok := tree[part]
 		if !ok {
 			sub := map[string]any{}
@@ -65,7 +116,9 @@ func setPath(tree map[string]any, parts []string, v any) error {
 
 		sub, ok := next.(map[string]any)
 		if !ok {
-			return fmt.Errorf("%q in the existing file is not a table", part)
+			parent := strings.Join(parts[:i+1], ".")
+
+			return fmt.Errorf("%q in the existing file is not a table; remove it with: aidevassist config unset %s", parent, parent)
 		}
 
 		tree = sub
