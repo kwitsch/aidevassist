@@ -1,6 +1,6 @@
-# Handover: install script R3 and daemon D2 to D4b
+# Handover
 
-State on 2026-12-20, `main` at the merge of PR #38. This page is for the next session: what is done, what is open, which decisions bind, and what to know before starting. It is a status document, not a specification; the specifications are the install script R3 design and the daemon design (kept outside the repository by the author).
+State on 2026-12-23, after the first release `v0.1.0`. This page is for the next session: what is done, what is open, which decisions bind, and what to know before starting. It is a status document, not a specification; the specifications are the install script R3 design and the daemon design (kept outside the repository by the author).
 
 ## Done
 
@@ -20,6 +20,8 @@ State on 2026-12-20, `main` at the merge of PR #38. This page is for the next se
 | D4a          | #37 | external backend, `summarize`, `draft`, confined reads, `gitleaks:allow` blocking, out files              |
 | D4b          | #38 | `run_task` (subagent handoff in `claude_p` mode, external worker path through the loop)                   |
 
+Since then: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), release `v0.1.0`, small input gaps of the delegate tools (#51), language servers without npx in memory and without network (#52).
+
 PR #27 was a stray worker PR and was closed unmerged.
 
 ### How `run_task` behaves (D4b)
@@ -33,18 +35,17 @@ PR #27 was a stray worker PR and was closed unmerged.
 
 Nothing here is started. Start only on the user's word.
 
-| Item                               | Detail                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_task` repeat call (PR #38 F1) | The subagent shares the MCP server and may call `run_task` again: a wasted round trip in `claude_p` mode, a second paid external call in `external` mode. Fix: say in the tool description that the subagent must do the work itself, and/or refuse a repeated call. Decided to keep the spec wording for now |
-| Gate catalogs                      | `internal/gates` and `policy/` catalogs for `gate`, `rank`, `judge` (daemon design D2, deferred)                                                                                                                                                                                                              |
-| Real systemd run                   | The installer E2E only has a `systemctl` stub; units were never run under a real user manager (daemon design §9 item 1)                                                                                                                                                                                       |
-| `MemoryMax=` measurement           | Needs cgroup delegation; measure with three tsserver instances (§9 item 2)                                                                                                                                                                                                                                    |
-| Design §9 item 6                   | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                                                                                                                     |
-| Design §9 item 7                   | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                                                                                                                        |
-| Design §9 item 9                   | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                                                                                                                            |
-| Design §9 item 10                  | Form and frequency of the "not trusted" note in tool results; proposal: once per session, today only as `note` in `config show` and `/v1/config`                                                                                                                                                              |
-| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch                                                                                                     |
-| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                                                                                                                          |
+| Item                               | Detail                                                                                                                                                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_task` repeat call (PR #38 F1) | The tool description now forbids it (#51); the daemon does not refuse a repeated call                                                                                                                     |
+| Gate catalogs                      | `internal/gates` and `policy/` catalogs for `gate`, `rank`, `judge` (daemon design D2, deferred)                                                                                                          |
+| `MemoryMax=` in the unit           | Measured: about 1.2 GiB with three TypeScript servers (explore.md, open item 8). Proposal: leave it out; decision open                                                                                    |
+| Design §9 item 6                   | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                 |
+| Design §9 item 7                   | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                    |
+| Design §9 item 9                   | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                        |
+| Design §9 item 10                  | Form and frequency of the "not trusted" note in tool results; proposal: once per session, today only as `note` in `config show` and `/v1/config`                                                          |
+| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
+| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
 
 ### Accepted spec gaps (follow-ups before 1.0)
 
@@ -75,6 +76,7 @@ Recorded in the PR texts; there is no compatibility promise below 1.0.
 - **Merging with the classifier:** the first `gh pr merge` needed explicit user permission for the exact command. After the user's standing rule, auto-merge was allowed. A PR can already be merged when `--auto` runs (CI green); that is not an error.
 - **Local tools:** `shellcheck` 0.10.x is required (0.12 flags SC2337 in existing code), `golangci-lint` 2.16.0 and a real `gitleaks` 8.30.1 binary. They are installed per user outside the repository, not by the repository. Real gitleaks tests run with `AIDEVASSIST_LIVE_GITLEAKS` set.
 - **Live-test recipe (no private endpoints):** build the binary, write a scratch `config.toml` under a temporary `XDG_CONFIG_HOME` with `explore.bin.claude` and `explore.bin.gitleaks` pointing at stub scripts, run `aidevassist daemon --foreground --socket <path>`, call `aidevassist cli <tool> --project <repo> --socket <path>`, and use a local HTTP mock for `[llm]`. A stub `claude` answering the decision schema returns `{"is_error":false,"result":"","structured_output":{"answers":{"q0":{"type":"noul","noul":0.95}}}}`; see `delegateScript` in `services/aidevassist/cmd/aidevassist/cli_delegate_test.go`.
-- **Not verified anywhere:** a real systemd user manager.
+- **Real systemd user manager:** verified on 2026-12-23 with renamed runtime copies of the units in `$XDG_RUNTIME_DIR/systemd/user`, which needs no installation. The installer itself still only ran against a `systemctl` stub.
+- **Real Claude Code session:** verified on 2026-12-23 with the published plugin (`claude -p --plugin-dir`), including a subagent in its own worktree.
 - **Real endpoints:** the decision, chat and embedding endpoints were tested live on 2026-12-23; the findings are in [llm-endpoints.md](llm-endpoints.md). The `claude_p` fallback was not part of that test.
 - **Taskflow files** of the pipeline live in the session scratchpad, are not committed and do not survive a session.
