@@ -228,9 +228,63 @@ func TestCLIMeasureReadsTheJournal(t *testing.T) {
 }
 
 func TestCLIMeasureMissingJournal(t *testing.T) {
-	var out, errOut strings.Builder
-	if code := runCLI([]string{"measure", "--journal", filepath.Join(t.TempDir(), "none")}, &out, &errOut); code == 0 {
-		t.Fatal("want failure")
+	for _, format := range []string{"json", "table"} {
+		code, stdout, stderr := exec1(t, "cli", "measure", "--format", format, "--journal", filepath.Join(t.TempDir(), "none"))
+		if code != exitFailure || stdout != "" || !strings.Contains(stderr, "open the journal") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit %d and nothing on stdout", format, code, stdout, stderr, exitFailure)
+		}
+	}
+}
+
+func TestCLIMeasurePrintsTheCacheHitRates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "explore.jsonl")
+	if err := os.WriteFile(path, []byte(`{"ms":100,"graphMisses":1,"verdictMisses":2}`+"\n"+`{"ms":10,"graphHits":1,"verdictHits":6}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	type use struct {
+		Hits, Misses int64
+		HitRate      float64
+	}
+
+	// JSON is the default.
+	for _, args := range [][]string{{"cli", "measure", "--journal", path}, {"cli", "measure", "--journal", path, "--format", "json"}} {
+		var got struct{ GraphCache, VerdictCache use }
+		if err := json.Unmarshal([]byte(mustRun(t, args...)), &got); err != nil {
+			t.Fatal(err)
+		}
+
+		if got.GraphCache != (use{1, 1, 0.5}) || got.VerdictCache != (use{6, 2, 0.75}) {
+			t.Errorf("%v: %+v", args, got)
+		}
+	}
+
+	rows := map[string]string{}
+
+	for line := range strings.Lines(mustRun(t, "cli", "measure", "--journal", path, "--format", "table")) {
+		if f := strings.Fields(line); len(f) == 2 {
+			rows[f[0]] = f[1]
+		}
+	}
+
+	for name, want := range map[string]string{
+		"calls": "2", "graphCache.hits": "1", "graphCache.misses": "1", "graphCache.hitRate": "50.0%",
+		"verdictCache.hits": "6", "verdictCache.misses": "2", "verdictCache.hitRate": "75.0%",
+	} {
+		if rows[name] != want {
+			t.Errorf("row %s = %q, want %q", name, rows[name], want)
+		}
+	}
+}
+
+func TestCLIMeasureUnknownFormatIsAUsageError(t *testing.T) {
+	code, stdout, stderr := exec1(t, "cli", "measure", "--format", "xml")
+	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "[--format json|table]") {
+		t.Errorf("exit %d, stdout %q, stderr %q; want exit %d with the usage", code, stdout, stderr, exitUsage)
+	}
+
+	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli measure [--journal <file>] [--format json|table]") || !strings.Contains(stdout, "cache hit rates") {
+		t.Errorf("help = %q, want the format and the cache hit rates", stdout)
 	}
 }
 

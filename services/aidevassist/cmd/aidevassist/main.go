@@ -42,7 +42,8 @@ Commands:
   cli gate|rank|judge|size|decide|summarize|draft|run_task|advise [--project <dir>]
                                           run a delegate tool, or one decision, with the JSON input from stdin
   cli gates                               list the catalog entries of gate, rank and judge (no daemon needed)
-  cli measure [--journal <file>]          summarize the journal: error rate, warm share, latency, savings estimate
+  cli measure [--journal <file>] [--format json|table]
+                                          summarize the journal: error rate, warm share, cache hit rates, latency, savings estimate
   flow plan_load                          parse and check a plan file named by the JSON input from stdin (no daemon)
   flow verify                             run the check commands of a plan on the checked-out branch, JSON input from stdin (no daemon)
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
