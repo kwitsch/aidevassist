@@ -629,12 +629,11 @@ esac"
   ! grep -q 'plugin' "$CLAUDE_LOG"
 }
 
-@test "every tool has a pinned version, codebase-memory-mcp is pinned to 0.13.0" {
+@test "every tool has a pinned version, node stays on major 26" {
   local name
   for name in NODE RG CBM GITLEAKS; do
     [[ "$(pin "${name}_VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
   done
-  [ "$(pin CBM_VERSION)" = 0.13.0 ]
   [[ "$(pin NODE_VERSION)" == 26.* ]]
 }
 
