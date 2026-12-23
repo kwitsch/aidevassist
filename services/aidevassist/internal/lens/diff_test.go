@@ -3,8 +3,11 @@ package lens
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,7 +15,9 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -306,5 +311,356 @@ func TestChangedSymbolsNamesFilesItHadNoTimeFor(t *testing.T) {
 
 	if len(syms) != 0 || !partial || !res.Truncated || !slices.Equal(res.Gaps, []string{"2 changed files were not read: context canceled"}) {
 		t.Errorf("symbols %+v, partial %v, result %+v", syms, partial, res)
+	}
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// diffRepo commits before, tags the commit "base" and writes after into the working tree.
+func diffRepo(t *testing.T, before, after map[string]string) string {
+	t.Helper()
+
+	root := tsRepo(t, before)
+	gitRun(t, root, "init", "-q")
+	gitRun(t, root, "add", "-A")
+	gitRun(t, root, "commit", "-q", "-m", "base")
+	gitRun(t, root, "tag", "base")
+
+	for name, content := range after {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return root
+}
+
+// twoChanged is a repository in which the bodies of One (lines 3 to 5) and Two (7 to 9) of a.go changed.
+func twoChanged(t *testing.T) string {
+	t.Helper()
+
+	return diffRepo(t,
+		map[string]string{"a.go": "package a\n\nfunc One() {\n}\n\nfunc Two() {\n}\n"},
+		map[string]string{"a.go": "package a\n\nfunc One() {\n\tx()\n}\n\nfunc Two() {\n\ty()\n}\n"})
+}
+
+// twoOutlined serves the outline of a.go in twoChanged.
+func twoOutlined(root string) *fakeProvider {
+	return &fakeProvider{warm: true, lang: &fakeLanguage{byPath: map[string][]lsp.Symbol{abs(root, "a.go"): {
+		{Name: "One", Kind: kindFunction, Line: 2, EndLine: 4},
+		{Name: "Two", Kind: kindFunction, Line: 6, EndLine: 8},
+	}}}}
+}
+
+func diffEnv(g Graph, prov Provider, search Searcher) *Env {
+	return &Env{Search: search, LSP: prov, Graph: g, Git: projcfg.ExecGit{Bin: "git"}, Slots: make(chan struct{}, 2)}
+}
+
+func diffParams(root string) Params {
+	return Params{Root: root, EvidenceLimit: 8, Timeout: 20 * time.Second}
+}
+
+var diffLens = api.Lens{ID: "d", Kind: api.KindImpact, Base: "base"}
+
+func graphHit(root, name, file string, line, hop int) cbm.Hit {
+	return cbm.Hit{Name: name, Path: abs(root, file), Line: line, Hop: hop}
+}
+
+// described lists the evidence of the lens itself, without companions.
+func described(evs []api.Evidence) []string {
+	out := []string{}
+
+	for _, ev := range evs {
+		if ev.Role != "companion" {
+			out = append(out, fmt.Sprintf("%s:%d %s %s %d %s", ev.Path, ev.Line, ev.Symbol, ev.Role, ev.Hop, ev.Note))
+		}
+	}
+
+	return out
+}
+
+func traced(g *fakeGraph) []string {
+	names := []string{}
+	for _, r := range g.reqs {
+		names = append(names, r.Name)
+	}
+
+	return names
+}
+
+func TestImpactOfADiffTracesTheChangedSymbols(t *testing.T) {
+	root := twoChanged(t)
+	g := &fakeGraph{byName: map[string]graphAnswer{
+		"One": {res: cbm.Result{Total: 3, Gaps: []string{"stale"}, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1), graphHit(root, "shared", "s.go", 2, 1), graphHit(root, "far", "f.go", 3, 2)}}},
+		"Two": {res: cbm.Result{Total: 2, Gaps: []string{"stale"}, Hits: []cbm.Hit{graphHit(root, "n", "n.go", 4, 1), graphHit(root, "shared", "s.go", 2, 1)}}},
+	}}
+	env := diffEnv(g, twoOutlined(root), &fakeSearch{})
+
+	got, st := env.Run(context.Background(), diffParams(root), diffLens)
+
+	want := []string{
+		"m.go:1 m impact 1 through One", "n.go:4 n impact 1 through Two",
+		"s.go:2 shared impact 1 through One", "f.go:3 far impact 2 through One",
+	}
+	if got.Status != api.LensResolved || !slices.Equal(described(got.Evidence), want) || got.Evidence[0].Via != "cbm" {
+		t.Fatalf("result = %+v, want %q", got, want)
+	}
+
+	if got.Total != 4 || got.Truncated || got.Next != "" || !slices.Equal(got.Gaps, []string{"stale"}) || !slices.Equal(got.Backends, []string{"lsp", "cbm"}) || !st.LSP {
+		t.Errorf("result = %+v, stats %+v", got, st)
+	}
+
+	req := cbm.Request{Name: "One", Path: "a.go", Dir: cbm.Inbound, Depth: 3, Limit: 8}
+	if len(g.reqs) != 2 || g.reqs[0] != req || g.reqs[1].Name != "Two" {
+		t.Fatalf("requests = %+v, want %+v first", g.reqs, req)
+	}
+
+	shallow := diffLens
+	shallow.Depth = 1
+	env.Run(context.Background(), diffParams(root), shallow)
+
+	if len(g.reqs) != 4 || g.reqs[2].Depth != 1 {
+		t.Errorf("requests = %+v, want the depth of the lens", g.reqs)
+	}
+}
+
+func TestImpactOfAnUntrackedFileWithoutALanguageServer(t *testing.T) {
+	root := diffRepo(t, map[string]string{"a.go": "package a\n"}, map[string]string{"new.go": "package a\n\nfunc Fresh() {\n}\n"})
+	g := &fakeGraph{res: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
+
+	got, _ := diffEnv(g, nil, &fakeSearch{}).Run(context.Background(), diffParams(root), diffLens)
+
+	if got.Status != api.LensPartial || !slices.Equal(traced(g), []string{"Fresh"}) || !hasGap(got.Gaps, "symbols taken from declaration lines") {
+		t.Errorf("result = %+v, traced %v; want a partial answer for Fresh", got, traced(g))
+	}
+}
+
+func TestImpactOfADiffWithoutSymbols(t *testing.T) {
+	clean := diffRepo(t, map[string]string{"a.go": "package a\n"}, nil)
+	docs := diffRepo(t, map[string]string{"a.md": "# a\n"}, map[string]string{"a.md": "# b\n"})
+	removed := diffRepo(t, map[string]string{"a.go": "package a\n"}, nil)
+
+	if err := os.Remove(abs(removed, "a.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	for root, gap := range map[string]string{
+		clean:   "nothing changed since the merge base with base",
+		docs:    "1 changed file without symbols to trace, such as a.md",
+		removed: "1 deleted file: what used it is not traced",
+	} {
+		g := &fakeGraph{}
+		got, _ := diffEnv(g, nil, &fakeSearch{}).Run(context.Background(), diffParams(root), diffLens)
+
+		if got.Status != api.LensUnresolved || !slices.Equal(got.Gaps, []string{gap}) || len(g.reqs) != 0 || got.Truncated {
+			t.Errorf("result = %+v, traced %v; want unresolved with %q", got, traced(g), gap)
+		}
+	}
+}
+
+func TestImpactOfADiffNamesTheProblemWithTheBase(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	root := diffRepo(t, map[string]string{"a.go": "package a\n"}, nil)
+	gitRun(t, root, "tag", long)
+	gitRun(t, root, "checkout", "-q", "--orphan", "other")
+
+	l := diffLens
+
+	for base, want := range map[string]string{long: `base and HEAD have no common history: "xx`, long + "y": `base names no commit: "xx`} {
+		l.Base = base
+
+		got, _ := diffEnv(&fakeGraph{}, nil, &fakeSearch{}).Run(context.Background(), diffParams(root), l)
+		if got.Status != api.LensError || len(got.Gaps) != 1 || !strings.HasPrefix(got.Gaps[0], want) || len(got.Gaps[0]) > api.MaxGapLength {
+			t.Errorf("result = %+v, want an error that starts with %s", got, want)
+		}
+	}
+
+	env := diffEnv(&fakeGraph{}, nil, &fakeSearch{})
+	env.Git.Bin = "/nonexistent/git"
+
+	if got, _ := env.Run(context.Background(), diffParams(root), diffLens); got.Status != api.LensError || !hasGap(got.Gaps, "changed lines: ") {
+		t.Errorf("without git: %+v", got)
+	}
+}
+
+func TestImpactOfADiffNamesSymbolsLeftOutWithoutAnEvidenceGap(t *testing.T) {
+	root := twoChanged(t)
+	g := &fakeGraph{res: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
+	p := diffParams(root)
+	p.EvidenceLimit = 1
+
+	got, _ := diffEnv(g, twoOutlined(root), &fakeSearch{}).Run(context.Background(), p, diffLens)
+
+	if !slices.Equal(traced(g), []string{"One"}) || !got.Truncated || got.Next != "refine" || got.Status != api.LensResolved {
+		t.Errorf("result = %+v, traced %v", got, traced(g))
+	}
+
+	if want := []string{"only the first 1 changed symbol was traced; 1 more was left out"}; !slices.Equal(got.Gaps, want) {
+		t.Errorf("gaps = %q, want %q", got.Gaps, want)
+	}
+}
+
+func TestImpactOfADiffNamesEveryEvidenceCut(t *testing.T) {
+	root := twoChanged(t)
+	near := cbm.Result{Total: 2, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1), graphHit(root, "n", "n.go", 1, 1)}}
+	far := cbm.Result{Total: 2, Hits: []cbm.Hit{graphHit(root, "o", "o.go", 1, 2), graphHit(root, "p", "p.go", 1, 2)}}
+	more := cbm.Result{Total: 23, Truncated: true, Hits: near.Hits}
+	overlap := cbm.Result{Total: 3, Hits: []cbm.Hit{near.Hits[0], near.Hits[1], far.Hits[0]}}
+	shared := cbm.Result{Total: 1, Hits: near.Hits[:1]}
+
+	cases := []struct {
+		name          string
+		one, two      graphAnswer
+		limit, tokens int
+		gap           string
+	}{
+		{"evidence limit", graphAnswer{res: near}, graphAnswer{res: far}, 2, 0, "showing 2 of about 4 results; none shown for 1 changed symbol: Two"},
+		{"shared place", graphAnswer{res: overlap}, graphAnswer{res: shared}, 2, 0, "showing 2 of about 3 results"},
+		{"token budget", graphAnswer{res: near}, graphAnswer{res: far}, 8, 1, "showing 1 of about 4 results; none shown for 1 changed symbol: Two"},
+		{"truncated trace", graphAnswer{res: more}, graphAnswer{res: far}, 8, 0, "showing 4 of about 23 results"},
+		{"truncated text search", graphAnswer{res: near}, graphAnswer{err: cbm.ErrNotFound}, 8, 0, "showing 3 of about 40 results"},
+		{"no cut", graphAnswer{res: near}, graphAnswer{res: far}, 8, 0, ""},
+	}
+
+	for _, c := range cases {
+		search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 40, Truncated: true}}
+		p := diffParams(root)
+		p.EvidenceLimit, p.TokensPerLens = c.limit, c.tokens
+
+		got, _ := diffEnv(&fakeGraph{byName: map[string]graphAnswer{"One": c.one, "Two": c.two}}, twoOutlined(root), search).Run(context.Background(), p, diffLens)
+
+		cut := ""
+
+		for _, gap := range got.Gaps {
+			if strings.HasPrefix(gap, "showing ") {
+				cut += gap
+			}
+		}
+
+		if cut != c.gap || got.Truncated != (c.gap != "") || (got.Next == "refine") != (c.gap != "") {
+			t.Errorf("%s: result %+v, want the gap %q", c.name, got, c.gap)
+		}
+
+		if shown := fmt.Sprintf("showing %d of", len(described(got.Evidence))); c.gap != "" && !strings.HasPrefix(cut, shown) {
+			t.Errorf("%s: gap %q, but %d places were returned", c.name, cut, len(described(got.Evidence)))
+		}
+	}
+}
+
+func TestImpactOfADiffSearchesSymbolsTheGraphDoesNotKnow(t *testing.T) {
+	root := diffRepo(t, map[string]string{"a.go": "package a\n\nfunc One() {\n}\n"}, map[string]string{"a.go": "package a\n\nfunc One() {\n\tx()\n}\n"})
+	prov := &fakeProvider{lang: &fakeLanguage{syms: []lsp.Symbol{{Name: "One", Kind: kindFunction, Line: 2, EndLine: 4}}}}
+	search := &fakeSearch{res: rg.Result{Total: 5, Hits: []rg.Hit{{Path: "a.go", Line: 3}, {Path: "../x.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}}}
+	p := diffParams(root)
+	p.EvidenceLimit = 2
+
+	l := diffLens
+	l.Scope = []string{"*.go"}
+
+	got, _ := diffEnv(&fakeGraph{err: cbm.ErrNotFound}, prov, search).Run(context.Background(), p, l)
+
+	want := []string{"b.go:1 One mention 0 through One", "c.go:3 One mention 0 through One"}
+	if got.Status != api.LensPartial || !slices.Equal(described(got.Evidence), want) || got.Total != 3 || !got.Truncated || !slices.Equal(got.Backends, []string{"lsp", "rg"}) {
+		t.Errorf("result = %+v, want %q", got, want)
+	}
+
+	if want := []string{"1 changed symbol is not in the code graph; showing text matches", "showing 2 of about 3 results"}; !slices.Equal(got.Gaps, want) {
+		t.Errorf("gaps = %q, want %q", got.Gaps, want)
+	}
+
+	if q := (rg.Query{Root: root, Pattern: "One", Word: true, Globs: l.Scope, Limit: 2 * spreadFactor}); len(search.calls) != 1 || !reflect.DeepEqual(search.calls[0], q) {
+		t.Errorf("searches = %+v, want %+v", search.calls, q)
+	}
+}
+
+func TestImpactOfADiffWithAFailingGraphOrSearch(t *testing.T) {
+	root := twoChanged(t)
+	found := graphAnswer{res: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
+	unknown := graphAnswer{err: cbm.ErrNotFound}
+	broken := graphAnswer{err: errors.New("boom")}
+	mention := rg.Result{Total: 1, Hits: []rg.Hit{{Path: "b.go", Line: 1}}}
+
+	cases := []struct {
+		name     string
+		one, two graphAnswer
+		search   *fakeSearch
+		status   api.LensStatus
+		places   int
+		traces   int
+		gaps     []string
+	}{
+		{"first trace fails", broken, found, &fakeSearch{res: mention}, api.LensError, 0, 1,
+			[]string{"code graph unavailable: boom", "2 changed symbols were not traced"}},
+		{"second trace fails", found, broken, &fakeSearch{res: mention}, api.LensPartial, 1, 2,
+			[]string{"code graph unavailable: boom", "1 changed symbol was not traced"}},
+		{"unknown, then a failure", unknown, broken, &fakeSearch{res: mention}, api.LensPartial, 1, 2,
+			[]string{"1 changed symbol is not in the code graph; showing text matches", "code graph unavailable: boom", "1 changed symbol was not traced"}},
+		{"unknown without a mention, then a failure", unknown, broken, &fakeSearch{}, api.LensError, 0, 2,
+			[]string{"1 changed symbol is not in the code graph; showing text matches", "code graph unavailable: boom", "1 changed symbol was not traced"}},
+		{"not indexed", graphAnswer{err: cbm.ErrNotIndexed}, found, &fakeSearch{}, api.LensUnresolved, 0, 1,
+			[]string{"the project is not indexed in the code graph and reindexing is off", "2 changed symbols were not traced"}},
+		{"search fails", unknown, unknown, &fakeSearch{err: errors.New("rg broke")}, api.LensError, 0, 2,
+			[]string{"2 changed symbols are not in the code graph and were not searched: rg broke", "no result from the code graph"}},
+		{"search fails beside a trace", unknown, found, &fakeSearch{err: errors.New("rg broke")}, api.LensPartial, 1, 2,
+			[]string{"1 changed symbol is not in the code graph and was not searched: rg broke"}},
+	}
+
+	for _, c := range cases {
+		g := &fakeGraph{byName: map[string]graphAnswer{"One": c.one, "Two": c.two}}
+
+		got, _ := diffEnv(g, twoOutlined(root), c.search).Run(context.Background(), diffParams(root), diffLens)
+
+		if got.Status != c.status || len(described(got.Evidence)) != c.places || len(g.reqs) != c.traces || !slices.Equal(got.Gaps, c.gaps) {
+			t.Errorf("%s: result %+v after %d traces; want %s, %d places, %d traces, gaps %q", c.name, got, len(g.reqs), c.status, c.places, c.traces, c.gaps)
+		}
+	}
+}
+
+// stallingGraph answers the first trace and lets the others run into the timeout.
+type stallingGraph struct {
+	first cbm.Result
+	calls int
+}
+
+func (s *stallingGraph) Trace(ctx context.Context, _ string, _ cbm.Request) (cbm.Result, error) {
+	s.calls++
+	if s.calls == 1 {
+		return s.first, nil
+	}
+
+	<-ctx.Done()
+
+	return cbm.Result{}, fmt.Errorf("cbm trace_path: %w", ctx.Err())
+}
+
+func TestImpactOfADiffKeepsWhatItHasAtTheTimeout(t *testing.T) {
+	root := twoChanged(t)
+	g := &stallingGraph{first: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
+	p := diffParams(root)
+	p.Timeout = 2 * time.Second
+
+	got, _ := diffEnv(g, twoOutlined(root), &fakeSearch{}).Run(context.Background(), p, diffLens)
+
+	want := []string{"code graph unavailable: timeout after 2000 ms", "1 changed symbol was not traced"}
+	if got.Status != api.LensPartial || len(got.Evidence) != 1 || !slices.Equal(got.Gaps, want) {
+		t.Errorf("result = %+v, want one place and the gaps %q", got, want)
+	}
+}
+
+func TestImpactWithoutABaseIsUnchanged(t *testing.T) {
+	root := twoChanged(t)
+	g := &fakeGraph{res: cbm.Result{Total: 23, Truncated: true, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
+
+	got, _ := diffEnv(g, twoOutlined(root), &fakeSearch{}).Run(context.Background(), diffParams(root), api.Lens{ID: "i", Kind: api.KindImpact, Symbol: "One"})
+
+	if len(g.reqs) != 1 || len(got.Gaps) != 0 || !got.Truncated || got.Total != 23 {
+		t.Errorf("result = %+v after %d traces; want one trace and no gap", got, len(g.reqs))
 	}
 }

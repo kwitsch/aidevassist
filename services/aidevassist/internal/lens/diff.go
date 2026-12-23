@@ -13,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -447,4 +449,298 @@ func readLines(path string) ([]string, error) {
 	}
 
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), nil
+}
+
+// symbolHits are the places found for one changed symbol, with absolute paths.
+type symbolHits struct {
+	Name string
+	Hits []api.Evidence
+}
+
+// diffHits is what the graph and the text search found for the changed symbols.
+type diffHits struct {
+	graph, mentions []symbolHits
+	// unknown are the symbols the graph does not know.
+	unknown []changedSymbol
+	// total is the largest total of one trace or search: the results of symbols overlap.
+	total     int
+	truncated bool
+	// graphErr stopped the traces with untraced symbols left.
+	graphErr error
+	untraced int
+	// unsearched is true when the text search stopped early.
+	unsearched bool
+}
+
+// runDiff answers an impact lens with a base: the callers of every symbol changed since the merge
+// base with HEAD, in one result with the budgets of one lens.
+func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) api.LensResult {
+	files, err := e.Git.ChangedLines(ctx, p.Root, l.Base)
+
+	switch {
+	case errors.Is(err, projcfg.ErrNoCommit), errors.Is(err, projcfg.ErrNoMergeBase):
+		res.Status = api.LensError
+		// The reason comes first: clipping may only shorten the base.
+		res.Gaps = append(res.Gaps, clip(fmt.Sprintf("%v: %q", err, l.Base)))
+
+		return res
+	case err != nil:
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip("changed lines: "+reason(err, p.Timeout)))
+
+		return res
+	case len(files) == 0:
+		res.Gaps = append(res.Gaps, clip("nothing changed since the merge base with "+l.Base))
+
+		return res
+	}
+
+	syms, partial := e.changedSymbols(ctx, p, files, &res, st)
+
+	// Symbols left out are no cut evidence: Truncated is set again at the end.
+	symbolsCut := res.Truncated
+	res.Truncated = false
+
+	if len(syms) > 0 {
+		var h diffHits
+
+		e.traceSymbols(ctx, p, l, syms, &h, &res)
+		e.searchSymbols(ctx, p, l, &h, &res)
+
+		res = e.finishDiff(ctx, p, l, h, res, st)
+		partial = partial || len(h.unknown) > 0 || h.graphErr != nil
+	} else if ctx.Err() != nil {
+		res.Status = api.LensError
+	}
+
+	if partial && res.Status == api.LensResolved {
+		res.Status = api.LensPartial
+	}
+
+	if symbolsCut {
+		res.Truncated, res.Next = true, "refine"
+	}
+
+	return res
+}
+
+// traceSymbols asks the graph for the callers of each symbol, one after the other. A symbol the
+// graph does not know is remembered; any other error ends the loop.
+func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []changedSymbol, h *diffHits, res *api.LensResult) {
+	depth := l.Depth
+	if depth < 1 {
+		depth = defaultImpactDepth
+	}
+
+	for i, s := range syms {
+		graph, err := cbm.Result{}, ctx.Err()
+		if err == nil {
+			graph, err = e.Graph.Trace(ctx, p.Root, cbm.Request{Name: s.Name, Path: s.Path, Dir: cbm.Inbound, Depth: depth, Limit: p.EvidenceLimit})
+		}
+
+		if errors.Is(err, cbm.ErrNotFound) {
+			h.unknown = append(h.unknown, s)
+
+			continue
+		}
+
+		if err != nil {
+			if ctx.Err() != nil {
+				err = errors.New(reason(ctx.Err(), p.Timeout))
+			}
+
+			h.graphErr, h.untraced = err, len(syms)-i
+
+			break
+		}
+
+		found := symbolHits{Name: s.Name}
+		for _, hit := range graph.Hits {
+			found.Hits = append(found.Hits, api.Evidence{Path: hit.Path, Line: hit.Line, EndLine: hit.EndLine, Symbol: hit.Name, Role: "impact", Via: backendCBM, Hop: hit.Hop, Note: "through " + s.Name})
+		}
+
+		h.graph = append(h.graph, found)
+		h.total = max(h.total, graph.Total)
+		h.truncated = h.truncated || graph.Truncated
+
+		for _, gap := range graph.Gaps {
+			if gap = clip(gap); !slices.Contains(res.Gaps, gap) {
+				res.Gaps = append(res.Gaps, gap)
+			}
+		}
+	}
+
+	if len(h.graph) > 0 {
+		res.Backends = append(res.Backends, backendCBM)
+	}
+}
+
+// searchSymbols looks for mentions of the symbols the graph does not know.
+func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHits, res *api.LensResult) {
+	helper := &searchSlot{e: e}
+
+	for i, s := range h.unknown {
+		out, err := rg.Result{}, ctx.Err()
+		if err == nil {
+			out, err = helper.Search(ctx, rg.Query{Root: p.Root, Pattern: s.Name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor})
+		}
+
+		if err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+
+			h.unsearched = true
+			res.Gaps = append(res.Gaps, clip(plural(len(h.unknown)-i, "changed symbol is not in the code graph and was not searched: ", "changed symbols are not in the code graph and were not searched: ")+reason(err, p.Timeout)))
+
+			break
+		}
+
+		h.addMentions(p, s, out)
+	}
+
+	if n := len(h.mentions); n > 0 {
+		res.Backends = append(res.Backends, backendRG)
+		res.Gaps = append(res.Gaps, clip(plural(n, "changed symbol is not in the code graph; showing text matches", "changed symbols are not in the code graph; showing text matches")))
+	}
+}
+
+// addMentions keeps the hits outside the symbol itself, spread over the files.
+func (h *diffHits) addMentions(p Params, s changedSymbol, out rg.Result) {
+	kept := make([]rg.Hit, 0, len(out.Hits))
+
+	for _, hit := range out.Hits {
+		own := hit.Path == s.Path && hit.Line >= s.First && hit.Line <= s.Last
+		if filepath.IsLocal(hit.Path) && !own {
+			kept = append(kept, hit)
+		}
+	}
+
+	selected := spread(kept, p.EvidenceLimit)
+
+	h.total = max(h.total, out.Total-(len(out.Hits)-len(kept)))
+	h.truncated = h.truncated || out.Truncated || len(selected) < len(kept)
+
+	found := symbolHits{Name: s.Name}
+	for _, hit := range selected {
+		found.Hits = append(found.Hits, api.Evidence{Path: filepath.Join(p.Root, hit.Path), Line: hit.Line, Symbol: s.Name, Role: "mention", Via: backendRG, Note: "through " + s.Name})
+	}
+
+	h.mentions = append(h.mentions, found)
+}
+
+// finishDiff merges the hits, applies the evidence limit and the token budget and names what they
+// cut. Env.Run applies the token budget again, which changes nothing then.
+func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, res api.LensResult, st *Stats) api.LensResult {
+	found := mergeHits(h.graph, h.mentions)
+
+	// Without any hit a graph failure says more than "no result".
+	if len(found) > 0 || h.graphErr == nil {
+		res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
+	}
+
+	res.Total = max(res.Total, h.total)
+	res = fit(res, p.TokensPerLens)
+
+	if res.Truncated || h.truncated {
+		res.Truncated, res.Next = true, "refine"
+		res.Gaps = append(res.Gaps, clip(evidenceCut(p.Root, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
+	}
+
+	if h.unsearched && len(res.Evidence) == 0 {
+		res.Status = api.LensError
+	}
+
+	if h.graphErr != nil {
+		if len(res.Evidence) == 0 {
+			res = e.graphFailed(ctx, p, l, api.KindImpact, res, st, h.graphErr, "", false)
+		} else {
+			res.Gaps = append(res.Gaps, clip("code graph unavailable: "+shortCause(h.graphErr, p.Timeout)))
+		}
+
+		res.Gaps = append(res.Gaps, clip(plural(h.untraced, "changed symbol was not traced", "changed symbols were not traced")))
+	}
+
+	return res
+}
+
+// place identifies a finding: two changed symbols can reach the same one.
+type place struct {
+	path   string
+	line   int
+	symbol string
+}
+
+func placeOf(ev api.Evidence) place { return place{ev.Path, ev.Line, ev.Symbol} }
+
+// mergeHits puts the graph hits in hop order before the mentions. Within a hop the symbols take
+// turns, so that a widely used one does not crowd out the others. A place is listed once.
+func mergeHits(graph, mentions []symbolHits) []api.Evidence {
+	ordered := takeTurns(graph)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Hop < ordered[j].Hop })
+	ordered = append(ordered, takeTurns(mentions)...)
+
+	seen := map[place]bool{}
+
+	return slices.DeleteFunc(ordered, func(ev api.Evidence) bool {
+		known := seen[placeOf(ev)]
+		seen[placeOf(ev)] = true
+
+		return known
+	})
+}
+
+func takeTurns(found []symbolHits) []api.Evidence {
+	var out []api.Evidence
+
+	for i, more := 0, true; more; i++ {
+		more = false
+
+		for _, s := range found {
+			if i < len(s.Hits) {
+				out = append(out, s.Hits[i])
+				more = true
+			}
+		}
+	}
+
+	return out
+}
+
+// evidenceCut says how much of the evidence is shown and names the changed symbols that lost every
+// place inside the root. The paths of shown are relative to root, those of found absolute. The
+// numbers come first, so that clipping shortens only the names.
+func evidenceCut(root string, shown []api.Evidence, total int, found []symbolHits) string {
+	visible := map[place]bool{}
+	for _, ev := range shown {
+		visible[placeOf(ev)] = true
+	}
+
+	var lost []string
+
+	for _, s := range found {
+		inside, seen := false, false
+
+		for _, ev := range s.Hits {
+			rel, err := filepath.Rel(root, ev.Path)
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+
+			ev.Path = rel
+			inside = true
+			seen = seen || visible[placeOf(ev)]
+		}
+
+		if inside && !seen {
+			lost = append(lost, s.Name)
+		}
+	}
+
+	gap := fmt.Sprintf("showing %d of about %s", len(shown), plural(total, "result", "results"))
+	if len(lost) == 0 {
+		return gap
+	}
+
+	return gap + "; none shown for " + plural(len(lost), "changed symbol", "changed symbols") + ": " + strings.Join(lost, ", ")
 }
