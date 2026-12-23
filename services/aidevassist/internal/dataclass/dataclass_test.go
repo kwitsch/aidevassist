@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOf(t *testing.T) {
@@ -50,6 +51,28 @@ func TestOfWithManyDoubleStars(t *testing.T) {
 
 	if class, _ := rules.Of("a/b/c/d/e/f/g/h/i/j/k/l/m/n"); class != C1 {
 		t.Errorf("class = %s, want C1", class)
+	}
+}
+
+// Alternating ** segments are not collapsed: without memoization each placement is tried again.
+func TestOfWithAlternatingDoubleStars(t *testing.T) {
+	rules := Rules{C3: []string{strings.Repeat("**/a/", 30) + "b"}}
+	segments := strings.Split(strings.Repeat("a/", 30)+"c", "/")
+
+	done := make(chan Class, 1)
+
+	go func() {
+		class, _ := rules.Of(strings.Join(segments, "/"))
+		done <- class
+	}()
+
+	select {
+	case class := <-done:
+		if class != C1 {
+			t.Errorf("class = %s, want C1", class)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Of with alternating ** did not finish within 5s")
 	}
 }
 

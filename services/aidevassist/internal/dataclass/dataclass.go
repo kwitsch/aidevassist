@@ -151,20 +151,60 @@ func first(patterns, segments []string) (string, bool) {
 	return "", false
 }
 
+// Memo states of a matcher: a pair of positions is computed once.
+const (
+	unknown int8 = iota
+	no
+	yes
+)
+
+// matcher holds the memo of one match. Each state is a pattern index and a segment index; without
+// the memo, alternating ** segments would be tried in every placement.
+type matcher struct {
+	pattern  []string
+	segments []string
+	memo     []int8
+}
+
 // match reports whether pattern matches the path or a directory above it: an exhausted pattern is a match.
 func match(pattern, segments []string) bool {
-	if len(pattern) == 0 {
+	m := &matcher{
+		pattern:  pattern,
+		segments: segments,
+		memo:     make([]int8, (len(pattern)+1)*(len(segments)+1)),
+	}
+
+	return m.from(0, 0)
+}
+
+// from reports whether the pattern from index p matches the segments from index s.
+func (m *matcher) from(p, s int) bool {
+	if p == len(m.pattern) {
 		return true
 	}
 
-	if pattern[0] == "**" {
+	state := &m.memo[p*(len(m.segments)+1)+s]
+	if *state == unknown {
+		*state = no
+
+		if m.compute(p, s) {
+			*state = yes
+		}
+	}
+
+	return *state == yes
+}
+
+func (m *matcher) compute(p, s int) bool {
+	if m.pattern[p] == "**" {
 		// Repeated ** mean the same as one and would only multiply the attempts.
-		for len(pattern) > 1 && pattern[1] == "**" {
-			pattern = pattern[1:]
+		next := p + 1
+		for next < len(m.pattern) && m.pattern[next] == "**" {
+			next++
 		}
 
-		for i := range len(segments) + 1 {
-			if match(pattern[1:], segments[i:]) {
+		for i := s; i <= len(m.segments); i++ {
+			if m.from(next, i) {
 				return true
 			}
 		}
@@ -172,11 +212,11 @@ func match(pattern, segments []string) bool {
 		return false
 	}
 
-	if len(segments) == 0 {
+	if s == len(m.segments) {
 		return false
 	}
 
-	ok, err := path.Match(pattern[0], segments[0])
+	ok, err := path.Match(m.pattern[p], m.segments[s])
 
-	return err == nil && ok && match(pattern[1:], segments[1:])
+	return err == nil && ok && m.from(p+1, s+1)
 }
