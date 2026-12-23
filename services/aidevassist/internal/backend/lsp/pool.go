@@ -21,8 +21,8 @@ var ErrClosed = errors.New("language server pool is closed")
 
 // PoolConfig configures a Pool.
 type PoolConfig struct {
-	// Spec returns the server process for a root.
-	Spec func(root string) Spec
+	// Spec returns the server process of a language for a root.
+	Spec func(lang Language, root string) Spec
 	// Max caps the instances of the pool.
 	Max int
 	// IdleShutdown stops an instance that nobody used for this long.
@@ -35,17 +35,24 @@ type PoolConfig struct {
 
 // Info describes one instance.
 type Info struct {
-	Root    string
-	PID     int
-	State   string // "starting" or "ready"
-	Leases  int
-	LastUse time.Time
-	RSSKB   int
-	Detail  string
+	Language Language
+	Root     string
+	PID      int
+	State    string // "starting" or "ready"
+	Leases   int
+	LastUse  time.Time
+	RSSKB    int
+	Detail   string
+}
+
+// key identifies an instance: a root with files of several languages has several servers.
+type key struct {
+	lang Language
+	root string
 }
 
 type entry struct {
-	root    string
+	key
 	ready   chan struct{} // closed when the start finished
 	client  *Client
 	err     error
@@ -54,12 +61,12 @@ type entry struct {
 	label   string
 }
 
-// Pool keeps one server per root, shared by all sessions.
+// Pool keeps one server per language and root, shared by all sessions.
 type Pool struct {
 	cfg PoolConfig
 
 	mu      sync.Mutex
-	entries map[string]*entry
+	entries map[key]*entry
 	closed  bool
 	stop    chan struct{}
 	wg      sync.WaitGroup
@@ -75,7 +82,7 @@ func NewPool(cfg PoolConfig) *Pool {
 		cfg.ColdStartTimeout = time.Minute
 	}
 
-	p := &Pool{cfg: cfg, entries: map[string]*entry{}, stop: make(chan struct{})}
+	p := &Pool{cfg: cfg, entries: map[key]*entry{}, stop: make(chan struct{})}
 
 	p.wg.Add(1)
 
@@ -94,11 +101,12 @@ type Lease struct {
 // Release gives the server back.
 func (l *Lease) Release() { l.once.Do(l.release) }
 
-// Acquire returns the server of a root and whether it was already running. A server that is not
+// Acquire returns the server of a language for a root and whether it was already running. A server that is not
 // running is started; the start continues in the background if ctx ends first, so that a later call
 // finds it ready.
-func (p *Pool) Acquire(ctx context.Context, root string) (*Lease, bool, error) {
+func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease, bool, error) {
 	warm := true
+	k := key{lang, root}
 
 	for {
 		p.mu.Lock()
@@ -109,12 +117,12 @@ func (p *Pool) Acquire(ctx context.Context, root string) (*Lease, bool, error) {
 			return nil, false, ErrClosed
 		}
 
-		e, ok := p.entries[root]
+		e, ok := p.entries[k]
 		if ok && e.client != nil {
 			select {
 			case <-e.client.Done():
 				// The server died: replace it.
-				delete(p.entries, root)
+				delete(p.entries, k)
 				p.mu.Unlock()
 				e.client.Stop()
 
@@ -133,8 +141,8 @@ func (p *Pool) Acquire(ctx context.Context, root string) (*Lease, bool, error) {
 				return nil, false, err
 			}
 
-			e = &entry{root: root, ready: make(chan struct{}), lastUse: time.Now()}
-			p.entries[root] = e
+			e = &entry{key: k, ready: make(chan struct{}), lastUse: time.Now()}
+			p.entries[k] = e
 			p.wg.Add(1)
 
 			go p.start(e)
@@ -219,7 +227,7 @@ func (p *Pool) makeRoom() (*Client, error) {
 		return nil, ErrBusy
 	}
 
-	delete(p.entries, victim.root)
+	delete(p.entries, victim.key)
 
 	return victim.client, nil
 }
@@ -231,7 +239,7 @@ func (p *Pool) start(e *entry) {
 	ctx, cancel := context.WithTimeout(context.Background(), p.cfg.ColdStartTimeout)
 	defer cancel()
 
-	c, err := Start(ctx, p.cfg.Spec(e.root))
+	c, err := Start(ctx, p.cfg.Spec(e.lang, e.root))
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -244,11 +252,11 @@ func (p *Pool) start(e *entry) {
 		}
 
 		e.err = err
-		delete(p.entries, e.root)
+		delete(p.entries, e.key)
 		close(e.ready)
 
 		if !errors.Is(err, ErrClosed) {
-			log.Printf("language server for %s: %v", e.root, err)
+			log.Printf("%s language server for %s: %v", e.lang, e.root, err)
 		}
 
 		return
@@ -279,7 +287,7 @@ func (p *Pool) sweep(now time.Time) {
 
 	p.mu.Lock()
 
-	for root, e := range p.entries {
+	for k, e := range p.entries {
 		if e.client == nil || e.leases > 0 {
 			continue
 		}
@@ -292,7 +300,7 @@ func (p *Pool) sweep(now time.Time) {
 			}
 		}
 
-		delete(p.entries, root)
+		delete(p.entries, k)
 
 		stale = append(stale, e.client)
 	}
@@ -328,7 +336,7 @@ func (p *Pool) Ready() int {
 	return n
 }
 
-// Snapshot describes the instances, ordered by root.
+// Snapshot describes the instances, ordered by root and language.
 func (p *Pool) Snapshot() []Info {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -336,7 +344,7 @@ func (p *Pool) Snapshot() []Info {
 	out := make([]Info, 0, len(p.entries))
 
 	for _, e := range p.entries {
-		info := Info{Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse, Detail: e.label}
+		info := Info{Language: e.lang, Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse, Detail: e.label}
 		if e.client != nil {
 			info.State, info.PID = "ready", e.client.PID()
 			info.RSSKB = rssKB(info.PID)
@@ -345,7 +353,13 @@ func (p *Pool) Snapshot() []Info {
 		out = append(out, info)
 	}
 
-	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Root != out[j].Root {
+			return out[i].Root < out[j].Root
+		}
+
+		return out[i].Language < out[j].Language
+	})
 
 	return out
 }
@@ -382,11 +396,11 @@ func (p *Pool) Close() {
 
 	var all []*Client
 
-	for root, e := range p.entries {
+	for k, e := range p.entries {
 		if e.client != nil {
 			all = append(all, e.client)
 
-			delete(p.entries, root)
+			delete(p.entries, k)
 		}
 	}
 

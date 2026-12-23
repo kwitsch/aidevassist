@@ -114,11 +114,11 @@ func TestRgLimitKey(t *testing.T) {
 
 func TestLanguageServerKeys(t *testing.T) {
 	cases := map[string]struct{ def, lo, hi int64 }{
-		"explore.limits.lsp_instances":                  {3, 1, 16},
+		"explore.limits.lsp_instances":                  {6, 1, 16},
 		"explore.lsp.typescript.max_tsserver_memory_mb": {4096, 256, 65536},
-		"explore.lsp.typescript.cold_start_timeout_ms":  {60000, 1000, 600000},
-		"explore.lsp.typescript.idle_shutdown_ms":       {600000, 1000, 86400000},
-		"explore.lsp.typescript.max_open_documents":     {64, 1, 1024},
+		"explore.lsp.cold_start_timeout_ms":             {60000, 1000, 600000},
+		"explore.lsp.idle_shutdown_ms":                  {600000, 1000, 86400000},
+		"explore.lsp.max_open_documents":                {64, 1, 1024},
 	}
 
 	for name, want := range cases {

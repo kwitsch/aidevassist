@@ -1,0 +1,45 @@
+package lsp
+
+import "path/filepath"
+
+// Language names a language server the daemon can run. A server reads every file it is given as its
+// own language and answers nonsense for others, so a file only goes to the server of its language.
+type Language string
+
+// The supported languages.
+const (
+	TypeScript Language = "typescript"
+	Go         Language = "go"
+	Shell      Language = "shell"
+)
+
+// Languages lists the supported languages in the order `aidevassist lsp warm` prepares them.
+func Languages() []Language { return []Language{TypeScript, Go, Shell} }
+
+// fileTypes maps an extension to the language server and the language id of the protocol. Bats
+// files are left out: their @test blocks are not valid shell syntax.
+var fileTypes = map[string]struct {
+	server Language
+	id     string
+}{
+	".ts":   {TypeScript, "typescript"},
+	".mts":  {TypeScript, "typescript"},
+	".cts":  {TypeScript, "typescript"},
+	".tsx":  {TypeScript, "typescriptreact"},
+	".js":   {TypeScript, "javascript"},
+	".mjs":  {TypeScript, "javascript"},
+	".cjs":  {TypeScript, "javascript"},
+	".jsx":  {TypeScript, "javascriptreact"},
+	".go":   {Go, "go"},
+	".sh":   {Shell, "shellscript"},
+	".bash": {Shell, "shellscript"},
+}
+
+// LanguageOf returns the language server of a file by its extension; ok is false when none reads it.
+func LanguageOf(path string) (lang Language, ok bool) {
+	t, ok := fileTypes[filepath.Ext(path)]
+
+	return t.server, ok
+}
+
+func languageID(path string) string { return fileTypes[filepath.Ext(path)].id }

@@ -75,6 +75,7 @@ readonly CONFIG_PATH_KEYS=(
   "claude|explore.bin.claude"
   "gitleaks|explore.bin.gitleaks"
   "npx|explore.bin.npx"
+  "go|explore.bin.go"
 )
 
 VERSION="latest"
@@ -988,7 +989,7 @@ configure() {
   fi
 }
 
-# warm_lsp: `aidevassist lsp warm` fills the npx cache of the language servers. Skipped for --no-plugin, without npx (neither
+# warm_lsp: `aidevassist lsp warm` fills the caches the language servers start from (npx, and Go's build cache for gopls). Skipped for --no-plugin, without npx (neither
 # ~/.local/bin/npx nor npx in PATH) and when `config show` has no explore.bin.npx (a binary without the key). Exit 2 means the binary has
 # no such subcommand (skipped); any other failure, including the 300 s timeout (124), only warns. It never fails the installation.
 # npx is a script with `#!/usr/bin/env node`, and this script's PATH lacks ~/.local/bin, so it runs with it prepended.
@@ -1000,7 +1001,7 @@ warm_lsp() {
     record_step "language servers" skipped
     return 0
   fi
-  log "Language servers: warming the npx cache (up to 5 minutes)"
+  log "Language servers: warming their caches (up to 5 minutes)"
   PATH="$HOME/.local/bin:$PATH" timeout 300 "$bin" lsp warm </dev/null || rc=$?
   case $rc in
   0)

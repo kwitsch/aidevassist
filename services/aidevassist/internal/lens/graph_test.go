@@ -9,6 +9,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 )
 
 type fakeGraph struct {
@@ -24,7 +25,9 @@ func (f *fakeGraph) Trace(_ context.Context, _ string, r cbm.Request) (cbm.Resul
 }
 
 func graphEnv(g Graph, prov Provider) *Env {
-	return &Env{Search: &fakeSearch{}, LSP: prov, Graph: g, Slots: make(chan struct{}, 2)}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+
+	return &Env{Search: search, LSP: prov, Graph: g, Slots: make(chan struct{}, 2)}
 }
 
 func hits(root string) cbm.Result {
@@ -158,7 +161,7 @@ func TestCallersWithoutATypeScriptProjectUseOnlyTheGraph(t *testing.T) {
 
 	got, st := graphEnv(g, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Symbol: "run"})
 
-	if got.Status != api.LensResolved || st.LSP || prov.lang.released != 0 || strings.Join(got.Backends, ",") != "cbm" {
+	if got.Status != api.LensResolved || st.LSP || prov.lang.released != 0 || len(prov.asked) != 0 || got.Evidence[0].Via != "cbm" {
 		t.Fatalf("result = %+v stats %+v", got, st)
 	}
 }

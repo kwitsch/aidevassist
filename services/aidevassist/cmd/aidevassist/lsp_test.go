@@ -17,7 +17,7 @@ func fakeNPX(t *testing.T, code int) (bin, argv string) {
 	dir := t.TempDir()
 	bin = filepath.Join(dir, "npx")
 	argv = filepath.Join(dir, "argv.txt")
-	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" >'" + argv + "'\necho fake-ls-4.3.3\nexit " + strconv.Itoa(code) + "\n"
+	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" >>'" + argv + "'\necho fake-ls-4.3.3\nexit " + strconv.Itoa(code) + "\n"
 
 	if err := os.WriteFile(bin, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func warmConfig(t *testing.T, content string) {
 
 func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 	bin, argv := fakeNPX(t, 0)
-	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\n")
+	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 	code, stdout, stderr := exec1(t, "lsp", "warm")
 	if code != 0 {
@@ -53,12 +53,17 @@ func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 		t.Errorf("stdout = %q, want the child's output", stdout)
 	}
 
+	if !strings.Contains(stdout, "go: /nonexistent/go not found, skipped") {
+		t.Errorf("stdout = %q, want the missing go named", stdout)
+	}
+
 	data, err := os.ReadFile(argv)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	want := []string{"--yes", "--package=typescript@5", "--package=typescript-language-server", "--", "typescript-language-server", "--version"}
+	want := []string{"--yes", "--package=typescript@5", "--package=typescript-language-server", "--", "typescript-language-server", "--version",
+		"--yes", "--package=bash-language-server@5", "--", "bash-language-server", "--version"}
 	if got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"); !slices.Equal(got, want) {
 		t.Errorf("npx argv = %q, want %q", got, want)
 	}
@@ -69,7 +74,7 @@ func TestLSPWarmMapsEveryChildFailureToOne(t *testing.T) {
 	for _, child := range []int{1, 2, 3} {
 		t.Run("child exit "+strconv.Itoa(child), func(t *testing.T) {
 			bin, _ := fakeNPX(t, child)
-			warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\n")
+			warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 			code, _, stderr := exec1(t, "lsp", "warm")
 			if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: run "+bin) {
@@ -80,7 +85,7 @@ func TestLSPWarmMapsEveryChildFailureToOne(t *testing.T) {
 }
 
 func TestLSPWarmWithoutNPX(t *testing.T) {
-	warmConfig(t, "[explore.bin]\nnpx = \"/nonexistent/npx\"\n")
+	warmConfig(t, "[explore.bin]\nnpx = \"/nonexistent/npx\"\ngo = \"/nonexistent/go\"\n")
 
 	code, _, stderr := exec1(t, "lsp", "warm")
 	if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: run /nonexistent/npx") {
@@ -109,7 +114,7 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\n")
+	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 	project := t.TempDir()
 	t.Chdir(project)
@@ -134,5 +139,20 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 
 	if _, err := os.Stat(got); !os.IsNotExist(err) {
 		t.Errorf("working directory %q still exists after warmLSP (stat error %v)", got, err)
+	}
+}
+
+func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
+	npx, _ := fakeNPX(t, 1)
+	gobin, argv := fakeNPX(t, 0)
+	warmConfig(t, "[explore.bin]\nnpx = \""+npx+"\"\ngo = \""+gobin+"\"\n")
+
+	if code, stdout, _ := exec1(t, "lsp", "warm"); code != exitFailure || strings.Count(stdout, "failed") != 2 {
+		t.Errorf("exit %d, stdout %q; want both npx servers failed", code, stdout)
+	}
+
+	data, err := os.ReadFile(argv)
+	if err != nil || string(data) != "run\ngolang.org/x/tools/gopls@v0.25.0\nversion\n" {
+		t.Errorf("go argv = %q (%v)", data, err)
 	}
 }

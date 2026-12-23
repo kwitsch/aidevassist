@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,9 +54,13 @@ type fakeProvider struct {
 	lang *fakeLanguage
 	warm bool
 	err  error
+	// asked are the languages a server was wanted for.
+	asked []lsp.Language
 }
 
-func (f *fakeProvider) Acquire(context.Context, string) (Language, func(), bool, error) {
+func (f *fakeProvider) Acquire(_ context.Context, lang lsp.Language, _ string) (Server, func(), bool, error) {
+	f.asked = append(f.asked, lang)
+
 	if f.err != nil {
 		return nil, nil, false, f.err
 	}
@@ -231,11 +237,12 @@ func TestCallersAndCallees(t *testing.T) {
 func TestRootWithoutATypeScriptProjectIsNotAskedTheServer(t *testing.T) {
 	root := t.TempDir()
 	prov := &fakeProvider{lang: &fakeLanguage{}}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 
-	got, st := langEnv(&fakeSearch{}, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", Symbol: "s"})
+	got, st := langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", Symbol: "s"})
 
-	if got.Status != api.LensUnresolved || !strings.Contains(strings.Join(got.Gaps, " "), "TypeScript project") || st.LSP {
-		t.Errorf("result %+v stats %+v", got, st)
+	if got.Status != api.LensPartial || !strings.Contains(strings.Join(got.Gaps, " "), "TypeScript project") || st.LSP || len(prov.asked) != 0 {
+		t.Errorf("result %+v stats %+v asked %v", got, st, prov.asked)
 	}
 }
 
@@ -307,15 +314,6 @@ func TestOutlineFallsBackToADeclarationScan(t *testing.T) {
 	}
 }
 
-func TestOutlineFallbackNeedsAFile(t *testing.T) {
-	root := tsRepo(t, map[string]string{})
-
-	got, _ := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Query: "q"})
-	if got.Status != api.LensError {
-		t.Fatalf("result %+v", got)
-	}
-}
-
 func TestOutlineFallbackListsMarkdownHeadings(t *testing.T) {
 	root := tsRepo(t, map[string]string{"README.md": "# a\n"})
 	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "README.md", Line: 1}}, Total: 1}}
@@ -323,5 +321,123 @@ func TestOutlineFallbackListsMarkdownHeadings(t *testing.T) {
 	got, _ := langEnv(search, &fakeProvider{err: errors.New("down")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Scope: []string{"README.md"}})
 	if got.Status != api.LensPartial || search.calls[0].Pattern != headingPattern {
 		t.Fatalf("result %+v query %+v", got, search.calls[0])
+	}
+}
+
+// A file without a language server is scanned, and no server is asked for it.
+func TestOutlineOfAFileWithoutAServerIsScanned(t *testing.T) {
+	for file, pattern := range map[string]string{"docs/x.md": headingPattern, "ci.yml": yamlPattern, "x.toml": tomlPattern, "i.bats": shellPattern, "a.py": declarationPattern} {
+		root := tsRepo(t, map[string]string{})
+		search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: file, Line: 4}}, Total: 1}}
+		prov := &fakeProvider{lang: &fakeLanguage{syms: []lsp.Symbol{{Name: "<unknown>"}}}}
+
+		got, st := langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
+
+		if got.Status != api.LensPartial || len(got.Evidence) == 0 || got.Evidence[0].Line != 4 || st.LSP || len(prov.asked) != 0 {
+			t.Errorf("%s: result %+v, asked %v", file, got, prov.asked)
+
+			continue
+		}
+
+		if search.calls[0].Pattern != pattern || !strings.Contains(got.Gaps[0], "no language server for "+filepath.Ext(file)) {
+			t.Errorf("%s: pattern %q, gaps %v", file, search.calls[0].Pattern, got.Gaps)
+		}
+	}
+}
+
+// Go and shell need no TypeScript project, and each file goes to the server of its language.
+func TestTheServerFollowsFromTheFile(t *testing.T) {
+	for file, lang := range map[string]lsp.Language{"a.go": lsp.Go, "run.sh": lsp.Shell} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, file), []byte("Run\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		srv := &fakeLanguage{syms: []lsp.Symbol{{Name: "(*C).Run", SelChar: 9}}, locs: []lsp.Location{{Path: abs(root, file), Line: 2}}}
+		prov := &fakeProvider{lang: srv}
+		env := langEnv(&fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "notes.md", Line: 1}, {Path: file, Line: 1}}, Total: 2}}, prov)
+
+		outline, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
+		refs, st := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "Run"})
+
+		if outline.Evidence[0].Symbol != "(*C).Run" || refs.Status != api.LensResolved || refs.Evidence[0].Line != 3 || srv.lastPos.Char != 9 || !st.LSP {
+			t.Errorf("%s: outline %+v, references %+v at %+v", file, outline, refs, srv.lastPos)
+		}
+
+		if !slices.Equal(prov.asked, []lsp.Language{lang, lang}) || srv.released != 2 {
+			t.Errorf("%s: asked %v, released %d; want one server per lens, given back", file, prov.asked, srv.released)
+		}
+	}
+}
+
+func TestShellHasNoCallHierarchy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.sh"), []byte("run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{}}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", At: &api.Pos{Path: "a.sh", Line: 1}})
+	if got.Status != api.LensError || !strings.Contains(strings.Join(got.Gaps, " "), "cannot answer callers") {
+		t.Errorf("result %+v", got)
+	}
+}
+
+// slowProvider is a server that is still starting when the caller's time is up.
+type slowProvider struct{}
+
+func (slowProvider) Acquire(ctx context.Context, _ lsp.Language, _ string) (Server, func(), bool, error) {
+	<-ctx.Done()
+
+	return nil, nil, false, ctx.Err()
+}
+
+func TestAStartingServerLeavesTimeForTheTextSearch(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "run()\n"})
+	p := langParams(root)
+	p.Timeout = 200 * time.Millisecond
+
+	for _, l := range []api.Lens{{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}}, {ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "run"}} {
+		// The deadline of the search is the lens's, not the server's.
+		search := &ctxSearch{fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}}
+
+		got, _ := (&Env{Search: search, LSP: slowProvider{}, Slots: make(chan struct{}, 2)}).Run(context.Background(), p, l)
+		if got.Status != api.LensPartial || !strings.Contains(strings.Join(got.Gaps, " "), "still starting") {
+			t.Errorf("%s: result %+v", l.Kind, got)
+		}
+	}
+}
+
+// ctxSearch fails when its context is over, as the real search does.
+type ctxSearch struct{ fakeSearch }
+
+func (c *ctxSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
+	if ctx.Err() != nil {
+		return rg.Result{}, ctx.Err()
+	}
+
+	return c.fakeSearch.Search(ctx, q)
+}
+
+func TestOutlinePatterns(t *testing.T) {
+	cases := []struct {
+		file, line string
+		want       bool
+	}{
+		{"a.go", "func (c *Client) Run(a int) error {", true},
+		{"a.go", "	return run(a)", false},
+		{"i.sh", "main() {", true},
+		{"i.sh", "function warm_lsp {", true},
+		{"i.sh", "  main \"$@\"", false},
+		{"i.bats", "@test \"installs\" {", true},
+		{"ci.yml", "  build:", true},
+		{"ci.yml", "      - run: x", false},
+		{"c.toml", "[explore.bin]", true},
+		{"c.toml", "rg = \"rg\"", false},
+	}
+
+	for _, c := range cases {
+		if got := regexp.MustCompile(outlinePattern(c.file)).MatchString(c.line); got != c.want {
+			t.Errorf("%s %q: match = %v, want %v", c.file, c.line, got, c.want)
+		}
 	}
 }

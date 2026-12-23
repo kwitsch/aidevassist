@@ -90,6 +90,7 @@ func Run(ctx context.Context, o Options) Report {
 		add(checkBinary(cctx, "bin."+key, o.Config.String("explore.bin."+key)))
 	}
 
+	add(checkGo(cctx, o.Config.String("explore.bin.go")))
 	add(checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir()))
 
 	return r
@@ -197,6 +198,21 @@ func checkBinary(ctx context.Context, name, bin string) Check {
 	}
 
 	return Check{name, OK, path + ": " + line}
+}
+
+// checkGo reports the optional Go toolchain: gopls needs it, everything else works without.
+func checkGo(ctx context.Context, bin string) Check {
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		return Check{"bin.go", Skip, bin + " not found: Go files are searched as text, without gopls"}
+	}
+
+	out, err := exec.CommandContext(ctx, path, "version").Output()
+	if err != nil {
+		return Check{"bin.go", Warn, path + " is present but `go version` failed"}
+	}
+
+	return Check{"bin.go", OK, path + ": " + strings.TrimSpace(string(out))}
 }
 
 // checkCBM starts the graph binary as an MCP server and compares its tool list with what the adapter calls.

@@ -210,6 +210,12 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 			}
 
 			seen[c.rel] = true
+
+			// No language server reads this file; its text hit still counts below.
+			if _, ok := lsp.LanguageOf(c.rel); !ok {
+				continue
+			}
+
 			asked++
 
 			path := filepath.Join(root, c.rel)
@@ -253,7 +259,7 @@ func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {
 	best, ok := lsp.Symbol{}, false
 
 	for _, s := range syms {
-		if s.Name == name && (!ok || s.Depth < best.Depth) {
+		if named(s.Name, name) && (!ok || s.Depth < best.Depth) {
 			best, ok = s, true
 		}
 	}
@@ -261,11 +267,17 @@ func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {
 	return best, ok
 }
 
+// named reports whether an outline entry declares name. gopls writes a method with its receiver,
+// "(*Client).Run" or "Client.Run".
+func named(entry, name string) bool {
+	return entry == name || strings.HasSuffix(entry, "."+name)
+}
+
 func declaration(name string) *regexp.Regexp {
 	n := regexp.QuoteMeta(name)
 
 	// A keyword declaration, a method (name, parameters, body brace) or a property assigned a function.
-	return regexp.MustCompile(`\b(function\*?|class|interface|type|enum|namespace|const|let|var|def|func)\s+` + n + `\b` +
+	return regexp.MustCompile(`\b(function\*?|class|interface|type|enum|namespace|const|let|var|def|func)\s+(\([^)]*\)\s*)?` + n + `\b` +
 		`|^\s*((export|default|public|private|protected|static|async|get|set|readonly)\s+)*` + n + `\s*(<[^>]*>)?\(.*\)\s*(:[^=;]*)?\{` +
 		`|^\s*` + n + `\s*[:=]\s*(async\s*)?(\(|function\b|\w+\s*=>)`)
 }

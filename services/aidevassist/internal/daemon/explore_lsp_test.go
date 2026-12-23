@@ -153,13 +153,45 @@ func TestDaemonStaysWhileALanguageServerLivesAndStopsItOnExit(t *testing.T) {
 	}
 }
 
-func TestExploreLanguageLensOutsideTypeScriptProject(t *testing.T) {
+func TestExploreLanguageLensOutsideTypeScriptProjectIsAnsweredByText(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
+	writeFile(t, filepath.Join(repo, "a.ts"), "run()\n")
 
-	l := exploreOK(t, in, request(repo, "", defLens)).Lenses[0]
-	if l.Status != api.LensUnresolved || !strings.Contains(strings.Join(l.Gaps, " "), "TypeScript project") {
+	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "d", Kind: api.KindDefinition, Query: "q", Symbol: "run"})).Lenses[0]
+	if l.Status != api.LensPartial || !strings.Contains(strings.Join(l.Gaps, " "), "no TypeScript project") {
 		t.Errorf("lens = %+v", l)
+	}
+}
+
+// Go and TypeScript files of one root go to different servers.
+func TestExploreUsesTheServerOfTheFilesLanguage(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	writeFile(t, filepath.Join(repo, "b.go"), "package b\n")
+
+	symbols := func(name string) map[string]any {
+		r := map[string]any{"start": map[string]int{"line": 0, "character": 0}, "end": map[string]int{"line": 0, "character": 1}}
+
+		return map[string]any{"results": map[string]any{"textDocument/documentSymbol": []any{map[string]any{"name": name, "kind": 12, "range": r, "selectionRange": r}}}}
+	}
+
+	in := start(t, fmt.Sprintf("[explore.bin]\nnpx = %q\ngo = %q\n", fakeServer(t, symbols("fromTS")), fakeServer(t, symbols("fromGo"))))
+	out := exploreOK(t, in, request(repo, "",
+		api.Lens{ID: "ts", Kind: api.KindOutline, Query: "q", At: &api.Pos{Path: "def.ts", Line: 1}},
+		api.Lens{ID: "go", Kind: api.KindOutline, Query: "q", At: &api.Pos{Path: "b.go", Line: 1}}))
+
+	for i, want := range []string{"fromTS", "fromGo"} {
+		if l := out.Lenses[i]; len(l.Evidence) != 1 || l.Evidence[0].Symbol != want {
+			t.Errorf("lens %d = %+v, want %s", i, l, want)
+		}
+	}
+
+	var status api.Status
+
+	in.get(t, "/v1/status", nil, &status)
+
+	if len(status.LSP) != 2 || status.LSP[0].Language != "go" || status.LSP[1].Language != "typescript" {
+		t.Errorf("instances = %+v", status.LSP)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 )
 
 const (
@@ -34,13 +35,27 @@ func (e *Env) wantsGraph(p Params, l api.Lens, kind api.Kind) bool {
 	case api.KindImpact:
 		return true
 	case api.KindCallers, api.KindCallees:
-		return l.Depth > 1 || !e.canUseLSP(p)
+		return l.Depth > 1 || !e.canUseLSP(p, l)
 	}
 
 	return false
 }
 
-func (e *Env) canUseLSP(p Params) bool { return e.LSP != nil && hasTSProject(p.Root) }
+// canUseLSP reports whether a language server may answer l. A lens that names only a symbol may end
+// in any language; the language server path then finds out.
+func (e *Env) canUseLSP(p Params, l api.Lens) bool {
+	if e.LSP == nil {
+		return false
+	}
+
+	if l.At == nil || l.At.Path == "" {
+		return true
+	}
+
+	lang, ok := lsp.LanguageOf(l.At.Path)
+
+	return ok && (lang != lsp.TypeScript || hasTSProject(p.Root))
+}
 
 // runGraph answers a lens from the code graph. withLSP lets it ask the language server too: for the
 // first hop to cross-check, and as the fallback if the graph fails.
@@ -89,7 +104,7 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 		found = append(found, ev)
 	}
 
-	if withLSP && kind != api.KindImpact && e.canUseLSP(p) {
+	if withLSP && kind != api.KindImpact && e.canUseLSP(p, l) {
 		found, res = e.crossCheck(ctx, p, l, kind, res, st, found)
 	}
 
@@ -165,7 +180,7 @@ func firstGap(r api.LensResult) string {
 func (e *Env) graphFailed(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats, cause error, name string, withLSP bool) api.LensResult {
 	why := "code graph unavailable: " + shortCause(cause, p.Timeout)
 
-	if withLSP && (kind == api.KindCallers || kind == api.KindCallees) && e.canUseLSP(p) {
+	if withLSP && (kind == api.KindCallers || kind == api.KindCallees) && e.canUseLSP(p, l) {
 		out := e.runLanguage(ctx, p, l, kind, res, st)
 		out.Gaps = append([]string{clip(why)}, out.Gaps...)
 

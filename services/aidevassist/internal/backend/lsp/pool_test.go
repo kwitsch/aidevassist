@@ -22,7 +22,7 @@ func newPool(t *testing.T, script map[string]any, mutate func(*lsp.PoolConfig)) 
 	env, _ := lsptest.Script(t, script)
 
 	cfg := lsp.PoolConfig{
-		Spec: func(root string) lsp.Spec {
+		Spec: func(_ lsp.Language, root string) lsp.Spec {
 			return lsp.Spec{Bin: bin, Root: root, Env: env, StopGrace: time.Second, Label: "label of " + root}
 		},
 		Max:              3,
@@ -45,7 +45,7 @@ func newPool(t *testing.T, script map[string]any, mutate func(*lsp.PoolConfig)) 
 func acquire(t *testing.T, p *lsp.Pool, root string) (*lsp.Lease, bool) {
 	t.Helper()
 
-	l, warm, err := p.Acquire(context.Background(), root)
+	l, warm, err := p.Acquire(context.Background(), lsp.TypeScript, root)
 	if err != nil {
 		t.Fatalf("Acquire(%s): %v", root, err)
 	}
@@ -134,7 +134,7 @@ func TestCapWithAllInstancesLeasedIsBusy(t *testing.T) {
 	a, _ := acquire(t, p, dir())
 	defer a.Release()
 
-	if _, _, err := p.Acquire(context.Background(), dir()); !errors.Is(err, lsp.ErrBusy) {
+	if _, _, err := p.Acquire(context.Background(), lsp.TypeScript, dir()); !errors.Is(err, lsp.ErrBusy) {
 		t.Errorf("err = %v, want ErrBusy", err)
 	}
 }
@@ -173,7 +173,7 @@ func TestColdStartContinuesAfterTheCallerGivesUp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	if _, _, err := p.Acquire(ctx, root); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := p.Acquire(ctx, lsp.TypeScript, root); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want the caller's deadline", err)
 	}
 
@@ -206,7 +206,7 @@ func TestConcurrentAcquiresStartOneServer(t *testing.T) {
 		go func() {
 			defer wg.Done()
 
-			l, _, err := p.Acquire(context.Background(), root)
+			l, _, err := p.Acquire(context.Background(), lsp.TypeScript, root)
 			if err != nil {
 				t.Error(err)
 
@@ -252,7 +252,7 @@ func TestADeadServerIsReplaced(t *testing.T) {
 func TestFailedStartLeavesNothingBehind(t *testing.T) {
 	p, dir := newPool(t, map[string]any{"failInit": true}, nil)
 
-	if _, _, err := p.Acquire(context.Background(), dir()); err == nil {
+	if _, _, err := p.Acquire(context.Background(), lsp.TypeScript, dir()); err == nil {
 		t.Fatal("want the start error")
 	}
 
@@ -285,7 +285,7 @@ func TestCloseStopsEverythingAndRefusesNewWork(t *testing.T) {
 		t.Errorf("count = %d", p.Count())
 	}
 
-	if _, _, err := p.Acquire(context.Background(), dir()); err == nil {
+	if _, _, err := p.Acquire(context.Background(), lsp.TypeScript, dir()); err == nil {
 		t.Error("Acquire after Close succeeded")
 	}
 }
@@ -300,5 +300,32 @@ func TestSnapshotDescribesInstances(t *testing.T) {
 	snap := p.Snapshot()
 	if len(snap) != 1 || snap[0].Root != root || snap[0].PID != l.PID() || snap[0].State != "ready" || snap[0].Leases != 1 || snap[0].RSSKB <= 0 || snap[0].LastUse.IsZero() || snap[0].Detail != "label of "+root {
 		t.Errorf("snapshot = %+v", snap)
+	}
+}
+
+// A root with files of two languages gets a server for each, and each counts towards the cap.
+func TestPoolKeepsOneServerPerLanguage(t *testing.T) {
+	p, dir := newPool(t, nil, func(c *lsp.PoolConfig) { c.Max = 2 })
+	root := dir()
+
+	pids := map[lsp.Language]int{}
+
+	for _, lang := range []lsp.Language{lsp.TypeScript, lsp.Go, lsp.TypeScript} {
+		l, warm, err := p.Acquire(context.Background(), lang, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if old, seen := pids[lang]; seen != warm || (seen && old != l.PID()) {
+			t.Errorf("%s: warm %v, pid %d, before %d", lang, warm, l.PID(), old)
+		}
+
+		pids[lang] = l.PID()
+		l.Release()
+	}
+
+	got := p.Snapshot()
+	if len(got) != 2 || got[0].Language != lsp.Go || got[1].Language != lsp.TypeScript || pids[lsp.Go] == pids[lsp.TypeScript] {
+		t.Errorf("snapshot %+v, pids %v", got, pids)
 	}
 }
