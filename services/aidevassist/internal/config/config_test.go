@@ -430,3 +430,183 @@ func TestLoopbackOfABrokenURL(t *testing.T) {
 		}
 	}
 }
+
+func fileText(t *testing.T, path string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
+}
+
+func TestUnsetKeepsEverythingElse(t *testing.T) {
+	path := write(t, `
+[decide]
+url = "http://d:1"
+timeout_ms = 1
+
+[s1]
+url = "http://x:1"
+
+[llm]
+models = ["a", "b"]
+max_tokens = 4096
+
+[gates]
+accept = 0.9
+
+[egress]
+gitleaks = false
+`)
+
+	if err := Unset(path, "s1.url"); err != nil {
+		t.Fatalf("Unset: %v", err)
+	}
+
+	cfg, problems, err := LoadLenient(path)
+	if err != nil {
+		t.Fatalf("LoadLenient: %v", err)
+	}
+
+	if len(problems) != 1 || problems[0].Key != "decide.timeout_ms" {
+		t.Errorf("problems = %v, want only decide.timeout_ms", problems)
+	}
+
+	if cfg.String("decide.url") != "http://d:1" || cfg.Int("llm.max_tokens") != 4096 || cfg.Float("gates.accept") != 0.9 ||
+		cfg.Bool("egress.gitleaks") || strings.Join(cfg.Strings("llm.models"), ",") != "a,b" {
+		t.Errorf("a valid value changed:\n%s", fileText(t, path))
+	}
+
+	if text := fileText(t, path); strings.Contains(text, "s1") {
+		t.Errorf("the emptied table is still there:\n%s", text)
+	}
+}
+
+func TestUnsetRemovesTheQuotedAndTheNestedForm(t *testing.T) {
+	path := write(t, "\"decide.url\" = \"nope\"\n[decide]\nurl = \"http://d:1\"\nmodel = \"m\"\n")
+
+	if err := Unset(path, "decide.url"); err != nil {
+		t.Fatalf("Unset: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if cfg.IsSet("decide.url") || cfg.String("decide.model") != "m" {
+		t.Errorf("unexpected content:\n%s", fileText(t, path))
+	}
+}
+
+func TestScalarInThePlaceOfATable(t *testing.T) {
+	cases := []struct{ file, key, value, parent string }{
+		{"decide = 5\n", "decide.url", "http://d:1", "decide"},
+		{"[explore]\nbin = 5\n", "explore.bin.rg", "/usr/bin/rg", "explore.bin"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.parent, func(t *testing.T) {
+			path := write(t, c.file)
+			want := `"` + c.parent + `" in the existing file is not a table; remove it with: aidevassist config unset ` + c.parent
+
+			if err := Set(path, c.key, c.value); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("Set = %v, want %q", err, want)
+			}
+
+			if err := Unset(path, c.parent); err != nil {
+				t.Fatalf("Unset: %v", err)
+			}
+
+			if err := Set(path, c.key, c.value); err != nil {
+				t.Fatalf("Set after Unset: %v", err)
+			}
+
+			if cfg, err := Load(path); err != nil || cfg.String(c.key) != c.value {
+				t.Errorf("Load: %v\n%s", err, fileText(t, path))
+			}
+		})
+	}
+}
+
+func TestUnsetOfAnAbsentKeyWritesNothing(t *testing.T) {
+	const content = "# a comment\n[decide]\nurl = \"http://d:1\"\n"
+
+	path := write(t, content)
+
+	if err := Unset(path, "decide.model"); err == nil || err.Error() != "decide.model: not set in "+path {
+		t.Errorf("Unset = %v", err)
+	}
+
+	if got := fileText(t, path); got != content {
+		t.Errorf("the file changed:\n%s", got)
+	}
+
+	absent := filepath.Join(t.TempDir(), "dir", "config.toml")
+	if err := Unset(absent, "decide.url"); err == nil {
+		t.Error("Unset succeeded without a file")
+	}
+
+	if _, err := os.Stat(filepath.Dir(absent)); err == nil {
+		t.Error("Unset created the directory")
+	}
+
+	broken := write(t, "[decide\n")
+	if err := Unset(broken, "decide"); err == nil || fileText(t, broken) != "[decide\n" {
+		t.Errorf("Unset on a syntax error = %v", err)
+	}
+}
+
+func TestSetRepairsAnInvalidValue(t *testing.T) {
+	path := write(t, "[decide]\ntimeout_ms = 1\n[s1]\nurl = \"http://x:1\"\n")
+
+	if err := Set(path, "decide.timeout_ms", "15000"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	_, problems, err := LoadLenient(path)
+	if err != nil || len(problems) != 1 || problems[0].Key != "s1.url" {
+		t.Errorf("problems = %v, %v, want only s1.url", problems, err)
+	}
+}
+
+func TestSetReplacesAQuotedDuplicate(t *testing.T) {
+	path := write(t, "\"decide.url\" = \"nope\"\n")
+
+	if err := Set(path, "decide.url", "http://d:1"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	if text := fileText(t, path); strings.Contains(text, `"decide.url"`) {
+		t.Errorf("the quoted key is still there:\n%s", text)
+	}
+
+	if cfg, err := Load(path); err != nil || cfg.String("decide.url") != "http://d:1" {
+		t.Errorf("Load: %v", err)
+	}
+}
+
+// A key with control characters must not forge a line of the check output.
+func TestUnknownKeyWithControlCharactersStaysOnOneLine(t *testing.T) {
+	path := write(t, `"a\tb\nc" = 1`+"\n")
+
+	_, problems, err := LoadLenient(path)
+	if err != nil || len(problems) != 1 {
+		t.Fatalf("LoadLenient: %v, %v", problems, err)
+	}
+
+	if problems[0].Key != `"a\tb\nc"` {
+		t.Fatalf("key = %q, want the quoted form", problems[0].Key)
+	}
+
+	if err := Unset(path, problems[0].Key); err != nil {
+		t.Errorf("Unset does not accept the reported form: %v", err)
+	}
+
+	if _, err := Load(path); err != nil {
+		t.Errorf("Load after Unset: %v", err)
+	}
+}

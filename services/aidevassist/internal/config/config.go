@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 )
@@ -109,7 +111,7 @@ func LoadLenient(path string) (*Config, []Problem, error) {
 	for _, name := range sortedKeys(flat) {
 		k, ok := Lookup(name)
 		if !ok {
-			problems = append(problems, Problem{Key: name, Err: errors.New("unknown key")})
+			problems = append(problems, Problem{Key: displayKey(name), Err: errors.New("unknown key")})
 
 			continue
 		}
@@ -129,6 +131,15 @@ func LoadLenient(path string) (*Config, []Problem, error) {
 	}
 
 	return cfg, problems, nil
+}
+
+// displayKey returns name, quoted by strconv.Quote when it contains a control character, so that it fits on one output line.
+func displayKey(name string) string {
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return strconv.Quote(name)
+	}
+
+	return name
 }
 
 func readTree(path string) (map[string]any, error) {
