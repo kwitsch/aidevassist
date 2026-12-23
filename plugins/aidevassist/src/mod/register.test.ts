@@ -5,10 +5,10 @@ import { EXPLORE_HINT } from "./search.ts";
 const INSTALL = "Install or update it: https://github.com/kwitsch/aidevassist#install";
 const ok = (stdout: string, exitCode = 0, stderr = "") => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } });
 
-const startable = (on: On) => {
+const startable = (on: On, version = "dev") => {
   on("session.start", async (_$, e) => ({ cwd: e.cwd }));
   on("env.get", () => ({ value: "/home/u" }));
-  on("process.run", () => ok("{\"version\":\"dev\"}"));
+  on("process.run", () => ok(JSON.stringify({ version })));
 };
 
 type Reply = ReturnType<typeof ok> | { deny: string };
@@ -287,36 +287,24 @@ test("the commit check fails open when the result cannot be read", CHECKED, asyn
   expect(logs).toEqual(["debug: commit check skipped: the result of the command could not be read"]);
 });
 
-test("a 0.2.0 binary is too old when the commit check is on", CHECKED, async ($, on) => {
-  const toasts: Array<string> = [];
+const OLD_BINARY = [
+  { name: "a 0.2.0 binary is too old when the commit check is on", options: CHECKED, expected: [`the binary is 0.2.0, the plugin needs 0.3.0 or newer. ${INSTALL}`] },
+  { name: "a 0.2.0 binary is new enough without the commit check", options: {}, expected: [] },
+];
 
-  on("session.start", async (_$, e) => ({ cwd: e.cwd }));
-  on("env.get", () => ({ value: "/home/u" }));
-  on("process.run", () => ok("{\"version\":\"0.2.0\"}"));
-  on("ui.toast", (_$, e) => {
-    toasts.push(e.text);
+for (const { name, options, expected } of OLD_BINARY) {
+  test(name, options, async ($, on) => {
+    const toasts: Array<string> = [];
 
-    return { value: undefined };
+    startable(on, "0.2.0");
+    on("ui.toast", (_$, e) => {
+      toasts.push(e.text);
+
+      return { value: undefined };
+    });
+
+    await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true });
+
+    expect(toasts).toEqual(expected);
   });
-
-  await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true });
-
-  expect(toasts).toEqual([`the binary is 0.2.0, the plugin needs 0.3.0 or newer. ${INSTALL}`]);
-});
-
-test("a 0.2.0 binary is new enough without the commit check", async ($, on) => {
-  const toasts: Array<string> = [];
-
-  on("session.start", async (_$, e) => ({ cwd: e.cwd }));
-  on("env.get", () => ({ value: "/home/u" }));
-  on("process.run", () => ok("{\"version\":\"0.2.0\"}"));
-  on("ui.toast", (_$, e) => {
-    toasts.push(e.text);
-
-    return { value: undefined };
-  });
-
-  await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true });
-
-  expect(toasts).toEqual([]);
-});
+}
