@@ -12,10 +12,12 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-// Backends of a generative loop (loop.backend).
+// Backends of a generative loop (loop.backend). route runs none: the controlling session does the
+// work.
 const (
 	BackendClaudeP  = "claude_p"
 	BackendExternal = "external"
+	BackendRoute    = "route"
 )
 
 // Gate runs the checks of spec §5.2 before every outside call. It is built per loaded configuration.
@@ -50,7 +52,7 @@ type Gate struct {
 
 // Decision is the backend that applies to one call and the source recorded for it.
 type Decision struct {
-	Backend string // BackendClaudeP or BackendExternal
+	Backend string // BackendClaudeP, BackendExternal or BackendRoute
 	Source  string // an api.Source* value
 }
 
@@ -87,7 +89,8 @@ func (b *Blocked) Error() string { return "egress blocked by " + b.Check + ": " 
 // Policy returns the backend of one call. External applies only when the effective loop.backend is
 // external and comes from the daemon, or from a project file while the daemon itself is external,
 // project.require_trust is off, or the trust store approves the file's hash now. The source label
-// alone is never enough.
+// alone is never enough. Route applies from any source; a project's external that is not approved
+// keeps a daemon route.
 func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
 	if g.Fixed {
 		return Decision{g.DaemonBackend, api.SourceDaemon}
@@ -100,6 +103,10 @@ func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
 	e, ok := eff.Entry("loop.backend")
 	if !ok {
 		return Decision{BackendClaudeP, api.SourceDefault}
+	}
+
+	if e.Value == BackendRoute {
+		return Decision{BackendRoute, e.Source}
 	}
 
 	if e.Value != BackendExternal {
@@ -118,6 +125,10 @@ func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
 		case g.trusted(eff):
 			return Decision{BackendExternal, api.SourceProject}
 		default:
+			if g.DaemonBackend == BackendRoute {
+				return Decision{BackendRoute, api.SourceProjectUntrusted}
+			}
+
 			return Decision{BackendClaudeP, api.SourceProjectUntrusted}
 		}
 	}
