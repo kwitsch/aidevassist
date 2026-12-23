@@ -83,6 +83,24 @@ func (g ExecGit) Tracked(ctx context.Context, dir string, paths []string) (map[s
 	return set, nil
 }
 
+// Files returns the names git tracks below dir, relative to it, in git's order.
+func (g ExecGit) Files(ctx context.Context, dir string) ([]string, error) {
+	out, err := g.runFor(ctx, trackedTimeout, dir, "ls-files", "-z", "--cached")
+	if err != nil {
+		return nil, err
+	}
+
+	names := []string{}
+
+	for name := range strings.SplitSeq(out, "\x00") {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+
+	return names, nil
+}
+
 // Remotes returns the names of the remotes configured for the repository of dir.
 func (g ExecGit) Remotes(ctx context.Context, dir string) ([]string, error) {
 	out, err := g.run(ctx, dir, "remote")

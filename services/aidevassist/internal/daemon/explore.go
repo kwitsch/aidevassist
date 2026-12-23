@@ -17,6 +17,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/plan"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -130,14 +131,29 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 	defer release()
 
+	var planned *api.Plan
+
+	lenses := req.Input.Lenses
+	if len(lenses) == 0 {
+		if planned, err = d.plan(ctx, state, effString(eff, "explore.plan.mode"), root, req, maxLenses); err != nil {
+			return nil, nil, err
+		}
+
+		lenses = planned.Lenses
+		// A plan names whole files; it needs more room than a pointed question.
+		params.EvidenceLimit = max(params.EvidenceLimit, plannedEvidence)
+		params.TokensPerLens = budgetTokens(req.Input.Budget, max(params.TokensPerLens, plannedTokens), int(tokensKey.Min), int(tokensKey.Max))
+	}
+
 	out := &api.ExploreOutput{
 		Root:   root,
 		Head:   head,
 		Index:  api.IndexState{},
-		Lenses: make([]api.LensResult, len(req.Input.Lenses)),
+		Lenses: make([]api.LensResult, len(lenses)),
+		Plan:   planned,
 		Daemon: api.DaemonInfo{Version: api.Version},
 	}
-	tr := &trace{root: root, head: head, queueMs: make([]int64, len(req.Input.Lenses)), tuning: tuningOf(eff)}
+	tr := &trace{root: root, head: head, queueMs: make([]int64, len(lenses)), tuning: tuningOf(eff)}
 
 	var usedLSP, coldLSP atomic.Int32
 
@@ -154,7 +170,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		seen = map[string]bool{}
 	)
 
-	for i, l := range req.Input.Lenses {
+	for i, l := range lenses {
 		if problem := checkLens(l, seen); problem != "" {
 			out.Lenses[i] = invalidResult(l, problem)
 			seen[l.ID] = true
@@ -194,6 +210,36 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
 
 	return out, tr, nil
+}
+
+const (
+	// plannedEvidence and plannedTokens are the least room a lens of a planned call gets.
+	plannedEvidence = 32
+	plannedTokens   = 1200
+	planTimeout     = 2 * time.Minute
+)
+
+// plan chooses the lenses of a call that brought none. It fails the call instead of guessing: the
+// caller can still name lenses. A call from an agent the daemon started plans nothing.
+func (d *Daemon) plan(ctx context.Context, state *loadedConfig, mode, root string, req api.ExploreRequest, limit int) (*api.Plan, error) {
+	switch {
+	case mode == plan.ModeOff:
+		return nil, badRequest("lenses are required: planning them from the task is off (explore.plan.mode)")
+	case req.Scope.Depth > 0 || req.Scope.DecideChild:
+		return nil, badRequest("lenses are required: a call from an agent started by the daemon is not planned")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, planTimeout)
+	defer cancel()
+
+	start := time.Now()
+
+	lenses, err := state.planner.Plan(ctx, mode, root, req.Input.Task, limit)
+	if err != nil {
+		return nil, &requestError{status: http.StatusBadGateway, code: api.CodeUpstream, message: fmt.Sprintf("planning the lenses (%s) failed: %v; name lenses yourself or try again", mode, err)}
+	}
+
+	return &api.Plan{Mode: mode, Lenses: lenses, Ms: time.Since(start).Milliseconds()}, nil
 }
 
 // prepareIndex makes sure the code graph knows the root and says how that went. A graph that is
@@ -278,8 +324,6 @@ func checkCall(in api.ExploreInput, maxLenses int) error {
 		return badRequest("task is required")
 	case len(in.Task) > api.MaxTaskLength:
 		return badRequest("task is longer than %d bytes", api.MaxTaskLength)
-	case len(in.Lenses) == 0:
-		return badRequest("at least one lens is required")
 	case len(in.Lenses) > maxLenses:
 		return badRequest("%d lenses, at most %d are allowed (explore.max_lenses)", len(in.Lenses), maxLenses)
 	}

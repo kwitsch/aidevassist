@@ -48,6 +48,8 @@ type journalEntry struct {
 	Warm      bool                   `json:"warm"`
 	Error     string                 `json:"error,omitempty"`
 	Tuning    map[string]tuningEntry `json:"tuning,omitempty"`
+	Plan      string                 `json:"plan,omitempty"`
+	PlanMs    int64                  `json:"planMs,omitempty"`
 	Lenses    []journalLens          `json:"lenses,omitempty"`
 }
 
@@ -78,6 +80,10 @@ func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *tra
 
 	if out != nil && tr != nil {
 		e.Root, e.Head, e.Tuning, e.Warm = tr.root, tr.head, tr.tuning, out.Daemon.Warm
+
+		if out.Plan != nil {
+			e.Plan, e.PlanMs = out.Plan.Mode, out.Plan.Ms
+		}
 
 		for i, l := range out.Lenses {
 			e.Lenses = append(e.Lenses, journalLens{

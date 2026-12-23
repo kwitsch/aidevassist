@@ -191,14 +191,10 @@ func TestExploreRejectsUnusableCalls(t *testing.T) {
 	noTask := request(repo, "")
 	noTask.Input.Task = ""
 
-	noLenses := request(repo, "")
-	noLenses.Input.Lenses = []api.Lens{}
-
 	cases := map[string]any{
 		"relative project directory": request("repo", ""),
 		"no repository":              request(t.TempDir(), ""),
 		"no task":                    noTask,
-		"no lenses":                  noLenses,
 		"more lenses than allowed":   request(repo, "", lens, lens, lens),
 		"unknown field":              []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"task":"t","lenses":[],"extra":1}}`),
 		"no JSON":                    []byte(`{`),

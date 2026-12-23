@@ -467,6 +467,22 @@ As Spec v1 §9.3 (not available when this section was written; the rules below a
 | Timeout          | `explore.timeout_ms` (tuning key), overridden by `budget.timeoutMs`, clamped to the key's bounds                                                                                                                                                                                                                                                                                                                                         |
 | Panic            | `recover` per lens: the lens is `error` with the gap `internal error`, the daemon lives on                                                                                                                                                                                                                                                                                                                                               |
 
+### 8.3a Planning the lenses from the task
+
+A call without `lenses` is planned by the daemon (`internal/plan`): the caller passes the whole task and gets the places the change touches. This replaces the scout and the explorer agents of a design workflow; how close it comes is measured in [explore-training.md](explore-training.md).
+
+| Item          | Decision                                                                                                                                                                                                                                                                                       |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Map           | one line per tracked source file: path, first sentence of its first comment, up to 14 top-level names. Built per call, without a model. Tests, documents, manifests, symlinks and code are left out. Comments can say more than a path does: the map goes to the recipients below              |
+| `claude_p`    | default. One `claude -p` child without tools (`loop.claude_p.model`, its budget and its slots) reads task and map and names up to `explore.max_lenses` searches (`outline`, `symbol`, `text`). A map of more than 800 files is first reduced by similarity, which needs the embedding endpoint |
+| `local`       | no Claude: the embedding endpoint (`embed.url`, `embed.model`) orders the files by similarity to the task, the decision model judges the best 48, both rankings are merged and the best 10 files are outlined. Without the decision model the similarity decides alone                         |
+| `off`         | a call without lenses is `bad_request`                                                                                                                                                                                                                                                         |
+| Key           | `explore.plan.mode`, policy, settable from the project file. No mode sends the map to `llm.url`                                                                                                                                                                                                |
+| Room          | a lens of a planned call gets at least 32 places and 1200 tokens; `budget.tokensPerLens` still wins                                                                                                                                                                                            |
+| Answer        | `plan` holds the mode, the lenses and the time; the results carry the ids of those lenses. The journal has the mode and the time                                                                                                                                                               |
+| Failure       | the call fails with `upstream` and the reason. No other mode is tried; the caller can name lenses                                                                                                                                                                                              |
+| Nested agents | a call from an agent the daemon started (`EXPLORE_DEPTH`, decision child) is not planned                                                                                                                                                                                                       |
+
 ### 8.4 Concept lenses
 
 As Spec v1 §11 with three changes:
@@ -562,6 +578,9 @@ package = "golang.org/x/tools/gopls@v0.25.0" # run through explore.bin.go
 [explore.lsp.shell]                     # strict
 package = "bash-language-server@5"      # npm package spec, run through explore.bin.npx
 
+[explore.plan]
+mode = "claude_p"                       # policy: claude_p, local (needs embed.url) or off
+
 [explore.bin]                           # strict; name or absolute path
 git = "git"
 rg = "rg"
@@ -576,8 +595,8 @@ gitleaks = "gitleaks"
 | Item                                       | Decision                                                                                                                                                                                                                                                                  |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Keys of other sections that `explore` uses | `decide.backend`, `decide.url`, `decide.model`, `decide.token_file`, `decide.timeout_ms`, `decide.fallback`, `decide.claude_p.model`, `explore.bin.claude`, `gates.accept`, `gates.reject`, `loop.claude_p.*`, `project.file`, `project.require_trust` (Daemon spec §4.2) |
-| Required keys                              | `decide.url` (while `decide.backend` = `typesafe`), `llm.url` (while `loop.backend` = `external`); `config check` lists missing ones (exit 3). `embed.url` is reserved: nothing reads it yet                                                                              |
-| Settable from `.aidevassist.toml`          | `explore.tokens_per_lens`, `explore.evidence_per_lens`, `explore.timeout_ms` (clamped to min/max), `explore.concept.mode`                                                                                                                                                 |
+| Required keys                              | `decide.url` (while `decide.backend` = `typesafe`), `llm.url` (while `loop.backend` = `external`), `embed.url` (while `explore.plan.mode` = `local`); `config check` lists missing ones (exit 3)                                                                          |
+| Settable from `.aidevassist.toml`          | `explore.tokens_per_lens`, `explore.evidence_per_lens`, `explore.timeout_ms` (clamped to min/max), `explore.concept.mode`, `explore.plan.mode`                                                                                                                            |
 | Read                                       | at start and on `systemctl --user reload aidevassist.service`                                                                                                                                                                                                             |
 | Written                                    | `aidevassist config set <key> <value>`; the file is rewritten and comments are lost                                                                                                                                                                                       |
 | Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                                                                                                                                                      |

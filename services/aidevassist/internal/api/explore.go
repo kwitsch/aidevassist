@@ -112,9 +112,10 @@ type Lens struct {
 // ExploreInput is the input of the explore tool.
 type ExploreInput struct {
 	// Root is a working tree inside the session's scope; empty means the session's repository root.
-	Root   string  `json:"root,omitempty"`
-	Task   string  `json:"task"`
-	Lenses []Lens  `json:"lenses"`
+	Root string `json:"root,omitempty"`
+	Task string `json:"task" jsonschema:"The whole task, in the words of the user."`
+	// Lenses are the searches to run. Empty means the daemon plans them from the task.
+	Lenses []Lens  `json:"lenses,omitempty" jsonschema:"Searches to run. Leave them out to let the daemon plan them from the task."`
 	Budget *Budget `json:"budget,omitempty"`
 }
 
@@ -171,6 +172,15 @@ type DaemonInfo struct {
 	Warm bool `json:"warm"`
 }
 
+// Plan says how the daemon chose the lenses of a call that brought none.
+type Plan struct {
+	// Mode is explore.plan.mode: claude_p or local.
+	Mode string `json:"mode"`
+	// Lenses are the searches it chose; the results carry their ids.
+	Lenses []Lens `json:"lenses"`
+	Ms     int64  `json:"ms"`
+}
+
 // ExploreOutput is the output of the explore tool.
 type ExploreOutput struct {
 	Root string `json:"root"`
@@ -178,5 +188,7 @@ type ExploreOutput struct {
 	Head   string       `json:"head"`
 	Index  IndexState   `json:"index"`
 	Lenses []LensResult `json:"lenses"`
-	Daemon DaemonInfo   `json:"daemon"`
+	// Plan is set when the daemon planned the lenses.
+	Plan   *Plan      `json:"plan,omitempty"`
+	Daemon DaemonInfo `json:"daemon"`
 }

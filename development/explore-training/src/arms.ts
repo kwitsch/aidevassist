@@ -129,6 +129,7 @@ export const ARMS: Record<string, Arm> = {
   reference: async ({ task, truth, cwd }) => await reference(task, truth, cwd),
   claude_p: planned(async ({ cwd, candidate }, prompt) => await askClaude({ cwd, prompt, ...candidate.claude_p, timeoutMs: PLAN_TIMEOUT_MS })),
   external: planned(async ({ candidate }, prompt) => await askExternal({ prompt, ...candidate.external, timeoutMs: PLAN_TIMEOUT_MS })),
+  tool: async ({ daemon, cwd, task }) => ({ found: await daemon.explore(cwd, task.task, [], {}), usage: NO_USAGE }),
   oracle: async (context) => await explore(context, context.truth.core.slice(0, context.candidate.maxLenses).map((path, index) => outline(path, index))),
   words: async (context) => await explore(context, wordLenses(context.task.task, context.candidate.maxLenses)),
   frequent: async (context) => await explore(context, context.frequent.filter((path) => context.truth.tracked.includes(path)).slice(0, CONTROL_FILES).map((path, index) => outline(path, index))),

@@ -37,11 +37,11 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
 
 ## Embeddings (`embed.url`)
 
-Nothing in the daemon uses embeddings yet. For a later use:
+`explore.plan.mode = "local"` uses them to find the files a task is about.
 
 - The input limit is the server's physical batch size (2048 tokens here), not the context size in the model list. A longer input is a `400`.
 - 100 short texts in one request took 1.5 s. An empty string is accepted, an empty list is refused.
-- Cosine similarities lie close together: 0.74 for the matching function and 0.58 to 0.64 for unrelated text. Rank by them; do not use a fixed threshold.
+- Cosine similarities lie close together: 0.74 for the matching function and 0.58 to 0.64 for unrelated text. Rank by them; do not use a fixed threshold. Ranking 70 to 90 described source files took 0.4 s and put half of the changed ones among the first four.
 - Check that a model name leads to the model it names. Two names returned the same vectors (cosine 0.9999 or more).
 
 ## Testing against a real endpoint

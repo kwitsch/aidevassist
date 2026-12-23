@@ -21,7 +21,8 @@ const ToolName = "explore"
 
 const toolDescription = "Explore a code repository with several lenses at once (definitions, references, callers, " +
 	"impact, text search, outline) and get compact evidence: places in files, never source text. " +
-	"Use it instead of many separate searches."
+	"Use it instead of many separate searches. " +
+	"To find what a change touches, pass only the task: the daemon then plans the lenses itself (see `plan` in the answer)."
 
 // Daemon answers the tool calls of a session; *rpc.Client implements it.
 type Daemon interface {

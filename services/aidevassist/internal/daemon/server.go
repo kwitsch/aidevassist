@@ -19,12 +19,14 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/embed"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/plan"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
@@ -79,7 +81,12 @@ type loadedConfig struct {
 	d1 *d1.Client
 	// loop runs the generative calls of this configuration.
 	loop *loop.Loop
+	// planner chooses the lenses of an explore call that brings none.
+	planner *plan.Planner
 }
+
+// embedTimeout bounds the embedding of one repository map.
+const embedTimeout = 30 * time.Second
 
 func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children *sched.Sched, store projcfg.Trust, audit *obs.Log) *loadedConfig {
 	judge := &d1.Client{
@@ -109,7 +116,14 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Grace:     2 * time.Second,
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, d1: judge, loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
+	planner := &plan.Planner{
+		Git:    projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+		Claude: concept,
+		Embed:  &embed.Client{URL: cfg.String("embed.url"), Model: cfg.String("embed.model"), Timeout: embedTimeout},
+		Decide: judge,
+	}
+
+	return &loadedConfig{cfg: cfg, at: at, d1: judge, planner: planner, loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
