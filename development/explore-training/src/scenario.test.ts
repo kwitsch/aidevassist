@@ -107,7 +107,7 @@ test("every run of a planner sends its own prompt", async () => {
 
 test("settings of the candidate go into the daemon configuration", () => {
   expect(toml({ "explore.evidence_per_lens": 16 }, "http://h/v1")).toBe("explore.evidence_per_lens = 16\ndecide.url = \"http://h\"\n");
-  expect(toml({}, undefined)).toBe("decide.backend = \"claude_p\"\n");
+  expect(toml({}, undefined, "http://e/v1")).toBe("decide.backend = \"claude_p\"\nembed.url = \"http://e/v1\"\n");
 });
 
 test("the controls are deterministic", () => {
@@ -142,7 +142,7 @@ test("no task names a file, so the answer is not in the question", () => {
 });
 
 test("the planner prompt knows nothing about the repository it is trained on", () => {
-  const prompt = read("prompts/planner.md");
+  const prompt = read("../../services/aidevassist/internal/plan/planner.md");
   const folders = new Set(tracked.flatMap((file) => path.dirname(file).split("/")).filter((name) => name.length > 5));
 
   expect([...folders].filter((name) => new RegExp(`\\b${name.replaceAll(".", String.raw`\.`)}/`).test(prompt))).toEqual([]);

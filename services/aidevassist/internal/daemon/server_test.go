@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -27,36 +28,24 @@ type instance struct {
 	stop       context.CancelFunc
 }
 
-// withoutRealCBM points the code graph at a missing binary unless the test sets its own, so that
-// no test indexes a fixture with a codebase-memory-mcp found on the developer's PATH.
-func withoutRealCBM(toml string) string {
-	if strings.Contains(toml, "cbm =") {
-		return toml
+// withoutRealBinaries points cbm, npx and claude at missing binaries unless the test sets its own, so
+// that no test indexes, downloads or spends anything through a tool found on the developer's PATH.
+func withoutRealBinaries(toml string) string {
+	for _, bin := range []string{"cbm", "npx", "claude"} {
+		if regexp.MustCompile(`(?m)^` + bin + ` = "`).MatchString(toml) {
+			continue
+		}
+
+		missing := bin + " = \"/nonexistent/" + bin + "\"\n"
+
+		if strings.Contains(toml, "[explore.bin]\n") {
+			toml = strings.Replace(toml, "[explore.bin]\n", "[explore.bin]\n"+missing, 1)
+		} else {
+			toml += "\n[explore.bin]\n" + missing
+		}
 	}
 
-	const missing = "cbm = \"/nonexistent/cbm\"\n"
-
-	if strings.Contains(toml, "[explore.bin]\n") {
-		return strings.Replace(toml, "[explore.bin]\n", "[explore.bin]\n"+missing, 1)
-	}
-
-	return toml + "\n[explore.bin]\n" + missing
-}
-
-// withoutRealNPX points the language server at a missing npx unless the test sets its own, so that
-// no test downloads packages through an npx found on the developer's PATH.
-func withoutRealNPX(toml string) string {
-	if strings.Contains(toml, "npx =") {
-		return toml
-	}
-
-	const missing = "npx = \"/nonexistent/npx\"\n"
-
-	if strings.Contains(toml, "[explore.bin]\n") {
-		return strings.Replace(toml, "[explore.bin]\n", "[explore.bin]\n"+missing, 1)
-	}
-
-	return toml + "\n[explore.bin]\n" + missing
+	return toml
 }
 
 // start runs a daemon in foreground mode with the given configuration file content.
@@ -72,7 +61,7 @@ func start(t *testing.T, configTOML string) *instance {
 		done:       make(chan error, 1),
 	}
 
-	writeFile(t, in.configPath, withoutRealNPX(withoutRealCBM(configTOML)))
+	writeFile(t, in.configPath, withoutRealBinaries(configTOML))
 
 	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, Reload: in.reload})
 	if err != nil {

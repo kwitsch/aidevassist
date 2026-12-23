@@ -76,8 +76,8 @@ var schema = []Key{
 	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(15000), Min: 100, Max: 60000},
 	{Name: "decide.fallback", Class: Strict, Default: "off", Enum: []string{"off", backendClaudeP}},
 	{Name: "decide.claude_p.model", Class: Strict, Default: "claude-haiku-5-5", check: checkNonEmpty},
-	// Reserved: nothing reads embed.url yet, so it is not required.
-	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", check: checkURL},
+	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Prompt: "Embedding endpoint (needed for explore.plan.mode = local)", check: checkURL},
+	{Name: "embed.model", Class: Strict, Default: "nomic-embed-text-v1.5", check: checkNonEmpty},
 	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
 	{Name: "llm.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
 	{Name: "llm.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
@@ -115,6 +115,7 @@ var schema = []Key{
 	{Name: "explore.lsp.max_open_documents", Class: Strict, Kind: KindInt, Default: int64(64), Min: 1, Max: 1024},
 	{Name: "explore.lsp.go.package", Class: Strict, Default: "golang.org/x/tools/gopls@v0.25.0", check: checkNonEmpty},
 	{Name: "explore.lsp.shell.package", Class: Strict, Default: "bash-language-server@5", check: checkNonEmpty},
+	{Name: "explore.plan.mode", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, "local", "off"}},
 	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
 	{Name: "explore.concept.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(90000), Min: 5000, Max: 600000},
 	{Name: "explore.cbm.mode", Class: Strict, Default: "mcp", Enum: []string{"mcp", "cli"}},

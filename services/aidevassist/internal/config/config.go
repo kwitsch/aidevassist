@@ -227,7 +227,7 @@ func (c *Config) Bool(name string) bool { return c.Get(name).(bool) }
 func (c *Config) Strings(name string) []string { return c.Get(name).([]string) }
 
 // Missing returns the keys that must be set explicitly and are not: the required keys (decide.url
-// only while decide.backend is typesafe) and llm.url once loop.backend selects the external endpoint.
+// only while decide.backend is typesafe) llm.url once loop.backend selects the external endpoint, and embed.url for the local plan mode.
 func (c *Config) Missing() []Key {
 	var missing []Key
 
@@ -245,6 +245,8 @@ func (c *Config) needs(k Key) bool {
 	switch k.Name {
 	case "decide.url":
 		return c.String("decide.backend") == backendTypesafe
+	case "embed.url":
+		return c.String("explore.plan.mode") == "local"
 	case "llm.url":
 		return c.String("loop.backend") == backendExternal
 	}

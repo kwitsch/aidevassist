@@ -25,7 +25,7 @@ Every case is checked out into a repository of its own that holds only the base 
 | `oracle`                      | outlines of exactly the changed files: the most a plan can reach with today's `explore`                        |
 | `frequent`, `words`, `random` | controls without insight: the files changed most often in the other cases, the words of the task, random files |
 
-Planning happens in the harness, because `explore` itself only takes finished lenses. When it learns to plan, the two planner arms become plain calls.
+The arm `tool` calls `explore` with the task alone, as a session does; `explore.plan.mode` in the `config` of the candidate picks the planner. The arms `claude_p` and `external` plan in the harness, to try prompts without building the daemon; both read the prompt of the daemon, `services/aidevassist/internal/plan/planner.md`.
 
 ## Results
 
@@ -64,7 +64,21 @@ The first candidate (file names only, 8 hits per lens) had 0.43 with `claude_p` 
 - **The map is what counts.** File names do not say that `d1` is the client of the decision model. The map costs no model call and about 2,300 tokens for 200 files.
 - The second round doubles tokens and time for nothing and is off. `prompts/follow-up.md` keeps its prompt; `followUp` in a candidate turns it on.
 - The holdout has now been used once. After more rounds it needs new cases to stay a fair check.
-- `explore` itself is unchanged: its defaults are still 8 hits and 300 tokens per lens, and it does not plan. The candidate lives in `candidate.json`.
+- The candidate lives in `candidate.json`. Calls with lenses of their own keep the defaults of 8 hits and 300 tokens per lens.
+
+### The tool plans itself
+
+Since the plan moved into the daemon (`explore.plan.mode`, see [explore.md](explore.md)), a call needs only the task. All 14 cases, rows in `results/tool-claude_p.json` and `results/tool-local.json`:
+
+| Planner                | Runs | Total       | Train | Holdout | Core recall | Precision | Seconds | Claude                      |
+| ---------------------- | ---- | ----------- | ----- | ------- | ----------- | --------- | ------- | --------------------------- |
+| workflow (`reference`) | 1    | 0.75        | 0.73  | 0.78    | 1.00        | 0.29      | 101     | 1,690,000 tokens            |
+| `tool`, `claude_p`     | 3    | 0.72 ± 0.02 | 0.69  | 0.76    | 0.91        | 0.42      | 11      | one short call, not counted |
+| `tool`, `local`        | 1    | 0.51        | 0.54  | 0.47    | 0.70        | 0.27      | 8       | none                        |
+
+- The daemon reaches what the harness promised.
+- `local` uses only the embedding and the decision endpoint. It is clearly better than the controls (0.32) and close to the external planner, without a model that writes text. It finds the place of a behavior well and the layers around it badly.
+- `local` was put together on the train cases: the embedding alone, two wordings of the question and the number of files were compared there. The holdout had been used once before for the other planners.
 
 ## Does the scenario tell good from bad?
 
@@ -85,6 +99,7 @@ Because equal candidates differ by up to 0.04, `compare` only calls a difference
 ```bash
 (cd services/aidevassist && CGO_ENABLED=0 go build -o /tmp/aidevassist ./cmd/aidevassist)
 export AIDEVASSIST_TRAIN_DECIDE_URL=http://127.0.0.1:8080   # without it, claude -p decides
+export AIDEVASSIST_TRAIN_EMBED_URL=http://127.0.0.1:8081/v1   # for explore.plan.mode = local
 export AIDEVASSIST_TRAIN_LLM_URL=http://127.0.0.1:3001 AIDEVASSIST_TRAIN_LLM_MODEL=auto   # for external
 cd development/explore-training
 node src/main.ts run --arm claude_p,external --runs 3 --bin /tmp/aidevassist --work /tmp/training --out /tmp/new.json --candidate /tmp/candidate.json

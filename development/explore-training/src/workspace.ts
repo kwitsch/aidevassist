@@ -36,10 +36,11 @@ export const checkout = (repo: string, work: string, task: Case): string => {
 };
 
 /** The scratch configuration: the candidate's settings, then the decision backend of the machine. */
-export const toml = (settings: Record<string, string | number | boolean>, decideUrl: string | undefined) =>
+export const toml = (settings: Record<string, string | number | boolean>, decideUrl?: string, embedUrl?: string) =>
   [
     ...Object.entries(settings).map(([key, value]) => `${key} = ${JSON.stringify(value)}`),
     ...(decideUrl === undefined ? ["decide.backend = \"claude_p\""] : [`decide.url = ${JSON.stringify(baseUrl(decideUrl))}`]),
+    ...(embedUrl === undefined ? [] : [`embed.url = ${JSON.stringify(embedUrl)}`]),
     "",
   ].join("\n");
 
@@ -61,7 +62,7 @@ export class Daemon {
 
     mkdirSync(config, { recursive: true });
 
-    writeFileSync(path.join(config, "config.toml"), toml(settings, process.env["AIDEVASSIST_TRAIN_DECIDE_URL"]));
+    writeFileSync(path.join(config, "config.toml"), toml(settings, process.env["AIDEVASSIST_TRAIN_DECIDE_URL"], process.env["AIDEVASSIST_TRAIN_EMBED_URL"]));
 
     const env = { ...process.env, XDG_CONFIG_HOME: path.join(work, "config"), XDG_STATE_HOME: path.join(work, "state") };
     const child = spawn(bin, ["daemon", "--foreground", "--socket", socket], { env, stdio: "ignore" });
@@ -91,7 +92,7 @@ export class Daemon {
         bin: this.#bin,
         args: ["cli", "explore", "--project", cwd, "--socket", this.#socket],
         cwd,
-        stdin: JSON.stringify({ task, lenses, budget }),
+        stdin: JSON.stringify({ task, budget, ...(lenses.length > 0 ? { lenses } : null) }),
         timeoutMs: EXPLORE_TIMEOUT_MS,
       }),
     );
