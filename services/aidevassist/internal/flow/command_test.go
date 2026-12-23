@@ -180,6 +180,22 @@ func TestRunCommandGivesChildrenTheGrace(t *testing.T) {
 	checkGone(t, waitForFile(filepath.Join(root, "pid")))
 }
 
+// bash does not wait for a process substitution; what it still writes must not be lost.
+func TestRunCommandKeepsOutputOfProcessSubstitutions(t *testing.T) {
+	var evidence bytes.Buffer
+
+	command := "echo hi > >(sleep 0.2; sed s/^/x/)"
+
+	res, err := runCommand(context.Background(), "bash", t.TempDir(), command, time.Minute, testLimits, &evidence)
+	if err != nil || res.exit == nil || *res.exit != 0 {
+		t.Fatalf("result = %+v, err = %v, want a pass", res, err)
+	}
+
+	if want := "$ " + command + "\nxhi\nexit=0\n"; evidence.String() != want || res.tail != "xhi\n" {
+		t.Errorf("evidence = %q, tail = %q", evidence.String(), res.tail)
+	}
+}
+
 func TestRunCommandEndsLeftoverChildren(t *testing.T) {
 	root := t.TempDir()
 

@@ -181,6 +181,12 @@ func wait(ctx context.Context, cmd *exec.Cmd, out io.Writer, timeout, grace time
 	if res.timedOut || res.interrupted {
 		proc.EndGroup(cmd, exited, grace)
 	} else {
+		// bash does not wait for a process substitution, which may still be writing.
+		select {
+		case <-copied:
+		case <-time.After(time.Second):
+		}
+
 		proc.KillGroup(cmd, exited, grace)
 	}
 
