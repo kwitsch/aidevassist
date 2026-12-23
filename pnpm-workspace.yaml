@@ -1,6 +1,7 @@
 packages:
   - "plugins/*"
   - "development/scripts"
+  - "development/explore-training"
 
 catalog:
   "@cloudflare/oxlint-config": 0.3.0

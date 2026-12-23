@@ -81,7 +81,7 @@ export default defineConfig({
       rules: { "landmines/no-explicit-return-types": "off" },
     },
     {
-      files: ["development/scripts/*.ts"],
+      files: ["development/scripts/*.ts", "development/explore-training/src/*.ts"],
       rules: { "no-console": "off" },
     },
     {

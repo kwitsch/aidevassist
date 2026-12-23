@@ -1,0 +1,8 @@
+{
+  "prompt": "prompts/planner.md",
+  "maxLenses": 12,
+  "claude_p": { "model": "haiku", "effort": "medium" },
+  "external": { "reasoningEffort": "low" },
+  "budget": {},
+  "config": {}
+}

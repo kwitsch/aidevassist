@@ -1,0 +1,103 @@
+import { execFileSync, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+import { fromExplore } from "./extract.ts";
+import { baseUrl, run } from "./models.ts";
+import type { Git } from "./truth.ts";
+import type { Case, Found, Lens } from "./types.ts";
+
+const EXPLORE_TIMEOUT_MS = 120_000;
+const START_TRIES = 50;
+
+export const gitIn = (dir: string): Git => (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+
+/**
+ * Checks a case out at its base commit into a repository of its own. Only the base commit and its
+ * ancestors are fetched, so an explorer that reads the history cannot see the solution.
+ */
+export const checkout = (repo: string, work: string, task: Case): string => {
+  const dir = path.join(work, "repos", task.id);
+
+  if (!existsSync(path.join(dir, ".git"))) {
+    mkdirSync(dir, { recursive: true });
+
+    const git = gitIn(dir);
+
+    git("init", "-q");
+
+    git("fetch", "-q", "--no-tags", path.resolve(repo, gitIn(repo)("rev-parse", "--git-common-dir").trim()), task.base);
+
+    git("checkout", "-q", "-B", "main", task.base);
+  }
+
+  return dir;
+};
+
+/** The scratch configuration: the candidate's settings, then the decision backend of the machine. */
+export const toml = (settings: Record<string, string | number | boolean>, decideUrl: string | undefined) =>
+  [
+    ...Object.entries(settings).map(([key, value]) => `${key} = ${JSON.stringify(value)}`),
+    ...(decideUrl === undefined ? ["decide.backend = \"claude_p\""] : [`decide.url = ${JSON.stringify(baseUrl(decideUrl))}`]),
+    "",
+  ].join("\n");
+
+/** A foreground daemon with a scratch configuration; explore runs through its real CLI. */
+export class Daemon {
+  readonly #bin: string;
+  readonly #socket: string;
+  readonly #child: ChildProcess;
+
+  private constructor(bin: string, socket: string, child: ChildProcess) {
+    this.#bin = bin;
+    this.#socket = socket;
+    this.#child = child;
+  }
+
+  static async start(bin: string, work: string, settings: Record<string, string | number | boolean>): Promise<Daemon> {
+    const config = path.join(work, "config", "aidevassist");
+    const socket = path.join(work, "daemon.sock");
+
+    mkdirSync(config, { recursive: true });
+
+    writeFileSync(path.join(config, "config.toml"), toml(settings, process.env["AIDEVASSIST_TRAIN_DECIDE_URL"]));
+
+    const env = { ...process.env, XDG_CONFIG_HOME: path.join(work, "config"), XDG_STATE_HOME: path.join(work, "state") };
+    const child = spawn(bin, ["daemon", "--foreground", "--socket", socket], { env, stdio: "ignore" });
+
+    for (let attempt = 0; attempt < START_TRIES; attempt += 1) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+
+      if (child.exitCode !== null) {
+        throw new Error(`the daemon ended with ${child.exitCode}`);
+      }
+
+      if (existsSync(socket)) {
+        return new Daemon(bin, socket, child);
+      }
+    }
+
+    child.kill();
+
+    throw new Error("the daemon did not open its socket");
+  }
+
+  async explore(cwd: string, task: string, lenses: Array<Lens>, budget: object): Promise<Found> {
+    return fromExplore(
+      await run({
+        bin: this.#bin,
+        args: ["cli", "explore", "--project", cwd, "--socket", this.#socket],
+        cwd,
+        stdin: JSON.stringify({ task, lenses, budget }),
+        timeoutMs: EXPLORE_TIMEOUT_MS,
+      }),
+    );
+  }
+
+  stop(): void {
+    this.#child.kill();
+  }
+}

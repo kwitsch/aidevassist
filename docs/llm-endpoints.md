@@ -29,6 +29,8 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
 - **Reasoning counts against `max_tokens`.** The reasoning text arrives separately in `reasoning_content`. With a small limit the reasoning can use it up: one gateway answered `502` ("reasoning only, no content") after a minute. Leave `llm.max_tokens` at 0 or set it to several thousand.
 - **Gateways refuse parallel requests at once.** With a few slots in use the next request gets `429` within milliseconds, so a short wait and a retry are enough.
 - **`502` can mean one failed provider.** The gateway tries several itself first, so such an answer may take a minute. The next attempt may reach another provider.
+- **A gateway may answer equal prompts from a cache.** The second answer comes at once and is identical, also when the first one was useless. Repeated runs then look perfectly stable. For measurements put something different into every prompt.
+- **Structured answers are often slightly broken.** Of 14 plans that should be one JSON object, 2 lacked the last brace or had one bad entry. Read the parts one by one instead of the whole.
 - **An alias hides who answers.** `model` in the answer repeats the alias (`auto`), so the audit line names the alias and not the provider.
 - **The address does not tell where data goes.** A gateway in the local network can pass prompts to cloud providers. `llm.url` is treated as external whatever its address is. `decide.url` has no egress check, so point it only at a server that answers itself.
 - **Input limits differ by provider.** A file of 130 kB was refused with `413`.

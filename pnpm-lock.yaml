@@ -63,6 +63,8 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12))
 
+  development/explore-training: {}
+
   development/scripts: {}
 
   plugins/aidevassist:

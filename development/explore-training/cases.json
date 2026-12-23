@@ -1,0 +1,102 @@
+{
+  "cases": [
+    {
+      "id": "pr-14",
+      "split": "train",
+      "base": "1e1fb66f3990a14e8678f922c83421fd2dc2e2e2",
+      "change": "3901842dfabf3feb73b8b5c63036163799ff4d48",
+      "task": "The relevance scoring of explore hits never works against our real decision server: it answers our requests with \"model name is missing\" and then with \"state must be provided\". The request and answer format in our client was guessed. Make the client speak the server's real format: a model alias, one state text and a set of yes/no questions, answered with one probability per question. Caching, cooldown and filtering must stay as they are."
+    },
+    {
+      "id": "pr-16",
+      "split": "train",
+      "base": "aa5eb280b45fcd42b5789101aec1022fc41e6445",
+      "change": "e4d7c9dc89d0e291dcad4ddb2fe961772f8a90fd",
+      "task": "Our LLM server and our decision model run locally without authentication, but the LLM client refuses to work without a token file. Make the token optional there, and let the decision model use an optional bearer token file as well. Both must apply the same rules to such a file, for example refuse one that other users can read, and never leak the token in an error."
+    },
+    {
+      "id": "pr-19",
+      "split": "train",
+      "base": "a180864c71fa4cfbe6402b726a12c5a356804fcf",
+      "change": "c0e46b5f9bcb7d39322f15e2b8539df94dd279d3",
+      "task": "Requests to the external LLM always carry a fixed limit on the answer length. Turn that limit into an optional daemon setting; without it no limit is sent. A limit set on a single request still wins."
+    },
+    {
+      "id": "pr-21",
+      "split": "train",
+      "base": "f9aff4220060e3a30654edd83da55e742e9aca61",
+      "change": "18949215d81e302ae655eca7184109fbed4301e2",
+      "task": "explore always reports that the code graph index is not fresh, even when it is. Check at the start of every explore call whether the repository is indexed, build or refresh the index when it is missing or stale, and report the real state with a reason. Text searches must not wait for it, and a problem with the graph must never fail the call."
+    },
+    {
+      "id": "pr-28",
+      "split": "train",
+      "base": "94ad4d9c2da16935fde8a0ec91c8e1933d045a7b",
+      "change": "284d0d8e2084d1c47a75282080e821d4780f558e",
+      "task": "The installer puts the binary and the service units in place and then gives up. Finish it: write the paths of the tools it found into the daemon configuration, ask for required settings that are missing, warm the language server cache, install the Claude Code plugin last, and verify at the end that the daemon answers."
+    },
+    {
+      "id": "pr-33",
+      "split": "train",
+      "base": "e055c97cff3f0917929ac8b788d9b1451b855f47",
+      "change": "a07f57d1aa652eac6e5ede05ea5f5ae6b99c2c5f",
+      "task": "Rename the settings of the decision model from s1.* to a decide.* group and add the settings we need next: which backend decides, the model name to send, an optional fallback and the model for the Claude backend. The configured model name must be sent with every decision request. Old names need no migration."
+    },
+    {
+      "id": "pr-35",
+      "split": "train",
+      "base": "66b58e2d02b32e8b327363957c45ed26d03ccf66",
+      "change": "413990adade9ad5cdde1a7cc475bec847ebccd89",
+      "task": "Offer the decision model to callers directly: a yes/no gate on a text, a ranking of a list of items by a criterion, a rating of a text against a rubric, and one raw decision question. The first three should be available over the daemon's API, the command line and as MCP tools, the raw question without an MCP tool."
+    },
+    {
+      "id": "pr-41",
+      "split": "train",
+      "base": "20cdadb38400cd8152573e934ac15634b9e6e268",
+      "change": "6cfcb1b43cce8d2480ad9c8249772c7bd9dac5ab",
+      "task": "The rank tool returns many items with exactly the same score although the decision model clearly rates them differently, because its server only reports the most likely level. Order by the expected level instead. Also refuse rating scales with a single level, which the server rejects."
+    },
+    {
+      "id": "pr-43",
+      "split": "train",
+      "base": "b6f672a80ee59463eb006e7c1e5fe47084f56a8b",
+      "change": "40f7aa9f65d58006096840cd5f337a0f4f860e87",
+      "task": "When the external LLM is briefly busy or a gateway error comes back, summarize and draft give up at once. Retry such errors a few times within the existing time budget. Also treat an answer that was cut off at the token limit as failed instead of passing it on as complete, and make the log say what kind of failure it was."
+    },
+    {
+      "id": "pr-20",
+      "split": "holdout",
+      "base": "c0e46b5f9bcb7d39322f15e2b8539df94dd279d3",
+      "change": "f9aff4220060e3a30654edd83da55e742e9aca61",
+      "task": "explore finds far fewer of the files that matter than our explorer agents do. One noisy file uses up the whole result budget of a search, the test next to a source file and the package manifest are never mentioned, and listing the structure of a file fails when no language server is available. Fix these three gaps."
+    },
+    {
+      "id": "pr-32",
+      "split": "holdout",
+      "base": "ff51ef4a42f2c622324721385165dfa7ca69d565",
+      "change": "e055c97cff3f0917929ac8b788d9b1451b855f47",
+      "task": "The TypeScript language server has to be installed globally by hand. Start it through npx with configurable package versions instead, drop the setting for the global binary, and add a command that fills the npx cache ahead of time so that the first explore call does not have to download it."
+    },
+    {
+      "id": "pr-34",
+      "split": "holdout",
+      "base": "a07f57d1aa652eac6e5ede05ea5f5ae6b99c2c5f",
+      "change": "66b58e2d02b32e8b327363957c45ed26d03ccf66",
+      "task": "The decision model should also work without our own server: let a short-lived claude -p child without tools answer the same questions, either always or only when the server returns an error. Answers must be checked as strictly as the server's and never made up, and such a child must not be able to trigger further decisions itself."
+    },
+    {
+      "id": "pr-38",
+      "split": "holdout",
+      "base": "1785311f51058d4efa00129a2f95bd15a36b150f",
+      "change": "08ac9e1ee42ddc28b182684fb59c264600855950",
+      "task": "Add a run_task tool next to summarize and draft, available everywhere they are. In the Claude mode the daemon must not start a child for it but hand the task back so that the calling session runs it as a subagent; with the external model it works like the other two and never edits the working tree."
+    },
+    {
+      "id": "pr-42",
+      "split": "holdout",
+      "base": "6cfcb1b43cce8d2480ad9c8249772c7bd9dac5ab",
+      "change": "b6f672a80ee59463eb006e7c1e5fe47084f56a8b",
+      "task": "One request that the decision server refuses blocks all other sessions for 15 seconds, and the error only shows a status number. A refused request must not lock out others, and the caller should see the server's reason, but our log must not contain it. Server addresses ending in /v1 should work for both the decision model and the LLM, and ranking 64 items must not run into the default timeout."
+    }
+  ]
+}
