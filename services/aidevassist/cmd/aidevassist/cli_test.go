@@ -157,17 +157,17 @@ func TestCLIWithoutDaemon(t *testing.T) {
 }
 
 func TestCLIUsage(t *testing.T) {
-	for _, args := range [][]string{{"cli"}, {"cli", "nonsense"}, {"cli", "health", "extra"}, {"cli", "explore", "--nope"}, {"cli", "gate", "extra"}, {"cli", "decide", "--nope"}, {"cli", "summarize", "extra"}, {"cli", "draft", "--nope"}, {"cli", "run_task", "extra"}} {
+	for _, args := range [][]string{{"cli"}, {"cli", "nonsense"}, {"cli", "health", "extra"}, {"cli", "explore", "--nope"}, {"cli", "gate", "extra"}, {"cli", "size", "extra"}, {"cli", "decide", "--nope"}, {"cli", "summarize", "extra"}, {"cli", "draft", "--nope"}, {"cli", "run_task", "extra"}} {
 		if code, _, _ := exec1(t, args...); code != exitUsage {
 			t.Errorf("aidevassist %s: exit %d, want %d", strings.Join(args, " "), code, exitUsage)
 		}
 	}
 
-	if _, _, stderr := exec1(t, "cli", "nonsense"); !strings.Contains(stderr, "aidevassist cli gate|rank|judge|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]") {
+	if _, _, stderr := exec1(t, "cli", "nonsense"); !strings.Contains(stderr, "aidevassist cli gate|rank|judge|size|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]") {
 		t.Errorf("usage = %q, want the delegate line", stderr)
 	}
 
-	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gate|rank|judge|decide|summarize|draft|run_task") || !strings.Contains(stdout, "serve explore, gate, rank, judge, summarize, draft and run_task") {
+	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gate|rank|judge|size|decide|summarize|draft|run_task") || !strings.Contains(stdout, "serve explore, gate, rank, judge, summarize, draft and run_task") {
 		t.Errorf("help = %q, want the delegate subcommands and the seven MCP tools", stdout)
 	}
 }

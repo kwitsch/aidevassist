@@ -111,6 +111,13 @@ func (c *Client) Judge(ctx context.Context, req api.DelegateRequest[api.JudgeInp
 	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/judge", req, &out)
 }
 
+// Size runs the size tool: POST /v1/delegate/size.
+func (c *Client) Size(ctx context.Context, req api.DelegateRequest[api.SizeInput]) (*api.SizeOutput, error) {
+	var out api.SizeOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/size", req, &out)
+}
+
 // Decide asks one System One question: POST /v1/decide.
 func (c *Client) Decide(ctx context.Context, req api.DelegateRequest[api.DecideInput]) (*api.DecideOutput, error) {
 	var out api.DecideOutput
