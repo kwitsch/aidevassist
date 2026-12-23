@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  attestations: read
 
 jobs:
   release-check:
@@ -45,5 +46,6 @@ jobs:
 
       - name: Install, use and remove the release
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || 'latest' }}
         run: bash .github/scripts/release-check.sh "$VERSION"

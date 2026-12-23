@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Usage: bash .github/scripts/release-check.sh <vX.Y.Z|latest>   (in a checkout, on a CI machine only)
-# Installs a published release the way the README says (curl | bash from GitHub) under the real systemd user manager of the
-# machine, with Claude Code and the plugin from the marketplace, uses it, installs it again and removes it. It writes to $HOME and
-# purges the configuration, so it refuses to run outside CI. Needs claude, curl, git, jq and a running user manager.
+# Verifies the attestations of all files of a published release, then installs it the way the README says (curl | bash from
+# GitHub) under the real systemd user manager of the machine, with Claude Code and the plugin from the marketplace, uses it,
+# installs it again and removes it. It writes to $HOME and purges the configuration, so it refuses to run outside CI. Needs
+# claude, curl, gh (with GH_TOKEN), git, jq and a running user manager.
 set -euo pipefail
 
 readonly VERSION=${1:?usage: release-check.sh <vX.Y.Z|latest>}
 readonly BIN="$HOME/.local/bin/aidevassist"
 readonly URL=https://github.com/kwitsch/aidevassist/releases/latest/download/install.sh
+readonly REPO=kwitsch/aidevassist
+# The last release without attestations; every later one must verify.
+readonly LAST_UNATTESTED=v0.2.0
 
 [ "${CI:-}" = true ] || {
   echo "release-check.sh changes \$HOME and only runs in CI" >&2
@@ -42,6 +46,22 @@ main_pid() { systemctl --user show aidevassist.service -p MainPID --value; }
 
 echo "== user manager: $(systemctl --user is-system-running || true)"
 [ ! -e "$BIN" ] || fail "$BIN exists already"
+
+echo "== attestations"
+tag=$VERSION
+if [ "$tag" = latest ]; then
+  tag=$(gh release view --repo "$REPO" --json tagName --jq .tagName) || fail "cannot resolve the latest release"
+fi
+[[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]] || fail "$tag is no release version"
+if [ "$(printf '%s\n' "$LAST_UNATTESTED" "$tag" | sort -V | tail -n 1)" = "$LAST_UNATTESTED" ]; then
+  echo "skipped: $tag was released before attestations"
+else
+  gh release download "$tag" --repo "$REPO" --dir "$work/release" || fail "cannot download the files of $tag"
+  for file in "$work"/release/*; do
+    gh attestation verify "$file" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/binary-release.yml" --source-ref "refs/tags/$tag" ||
+      fail "${file##*/} of $tag has no valid attestation"
+  done
+fi
 
 run install --version "$VERSION" --yes
 expect install '^  aidevassist +installed$'

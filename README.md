@@ -21,6 +21,20 @@ It needs an installed Claude Code (or `--no-plugin`) and asks before it installs
 
 Linux with systemd only.
 
+### Verify a download
+
+Every file of a release after `v0.2.0` has a build provenance attestation; checking it needs the [GitHub CLI](https://cli.github.com), signed in.
+
+```bash
+tag=v<X.Y.Z>
+gh release download "$tag" --repo kwitsch/aidevassist --dir aidevassist-release
+for file in aidevassist-release/*; do
+  gh attestation verify "$file" --repo kwitsch/aidevassist --signer-workflow kwitsch/aidevassist/.github/workflows/binary-release.yml --source-ref "refs/tags/$tag" || echo "NOT VERIFIED: $file"
+done
+```
+
+If every file verifies, install with `bash aidevassist-release/install.sh --version "$tag"`; the script downloads the archive again and checks it against `checksums.txt`, not against the attestation.
+
 ## Development
 
 The dev container (`.devcontainer/`) holds every tool except Claude Code.
@@ -46,10 +60,10 @@ curl --unix-socket /tmp/aidevassist.sock http://daemon/v1/health
 
 ## Releases
 
-| What                          | Trigger                                                                | Result                                                                                                                   |
-| ----------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Binary, units, install script | tag `v<X.Y.Z>` on `main`                                               | GitHub release with `aidevassist_<version>_linux_<arch>.tar.gz`, `checksums.txt`, `install.sh`                           |
-| Plugin                        | merge to `main` that changes the plugin's build inputs and its version | tag `aidevassist-<X.Y.Z>`, plugin synced to the [kwitsch-plugins](https://github.com/kwitsch/claude-plugins) marketplace |
+| What                          | Trigger                                                                | Result                                                                                                                                   |
+| ----------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Binary, units, install script | tag `v<X.Y.Z>` on `main`                                               | GitHub release with `aidevassist_<version>_linux_<arch>.tar.gz`, `checksums.txt`, `install.sh`, each with a build provenance attestation |
+| Plugin                        | merge to `main` that changes the plugin's build inputs and its version | tag `aidevassist-<X.Y.Z>`, plugin synced to the [kwitsch-plugins](https://github.com/kwitsch/claude-plugins) marketplace                 |
 
 Plugin publishing is off until both exist in the repository settings:
 
