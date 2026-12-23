@@ -296,6 +296,10 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 	res := &Result{Out: api.AdviseOutput{Level: api.LevelBrief, Backend: backendExternal, Notes: notes}}
 
 	switch {
+	case errors.Is(err, loop.ErrInvalidRequest):
+		res.Out.Notes = append(res.Out.Notes, "refused before anything was sent: "+err.Error())
+
+		return unavailable(res, api.AdviseEgress), ""
 	case err != nil:
 		log.Printf("advise: external: %s", class(err))
 

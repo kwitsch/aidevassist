@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,10 +51,15 @@ func (g fakeGit) Changes(context.Context, string) (string, string, error) {
 type fakeExternal struct {
 	got loop.Request
 	out api.LoopOutput
+	err error
 }
 
 func (f *fakeExternal) Run(_ context.Context, _ *api.EffectiveConfig, req loop.Request) (*api.LoopOutput, error) {
 	f.got = req
+	if f.err != nil {
+		return nil, f.err
+	}
+
 	out := f.out
 
 	return &out, nil
@@ -346,6 +352,27 @@ func TestFullFallsBackToBrief(t *testing.T) {
 		if last := r.got[len(r.got)-1]; last.Transcript != "" {
 			t.Errorf("%s: the second consult forks again", name)
 		}
+	}
+}
+
+func TestExternalConsultRefusedBeforeSending(t *testing.T) {
+	refusal := fmt.Errorf("%w: prompt and files hold 2000000 bytes, at most 1048576 are allowed", loop.ErrInvalidRequest)
+
+	r := &fakeReviewer{}
+	a := advisor(r)
+	a.Backend, a.External = backendExternal, &fakeExternal{err: refusal}
+
+	out := a.Run(context.Background(), NewSessions(), call(func(c *Call) { c.In.Files = []string{"big.txt"} })).Out
+	if out.Status != api.AdviseUnavailable || out.Reason != api.AdviseEgress {
+		t.Errorf("out = %+v, want unavailable with egress", out)
+	}
+
+	if want := "refused before anything was sent: " + refusal.Error(); !slices.Equal(out.Notes, []string{want}) {
+		t.Errorf("notes = %q, want %q", out.Notes, want)
+	}
+
+	if len(r.got) != 0 {
+		t.Errorf("a Claude reviewer stepped in %d times", len(r.got))
 	}
 }
 
