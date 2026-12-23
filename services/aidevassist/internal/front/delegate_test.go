@@ -229,8 +229,51 @@ func TestCatalogCallsNeedNoQuestion(t *testing.T) {
 }
 
 func TestNewServerBuildsEverySchema(t *testing.T) {
-	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, true) == nil {
+	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, true, nil) == nil {
 		t.Fatal("NewServer returned nil")
+	}
+}
+
+func TestCatalogNotesExtendTheirTools(t *testing.T) {
+	serverSide, clientSide := mcp.NewInMemoryTransports()
+	server := NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, false, map[string]string{GateTool: " gate note", RankTool: " rank note", JudgeTool: " judge note"})
+
+	go func() { _ = server.Run(context.Background(), serverSide) }()
+
+	s, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), clientSide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]string{
+		GateTool:  gateDescription + " gate note",
+		RankTool:  rankDescription + " rank note",
+		JudgeTool: judgeDescription + " judge note",
+	}
+
+	seen := 0
+
+	for _, tool := range list.Tools {
+		if w, ok := want[tool.Name]; ok {
+			seen++
+
+			if tool.Description != w {
+				t.Errorf("%s description = %q, want %q", tool.Name, tool.Description, w)
+			}
+		} else if strings.Contains(tool.Description, " note") {
+			t.Errorf("%s got a catalog note: %q", tool.Name, tool.Description)
+		}
+	}
+
+	if seen != 3 {
+		t.Errorf("%d of gate, rank and judge listed, want 3", seen)
 	}
 }
 

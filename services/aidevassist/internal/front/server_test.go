@@ -145,7 +145,7 @@ func connectVersion(t *testing.T, d Daemon, scope api.Scope, version string, roo
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	server := NewServer(d, scope, false)
+	server := NewServer(d, scope, false, nil)
 
 	go func() { _ = server.Run(ctx, serverTransport) }()
 
