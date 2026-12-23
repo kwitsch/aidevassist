@@ -156,9 +156,8 @@ func (g ExecGit) diffFrom(parent context.Context, dir, commit string) ([]Changed
 	}
 
 	waitErr := cmd.Wait()
-	if parseErr == nil && waitErr != nil {
-		timedOut = timedOut || ctx.Err() != nil
-	}
+	// Git can also be killed between the end of its output and its exit.
+	timedOut = timedOut || parseErr == nil && waitErr != nil && ctx.Err() != nil
 
 	switch {
 	case parent.Err() != nil:
