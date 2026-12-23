@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 )
 
 // delegateScript is a claude stand-in for delegate decisions. It logs the decision child marker and
@@ -470,5 +473,61 @@ func TestDelegateRefusesATextTooLongForClaude(t *testing.T) {
 	var out api.GateOutput
 	if code := in.post(t, "/v1/delegate/gate", delegateReq(repo, gateWith(strings.Repeat("ä", 150_000))), &out); code != http.StatusOK || out.Verdict != api.VerdictAccept {
 		t.Errorf("at the limit: %d %+v, want 200 accept", code, out)
+	}
+}
+
+// Claude's error text may quote the input: the caller sees it, the log does not.
+func TestDelegateClaudeErrorTextGoesToTheCallerOnly(t *testing.T) {
+	const marker = "private-marker"
+
+	// A daemon per case: the first failure opens the cooldown.
+	for name, body := range map[string]string{
+		"stderr":   "echo " + marker + " >&2\nexit 1",
+		"is_error": `printf '%s' '{"is_error":true,"result":"` + marker + `"}'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "claude")
+			writeExec(t, bin, "#!/bin/sh\ncat > /dev/null\n"+body+"\n")
+
+			var logged bytes.Buffer
+
+			log.SetOutput(&logged)
+			defer log.SetOutput(os.Stderr)
+
+			in := start(t, decideConfig("http://127.0.0.1:1", bin))
+
+			code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repoWithCommit(t), sampleGate))
+			if code != http.StatusBadGateway || e.Code != api.CodeUpstream || !strings.Contains(e.Message, marker) {
+				t.Errorf("%d %+v, want 502 with claude's error text", code, e)
+			}
+
+			log.SetOutput(os.Stderr)
+
+			if got := logged.String(); !strings.Contains(got, "gate: failed\n") || strings.Contains(got, marker) {
+				t.Errorf("log = %q, want only the class", got)
+			}
+		})
+	}
+}
+
+func TestErrorClassHoldsNoErrorText(t *testing.T) {
+	const marker = "private-marker"
+
+	cases := map[string]struct {
+		err  error
+		want string
+	}{
+		"status":   {&d1.StatusError{Code: http.StatusBadRequest, Message: marker}, "decision model: status 400"},
+		"block":    {&egress.Blocked{Check: "secrets", Reason: marker}, "egress blocked by secrets"},
+		"cooldown": {d1.ErrCoolingDown, "decision model unavailable (cooling down after an error)"},
+		"deadline": {context.DeadlineExceeded, "timeout"},
+		"cancel":   {context.Canceled, "canceled"},
+		"other":    {errors.New(marker), "failed"},
+	}
+
+	for name, tc := range cases {
+		if got := errorClass(fmt.Errorf("gate: %s: %w", marker, tc.err)); got != tc.want {
+			t.Errorf("%s: class = %q, want %q", name, got, tc.want)
+		}
 	}
 }

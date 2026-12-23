@@ -144,7 +144,7 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 
 	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req))
 	if err != nil {
-		out.Route, out.Reason = RouteClaude, failureClass(err)
+		out.Route, out.Reason = RouteClaude, FailureClass(err)
 		// The error text is never logged: claude's stderr or an error result can echo the payload.
 		log.Printf("loop: claude_p failed (%s)", out.Reason)
 
@@ -190,7 +190,7 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 		// Never the error text: it can echo the endpoint's message.
 		class := llm.Class(err)
 		if class == "" {
-			class = failureClass(err)
+			class = FailureClass(err)
 		}
 
 		log.Printf("loop: external: llm failed (%s)", class)
@@ -220,7 +220,7 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 
 		return out, nil
 	case err != nil:
-		log.Printf("loop: external: judge failed (%s)", failureClass(err))
+		log.Printf("loop: external: judge failed (%s)", FailureClass(err))
 		l.sent(cleared, out.Model, resultJudgeFailed)
 
 		out.Fallback = resultJudgeFailed
@@ -302,7 +302,7 @@ func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.Loo
 // claude with the reason of ctx.
 func (l *Loop) fallback(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
 	if err := ctx.Err(); err != nil {
-		out.Route, out.Reason = RouteClaude, failureClass(err)
+		out.Route, out.Reason = RouteClaude, FailureClass(err)
 		log.Printf("loop: external: no time left for the claude_p fallback (%s)", out.Reason)
 
 		return out
@@ -355,7 +355,7 @@ func validate(eff *api.EffectiveConfig, req Request) error {
 }
 
 // failureClass is the reason of a failed child or request.
-func failureClass(err error) string {
+func FailureClass(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
