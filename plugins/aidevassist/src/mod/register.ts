@@ -24,9 +24,11 @@ const stdoutOf = (result: unknown) => typeof result === "object" && result !== n
 export const register: Register = (on, options) => {
   const commitCheck = options["commitCheck"] === true;
   let hinted = false;
+  let unavailable = false;
 
   on("session.start", async ($, e, next) => {
     hinted = false;
+    unavailable = false;
 
     const started = await next(e);
 
@@ -42,7 +44,7 @@ export const register: Register = (on, options) => {
 
       problem = versionProblem(stdout, commitCheck ? COMMIT_CHECK_MIN_VERSION : MIN_VERSION);
     } catch (error) {
-      hinted = true;
+      unavailable = true;
       problem = "the binary ~/.local/bin/aidevassist cannot be run";
       $.ui.log(`${problem}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
     }
@@ -54,10 +56,18 @@ export const register: Register = (on, options) => {
     return started;
   });
 
+  on("session.end", (_$, e, next) => {
+    if (e.reason === "clear") {
+      hinted = false;
+    }
+
+    return next(e);
+  });
+
   on("tool.call", async (_$, e, next) => {
     const done = await next(e);
 
-    if (hinted || done.deny !== undefined || !isBroadSearch(e)) {
+    if (hinted || unavailable || done.deny !== undefined || !isBroadSearch(e)) {
       return done;
     }
 
@@ -69,7 +79,7 @@ export const register: Register = (on, options) => {
   on("classic.SubagentStart", async (_$, e, next) => {
     const started = await next(e);
 
-    if (hinted || !isExploreAgent(e.agent_type)) {
+    if (hinted || unavailable || !isExploreAgent(e.agent_type)) {
       return started;
     }
 

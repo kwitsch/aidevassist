@@ -168,6 +168,21 @@ test("a new session gets the hint again, also without a person", async ($, on) =
   expect(await $.tool.call({ tool: "Bash", command: "rg foo" })).toEqual({ result: "ok" });
 });
 
+test("after /clear the hint comes again, after another session end it does not", async ($, on) => {
+  on("session.end", async (_$, e) => ({ sessionId: e.sessionId }));
+  on("tool.call", () => ({ result: "ok" }));
+
+  expect(await $.tool.call({ tool: "Bash", command: "rg foo" })).toEqual({ result: "ok", context: [EXPLORE_HINT] });
+
+  await $.session.end({ reason: "resume", sessionId: "s1", resume: { id: "s1" } });
+
+  expect(await $.tool.call({ tool: "Bash", command: "rg foo" })).toEqual({ result: "ok" });
+
+  await $.session.end({ reason: "clear", sessionId: "s1", resume: { id: "s1" } });
+
+  expect(await $.tool.call({ tool: "Bash", command: "rg foo" })).toEqual({ result: "ok", context: [EXPLORE_HINT] });
+});
+
 test("an exploring subagent gets the hint at its start and a following search does not", async ($, on) => {
   on("classic.SubagentStart", () => ({ additionalContext: ["other"] }));
   on("tool.call", () => ({ result: "ok" }));
@@ -193,7 +208,13 @@ test("there is no hint when the binary cannot be run", async ($, on) => {
   on("ui.toast", () => ({ value: undefined }));
   on("tool.call", () => ({ result: "ok" }));
 
+  on("session.end", async (_$, e) => ({ sessionId: e.sessionId }));
+
   await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true });
+
+  expect(await $.tool.call({ tool: "Bash", command: "rg foo" })).toEqual({ result: "ok" });
+
+  await $.session.end({ reason: "clear", sessionId: "s1", resume: { id: "s1" } });
 
   expect(await $.tool.call({ tool: "Bash", command: "rg foo" })).toEqual({ result: "ok" });
 });
