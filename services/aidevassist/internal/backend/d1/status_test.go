@@ -133,3 +133,28 @@ func TestBaseURLMayEndInV1(t *testing.T) {
 		})
 	}
 }
+
+// A redirect could carry the request to another machine than the egress check looked at.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var calls atomic.Int32
+
+			other := refusing(t, http.StatusOK, "", &calls)
+			srv := httptest.NewServer(http.RedirectHandler(other.URL, code))
+			t.Cleanup(srv.Close)
+
+			c := &Client{URL: srv.URL, Timeout: time.Second}
+			_, _, err := c.Ask(context.Background(), "s", yesNo)
+
+			var se *StatusError
+			if !errors.As(err, &se) || se.Code != code {
+				t.Errorf("err = %v, want status %d", err, code)
+			}
+
+			if n := calls.Load(); n != 0 {
+				t.Errorf("redirect target got %d requests, want none", n)
+			}
+		})
+	}
+}

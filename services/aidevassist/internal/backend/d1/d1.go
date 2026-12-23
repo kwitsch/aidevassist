@@ -479,12 +479,7 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-
-	res, err := hc.Do(req)
+	res, err := c.client().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("decision model: %w", err)
 	}
@@ -501,6 +496,20 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	}
 
 	return validate(&out, body)
+}
+
+// client never follows a redirect: it would send the request to a host that the egress check did
+// not look at.
+func (c *Client) client() *http.Client {
+	base := c.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+
+	cp := *base
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	return &cp
 }
 
 // statusReason reads the endpoint's error message, {"error":{"message"}}, without the token.
