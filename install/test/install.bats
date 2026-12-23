@@ -543,7 +543,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   install --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
-  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
+  [[ "$output" == *"Exit codes: 1 a step failed after installation started or the uninstall could not tell whether the plugin is installed, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
   [[ "$output" == *"--uninstall         remove the units, the binary and the plugin (asks first)"* ]]
   [[ "$output" == *"--purge             with --uninstall: also remove configuration, state and the tools this script installed"* ]]
 }
@@ -555,7 +555,8 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 }
 
 # claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries;
-# `plugin uninstall` empties the plugin list, or exits 1 while claude.fail-uninstall exists in $BATS_TEST_TMPDIR.
+# `plugin list --json` exits 1 while claude.fail-list exists in $BATS_TEST_TMPDIR; `plugin uninstall` empties the plugin list, or exits 1
+# while claude.fail-uninstall exists there.
 claude_stub() {
   CLAUDE_LOG="$BATS_TEST_TMPDIR/claude.log"
   printf '%s' "$1" >"$BATS_TEST_TMPDIR/plugins.json"
@@ -564,7 +565,9 @@ claude_stub() {
   stub claude "echo \"\$*\" >>'$CLAUDE_LOG'
 echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
 case \"\$*\" in
-  'plugin list --json') cat '$BATS_TEST_TMPDIR/plugins.json' ;;
+  'plugin list --json')
+    [ ! -e '$BATS_TEST_TMPDIR/claude.fail-list' ] || exit 1
+    cat '$BATS_TEST_TMPDIR/plugins.json' ;;
   'plugin marketplace list --json') cat '$BATS_TEST_TMPDIR/marketplaces.json' ;;
   'plugin uninstall'*)
     [ ! -e '$BATS_TEST_TMPDIR/claude.fail-uninstall' ] || exit 1
@@ -2617,6 +2620,60 @@ seed_installed() {
   step units absent
   step aidevassist absent
   step plugin removed
+}
+
+PLUGIN_WARNING='warning: claude plugin list failed, so the plugin may still be installed; remove it by hand: claude plugin uninstall aidevassist@kwitsch-plugins'
+
+@test "uninstall: a failing claude plugin list warns with the command and exits 1 after everything else, a rerun removes the plugin" {
+  seed_installed
+  : >"$BATS_TEST_TMPDIR/claude.fail-list"
+  install --uninstall --yes
+  [ "$status" -eq 1 ]
+  grep -qxF "$PLUGIN_WARNING" <<<"$output"
+  [[ "$output" == *"Note: claude plugin list failed: the plugin is left alone"* ]]
+  step units removed
+  step aidevassist removed
+  step plugin skipped
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.socket" ]
+  refute_grep 'plugin uninstall' "$CLAUDE_LOG"
+  rm "$BATS_TEST_TMPDIR/claude.fail-list"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  step units absent
+  step aidevassist absent
+  step plugin removed
+}
+
+@test "uninstall: a failing claude plugin list with nothing else to remove warns and exits 1" {
+  claude_stub '[]' '[]'
+  : >"$BATS_TEST_TMPDIR/claude.fail-list"
+  install --uninstall
+  [ "$status" -eq 1 ]
+  grep -qxF "$PLUGIN_WARNING" <<<"$output"
+  [[ "$output" != *"Nothing to remove."* ]]
+}
+
+@test "uninstall: --purge is complete although claude plugin list fails" {
+  seed_installed
+  : >"$BATS_TEST_TMPDIR/claude.fail-list"
+  install --uninstall --purge --yes
+  [ "$status" -eq 1 ]
+  grep -qxF "$PLUGIN_WARNING" <<<"$output"
+  [ ! -e "$HOME/.config/aidevassist" ]
+  [ ! -e "$HOME/.local/state/aidevassist" ]
+  [ ! -e "$HOME/.local/bin/rg" ]
+  step tools removed
+  step config removed
+  step state removed
+}
+
+@test "a failing claude plugin list during the installation still counts as a plugin that is not installed" {
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  : >"$BATS_TEST_TMPDIR/claude.fail-list"
+  install --yes
+  [ "$status" -eq 0 ]
+  grep -qx 'plugin install aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
 }
 
 @test "uninstall: a second run after a complete removal makes no plugin uninstall and no systemctl call" {

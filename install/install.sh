@@ -102,8 +102,10 @@ RM_BINARY=0
 RM_UNITS=()
 # uninstall plan: 1 when claude lists the plugin
 RM_PLUGIN=0
-# uninstall plan: why the plugin is left alone (claude is missing)
+# uninstall plan: why the plugin is left alone (claude is missing, or it cannot list its plugins)
 PLUGIN_NOTE=""
+# uninstall plan: 1 when `claude plugin list` failed, so that nobody knows whether the plugin is installed
+PLUGIN_UNKNOWN=0
 # uninstall plan (--purge): the existing configuration and state directories
 RM_DIRS=()
 # uninstall plan (--purge): logged tool paths that pass purge_path_ok and exist
@@ -129,7 +131,7 @@ Options:
   --purge             with --uninstall: also remove configuration, state and the tools this script installed
   -h, --help          show this help
 
-Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
+Exit codes: 1 a step failed after installation started or the uninstall could not tell whether the plugin is installed, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
 EOF
 }
 
@@ -461,10 +463,12 @@ check_tools() {
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
 
-# plugin_installed: succeeds when Claude Code lists the aidevassist plugin.
+# plugin_installed: 0 when Claude Code lists the aidevassist plugin, 1 when it does not, 2 when `claude plugin list` failed.
 plugin_installed() {
+  local out
   # claude reads stdin; in `curl | bash` that is the script itself
-  claude plugin list --json </dev/null | grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\""
+  out=$(claude plugin list --json </dev/null) || return 2
+  grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"$PLUGIN_ID\"" <<<"$out" || return 1
 }
 
 # decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
@@ -1276,13 +1280,14 @@ purge() {
 
 # plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.
 plan_uninstall() {
-  local dir unit bin
+  local dir unit bin listed=0
   RM_BINARY=0
   RM_PLUGIN=0
   RM_UNITS=()
   RM_DIRS=()
   RM_TOOLS=()
   PLUGIN_NOTE=""
+  PLUGIN_UNKNOWN=0
   dir=$(units_dir)
   for unit in aidevassist.socket aidevassist.service; do
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then RM_UNITS+=("$dir/$unit"); fi
@@ -1290,7 +1295,14 @@ plan_uninstall() {
   bin=$(binary_path)
   if [ -e "$bin" ] || [ -L "$bin" ]; then RM_BINARY=1; fi
   if command -v claude >/dev/null 2>&1; then
-    if plugin_installed; then RM_PLUGIN=1; fi
+    plugin_installed || listed=$?
+    case $listed in
+    0) RM_PLUGIN=1 ;;
+    2)
+      PLUGIN_UNKNOWN=1
+      PLUGIN_NOTE="claude plugin list failed: the plugin is left alone"
+      ;;
+    esac
   else
     PLUGIN_NOTE="claude not found: the plugin is left alone"
   fi
@@ -1332,7 +1344,7 @@ remove_binary() {
 }
 
 # remove_plugin: `claude plugin uninstall` when the plan lists the plugin (a failure ends the run with exit 1: the units and the
-# binary are already gone and a rerun retries only the plugin); skipped when claude is missing, absent when it is not listed.
+# binary are already gone and a rerun retries only the plugin); skipped when claude is missing or cannot list its plugins, absent when it is not listed.
 # The marketplace stays.
 remove_plugin() {
   if [ "$RM_PLUGIN" = 1 ]; then
@@ -1345,6 +1357,13 @@ remove_plugin() {
   fi
 }
 
+# check_plugin_unknown: ends the uninstall with a warning and exit 1 when `claude plugin list` failed: the plugin may still be installed.
+check_plugin_unknown() {
+  [ "$PLUGIN_UNKNOWN" = 1 ] || return 0
+  warn "claude plugin list failed, so the plugin may still be installed; remove it by hand: claude plugin uninstall $PLUGIN_ID"
+  exit "$EXIT_FAILED"
+}
+
 # uninstall_hints: what stays behind.
 uninstall_hints() {
   log ""
@@ -1354,10 +1373,12 @@ uninstall_hints() {
 
 # uninstall: --uninstall. One plan, one confirmation (--yes skips it; no terminal without --yes and a declined answer exit 64
 # before anything is removed), then the steps. An empty plan is success (a second run changes nothing).
+# An unknown plugin state is reported last, with exit 1; a rerun then removes only the plugin.
 uninstall() {
   check_user
   plan_uninstall
   if nothing_to_remove; then
+    check_plugin_unknown
     log "Nothing to remove."
     return 0
   fi
@@ -1372,6 +1393,7 @@ uninstall() {
   if [ "$PURGE" = 1 ]; then purge; fi
   print_summary
   uninstall_hints
+  check_plugin_unknown
 }
 
 main() {
