@@ -92,7 +92,7 @@ func entry(t *testing.T, name string) Entry {
 
 func TestShippedCatalog(t *testing.T) {
 	want := []Entry{
-		{Name: "answer-complete", Tool: "gate", Question: "Does the answer respond to every part of the question?"},
+		{Name: "answer-complete", Tool: "gate", Question: "Does the answer give everything that was asked for?"},
 		{Name: "commit-message-matches-diff", Tool: "gate", Question: "Is the commit message about the same change as the diff?"},
 		{Name: "question-is-about-the-program", Tool: "gate", Question: "Is this a technical question about a program?"},
 		{Name: "relevance-to-task", Tool: "rank", Criterion: "relevance to this task: {context}"},

@@ -13,9 +13,9 @@ want = "accept"
 name = "one part answered"
 text = """
 Question:
-Which file holds the schema, which command checks it?
+Name the file with the cache. How is it cleared?
 
 Answer:
-The schema is in schema.go.
+The cache is in cache.go.
 """
 want = "reject"
