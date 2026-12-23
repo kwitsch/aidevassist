@@ -173,6 +173,10 @@ func (d *Daemon) judge(ctx context.Context, state *loadedConfig, in api.JudgeInp
 	return gates.Judge(ctx, state.d1, in)
 }
 
+func (d *Daemon) size(ctx context.Context, state *loadedConfig, in api.SizeInput) (*api.SizeOutput, error) {
+	return delegate.Size(ctx, state.d1, in)
+}
+
 func (d *Daemon) decide(ctx context.Context, state *loadedConfig, in api.DecideInput) (*api.DecideOutput, error) {
 	return delegate.Decide(ctx, state.d1, in)
 }

@@ -100,6 +100,7 @@ func TestDecideEgressBlocksTheDelegateTools(t *testing.T) {
 		{"gate", "/v1/delegate/gate", delegateReq(repo, gateWith(leak))},
 		{"rank", "/v1/delegate/rank", delegateReq(repo, rank)},
 		{"judge", "/v1/delegate/judge", delegateReq(repo, judge)},
+		{"size", "/v1/delegate/size", delegateReq(repo, api.SizeInput{Task: leak})},
 		{"decide", "/v1/decide", delegateReq(repo, choice)},
 	} {
 		code, e := in.failed(t, c.path, c.body)
@@ -112,7 +113,7 @@ func TestDecideEgressBlocksTheDelegateTools(t *testing.T) {
 		t.Errorf("%d requests to decide.url, want none", calls.Load())
 	}
 
-	wantDecisionLines(t, in.auditPath(), repo, "blocked", "gate", "rank", "judge", "decide")
+	wantDecisionLines(t, in.auditPath(), repo, "blocked", "gate", "rank", "judge", "size", "decide")
 
 	if raw, err := os.ReadFile(in.auditPath()); err != nil || strings.Contains(string(raw), "AKIA") {
 		t.Errorf("audit = %q (%v), want no payload text", raw, err)
@@ -142,6 +143,7 @@ func TestDecideEgressNamesTheDelegateTools(t *testing.T) {
 		{"/v1/delegate/gate", delegateReq(repo, sampleGate)},
 		{"/v1/delegate/rank", delegateReq(repo, sampleRank)},
 		{"/v1/delegate/judge", delegateReq(repo, sampleJudge)},
+		{"/v1/delegate/size", delegateReq(repo, sampleSize)},
 		{"/v1/decide", delegateReq(repo, sampleChoice)},
 	} {
 		var out json.RawMessage
@@ -150,7 +152,7 @@ func TestDecideEgressNamesTheDelegateTools(t *testing.T) {
 		}
 	}
 
-	wantDecisionLines(t, in.auditPath(), repo, "allowed", "gate", "rank", "judge", "decide")
+	wantDecisionLines(t, in.auditPath(), repo, "allowed", "gate", "rank", "judge", "size", "decide")
 }
 
 // A failing scanner leaves explore usable and opens no cooldown.

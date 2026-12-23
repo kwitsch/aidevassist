@@ -23,6 +23,8 @@ func noteOf(out any) *string {
 		return &o.Note
 	case *api.JudgeOutput:
 		return &o.Note
+	case *api.SizeOutput:
+		return &o.Note
 	}
 
 	return nil
