@@ -195,6 +195,7 @@ func TestParsePlanVariants(t *testing.T) {
 		{"no toolchain section", []string{"## Verification toolchain", "## Toolchain"}, []mark{{"blocking", "toolchain", 0}}, func(p *Plan) bool { return p.Toolchain.Setup != nil && p.Toolchain.Test == nil }},
 		{"none in backticks", []string{"- Setup: none", "- Setup: `none` (no build)", testLine, "- Test: `none`"}, nil, func(p *Plan) bool { return len(p.Toolchain.Setup) == 0 && p.Toolchain.Test == nil }},
 		{"none before a note with code", []string{testLine, "- Test: none; `x` is not installed"}, nil, func(p *Plan) bool { return p.Toolchain.Test == nil }},
+		{"none span before further code", []string{"- Setup: none", "- Setup: `none`, `pnpm` is preinstalled", "- Coverage: none", "- Coverage: `none`, no `vitest` provider"}, nil, func(p *Plan) bool { return len(p.Toolchain.Setup) == 0 && p.Toolchain.Coverage == nil }},
 		{"several setup commands", []string{"- Setup: none", "- Setup: `a`, then `b <c>` (note)"}, nil, func(p *Plan) bool { return slices.Equal(p.Toolchain.Setup, []string{"a", "b <c>"}) }},
 		{"setup without a command", []string{"- Setup: none", "- Setup: run it"}, []mark{{"blocking", "toolchain", 7}}, nil},
 		{"line without a value", []string{testLine, "- Test:"}, []mark{{"blocking", "toolchain", 8}}, nil},
@@ -207,6 +208,13 @@ func TestParsePlanVariants(t *testing.T) {
 		{"another bullet", []string{testLine, "  * Test:   `go test ./...`"}, nil, func(p *Plan) bool { return *p.Toolchain.Test == "go test ./..." }},
 		{"nested bullet does not count", []string{"- Lint:", "    - Lint:"}, []mark{{"blocking", "toolchain", 5}}, func(p *Plan) bool { return p.Toolchain.Lint == nil }},
 		{"no format command", []string{"- Format check: `dprint check <files>`", "- Format check: none"}, nil, func(p *Plan) bool { return p.Toolchain.Format == nil }},
+
+		{"test line of a task", []string{"### Task 1: Parser\n", "### Task 1: Parser\n\n**Files:**\n\n- Test: `a_test.go`\n"}, nil, func(p *Plan) bool { return *p.Toolchain.Test == "go test ./..." }},
+		{
+			"test line of a task only", []string{testLine + "\n", "", "### Task 1: Parser\n", "### Task 1: Parser\n\n- Test: `a_test.go`\n"},
+			[]mark{{"blocking", "toolchain", 5}},
+			func(p *Plan) bool { return p.Toolchain.Test == nil },
+		},
 
 		{"no task section", []string{"## Machine-readable tasks", "## Tasks"}, []mark{{"blocking", "tasks_block", 0}}, func(p *Plan) bool { return p.Tasks != nil && p.Waves != nil }},
 		{"no json block", []string{"```json", "```text"}, []mark{{"blocking", "tasks_block", 15}}, nil},

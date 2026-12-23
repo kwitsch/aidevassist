@@ -36,12 +36,12 @@ The file may lie anywhere the session can read, because the command runs as the 
 
 The format is the one taskflow's planner writes. The command reads four parts and ignores the rest.
 
-| Part                        | Rule                                                                                                                                                                                                     |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `## Global Constraints`     | the text below the heading up to the next `##` heading, verbatim                                                                                                                                         |
-| `## Verification toolchain` | five bullet lines `Setup`, `Test`, `Lint`, `Format check`, `Coverage`. A line is `none` or holds its command in backticks; only `Setup` may hold several, in order. Text outside the backticks is a note |
-| `### Task <n>: <title>`     | one heading per task                                                                                                                                                                                     |
-| `## Machine-readable tasks` | the first fenced `json` block below the heading: an array of `{id, title, files, consumes, produces, complexity}`                                                                                        |
+| Part                        | Rule                                                                                                                                                                                                                                               |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `## Global Constraints`     | the text below the heading up to the next `##` heading, verbatim                                                                                                                                                                                   |
+| `## Verification toolchain` | five bullet lines `Setup`, `Test`, `Lint`, `Format check`, `Coverage`. A line is `none` or holds its command in backticks; only `Setup` may hold several, in order. Text outside the backticks is a note. The lines end at the first `###` heading |
+| `### Task <n>: <title>`     | one heading per task                                                                                                                                                                                                                               |
+| `## Machine-readable tasks` | the first fenced `json` block below the heading: an array of `{id, title, files, consumes, produces, complexity}`                                                                                                                                  |
 
 Headings inside fenced code blocks do not count.
 

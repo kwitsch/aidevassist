@@ -19,13 +19,28 @@
 
 Reads the file.
 
+**Files:**
+
+- Create: `plan.go`
+- Test: `plan_test.go`
+
 ### Task 2: Waves
 
 Shares no file with task 1.
 
+**Files:**
+
+- Create: `waves.go`
+- Test: `waves_test.go`
+
 ### Task 3: Command
 
 Uses the parser.
+
+**Files:**
+
+- Modify: `cmd/flow.go`
+- Test: `cmd/flow_test.go`
 
 ## Machine-readable tasks
 

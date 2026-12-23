@@ -173,7 +173,8 @@ func (p *Plan) readConstraints(text string, lines []line) {
 	p.Constraints = text[offset(sec.heading+1):offset(sec.end)]
 }
 
-// readToolchain reads the five lines of the toolchain section. The first line of a name counts.
+// readToolchain reads the five lines of the toolchain section. The first line of a name counts. The
+// lines end at the first "### " heading: a task has its own "- Test:" line.
 func (p *Plan) readToolchain(lines []line) {
 	sec, ok := findSection(lines, toolchainHeading)
 	if !ok {
@@ -194,6 +195,10 @@ func (p *Plan) readToolchain(lines []line) {
 	)
 
 	for i := sec.heading + 1; i < sec.end; i++ {
+		if !lines[i].fenced && strings.HasPrefix(lines[i].text, "### ") {
+			break
+		}
+
 		m := toolchainLine.FindStringSubmatch(lines[i].text)
 		if lines[i].fenced || m == nil {
 			continue
@@ -257,7 +262,7 @@ func toolchainCommands(name, value string) (commands []string, problem string) {
 	switch {
 	case len(spans) == 0:
 		return nil, fmt.Sprintf("the line %q is neither none nor holds a command in backticks", name)
-	case len(spans) == 1 && spans[0] == "none":
+	case spans[0] == "none":
 		return nil, ""
 	case len(spans) > 1 && name != "Setup":
 		return spans, fmt.Sprintf("the line %q holds %d commands; only Setup may hold more than one", name, len(spans))
