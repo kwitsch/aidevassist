@@ -31,7 +31,7 @@ export const commitIn = (command: string, output: unknown): string | undefined =
 export const showArgs = (sha: string): ReadonlyArray<string> => ["git", "show", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--format=%B%x00", sha];
 
 /**
- * The JSON input of `cli gate`. A long text is cut to the size the decision model answers in about two seconds.
+ * The JSON input of `cli gate`. A long text is cut, because the decision model takes longer for a longer text (docs/llm-endpoints.md).
  *
  * @param shown - What git printed for `showArgs`.
  * @returns The input, or undefined when message or diff is empty.
