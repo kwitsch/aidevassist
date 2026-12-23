@@ -959,9 +959,7 @@ configure_repair() {
     log "  removed $key"
   done
   config_check
-  while IFS= read -r line; do
-    case $line in invalid$'\t'*) die "$EXIT_FAILED" "aidevassist config check still reports invalid keys" ;; esac
-  done <<<"$CHECK_OUT"
+  case $'\n'$CHECK_OUT in *$'\n'invalid$'\t'*) die "$EXIT_FAILED" "aidevassist config check still reports invalid keys" ;; esac
 }
 
 # configure_tools: writes the paths of the tools in the installed-tools log. A key named by --set wins; a path that is not executable
