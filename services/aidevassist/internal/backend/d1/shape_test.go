@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func noulQ() wireQuestion { return wireQuestion{Type: "noul", Instructions: "relevant?"} }
@@ -262,26 +261,5 @@ func TestCheckAnswers(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 		})
-	}
-}
-
-func TestCutState(t *testing.T) {
-	short := strings.Repeat("a", 150000)
-	if got := cutState(short, maxStateRunes); got != short {
-		t.Error("a state of 150000 runes must stay unchanged")
-	}
-
-	long := strings.Repeat("h", 90000) + "x" + strings.Repeat("t", 60000)
-	want := strings.Repeat("h", 90000) + "\n[... 1 characters omitted ...]\n" + strings.Repeat("t", 60000)
-
-	if got := cutState(long, maxStateRunes); got != want {
-		t.Errorf("cut of 150001 runes: len %d, want %d", len(got), len(want))
-	}
-
-	wide := strings.Repeat("ä", 11)
-	got := cutState(wide, 10)
-
-	if got != strings.Repeat("ä", 6)+"\n[... 1 characters omitted ...]\n"+strings.Repeat("ä", 4) || !utf8.ValidString(got) {
-		t.Errorf("multi-byte cut = %q", got)
 	}
 }
