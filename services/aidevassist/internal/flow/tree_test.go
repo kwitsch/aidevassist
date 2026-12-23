@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -315,5 +316,56 @@ func TestMoveAcross(t *testing.T) {
 
 	if err := moveAcross(context.Background(), filepath.Join(dir, "missing"), filepath.Join(dir, "x")); err == nil {
 		t.Error("a missing source must be an error")
+	}
+}
+
+func TestChangedFilesAndLines(t *testing.T) {
+	const ten = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+
+	root := newRepo(t, map[string]string{"a b": "1\n2\n3\n", "gone": "g\n", "old": ten, "same": "s\n", "last": "x"})
+	base := runGit(t, root, "rev-parse", "HEAD")
+
+	// A line that starts with "++ " looks like a file header in the diff.
+	shell(t, root, `printf '1\n++ new\n3\n4\n' > 'a b'; rm gone; git mv old new; sed -i 's/^5$/five/' new
+printf 'x\n' > "q\"é"; printf 'y' > last; printf 'n\n' > $'n\nl'; git add -A; `+gitCommit+`-m change`)
+	head := runGit(t, root, "rev-parse", "HEAD")
+
+	// Settings of the user must not change what is parsed.
+	runGit(t, root, "config", "diff.noprefix", "true")
+	runGit(t, root, "config", "color.ui", "always")
+
+	files, err := changedFiles(context.Background(), root, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "files", files, []string{"a b", "last", "n\nl", "new", "q\"é"})
+
+	lines, err := changedLines(context.Background(), root, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string][]int{"a b": {2, 4}, "last": {1}, "n\nl": {1}, "new": {5}, "q\"é": {1}}
+	if !reflect.DeepEqual(lines, want) {
+		t.Errorf("lines = %v, want %v", lines, want)
+	}
+
+	if files, err := changedFiles(context.Background(), root, head, head); err != nil || files == nil || len(files) != 0 {
+		t.Errorf("no change: files = %#v, err = %v", files, err)
+	}
+}
+
+func TestParseChangedLinesRefusesBrokenDiffs(t *testing.T) {
+	for _, diff := range []string{
+		"@@ -1 +1 @@\n-a\n+b\n",
+		"+++ b/a\n@@ nonsense\n",
+		"+++ b/a\n@@ -1 +1,2 @@\n-a\n+b\n",
+		"+++ b/a\n@@ -1 +1 @@\n a\n",
+		"+++ \"b/a\n",
+	} {
+		if lines, err := parseChangedLines(diff); err == nil {
+			t.Errorf("%q: lines = %v, want an error", diff, lines)
+		}
 	}
 }
