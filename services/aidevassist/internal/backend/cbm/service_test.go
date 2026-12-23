@@ -504,6 +504,32 @@ func TestStrictFileTraceRefusesSymbolsOfOtherFiles(t *testing.T) {
 	}
 }
 
+func TestStrictFileTraceTellsNamesApartByCase(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+		if a["qualified_name"] != "Run" {
+			return snippet(a)
+		}
+
+		return map[string]any{"status": "ambiguous", "suggestions": []any{
+			map[string]any{"name": "Run", "qualified_name": "p.a.Run", "file_path": "a.go"},
+			map[string]any{"name": "run", "qualified_name": "p.b.run", "file_path": "b.go"},
+		}}, nil
+	}
+
+	svc := newService(f, st)
+	req := Request{Name: "Run", Path: "a.go", Dir: Inbound, Depth: 1, Limit: 5, StrictFile: true}
+
+	if res, err := svc.Trace(context.Background(), root, req); err != nil || len(res.Hits) != 2 {
+		t.Errorf("exact name in the file: %+v, %v", res, err)
+	}
+
+	req.Path = "b.go"
+	if _, err := svc.Trace(context.Background(), root, req); !errors.Is(err, ErrNotFound) {
+		t.Errorf("exact name in another file: %v, want ErrNotFound", err)
+	}
+}
+
 func TestContainerNarrowsTheCandidates(t *testing.T) {
 	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
 

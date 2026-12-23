@@ -77,6 +77,17 @@ func TestDeclared(t *testing.T) {
 	block := "func foo() {\n}\n\nconst (\n\tX = 1\n)"
 	signature := "def f(\n    a,\n) -> int:\n# note\n    return a\n\ndef g():\n    \"\"\"\n    class of users\n    type of x\n    \"\"\"\n    pass"
 	brace := "main()\n{\n  run\n}"
+	jsdoc := "export function foo() {\n  x()\n}\n\n/**\n * Adds.\n */\nexport function bar() {\n}"
+	oneLine := "const x = 1\n\n/**\n * Adds.\n */"
+	inner := "class A {\n  run() {}\n  /**\n   * y\n   */\n}"
+	goComment := "func foo() {\n}\n/*\n  text\n*/"
+	label := "func f() {\nouter:\n\tfor {\n\t\tbreak outer\n\t}\n}"
+	raw := "func f() {\n\tq := `\nSELECT 1\n`\n\trun(q)\n}"
+	triple := "def f():\n    s = \"\"\"\ntext\n\"\"\"\n    return s"
+	heredoc := "main() {\n  cat <<-'EOF'\nbody\nEOF\n  done_\n}"
+	unclosed := "def f():\n    x = 1 # \"\"\"\n    y = \"\"\"\ndef g():\n    pass"
+	regex := "function f(s) {\n  return s.replace(/`/g, '')\n}\nfunction g() {\n  x\n}"
+	types := "type J [4]int\nvar f [3]int\nvar g <-chan int\ntype M [N]struct{}\nvar p *[4]int"
 
 	cases := []struct {
 		file, text string
@@ -115,6 +126,26 @@ func TestDeclared(t *testing.T) {
 		{"a.ts", "export const enum E {\n  A,\n}", 2, "E", 1},
 		{"a.ts", "function *gen<T>() {\n  yield 1\n}", 2, "gen", 1},
 		{"a.sh", brace, 3, "main", 1},
+		{"a.ts", jsdoc, 6, "", 0},
+		{"a.ts", jsdoc, 7, "", 0},
+		{"a.ts", oneLine, 4, "", 0},
+		{"a.ts", inner, 4, "A", 1},
+		{"a.go", goComment, 4, "", 0},
+		{"a.go", label, 2, "f", 1},
+		{"a.go", label, 4, "f", 1},
+		{"a.go", raw, 3, "f", 1},
+		{"a.go", raw, 5, "f", 1},
+		{"a.py", triple, 3, "f", 1},
+		{"a.py", triple, 5, "f", 1},
+		{"a.sh", heredoc, 3, "main", 1},
+		{"a.sh", heredoc, 5, "main", 1},
+		{"a.py", unclosed, 5, "g", 4},
+		{"a.ts", regex, 5, "g", 4},
+		{"a.go", types, 1, "J", 1},
+		{"a.go", types, 2, "f", 2},
+		{"a.go", types, 3, "g", 3},
+		{"a.go", types, 4, "M", 4},
+		{"a.go", types, 5, "p", 5},
 	}
 
 	for _, c := range cases {
@@ -171,12 +202,15 @@ func TestMapRangesAroundRemovalsInDeclarationLines(t *testing.T) {
 		{"after a blank line in a body", "def f():\n    a\n\n    b", projcfg.LineRange{First: 4, Last: 3}, "f"},
 		{"last statement before the next method", "class A:\n    def a(self):\n        x\n\n    def b(self):\n        y", projcfg.LineRange{First: 4, Last: 3}, "a"},
 		{"whole body", "function f() {\n}", projcfg.LineRange{First: 2, Last: 1}, "f"},
+		{"inside a raw string", "func f() {\n\tq := `\na\nb\n`\n}", projcfg.LineRange{First: 4, Last: 3}, "f"},
 		{"end of a nested function", "function outer() {\n  function inner() {\n    a\n  }\n}", projcfg.LineRange{First: 4, Last: 3}, "inner"},
 	}
 
 	for _, c := range cases {
 		rel := "a.py"
-		if strings.HasPrefix(c.text, "func") {
+		if strings.HasPrefix(c.text, "func f() {\n\t") {
+			rel = "a.go"
+		} else if strings.HasPrefix(c.text, "func") {
 			rel = "a.ts"
 		}
 

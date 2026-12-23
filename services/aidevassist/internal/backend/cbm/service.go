@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -451,10 +452,16 @@ func inFile(narrowed []string, r Request) (names, gaps []string) {
 }
 
 // checkFile makes sure that the unambiguous symbol of a name lies in the file of the request. The
-// trace names no file, so the snippet of the name is asked for it.
+// trace names no file, so the snippet of the name is asked for it. The snippet lookup may ignore the
+// case of the name, so of an ambiguous answer only the exact name counts.
 func (s *Service) checkFile(ctx context.Context, c Caller, project, root string, r Request) error {
 	var sn struct {
-		File string `json:"file_path"`
+		File        string `json:"file_path"`
+		Status      string `json:"status"`
+		Suggestions []struct {
+			Name string `json:"name"`
+			File string `json:"file_path"`
+		} `json:"suggestions"`
 	}
 
 	args := map[string]any{"project": project, "qualified_name": r.Name, "max_lines": 1, "format": "json"}
@@ -462,7 +469,20 @@ func (s *Service) checkFile(ctx context.Context, c Caller, project, root string,
 		return err
 	}
 
-	if sn.File == "" || !sameFile(sn.File, r.Path, root) {
+	var files []string
+
+	if sn.Status == "ambiguous" {
+		for _, sg := range sn.Suggestions {
+			if sg.Name == r.Name {
+				files = append(files, sg.File)
+			}
+		}
+	} else if sn.File != "" {
+		files = []string{sn.File}
+	}
+
+	other := func(file string) bool { return !sameFile(file, r.Path, root) }
+	if len(files) == 0 || slices.ContainsFunc(files, other) {
 		return ErrNotFound
 	}
 
