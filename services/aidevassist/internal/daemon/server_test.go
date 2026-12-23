@@ -204,14 +204,14 @@ func TestProtocolMismatchIsRefused(t *testing.T) {
 }
 
 func TestStatusListsMissingKeys(t *testing.T) {
-	in := start(t, "[decide]\nurl = \"http://d1:1\"\n")
+	in := start(t, "[decide]\nurl = \"http://d1:1\"\n[loop]\nbackend = \"external\"\n")
 
 	var status api.Status
 	if code := in.get(t, "/v1/status", nil, &status); code != http.StatusOK {
 		t.Fatalf("status = %d", code)
 	}
 
-	if strings.Join(status.MissingKeys, ",") != "embed.url" || status.ConfigPath != in.configPath || status.Connections != 1 {
+	if strings.Join(status.MissingKeys, ",") != "llm.url" || status.ConfigPath != in.configPath || status.Connections != 1 {
 		t.Errorf("status = %+v", status)
 	}
 }

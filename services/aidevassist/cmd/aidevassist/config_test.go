@@ -72,7 +72,7 @@ func TestConfigCheckAndSet(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if len(lines) != 2 || lines[0] != "decide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)" || !strings.HasPrefix(lines[1], "embed.url\t") {
+	if len(lines) != 1 || lines[0] != "decide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)" {
 		t.Fatalf("check output = %q", stdout)
 	}
 
@@ -80,14 +80,14 @@ func TestConfigCheckAndSet(t *testing.T) {
 		t.Errorf("line %q: want key, default and prompt", lines[0])
 	}
 
-	// The claude_p decision backend needs no decision endpoint: decide.url is not listed.
+	// The claude_p decision backend needs no decision endpoint: nothing is missing.
 	mustRun(t, "config", "set", "decide.backend", "claude_p")
 
-	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "embed.url\t") || strings.Contains(stdout, "decide.url") {
+	if code, stdout, _ := exec1(t, "config", "check"); code != 0 || stdout != "" {
 		t.Errorf("check with the claude_p backend: exit %d, stdout %q", code, stdout)
 	}
 
-	mustRun(t, "config", "set", "embed.url", "http://embed:8081/v1")
+	mustRun(t, "config", "set", "decide.backend", "typesafe")
 	mustRun(t, "config", "set", "decide.url", "http://d1:8080")
 
 	if code, stdout, stderr := exec1(t, "config", "check"); code != 0 || stdout != "" {
