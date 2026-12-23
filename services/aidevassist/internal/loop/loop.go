@@ -2,13 +2,15 @@
 // the egress policy. claude_p runs a `claude -p` child in the repository; when it fails the
 // controlling session is told to do the work itself ({route:"claude"}). external sends exactly the
 // bytes the egress gate cleared to llm.url, has the decision backend judge the answer, audits the
-// outcome, and runs claude_p once when the request or the judge fails. An egress block sends
-// nothing and routes to claude without trying claude_p: no backend is switched silently. The same
-// holds when the check of a remote decision endpoint blocks the judge: the task was sent then, but
-// its answer stays unjudged and is not returned. With Request.Subagent, claude_p never runs a child
-// and routes the call to claude with the reason subagent. Before either backend is used, a prompt
-// and files over 1 MiB, or a file that cannot be read as a regular file, is refused with
-// ErrInvalidRequest; only a claude_p call with Request.Subagent has no such limit.
+// outcome, and runs claude_p once when the request or the judge fails. Instructions that leave the
+// judge no room for an answer pass the egress checks but are not sent: the call continues as after a
+// judge failure. An egress block sends nothing and routes to claude without trying claude_p: no
+// backend is switched silently. The same holds when the check of a remote decision endpoint blocks the
+// judge: the task was sent then, but its answer stays unjudged and is not returned. With
+// Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
+// subagent. Before either backend is used, a prompt and files over 1 MiB, or a file that cannot be
+// read as a regular file, is refused with ErrInvalidRequest; only a claude_p call with
+// Request.Subagent has no such limit.
 package loop
 
 import (
@@ -63,13 +65,15 @@ var judgeQuestions = map[string]d1.Question{
 }
 
 // Outcomes of a cleared external call: the result of its "sent" audit line, and the fallback
-// labels (llm_failed, judge_rejected, judge_failed).
+// labels (llm_failed, judge_rejected, judge_failed, instructions_too_long). instructions_too_long is
+// a label only: such a call is cleared but never sent, so it has no "sent" line.
 const (
 	resultAccepted        = "accepted"
 	resultRejected        = "rejected"
 	resultJudgeFailed     = "judge_failed"
 	resultLLMFailed       = "llm_failed"
 	fallbackJudgeRejected = "judge_rejected"
+	fallbackTooLong       = "instructions_too_long"
 )
 
 // Request is one generative call.
@@ -144,7 +148,7 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 
 	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req))
 	if err != nil {
-		out.Route, out.Reason = RouteClaude, failureClass(err)
+		out.Route, out.Reason = RouteClaude, FailureClass(err)
 		// The error text is never logged: claude's stderr or an error result can echo the payload.
 		log.Printf("loop: claude_p failed (%s)", out.Reason)
 
@@ -157,7 +161,8 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 }
 
 // external sends the cleared bytes to llm.url, judges the answer and falls back once to claude_p
-// when the request or the judge fails. A judge whose own egress check blocks ends the call without
+// when the request or the judge fails. Cleared instructions that leave the judge no room for an
+// answer take that fallback without being sent. A judge whose own egress check blocks ends the call without
 // the fallback. Only an error of the gate that is not a block is returned.
 func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Request, source string) (*api.LoopOutput, error) {
 	out := &api.LoopOutput{Backend: egress.BackendExternal, Source: source}
@@ -183,6 +188,16 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 		return out, nil
 	}
 
+	// An answer has at least one byte. Without room for it the judge would have to fail, so nothing is
+	// sent. This comes after the gate: a blocked call must not reach claude_p.
+	if len(judgeState(req.Prompt, "")) >= api.MaxRankState {
+		log.Print("loop: external: not sent, the instructions leave the judge no room for an answer")
+
+		out.Fallback = fallbackTooLong
+
+		return l.fallback(ctx, eff, req, out), nil
+	}
+
 	out.Bytes = cleared.Bytes
 
 	reply, err := l.ask(ctx, cleared)
@@ -190,7 +205,7 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 		// Never the error text: it can echo the endpoint's message.
 		class := llm.Class(err)
 		if class == "" {
-			class = failureClass(err)
+			class = FailureClass(err)
 		}
 
 		log.Printf("loop: external: llm failed (%s)", class)
@@ -220,7 +235,7 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 
 		return out, nil
 	case err != nil:
-		log.Printf("loop: external: judge failed (%s)", failureClass(err))
+		log.Printf("loop: external: judge failed (%s)", FailureClass(err))
 		l.sent(cleared, out.Model, resultJudgeFailed)
 
 		out.Fallback = resultJudgeFailed
@@ -251,13 +266,18 @@ func (l *Loop) ask(ctx context.Context, cleared *egress.Cleared) (*llm.Reply, er
 	return client.Chat(ctx, llm.Request{Model: l.Gate.Model, ReasoningEffort: l.LLM.Effort, Messages: []llm.Message{{Role: "user", Content: externalPrompt(cleared)}}})
 }
 
+// judgeState is the text the judge sees.
+func judgeState(instructions, answer string) string {
+	return "Instructions:\n" + instructions + "\n\nAnswer:\n" + answer
+}
+
 // judge asks the decision backend whether answer carries out the instructions. The state holds the
 // instructions and the answer only, never file content, and at most api.MaxRankState bytes. The
 // answer is rejected when it does not follow the instructions (at or below the reject threshold) or
 // surely has a defect (at or above accept), accepted when both defects are ruled out (at or below
 // reject), and uncertain otherwise.
 func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.LoopJudge, error) {
-	state := "Instructions:\n" + instructions + "\n\nAnswer:\n" + answer
+	state := judgeState(instructions, answer)
 	if len(state) > api.MaxRankState {
 		return nil, fmt.Errorf("loop: the judge state takes %d bytes, at most %d are allowed", len(state), api.MaxRankState)
 	}
@@ -297,12 +317,12 @@ func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.Loo
 	return out, nil
 }
 
-// fallback runs claude_p exactly once after a failed external call (with req.Subagent it routes to
-// claude with the reason subagent instead), unless ctx is already done; then the call routes to
-// claude with the reason of ctx.
+// fallback runs claude_p exactly once after a failed or unsent external call (with req.Subagent it
+// routes to claude with the reason subagent instead), unless ctx is already done; then the call
+// routes to claude with the reason of ctx.
 func (l *Loop) fallback(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
 	if err := ctx.Err(); err != nil {
-		out.Route, out.Reason = RouteClaude, failureClass(err)
+		out.Route, out.Reason = RouteClaude, FailureClass(err)
 		log.Printf("loop: external: no time left for the claude_p fallback (%s)", out.Reason)
 
 		return out
@@ -354,8 +374,9 @@ func validate(eff *api.EffectiveConfig, req Request) error {
 	return nil
 }
 
-// failureClass is the reason of a failed child or request.
-func failureClass(err error) string {
+// FailureClass is the reason of a failed child or request: timeout, canceled or failed. It never
+// holds text of the error.
+func FailureClass(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"

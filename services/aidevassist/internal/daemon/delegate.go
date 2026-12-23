@@ -9,12 +9,12 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
-	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -49,22 +49,31 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 		case errors.As(err, &inErr):
 			writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		default:
-			// The error names tool and cause, never the input text.
-			log.Printf("%s: %s", tool, withoutReason(err))
+			// The caller gets the whole error; it can quote the input, so the log gets its class only.
+			log.Printf("%s: %s", tool, errorClass(err))
 			writeError(w, http.StatusBadGateway, api.CodeUpstream, err.Error())
 		}
 	}
 }
 
-// withoutReason is the text of err without the decision endpoint's own reason, which may quote the
-// request.
-func withoutReason(err error) string {
-	var se *d1.StatusError
-	if errors.As(err, &se) {
-		return strings.ReplaceAll(err.Error(), se.Error(), se.Status())
-	}
+// errorClass is what the log says about a failed decision. It returns fixed texts only: the error
+// text can quote the input through the endpoint's reason, claude's output or a model's answer.
+func errorClass(err error) string {
+	var (
+		se      *d1.StatusError
+		blocked *egress.Blocked
+	)
 
-	return err.Error()
+	switch {
+	case errors.As(err, &se):
+		return se.Status()
+	case errors.As(err, &blocked):
+		return "egress blocked by " + blocked.Check
+	case errors.Is(err, d1.ErrCoolingDown):
+		return d1.ErrCoolingDown.Error()
+	default:
+		return loop.FailureClass(err)
+	}
 }
 
 // decodeDelegate reads an api.DelegateRequest[I]: the whole body (at most maxRequestBody) before
