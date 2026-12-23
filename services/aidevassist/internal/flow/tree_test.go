@@ -431,6 +431,51 @@ func TestGitErrorsNameTheCommand(t *testing.T) {
 	}
 }
 
+// unsetenv really removes a variable; the test restores the old value.
+func unsetenv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitEnvironment(t *testing.T) {
+	bin := t.TempDir()
+	writeFile(t, bin, "git", "#!/bin/sh\nenv | grep '^GIT_' | sort\n")
+
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_DIR", "/missing")
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	t.Setenv("GIT_SSH_COMMAND", "ssh -x")
+	unsetenv(t, "GIT_SSH")
+	unsetenv(t, "GIT_SSH_VARIANT")
+	unsetenv(t, "GIT_ASKPASS")
+
+	for sub, want := range map[string]string{
+		"ls-remote": "GIT_SSH_COMMAND=ssh -x\nGIT_TERMINAL_PROMPT=0\n",
+		"status":    "",
+	} {
+		if got, err := git(context.Background(), bin, "", sub); err != nil || got != want {
+			t.Errorf("%s: environment = %q, err = %v, want %q", sub, got, err, want)
+		}
+	}
+
+	t.Setenv("GIT_ASKPASS", "/ask")
+	t.Setenv("GIT_SSH", "/ssh")
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+
+	want := "GIT_ASKPASS=/ask\nGIT_SSH=/ssh\nGIT_SSH_COMMAND=ssh -x\nGIT_SSH_VARIANT=simple\nGIT_TERMINAL_PROMPT=0\n"
+	if got, err := git(context.Background(), bin, "", "ls-remote"); err != nil || got != want {
+		t.Errorf("environment = %q, err = %v, want %q", got, err, want)
+	}
+}
+
 func TestMoveAcross(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "-from/f", "x\n")

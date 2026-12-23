@@ -55,6 +55,11 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 		}
 	}
 
+	// ls-remote is the only subcommand that logs in.
+	if args[0] == "ls-remote" {
+		env = append(env, loginEnv()...)
+	}
+
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
@@ -90,6 +95,20 @@ func gitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 
 	return append(env, "LC_ALL=C")
+}
+
+// loginEnv puts back how the session logs in to a remote. git itself does not prompt; ssh still can,
+// and such a call ends at gitTimeout.
+func loginEnv() []string {
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+
+	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+
+	return env
 }
 
 // exitCode returns the exit code err carries, or -1 when the program did not end by itself.

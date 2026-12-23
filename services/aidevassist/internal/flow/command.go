@@ -30,6 +30,7 @@ type limits struct {
 type output struct {
 	w       io.Writer
 	limit   int
+	tail    int // bytes of the end that are kept; 0: maxTail
 	kept    int
 	last    byte // last byte kept
 	dropped int64
@@ -51,18 +52,26 @@ func (o *output) Write(p []byte) (int, error) {
 	}
 
 	o.end = append(o.end, p...)
-	if len(o.end) > maxTail {
-		o.end = slices.Clone(o.end[len(o.end)-maxTail:])
+	if size := o.tailSize(); len(o.end) > size {
+		o.end = slices.Clone(o.end[len(o.end)-size:])
 	}
 
 	return len(p), nil
+}
+
+func (o *output) tailSize() int {
+	if o.tail > 0 {
+		return o.tail
+	}
+
+	return maxTail
 }
 
 // text returns the end of the output without the rest of a character that was cut in two.
 func (o *output) text() string {
 	end := o.end
 
-	if len(end) == maxTail {
+	if len(end) == o.tailSize() {
 		for i := 0; i < utf8.UTFMax-1 && !utf8.RuneStart(end[0]); i++ {
 			end = end[1:]
 		}
@@ -131,7 +140,8 @@ func runCommand(ctx context.Context, bash, root, command string, timeout time.Du
 	return res, nil
 }
 
-// wait starts cmd with its output going to out, and returns when its process group has ended.
+// wait starts cmd with its output going to out, and returns when its process group has ended. stderr
+// goes to out too, unless the caller set cmd.Stderr.
 func wait(ctx context.Context, cmd *exec.Cmd, out io.Writer, timeout, grace time.Duration) commandResult {
 	var res commandResult
 
@@ -146,7 +156,11 @@ func wait(ctx context.Context, cmd *exec.Cmd, out io.Writer, timeout, grace time
 
 	defer func() { _ = pr.Close() }()
 
-	cmd.Stdout, cmd.Stderr = pw, pw
+	cmd.Stdout = pw
+	if cmd.Stderr == nil {
+		cmd.Stderr = pw
+	}
+
 	res.err = proc.Start(cmd)
 	_ = pw.Close() // the child has its own copy
 
