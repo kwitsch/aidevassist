@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 // Class says who may set a key.
@@ -21,6 +23,9 @@ const (
 	Policy Class = "policy"
 	// Tuning keys are budgets and timeouts. A project may set them within the daemon's bounds.
 	Tuning Class = "tuning"
+	// Restrict keys only narrow what is allowed. A project adds to the daemon's list and cannot
+	// remove from it.
+	Restrict Class = "restrict"
 )
 
 // Kind is the value type of a key.
@@ -108,6 +113,8 @@ var schema = []Key{
 	{Name: "advise.external.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "egress.tracked_only", Class: Strict, Kind: KindBool, Default: true},
 	{Name: "egress.gitleaks", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "data_classes.c2", Class: Restrict, Kind: KindStrings, Default: []string{}, check: checkPatterns},
+	{Name: "data_classes.c3", Class: Restrict, Kind: KindStrings, Default: []string{"**/.env*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*"}, check: checkPatterns},
 	{Name: "project.file", Class: Strict, Default: ".aidevassist.toml", check: checkFileName},
 	{Name: "project.require_trust", Class: Strict, Kind: KindBool, Default: true},
 	{Name: "gates.accept", Class: Strict, Kind: KindFloat, Default: 0.85, check: checkUnitInterval},
@@ -402,6 +409,17 @@ func checkUnitInterval(v any) error {
 func checkBudget(v any) error {
 	if f := v.(float64); f <= 0 || f > 20 {
 		return errors.New("must be above 0 and at most 20")
+	}
+
+	return nil
+}
+
+// checkPatterns checks the patterns of a data class.
+func checkPatterns(v any) error {
+	for _, pattern := range v.([]string) {
+		if err := dataclass.Check(pattern); err != nil {
+			return fmt.Errorf("pattern %q: %w", pattern, err)
+		}
 	}
 
 	return nil

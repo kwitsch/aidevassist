@@ -651,3 +651,85 @@ func TestLoopBackendRoute(t *testing.T) {
 		t.Errorf("advise.backend enum = %v, want %v", advise.Enum, want)
 	}
 }
+
+func TestDataClassKeys(t *testing.T) {
+	cfg := Defaults()
+
+	for name, want := range map[string][]string{
+		"data_classes.c2": {},
+		"data_classes.c3": {"**/.env*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*"},
+	} {
+		k, ok := Lookup(name)
+		if !ok || k.Class != Restrict || k.Kind != KindStrings {
+			t.Fatalf("%s = %+v, %v; want a list key of class restrict", name, k, ok)
+		}
+
+		if got := cfg.Strings(name); !slices.Equal(got, want) {
+			t.Errorf("default of %s = %q, want %q", name, got, want)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := Set(path, "data_classes.c3", "secrets, deploy/*.tfvars"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	// A daemon value replaces the default, as for every key.
+	if got := cfg.Strings("data_classes.c3"); !slices.Equal(got, []string{"secrets", "deploy/*.tfvars"}) {
+		t.Errorf("data_classes.c3 = %q", got)
+	}
+}
+
+func TestDataClassPatternsAreChecked(t *testing.T) {
+	for content, want := range map[string]string{
+		"c3 = [\"ok\", \"a?.pem\"]": `"a?.pem": ? is not supported, use * instead`,
+		"c2 = [\"/etc\"]":           `"/etc"`,
+		"c2 = [\"\"]":               "must not be empty",
+		"c2 = \"docs\"":             "expected a list of strings",
+		"c2 = [1]":                  "expected a list of strings",
+		"c1 = [\"docs\"]":           "unknown key",
+	} {
+		if _, err := Load(write(t, "[data_classes]\n"+content+"\n")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want an error with %q", content, err, want)
+		}
+	}
+}
+
+func TestRemoteEndpoints(t *testing.T) {
+	load := func(t *testing.T, backend, egress, decide, embed string) *Config {
+		t.Helper()
+
+		cfg, err := Load(write(t, "[decide]\nbackend = \""+backend+"\"\negress = \""+egress+"\"\nurl = \""+decide+"\"\n[embed]\nurl = \""+embed+"\"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cfg
+	}
+
+	const near, far = "http://127.0.0.1:1", "http://192.0.2.1:1"
+
+	if c := Defaults(); c.DecideRemote() || c.EmbedRemote() {
+		t.Error("the default endpoints are remote")
+	}
+
+	// The host alone decides: decide.egress switches the secret scan, not the classes.
+	for _, egress := range []string{"auto", "on", "off"} {
+		if c := load(t, "typesafe", egress, far, near); !c.DecideRemote() || c.EmbedRemote() {
+			t.Errorf("%s, remote decide.url: %v, %v", egress, c.DecideRemote(), c.EmbedRemote())
+		}
+
+		if c := load(t, "typesafe", egress, near, far); c.DecideRemote() || !c.EmbedRemote() {
+			t.Errorf("%s, remote embed.url: %v, %v", egress, c.DecideRemote(), c.EmbedRemote())
+		}
+
+		if load(t, "claude_p", egress, far, near).DecideRemote() {
+			t.Errorf("%s: claude_p uses no decide.url", egress)
+		}
+	}
+}

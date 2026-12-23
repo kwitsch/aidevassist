@@ -282,8 +282,16 @@ func (c *Config) DecideEgress() bool {
 		return false
 	}
 
-	return !loopback(c.String("decide.url"))
+	return c.DecideRemote()
 }
+
+// DecideRemote reports whether decision requests go to a decide.url on another machine.
+func (c *Config) DecideRemote() bool {
+	return c.String("decide.backend") == backendTypesafe && !loopback(c.String("decide.url"))
+}
+
+// EmbedRemote reports whether embed.url is on another machine.
+func (c *Config) EmbedRemote() bool { return !loopback(c.String("embed.url")) }
 
 // loopback reports whether the host of raw is localhost or a loopback IP address. No name is
 // resolved; anything that is not clearly loopback is not.
