@@ -1,15 +1,15 @@
 # `build-task`: which parts can be tools
 
-As of: 2026-12-23 · Status: analysis; `aidevassist flow plan_load` is implemented, the other specs are drafts · Looked at: taskflow 4.0.3 (`skills/build-task` with the skills, workflow scripts, agents and `bin/` scripts it runs)
+As of: 2026-12-23 · Status: analysis; `aidevassist flow plan_load` and `aidevassist flow verify` are implemented, the other specs are drafts · Looked at: taskflow 4.0.3 (`skills/build-task` with the skills, workflow scripts, agents and `bin/` scripts it runs)
 
-`build-task` of the taskflow plugin runs a task through design, spec, plan, implementation, review and ship. This page goes through its steps, says for each who does the work today, and names the steps that a tool of `aidevassist` can take over. Every proposed tool has a spec in [specs/](specs/); that of `plan_load` is implemented, the others are drafts. The work items are in the open list of [handover.md](handover.md).
+`build-task` of the taskflow plugin runs a task through design, spec, plan, implementation, review and ship. This page goes through its steps, says for each who does the work today, and names the steps that a tool of `aidevassist` can take over. Every proposed tool has a spec in [specs/](specs/); those of `plan_load` and `verify` are implemented, the others are drafts. The work items are in the open list of [handover.md](handover.md).
 
 ## Result
 
 | Tool                          | Kind            | Takes over                                                                                                         | Spec                            |
 | ----------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
 | `plan_load` (implemented)     | session command | the plan loader agent, the wave computation and the structural half of the plan check                              | [plan_load](specs/plan_load.md) |
-| `verify`                      | session command | the verification gate: two or three agent runs on Sonnet that run commands and copy their output                   | [verify](specs/verify.md)       |
+| `verify` (implemented)        | session command | the verification gate: two or three agent runs on Sonnet that run commands and copy their output                   | [verify](specs/verify.md)       |
 | `size`                        | daemon tool     | the size agent, taskflow's `size-task` tool with its jev-api dependency, and the planner's complexity hint         | [size](specs/size.md)           |
 | `ci`                          | session command | the CI monitor: up to six agent rounds that sleep, poll and copy logs                                              | [ci](specs/ci.md)               |
 | `merge`                       | session command | the merger agent of every wave with more than one task                                                             | [merge](specs/merge.md)         |
@@ -142,5 +142,5 @@ The files of a run live in the session scratchpad and are gone after the session
 ## What this does not show
 
 - No cost was measured. The table counts dispatches from the scripts; what a run really spends on the "hands" agents needs the transcripts of real runs.
-- The specs except that of `plan_load` are drafts. Each one lists its open questions, and several of them are about Claude Code (sandbox, permissions of a Bash call) and must be settled with a live session before code is written.
+- The specs except those of `plan_load` and `verify` are drafts. Each one lists its open questions, and several of them are about Claude Code (sandbox, permissions of a Bash call) and must be settled with a live session before code is written.
 - Using the tools means changing taskflow, which lives in another repository. Until then a session can call them by hand.
