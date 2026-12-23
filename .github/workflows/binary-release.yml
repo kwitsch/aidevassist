@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,6 +44,12 @@ jobs:
           cp install/install.sh dist/install.sh
           (cd dist && sha256sum -- *.tar.gz install.sh > checksums.txt)
 
+      # Before publishing: a release never exists without its attestations
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,6 +57,9 @@ jobs:
 
   check:
     needs: release
+    permissions:
+      contents: read
+      attestations: read
     uses: ./.github/workflows/release-check.yml
     with:
       version: ${{ github.ref_name }}
