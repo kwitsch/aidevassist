@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 // planInput returns the JSON input that names path.
@@ -152,7 +155,179 @@ func TestFlowReportsBrokenStreams(t *testing.T) {
 }
 
 func TestHelpNamesFlow(t *testing.T) {
-	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "flow plan_load") {
-		t.Errorf("help = %q", stdout)
+	_, stdout, _ := exec1(t, "help")
+
+	for _, name := range []string{"flow plan_load", "flow verify"} {
+		if !strings.Contains(stdout, name) {
+			t.Errorf("help = %q, want it to name %q", stdout, name)
+		}
+	}
+}
+
+// verifyRepo makes the working directory a repository with one commit on main and returns it.
+func verifyRepo(t *testing.T) string {
+	t.Helper()
+
+	// The command must not need a daemon.
+	t.Setenv("AIDEVASSIST_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
+
+	root := t.TempDir()
+	t.Chdir(root)
+
+	if err := os.WriteFile("a.txt", []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "-A"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	return root
+}
+
+// verifyInput returns the input of a baseline run with a test command.
+func verifyInput(t *testing.T, test string, more map[string]any) string {
+	t.Helper()
+
+	in := map[string]any{
+		"branch": "main", "label": "l",
+		"toolchain": map[string]any{"setup": []string{}, "test": test, "lint": nil, "format": "fmt <files> && true", "coverage": nil},
+	}
+	for key, value := range more {
+		in[key] = value
+	}
+
+	data, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
+}
+
+func TestFlowVerify(t *testing.T) {
+	root := verifyRepo(t)
+	file := filepath.Join(t.TempDir(), "file")
+
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	valid := verifyInput(t, "true", nil)
+
+	cases := []struct {
+		name, input string
+		code        int
+		want        string // status for exit 0, else a part of stderr
+	}{
+		{"green", valid, 0, "green"},
+		{"red", verifyInput(t, "exit 1", nil), 0, "red"},
+		{"blocked", verifyInput(t, "true", map[string]any{"branch": "other"}), 0, "blocked"},
+		{"dry run", verifyInput(t, "true", map[string]any{"dry_run": true}), 0, "dry_run"},
+
+		{"empty object", `{}`, exitUsage, "exactly one of plan and toolchain"},
+		{"null", `null`, exitUsage, "exactly one of plan and toolchain"},
+		{"no JSON", ``, exitUsage, "not valid JSON"},
+		{"unknown field", verifyInput(t, "true", map[string]any{"mode": "fast"}), exitUsage, "mode"},
+		{"toolchain without its keys", verifyInput(t, "true", map[string]any{"toolchain": map[string]any{}}), exitUsage, `"setup" is missing`},
+		{"trailing data", valid + `{}`, exitUsage, "after the JSON object"},
+		{"too much input", valid + strings.Repeat(" ", maxCLIInput), exitUsage, "larger than 1 MiB"},
+		{"bad label", verifyInput(t, "true", map[string]any{"label": "a b"}), exitUsage, "label"},
+
+		{"out below a file", verifyInput(t, "true", map[string]any{"out": filepath.Join(file, "out")}), exitFailure, "out"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withStdin(t, c.input)
+
+			code, stdout, stderr := exec1(t, "flow", "verify")
+			if code != c.code {
+				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
+			}
+
+			if c.code != 0 {
+				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow verify: ") || !strings.Contains(stderr, c.want) {
+					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.want)
+				}
+
+				return
+			}
+
+			var out struct{ Status, Result string }
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want || stderr != "" {
+				t.Fatalf("stdout = %s, stderr = %q, err = %v, want status %q", stdout, stderr, err, c.want)
+			}
+
+			if !strings.Contains(stdout, "fmt <files> && true") && c.want != "blocked" {
+				t.Errorf("stdout = %s, want the command unescaped", stdout)
+			}
+
+			if out.Result == "" {
+				return
+			}
+
+			if data, err := os.ReadFile(out.Result); err != nil || string(data) != stdout {
+				t.Errorf("result file = %s, err = %v, want the output", data, err)
+			}
+		})
+	}
+
+	if out, err := exec.Command("git", "-C", root, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
+		t.Errorf("status = %q, err = %v, want a clean tree", out, err)
+	}
+}
+
+func TestFlowVerifyBrokenStreams(t *testing.T) {
+	root := verifyRepo(t)
+
+	var stdout, stderr bytes.Buffer
+
+	if code := runFlow([]string{"verify"}, strings.NewReader(verifyInput(t, "true", nil)), brokenWriter{}, &stderr); code != exitFailure || !strings.Contains(stderr.String(), "pipe closed") {
+		t.Errorf("broken stdout: exit code = %d, stderr = %q", code, stderr.String())
+	}
+
+	if _, err := os.Stat(filepath.Join(root, ".git", "aidevassist", "out", "verify-main-l.json")); err != nil {
+		t.Errorf("the result file must exist: %v", err)
+	}
+
+	stderr.Reset()
+
+	broken := iotest.ErrReader(errors.New("stdin was read"))
+	if code := runFlow([]string{"verify", "extra"}, broken, &stdout, &stderr); code != exitUsage || strings.Contains(stderr.String(), "stdin was read") {
+		t.Errorf("a usage error must not read stdin: exit code = %d, stderr = %q", code, stderr.String())
+	}
+}
+
+func TestFlowVerifySignal(t *testing.T) {
+	root := verifyRepo(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+
+	// The marker exists only while the command runs, when the signal is already handled.
+	go func() {
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(marker); err == nil {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGHUP) // the exit code below shows a failure
+
+				return
+			}
+		}
+	}()
+
+	withStdin(t, verifyInput(t, "echo x >> a.txt; echo > "+marker+"; sleep 60", map[string]any{"timeout_ms": 30_000}))
+
+	code, stdout, stderr := exec1(t, "flow", "verify")
+	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "interrupted") {
+		t.Errorf("exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	if data, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(data) != "a\n" {
+		t.Errorf("a.txt = %q, err = %v, want it restored", data, err)
 	}
 }

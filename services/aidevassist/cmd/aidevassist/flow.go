@@ -2,27 +2,40 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/flow"
 )
 
-const flowUsage = "usage: aidevassist flow plan_load   (input: JSON from stdin)"
+const flowUsage = "usage: aidevassist flow plan_load|verify   (input: JSON from stdin)"
 
 // runFlow runs a session command: a step of a build-task run with the rights of the session and
-// without the daemon. Bad input is a usage error, so that a caller can tell it from a file that
-// cannot be read. A plan with blocking findings is a result, not a failure.
+// without the daemon. Bad input is a usage error, so that a caller can tell it from a command that
+// has no result. A plan with blocking findings or a red run is a result, not a failure.
 func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) != 1 || args[0] != "plan_load" {
-		fmt.Fprintln(stderr, flowUsage)
-
-		return exitUsage
+	if len(args) == 1 {
+		switch args[0] {
+		case "plan_load":
+			return runPlanLoad(stdin, stdout, stderr)
+		case "verify":
+			return runVerify(stdin, stdout, stderr)
+		}
 	}
 
+	fmt.Fprintln(stderr, flowUsage)
+
+	return exitUsage
+}
+
+func runPlanLoad(stdin io.Reader, stdout, stderr io.Writer) int {
 	path, err := readPlanInput(stdin)
 	if err != nil {
 		fmt.Fprintf(stderr, "aidevassist flow plan_load: %v\n", err)
@@ -32,9 +45,7 @@ func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	plan, err := flow.LoadPlan(path)
 	if err == nil {
-		enc := json.NewEncoder(stdout)
-		enc.SetEscapeHTML(false) // the reader is often a model: <files> and && stay as in the plan
-		err = enc.Encode(plan)
+		err = writeFlowOutput(stdout, plan)
 	}
 
 	if err != nil {
@@ -46,30 +57,67 @@ func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runVerify(stdin io.Reader, stdout, stderr io.Writer) int {
+	var in flow.VerifyInput
+
+	err := decodeFlowInput(stdin, &in)
+	if err == nil {
+		err = in.Check()
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "aidevassist flow verify: %v\n", err)
+
+		return exitUsage
+	}
+
+	result, err := verifyHere(in)
+	if err == nil {
+		err = writeFlowOutput(stdout, result)
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "aidevassist flow verify: %v\n", err)
+
+		return exitFailure
+	}
+
+	return 0
+}
+
+// verifyHere verifies the checkout of the working directory. A signal ends the running command; the
+// tree is cleaned before the call returns.
+func verifyHere(in flow.VerifyInput) (*flow.VerifyResult, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+
+	return flow.Verify(ctx, dir, in)
+}
+
+func writeFlowOutput(stdout io.Writer, v any) error {
+	data, err := flow.EncodeJSON(v)
+	if err != nil {
+		return err
+	}
+
+	_, err = stdout.Write(data)
+
+	return err
+}
+
 // readPlanInput decodes {"plan": "<absolute path>"} strictly and returns the path.
 func readPlanInput(r io.Reader) (string, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxCLIInput+1))
-	if err != nil {
-		return "", fmt.Errorf("read the input: %w", err)
-	}
-
-	if len(data) > maxCLIInput {
-		return "", errors.New("the input is larger than 1 MiB")
-	}
-
 	var in struct {
 		Plan string `json:"plan"`
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(&in); err != nil {
-		return "", fmt.Errorf("the input is not valid JSON for this command: %w", err)
-	}
-
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return "", errors.New("the input holds data after the JSON object")
+	if err := decodeFlowInput(r, &in); err != nil {
+		return "", err
 	}
 
 	if !filepath.IsAbs(in.Plan) {
@@ -77,4 +125,30 @@ func readPlanInput(r io.Reader) (string, error) {
 	}
 
 	return in.Plan, nil
+}
+
+// decodeFlowInput decodes one JSON object of at most 1 MiB into in and refuses unknown fields and
+// data after the object.
+func decodeFlowInput(r io.Reader, in any) error {
+	data, err := io.ReadAll(io.LimitReader(r, maxCLIInput+1))
+	if err != nil {
+		return fmt.Errorf("read the input: %w", err)
+	}
+
+	if len(data) > maxCLIInput {
+		return errors.New("the input is larger than 1 MiB")
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(in); err != nil {
+		return fmt.Errorf("the input is not valid JSON for this command: %w", err)
+	}
+
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("the input holds data after the JSON object")
+	}
+
+	return nil
 }

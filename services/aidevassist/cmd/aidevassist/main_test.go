@@ -43,6 +43,8 @@ func TestExitCodes(t *testing.T) {
 		{"flow without subcommand", []string{"flow"}, exitUsage, "usage: aidevassist flow plan_load"},
 		{"flow unknown subcommand", []string{"flow", "nope"}, exitUsage, "usage: aidevassist flow plan_load"},
 		{"flow plan_load extra arg", []string{"flow", "plan_load", "extra"}, exitUsage, "usage: aidevassist flow plan_load"},
+		{"flow names verify", []string{"flow"}, exitUsage, "plan_load|verify"},
+		{"flow verify extra arg", []string{"flow", "verify", "extra"}, exitUsage, "usage: aidevassist flow plan_load|verify"},
 	}
 
 	for _, c := range cases {
