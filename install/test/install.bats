@@ -5,6 +5,7 @@ setup() {
   SCRIPT="$BATS_TEST_DIRNAME/../install.sh"
   BIN="$BATS_TEST_TMPDIR/bin"
   export HOME="$BATS_TEST_TMPDIR/home" TMPDIR="$BATS_TEST_TMPDIR/tmp"
+  MARKER="$HOME/.local/state/aidevassist/restart-pending"
   unset XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
   mkdir -p "$BIN" "$HOME" "$TMPDIR"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
@@ -308,9 +309,11 @@ file_sha() {
   printf '%s\n' "${sum%% *}"
 }
 
-# systemctl_stub [<failing subcommand>]: logs every call to systemctl.log and order.log (and to systemctl.bin while ~/.local/bin/aidevassist exists);
-# is-enabled succeeds only while systemctl.enabled exists, is-active only while systemctl.active exists (tests create the files);
-# the named subcommand (for example daemon-reload) exits 1.
+# systemctl_stub [<failing subcommand>]: logs every call to systemctl.log and order.log (and to systemctl.bin while ~/.local/bin/aidevassist exists).
+# Tests create the control files: is-enabled succeeds only while systemctl.enabled exists; is-active of the service only while
+# systemctl.active exists; is-active of the socket only while systemctl.enabled exists and systemctl.socket-down does not (an enabled
+# socket that systemd gave up on). A successful `start aidevassist.socket` deletes systemctl.socket-down.
+# The named subcommand (for example daemon-reload) exits 1.
 systemctl_stub() {
   stub systemctl "echo \"\$*\" >>'$BATS_TEST_TMPDIR/systemctl.log'
 echo \"systemctl \$*\" >>'$BATS_TEST_TMPDIR/order.log'
@@ -318,8 +321,17 @@ if [ -e \"\$HOME/.local/bin/aidevassist\" ]; then echo \"\$*\" >>'$BATS_TEST_TMP
 case \"\$*\" in
   '--user ${1:-no-such-command}'*) exit 1 ;;
   '--user is-enabled'*) [ -e '$BATS_TEST_TMPDIR/systemctl.enabled' ] ;;
+  '--user is-active'*aidevassist.socket) [ -e '$BATS_TEST_TMPDIR/systemctl.enabled' ] && [ ! -e '$BATS_TEST_TMPDIR/systemctl.socket-down' ] ;;
   '--user is-active'*) [ -e '$BATS_TEST_TMPDIR/systemctl.active' ] ;;
+  '--user start aidevassist.socket') rm -f '$BATS_TEST_TMPDIR/systemctl.socket-down' ;;
 esac"
+}
+
+# systemctl_calls <arguments>: how often systemctl was called with exactly these arguments.
+systemctl_calls() {
+  local n
+  n=$(grep -cxF -- "$1" "$BATS_TEST_TMPDIR/systemctl.log" || true)
+  printf '%s\n' "$n"
 }
 
 # tool_lines: the installed-tools log without its units line, so tool assertions stay about tools.
@@ -1312,7 +1324,8 @@ exit 0"
   [[ "$output" == *"aidevassist 0.1.0 unchanged"* ]]
   [[ "$output" == *"aidevassist.socket unchanged"* ]]
   [[ "$output" == *"aidevassist.service unchanged"* ]]
-  refute_grep 'daemon-reload|enable --now|restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'daemon-reload|enable --now|restart|--user (start|reset-failed)' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
   [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
 }
 
@@ -1732,36 +1745,161 @@ calls_of() {
   install --yes --no-plugin --set decide.url=http://x
   [ "$status" -eq 0 ]
   [ "$(calls_of '^config set')" -eq "$first" ]
-  refute_grep 'reload|restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  refute_grep 'reload|restart|--user (start|reset-failed)' "$BATS_TEST_TMPDIR/systemctl.log"
   step tools unchanged
   step aidevassist unchanged
   step units unchanged
   step config unchanged
 }
 
-@test "a changed configuration reloads an active service once, on top of the restart of install_units" {
+# installed_before: a completed installation with a logging systemctl stub; the logs are empty afterwards.
+installed_before() {
   systemctl_stub
-  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
-  install --set decide.url=http://x
+  install
   [ "$status" -eq 0 ]
-  [ "$(grep -cx -- '--user reload aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log")" -eq 1 ]
-  [ "$(grep -c -- '--user restart' "$BATS_TEST_TMPDIR/systemctl.log")" -eq 1 ]
-}
-
-@test "a changed configuration does not reload a service that is not active" {
-  systemctl_stub
   touch "$BATS_TEST_TMPDIR/systemctl.enabled"
-  install --set decide.url=http://x
-  [ "$status" -eq 0 ]
-  refute_grep 'reload aidevassist' "$BATS_TEST_TMPDIR/systemctl.log"
+  clear_logs
 }
 
-@test "a failing reload exits 1" {
-  systemctl_stub reload
-  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+clear_logs() {
+  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  : >"$ORDER_LOG"
+}
+
+@test "a changed binary and a changed configuration give one restart, after the last config set, and no reload of the service" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  fake_release 0.2.0 amd64
+  install --set decide.url=http://x
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
+  [ "$(last_order_line '^aidevassist config set')" -lt "$(order_line '^systemctl --user restart aidevassist.service$')" ]
+  refute_grep 'reload aidevassist' "$BATS_TEST_TMPDIR/systemctl.log"
+  [[ "$output" == *"  aidevassist.service restarted"* ]]
+  [ ! -e "$MARKER" ]
+}
+
+@test "a changed configuration alone restarts an active service once and does not reload it" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  install --set decide.url=http://x
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
+  [ "$(last_order_line '^aidevassist config set')" -lt "$(order_line '^systemctl --user restart aidevassist.service$')" ]
+  refute_grep 'reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
+@test "an inactive service with a listening socket is neither restarted nor is its socket started" {
+  installed_before
+  install --set decide.url=http://x
+  [ "$status" -eq 0 ]
+  refute_grep '--user (restart|start|reset-failed|enable|reload)' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
+@test "a failing restart exits 1 and the next run restarts the active service" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  systemctl_stub restart
   install --set decide.url=http://x
   [ "$status" -eq 1 ]
-  [[ "$output" == *"systemctl --user reload aidevassist.service failed"* ]]
+  [[ "$output" == *"systemctl --user restart aidevassist.service failed"* ]]
+  [ -e "$MARKER" ]
+  systemctl_stub
+  clear_logs
+  install
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
+  [ ! -e "$MARKER" ]
+}
+
+@test "a run that ends with exit 3 after a binary change leaves the restart to the next run" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  fake_release 0.2.0 amd64
+  seed_required decide.url http://d1 'Decide URL'
+  install
+  [ "$status" -eq 3 ]
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ -e "$MARKER" ]
+  # the value comes from elsewhere, so only the marker of the binary can cause the restart
+  printf 'decide.url\thttp://x\n' >>"$BATS_TEST_TMPDIR/fake.config"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"aidevassist 0.2.0 unchanged"* ]]
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
+  [ ! -e "$MARKER" ]
+}
+
+@test "a fresh installation that ends with exit 3 leaves the socket disabled and the next run enables it" {
+  systemctl_stub
+  seed_required decide.url http://d1 'Decide URL'
+  install
+  [ "$status" -eq 3 ]
+  refute_grep '--user (enable|start|restart)' "$BATS_TEST_TMPDIR/systemctl.log"
+  install --set decide.url=http://x
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user enable --now aidevassist.socket')" -eq 1 ]
+  [ ! -e "$MARKER" ]
+}
+
+@test "a restart marker that cannot be written exits 1 before the binary is replaced" {
+  mkdir -p "$HOME/.local"
+  printf 'a file\n' >"$HOME/.local/state"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not write $MARKER"* ]]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+}
+
+@test "socket: a run with nothing to change starts an enabled socket that is down" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.socket-down"
+  install
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user reset-failed aidevassist.service aidevassist.socket')" -eq 1 ]
+  [ "$(systemctl_calls '--user start aidevassist.socket')" -eq 1 ]
+  [ "$(order_line '^systemctl --user reset-failed ')" -lt "$(order_line '^systemctl --user start ')" ]
+  refute_grep 'restart|enable --now' "$BATS_TEST_TMPDIR/systemctl.log"
+  [[ "$output" == *"  aidevassist.socket started"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/systemctl.socket-down" ]
+}
+
+@test "socket: after a failing restart that left the service and the socket down the next run starts the socket" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  systemctl_stub restart
+  install --set decide.url=http://x
+  [ "$status" -eq 1 ]
+  systemctl_stub
+  rm "$BATS_TEST_TMPDIR/systemctl.active"
+  touch "$BATS_TEST_TMPDIR/systemctl.socket-down"
+  clear_logs
+  install
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user start aidevassist.socket')" -eq 1 ]
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
+@test "socket: a failing start exits 1 naming the command and the marker stays" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.socket-down"
+  systemctl_stub start
+  install --set decide.url=http://x
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"systemctl --user start aidevassist.socket failed"* ]]
+  [ -e "$MARKER" ]
+}
+
+@test "socket: a failing reset-failed is ignored, the start decides" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.socket-down"
+  systemctl_stub reset-failed
+  install
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user start aidevassist.socket')" -eq 1 ]
 }
 
 # tty_install <answers> [<install.sh option>...]: runs install.sh on a pseudo terminal (util-linux script) and feeds the answers
@@ -1873,6 +2011,14 @@ order_line() {
   printf '%s\n' "${hit%%:*}"
 }
 
+# last_order_line <ere>: the number of the last line of order.log that matches; fails when there is none.
+last_order_line() {
+  local hit
+  hit=$(grep -nE -- "$1" "$ORDER_LOG" | tail -n 1)
+  [ -n "$hit" ] || return 1
+  printf '%s\n' "${hit%%:*}"
+}
+
 # install_fake_node: node, npm and npx come from the install script (the fake archive) instead of the node stub.
 install_fake_node() {
   rm "$BIN/node"
@@ -1893,13 +2039,13 @@ install_fake_node() {
   install --yes
   [ "$status" -eq 0 ]
   units=$(order_line '^systemctl --user enable --now')
-  configure=$(order_line '^aidevassist config set')
+  configure=$(last_order_line '^aidevassist config set')
   lsp=$(order_line '^aidevassist lsp warm')
   plugin=$(order_line '^claude plugin install')
   health=$(order_line '^aidevassist cli health')
   doctor=$(order_line '^aidevassist doctor')
-  [ "$units" -lt "$configure" ]
-  [ "$configure" -lt "$lsp" ]
+  [ "$configure" -lt "$units" ]
+  [ "$units" -lt "$lsp" ]
   [ "$lsp" -lt "$plugin" ]
   [ "$plugin" -lt "$health" ]
   [ "$health" -lt "$doctor" ]

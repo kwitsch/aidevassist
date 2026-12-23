@@ -89,7 +89,6 @@ TO_INSTALL=()
 PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
-BINARY_CHANGED=0
 SUMMARY=()       # "name<TAB>state" per step, filled by record_step
 CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
 CONFIG_ERROR=""  # message of the last failed config set
@@ -741,12 +740,26 @@ install_tools() {
   for tool in "${TO_INSTALL[@]}"; do place_tool "$tool"; done
 }
 
+# restart_marker: path of the file that says a daemon restart is due. It lies next to the installed-tools log.
+restart_marker() {
+  local log
+  log=$(tools_log)
+  printf '%s\n' "${log%/*}/restart-pending"
+}
+
+# mark_restart: records that the running daemon has to be restarted. Called before each change that needs it, so that a run that stops
+# after the change leaves the restart to the next run (start_units removes the file). A failure ends the installation (exit 1).
+mark_restart() {
+  local marker
+  marker=$(restart_marker)
+  { mkdir -p "${marker%/*}" && : >"$marker"; } || die "$EXIT_FAILED" "could not write $marker"
+}
+
 # install_binary: stages the release binary next to its target, checks that it reports the release version, then moves it
 # into place (the probe runs next to the target because the temporary directory may be mounted noexec). A byte-equal
-# installed binary is left alone. Sets BINARY_CHANGED.
+# installed binary is left alone. Marks a restart before the replacement.
 install_binary() {
   local bin="$HOME/.local/bin" staged="$HOME/.local/bin/.aidevassist.new" had=0
-  BINARY_CHANGED=0
   if [ -e "$bin/aidevassist" ] && [ -x "$bin/aidevassist" ] && cmp -s "$DL_DIR/release/aidevassist" "$bin/aidevassist"; then
     log "  aidevassist ${VERSION#v} unchanged"
     record_step aidevassist unchanged
@@ -760,8 +773,8 @@ install_binary() {
     rm -f -- "$staged"
     die "$EXIT_FAILED" "the downloaded aidevassist does not report version ${VERSION#v}"
   fi
+  mark_restart
   mv -fT "$staged" "$bin/aidevassist"
-  BINARY_CHANGED=1
   if [ "$had" = 1 ]; then
     log "  aidevassist ${VERSION#v} updated${INSTALLED_VERSION:+ (was $INSTALLED_VERSION)}"
     record_step aidevassist updated
@@ -776,9 +789,9 @@ user_systemctl() {
   systemctl --user "$@" </dev/null || die "$EXIT_FAILED" "systemctl --user $* failed"
 }
 
-# install_units: replaces only the unit files that differ from the release (stage next to the target, then mv -f), reloads systemd
-# when a file changed, enables and starts the socket unless it is enabled, and restarts the service when the binary or a unit
-# changed and the service is active. The units line of the installed-tools log is written last and only when its value changes.
+# install_units: replaces only the unit files that differ from the release (stage next to the target, then mv -f) and reloads systemd when
+# a file changed; start_units activates them after the configuration. The units line of the installed-tools log is written last and only
+# when its value changes.
 install_units() {
   local dir unit verb changed=0 sums paths result=unchanged i=0
   dir=$(units_dir)
@@ -794,20 +807,40 @@ install_units() {
     # ask again only when the file changed since check_units approved it
     if [ "$(unit_state "$dir/$unit")" != "${APPROVED_UNIT_STATE[i-1]:-}" ]; then check_unit "$unit" $((i - 1)); fi
     cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
+    mark_restart
     mv -fT "$dir/.$unit.new" "$dir/$unit"
     changed=1
     log "  $unit $verb"
     if [ "$verb" = updated ] || [ "$result" = unchanged ]; then result=$verb; fi
   done
   if [ "$changed" = 1 ]; then user_systemctl daemon-reload; fi
-  systemctl --user is-enabled --quiet aidevassist.socket </dev/null || user_systemctl enable --now aidevassist.socket
-  if { [ "$BINARY_CHANGED" = 1 ] || [ "$changed" = 1 ]; } && systemctl --user is-active --quiet aidevassist.service </dev/null; then
-    user_systemctl restart aidevassist.service
-  fi
   sums="$(sha256_of "$dir/aidevassist.socket"),$(sha256_of "$dir/aidevassist.service")"
   paths="$dir/aidevassist.socket,$dir/aidevassist.service"
   if [ "$(log_entry units)" != "$(printf '%s\t%s' "$sums" "$paths")" ]; then write_log_entry units "$sums" "$paths"; fi
   record_step units "$result"
+}
+
+# start_units: makes sure that the socket is enabled and listening, and restarts an active daemon once if a restart is due.
+start_units() {
+  local active=0 marker
+  marker=$(restart_marker)
+  if systemctl --user is-active --quiet aidevassist.service </dev/null; then active=1; fi
+  if ! systemctl --user is-enabled --quiet aidevassist.socket </dev/null; then
+    user_systemctl enable --now aidevassist.socket
+  elif [ "$active" = 0 ] && ! systemctl --user is-active --quiet aidevassist.socket </dev/null; then
+    # A daemon that kept failing, for example on an invalid config.toml, takes its socket down with it. reset-failed clears the
+    # start limit; it fails for a unit that is not loaded, which has no limit to clear, so only start decides.
+    systemctl --user reset-failed aidevassist.service aidevassist.socket </dev/null 2>/dev/null || true
+    user_systemctl start aidevassist.socket
+    log "  aidevassist.socket started"
+  fi
+  if [ -e "$marker" ]; then
+    if [ "$active" = 1 ]; then
+      user_systemctl restart aidevassist.service
+      log "  aidevassist.service restarted"
+    fi
+    rm -f -- "$marker"
+  fi
 }
 
 # config_snapshot: prints the full `config show` output (key TAB value TAB source TAB class TAB note per line); a failure ends the
@@ -835,9 +868,10 @@ config_entry() {
   return 1
 }
 
-# config_set_raw <key> <value>: an unconditional `config set`; CONFIG_ERROR holds the message of a failed call.
+# config_set_raw <key> <value>: an unconditional `config set`, with a restart marked first; CONFIG_ERROR holds the message of a failed call.
 config_set_raw() {
   local bin="$HOME/.local/bin/aidevassist"
+  mark_restart
   CONFIG_ERROR=$("$bin" config set "$1" "$2" </dev/null 2>&1) || return 1
 }
 
@@ -964,8 +998,8 @@ configure_missing() {
   done
 }
 
-# configure: writes tool paths and --set values through the binary, asks for or defaults the keys `config check` still reports, then reloads an active daemon when the configuration changed
-# (compared by the `config show` output before and after). Every step is idempotent: a second run writes and reloads nothing.
+# configure: writes tool paths and --set values through the binary and asks for or defaults the keys `config check` still reports. The
+# summary says whether the `config show` output changed. Every step is idempotent: a second run writes nothing. start_units restarts the daemon.
 configure() {
   local before after
   log "Configuration:"
@@ -982,10 +1016,6 @@ configure() {
   else
     log "  configuration unchanged"
     record_step config unchanged
-  fi
-  if [ "$CONFIG_CHANGED" = 1 ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
-    user_systemctl reload aidevassist.service
-    log "  aidevassist.service reloaded"
   fi
 }
 
@@ -1306,6 +1336,7 @@ main() {
   install_binary
   install_units
   configure
+  start_units
   warm_lsp
   install_plugin
   verify
