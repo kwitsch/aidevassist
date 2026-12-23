@@ -34,7 +34,8 @@ const externalAnswer = "an external draft"
 // loopEnv is a daemon (not serving) whose [llm] endpoint answers (or fails with 500 while llmFail
 // is set), counts requests and keeps the last body, whose decision endpoint is typedD1 (accepts
 // with 0.9), and whose claude and gitleaks are stand-ins, plus a repository (a.ts tracked) whose
-// project file asks for external.
+// project file asks for external. llmHook may hold a func(*http.Request) that the [llm] stand-in
+// runs once it has read the request.
 type loopEnv struct {
 	d         *Daemon
 	repo      string
@@ -46,6 +47,7 @@ type loopEnv struct {
 	decisions *atomic.Int32
 	llmFail   *atomic.Bool
 	llmBody   *atomic.Value
+	llmHook   *atomic.Value
 }
 
 // shQuote single-quotes s for a POSIX shell script.
@@ -67,13 +69,17 @@ func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 
 	dir := t.TempDir()
 	e := &loopEnv{repo: repoWithCommit(t), claudeLog: filepath.Join(dir, "claude.log"), claudeIn: filepath.Join(dir, "claude.in"),
-		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, decisions: &atomic.Int32{}, llmFail: &atomic.Bool{}, llmBody: &atomic.Value{}}
+		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, decisions: &atomic.Int32{}, llmFail: &atomic.Bool{}, llmBody: &atomic.Value{}, llmHook: &atomic.Value{}}
 
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
 
 		body, _ := io.ReadAll(r.Body)
 		e.llmBody.Store(string(body))
+
+		if hook, ok := e.llmHook.Load().(func(*http.Request)); ok {
+			hook(r)
+		}
 
 		if e.llmFail.Load() {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -779,7 +785,11 @@ func TestServeLoopRefusesAPayloadOverTheLimit(t *testing.T) {
 
 	e.grant(t)
 	e.refusesOversized(t, "/v1/delegate/summarize", body, len(summarizeLead+"the constant")+size)
-	e.refusesOversized(t, "/v1/delegate/run_task", body, len(runTaskLead+"the constant")+size)
+
+	// The task above was handed back to that session, so the external limit needs another one.
+	again := body
+	again.Scope.SessionID = "another-session"
+	e.refusesOversized(t, "/v1/delegate/run_task", again, len(runTaskLead+"the constant")+size)
 
 	if n := e.hits.Load(); n != 0 {
 		t.Errorf("[llm] got %d requests, want 0", n)

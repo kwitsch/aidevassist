@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"net/http"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -154,5 +157,142 @@ func TestHandBackKey(t *testing.T) {
 		if _, ok := handBackKey(c.scope, "/repo/.git", c.req); ok {
 			t.Errorf("%s: tracked", name)
 		}
+	}
+}
+
+// handsBack posts body to run_task and wants the hand-back (route claude, reason subagent).
+func (e *loopEnv) handsBack(t *testing.T, body any) {
+	t.Helper()
+
+	code, raw := e.post(t, "/v1/delegate/run_task", body)
+	if out := decodeOut(t, raw); code != http.StatusOK || out.Route != loop.RouteClaude || out.Reason != "subagent" {
+		t.Errorf("status %d, answer %s; want the hand-back", code, raw)
+	}
+}
+
+// refusesRepeat posts body to run_task and wants the refusal of a repeated task.
+func (e *loopEnv) refusesRepeat(t *testing.T, body any) {
+	t.Helper()
+
+	const want = "run_task: this task was already handed back to this session: do the work yourself with your own tools and do not call run_task for it again"
+
+	code, raw := e.post(t, "/v1/delegate/run_task", body)
+	if got := decodeErr(t, raw); code != http.StatusForbidden || got.Code != api.CodeScope || got.Message != want {
+		t.Errorf("status %d, answer %s; want 403 %s %q", code, raw, api.CodeScope, want)
+	}
+}
+
+func TestServeRunTaskRefusesARepeatedHandBack(t *testing.T) {
+	e := newLoopEnv(t, true)
+	body := loopBody(e.repo, "add a test", "a.ts")
+
+	e.handsBack(t, body)
+	e.refusesRepeat(t, body)
+
+	// A worktree of the repository is the same repository.
+	worktree := filepath.Join(t.TempDir(), "wt")
+	git(t, e.repo, "worktree", "add", "-q", worktree)
+	e.refusesRepeat(t, loopBody(worktree, "add a test", "a.ts"))
+
+	other := loopBody(e.repo, "add a test", "a.ts")
+	other.Scope.SessionID = "another-session"
+
+	e.handsBack(t, loopBody(e.repo, "add another test", "a.ts"))
+	e.handsBack(t, loopBody(e.repo, "add a test"))
+	e.handsBack(t, other)
+
+	if e.claudeRan() {
+		t.Error("claude started for run_task")
+	}
+
+	if n := e.hits.Load(); n != 0 {
+		t.Errorf("[llm] got %d requests, want 0", n)
+	}
+
+	// Only run_task is remembered. summarize starts the claude stand-in, so it comes last.
+	for range 2 {
+		if code, raw := e.post(t, "/v1/delegate/summarize", body); code != http.StatusOK {
+			t.Errorf("summarize: status %d: %s", code, raw)
+		}
+	}
+}
+
+func TestServeRunTaskAllowsARepeatAfterTheWindow(t *testing.T) {
+	e := newLoopEnv(t, true)
+	now := time.Now()
+	e.d.handBacks.now = func() time.Time { return now }
+	body := loopBody(e.repo, "add a test", "a.ts")
+
+	e.handsBack(t, body)
+
+	now = now.Add(handBackKeep - time.Second)
+	e.refusesRepeat(t, body)
+
+	now = now.Add(time.Second)
+	e.handsBack(t, body)
+	e.refusesRepeat(t, body)
+}
+
+func TestServeRunTaskRepeatsAnAcceptedExternalTask(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+	body := loopBody(e.repo, "add a test", "a.ts")
+
+	for range 2 {
+		code, raw := e.post(t, "/v1/delegate/run_task", body)
+		if out := decodeOut(t, raw); code != http.StatusOK || out.Route != "" || out.Path == "" {
+			t.Fatalf("status %d, answer %s; want the external answer", code, raw)
+		}
+	}
+
+	if n := e.hits.Load(); n != 2 {
+		t.Errorf("[llm] got %d requests, want 2", n)
+	}
+}
+
+func TestServeRunTaskRefusesARepeatAfterAFailedExternalAttempt(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+	e.llmFail.Store(true)
+	body := loopBody(e.repo, "add a test", "a.ts")
+
+	code, raw := e.post(t, "/v1/delegate/run_task", body)
+	if out := decodeOut(t, raw); code != http.StatusOK || out.Route != loop.RouteClaude || out.Reason != "subagent" || out.Fallback != "llm_failed" {
+		t.Fatalf("status %d, answer %s; want the hand-back after llm_failed", code, raw)
+	}
+
+	e.refusesRepeat(t, body)
+
+	if n := e.hits.Load(); n != 1 {
+		t.Errorf("[llm] got %d requests, want 1: a repeat sends nothing", n)
+	}
+}
+
+// A caller that gave up received nothing, so its task is not remembered.
+func TestRunLoopForgetsACanceledCall(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+
+	scope := api.Scope{ProjectDir: e.repo, SessionID: "s1"}
+	req := loop.Request{Prompt: runTaskLead + "add a test", Files: []string{"a.ts"}, Subagent: true}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	e.llmHook.Store(func(r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	})
+
+	out, err := e.d.runLoop(ctx, "run_task", scope, req)
+	if err != nil || out.Route != loop.RouteClaude || out.Reason != "canceled" {
+		t.Fatalf("canceled call = %+v, %v; want route claude with reason canceled", out, err)
+	}
+
+	e.llmHook.Store(func(*http.Request) {})
+
+	out, err = e.run(t, "run_task", scope, req)
+	if err != nil || out.Route != "" || out.Path == "" {
+		t.Fatalf("next call = %+v, %v; want it to run", out, err)
 	}
 }

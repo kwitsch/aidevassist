@@ -13,7 +13,8 @@ type Scope struct {
 	// the daemon refuses its decision requests.
 	DecideChild bool `json:"decideChild,omitempty"`
 	// SessionID is CLAUDE_CODE_SESSION_ID of the wrapper. It can be older than the conversation
-	// (after /clear or /resume), so it only serves to count calls.
+	// (after /clear or /resume), so it only serves to count calls and to identify the session for
+	// the run_task hand-back memory.
 	SessionID string `json:"sessionId,omitempty"`
 	// Client is "mcp" or "cli".
 	Client string `json:"client,omitempty"`

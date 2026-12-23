@@ -74,6 +74,8 @@ type Daemon struct {
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
+	// handBacks refuses repeated run_task tasks; it lives here so that a reload keeps it.
+	handBacks *handBacks
 	// advice counts the consults per session, advisors limits their claude children: a consult must
 	// not wait for concept lenses or loops, because Claude Code waits only two minutes for a tool.
 	advice    *advise.Sessions
@@ -209,6 +211,7 @@ func New(opts Options) (*Daemon, error) {
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
+	d.handBacks = newHandBacks()
 	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit))
 	d.idle.since = now
 
