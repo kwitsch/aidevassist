@@ -864,3 +864,137 @@ func TestLoopRunSubagentStillRejectsInvalidPaths(t *testing.T) {
 		t.Error("an invalid subagent request started claude")
 	}
 }
+
+// payloadLimit is the 1 MiB limit of prompt plus named files.
+const payloadLimit = 1 << 20
+
+// putPayloadFiles adds big.txt (payloadLimit bytes), fit.txt (one byte less) and link.go, a symlink
+// to a.go.
+func putPayloadFiles(t *testing.T, home string) {
+	t.Helper()
+
+	writeTestFile(t, filepath.Join(home, "big.txt"), strings.Repeat("x", payloadLimit), 0o600)
+	writeTestFile(t, filepath.Join(home, "fit.txt"), strings.Repeat("x", payloadLimit-1), 0o600)
+
+	if err := os.Symlink("a.go", filepath.Join(home, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// untouched fails when a child started, anything was sent or an egress check ran.
+func (f *fixture) untouched(t *testing.T) {
+	t.Helper()
+
+	if f.claudeRan(t) {
+		t.Error("claude started")
+	}
+
+	if _, _, hits := f.llm.last(); hits != 0 {
+		t.Errorf("llm.url got %d requests", hits)
+	}
+
+	if _, _, calls := f.judge.seen(); calls != 0 {
+		t.Errorf("the judge was asked %d times", calls)
+	}
+
+	if f.gitleaksRan(t) || exists(t, f.audit) {
+		t.Error("an egress check ran")
+	}
+}
+
+// Both backends refuse an oversized or unreadable request before anything runs or is sent.
+func TestLoopRunRefusesAPayloadOverTheLimit(t *testing.T) {
+	const tooLarge = "prompt and files hold 1048577 bytes, at most 1048576 are allowed"
+
+	cases := []struct {
+		name string
+		req  Request
+		want string
+	}{
+		{"prompt alone", Request{Prompt: strings.Repeat("p", payloadLimit+1)}, tooLarge},
+		{"prompt plus file", Request{Prompt: "x", Files: []string{"big.txt"}}, tooLarge},
+		{"missing file", Request{Prompt: "x", Files: []string{"gone.go"}}, "cannot read gone.go as a regular file inside the repository"},
+		{"symlinked file", Request{Prompt: "x", Files: []string{"link.go"}}, "cannot read link.go as a regular file inside the repository"},
+	}
+
+	for _, backend := range []string{egress.BackendClaudeP, egress.BackendExternal} {
+		for _, c := range cases {
+			t.Run(backend+"/"+c.name, func(t *testing.T) {
+				f := newFixture(t, answered, backend)
+				putPayloadFiles(t, f.home)
+
+				res, err := f.l.Run(context.Background(), f.eff(backend), c.req)
+				if res != nil || !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("Run = %+v, %v; want ErrInvalidRequest", res, err)
+				}
+
+				if want := "loop: invalid request: " + c.want; err.Error() != want {
+					t.Errorf("error = %q, want %q", err, want)
+				}
+
+				f.untouched(t)
+			})
+		}
+	}
+}
+
+func TestLoopRunClaudePStartsTheChildForAnExactPayload(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendClaudeP)
+	putPayloadFiles(t, f.home)
+
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"fit.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Text != "a summary" || f.claudeRuns(t) != 1 {
+		t.Errorf("Run = %+v, claude ran %d times; want one answer", *res, f.claudeRuns(t))
+	}
+}
+
+// The size check comes before the no_model route.
+func TestLoopRunExternalWithoutModelStillChecksThePayload(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+	f.l.Gate.Model = ""
+
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendExternal), Request{Prompt: "x", Files: []string{"gone.go"}})
+	if res != nil || !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("Run = %+v, %v; want ErrInvalidRequest", res, err)
+	}
+
+	f.untouched(t)
+}
+
+// run_task on claude_p starts no child and sends nothing, so it has no limit; on external it has.
+func TestLoopRunSubagentPayloadLimit(t *testing.T) {
+	for name, req := range map[string]Request{
+		"oversized": {Prompt: "x", Files: []string{"big.txt"}, Subagent: true},
+		"missing":   {Prompt: "x", Files: []string{"gone.go"}, Subagent: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendClaudeP)
+			putPayloadFiles(t, f.home)
+
+			res, err := f.l.Run(context.Background(), f.eff(egress.BackendClaudeP), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if want := (api.LoopOutput{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: "subagent"}); *res != want {
+				t.Errorf("claude_p: Run = %+v, want %+v", *res, want)
+			}
+
+			f.untouched(t)
+
+			ext := newFixture(t, answered, egress.BackendExternal)
+			putPayloadFiles(t, ext.home)
+
+			res, err = ext.l.Run(context.Background(), ext.eff(egress.BackendExternal), req)
+			if res != nil || !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("external: Run = %+v, %v; want ErrInvalidRequest", res, err)
+			}
+
+			ext.untouched(t)
+		})
+	}
+}
