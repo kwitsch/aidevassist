@@ -90,8 +90,10 @@ PLUGIN_ACTION=""
 DL_DIR=""
 INSTALLED_VERSION=""
 SUMMARY=()       # "name<TAB>state" per step, filled by record_step
-CONFIG_CHANGED=0 # 1 when the `config show` snapshot differs after configure
-CONFIG_ERROR=""  # message of the last failed config set
+CONFIG_CHANGED=0 # 1 when configure_repair changed the file or the `config show` snapshot differs after configure
+CONFIG_ERROR=""  # message of the last failed config set or config unset
+CHECK_OUT=""     # output of the last config_check
+GIVEN_VALUE=""   # value of the --set last found by config_value_given
 ENTRY_VALUE=""   # value and source of the key last found by config_entry
 ENTRY_SOURCE=""
 # uninstall plan, filled by plan_uninstall: 1 when ~/.local/bin/aidevassist exists
@@ -127,7 +129,7 @@ Options:
   --purge             with --uninstall: also remove configuration, state and the tools this script installed
   -h, --help          show this help
 
-Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
+Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal.
 EOF
 }
 
@@ -895,13 +897,67 @@ logged_path() {
   done
 }
 
-# config_value_given <key>: succeeds when a --set names the key.
+# config_value_given <key>: succeeds when a --set names the key and sets GIVEN_VALUE to the value of the last one.
 config_value_given() {
-  local kv
+  local kv rc=1
+  GIVEN_VALUE=""
   for kv in "${CONFIG_VALUES[@]}"; do
-    if [ "${kv%%=*}" = "$1" ]; then return 0; fi
+    if [ "${kv%%=*}" = "$1" ]; then
+      GIVEN_VALUE=${kv#*=}
+      rc=0
+    fi
   done
-  return 1
+  return "$rc"
+}
+
+# config_check: runs `config check --format tsv` and stores its findings in CHECK_OUT, one line each: "invalid TAB key TAB reason" or
+# "missing TAB key TAB default TAB prompt". Exit 0 (none) and 3 (some) are answers, any other code is a step failure.
+config_check() {
+  local bin="$HOME/.local/bin/aidevassist" rc=0
+  CHECK_OUT=$("$bin" config check --format tsv </dev/null) || rc=$?
+  case $rc in
+  0 | 3) ;;
+  *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
+  esac
+}
+
+# configure_repair: the daemon and `config show` refuse a file with an unknown or invalid key, so these go first. A key named by --set gets
+# that value; the others are listed and removed after one question (--yes removes without asking). A declined removal, or no terminal
+# without --yes, exits 3 and removes nothing. Only keys `config check` calls invalid are removed, never a valid setting.
+configure_repair() {
+  local bin="$HOME/.local/bin/aidevassist" line key rest i keys=() reasons=()
+  config_check
+  while IFS= read -r line; do
+    case $line in invalid$'\t'*) ;; *) continue ;; esac
+    rest=${line#*$'\t'}
+    key=${rest%%$'\t'*}
+    if config_value_given "$key"; then
+      config_set_raw "$key" "$GIVEN_VALUE" || die "$EXIT_USAGE" "--set $key=$GIVEN_VALUE: $CONFIG_ERROR"
+      CONFIG_CHANGED=1
+      log "  $key replaced by --set"
+      continue
+    fi
+    keys+=("$key")
+    reasons+=("${rest#*$'\t'}")
+  done <<<"$CHECK_OUT"
+  [ ${#keys[@]} -gt 0 ] || return 0
+  log "  The configuration file has keys this version does not accept:"
+  for i in "${!keys[@]}"; do log "    ${keys[i]}: ${reasons[i]}"; done
+  if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
+    die "$EXIT_CONFIG" "invalid configuration keys: ${keys[*]} (run the installer in a terminal or with --yes to remove them, or repair them with aidevassist config set or aidevassist config unset)"
+  fi
+  ask_yes_no "Remove them? Removed settings fall back to their defaults." ||
+    die "$EXIT_CONFIG" "the daemon does not start with these keys: ${keys[*]}; repair them with aidevassist config set or aidevassist config unset"
+  for key in "${keys[@]}"; do
+    mark_restart
+    CONFIG_ERROR=$("$bin" config unset "$key" </dev/null 2>&1) || die "$EXIT_FAILED" "config unset $key failed: $CONFIG_ERROR"
+    CONFIG_CHANGED=1
+    log "  removed $key"
+  done
+  config_check
+  while IFS= read -r line; do
+    case $line in invalid$'\t'*) die "$EXIT_FAILED" "aidevassist config check still reports invalid keys" ;; esac
+  done <<<"$CHECK_OUT"
 }
 
 # configure_tools: writes the paths of the tools in the installed-tools log. A key named by --set wins; a path that is not executable
@@ -957,32 +1013,29 @@ ask_value() {
   done
 }
 
-# configure_missing: loops over `config check --format tsv` (lines: key TAB default TAB prompt) until it reports nothing.
-# Exit 0 is done, 3 is a question round, any other code is a step failure. Without --yes and without a terminal it dies before
+# configure_missing: loops over the "missing TAB key TAB default TAB prompt" lines of config_check until there is none; each round is a
+# question round. A line of any other kind is a step failure. Without --yes and without a terminal it dies before
 # asking anything and lists every key of the round. A key that is still reported after its config set is a failure (progress guard).
 configure_missing() {
-  local bin="$HOME/.local/bin/aidevassist" asked=" " round out rc line key rest default prompt keys=()
+  local asked=" " round line key rest default prompt keys=()
   while :; do
-    rc=0
-    out=$("$bin" config check --format tsv </dev/null) || rc=$?
-    case $rc in
-    0) return 0 ;;
-    3) ;;
-    *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
-    esac
+    config_check
+    [ -n "$CHECK_OUT" ] || return 0
+    keys=()
+    while IFS= read -r line; do
+      case $line in missing$'\t'*) ;; *) die "$EXIT_FAILED" "unexpected output of aidevassist config check: $line" ;; esac
+      rest=${line#*$'\t'}
+      keys+=("${rest%%$'\t'*}")
+    done <<<"$CHECK_OUT"
     if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
-      keys=()
-      while IFS= read -r line; do
-        if [ -n "$line" ]; then keys+=("${line%%$'\t'*}"); fi
-      done <<<"$out"
       die "$EXIT_CONFIG" "configuration values are missing: ${keys[*]} (pass --set key=value for each, or run the installer in a terminal)"
     fi
     round=" "
     while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      key=${line%%$'\t'*}
-      case $round in *" $key "*) continue ;; esac
       rest=${line#*$'\t'}
+      key=${rest%%$'\t'*}
+      case $round in *" $key "*) continue ;; esac
+      rest=${rest#*$'\t'}
       default=${rest%%$'\t'*}
       prompt=${rest#*$'\t'}
       case $asked in *" $key "*) die "$EXIT_FAILED" "config set $key did not satisfy config check" ;; esac
@@ -993,22 +1046,24 @@ configure_missing() {
         ask_value "$key" "$default" "$prompt"
       fi
       round+="$key "
-    done <<<"$out"
+    done <<<"$CHECK_OUT"
     asked+=${round# }
   done
 }
 
-# configure: writes tool paths and --set values through the binary and asks for or defaults the keys `config check` still reports. The
-# summary says whether the `config show` output changed. Every step is idempotent: a second run writes nothing. start_units restarts the daemon.
+# configure: repairs a file the binary refuses, writes tool paths and --set values through the binary and asks for or defaults the keys
+# `config check` still reports. The first `config show` snapshot is possible only after the repair, so the summary reports a change when the
+# repair changed the file or the snapshots differ. Every step is idempotent: a second run writes nothing. start_units restarts the daemon.
 configure() {
   local before after
   log "Configuration:"
+  CONFIG_CHANGED=0
+  configure_repair
   before=$(config_snapshot)
   configure_tools
   configure_values
   configure_missing
   after=$(config_snapshot)
-  CONFIG_CHANGED=0
   if [ "$after" != "$before" ]; then CONFIG_CHANGED=1; fi
   if [ "$CONFIG_CHANGED" = 1 ]; then
     log "  configuration updated"

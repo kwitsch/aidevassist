@@ -131,13 +131,17 @@ release_src() {
 # reports, default <version>); everything else is driven at run time by control files in $BATS_TEST_TMPDIR so that a second run sees
 # the same bytes. It appends its arguments to aidevassist.calls and "aidevassist <args>" to order.log and answers:
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
-#   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default)
+#   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default);
+#                       stderr + exit 1 while fake.show-fail exists or fake.invalid has lines
 #   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node,
 #                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
-#                       otherwise writes "k TAB v" into fake.config
-#   config check --format tsv   prints the lines of fake.required (key TAB default TAB prompt) whose key is not in fake.config and
-#                       exits 3 when it printed any, else 0; fake.check-exit forces its content as exit code (stderr message)
+#                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config
+#   config unset <k>    key listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-unset: exit 0 without writing;
+#                       otherwise removes the key from fake.invalid and fake.config; exit 1 when it is in neither
+#   config check --format tsv   prints "invalid TAB <line>" for every line of fake.invalid (key TAB reason) and "missing TAB <line>" for the
+#                       lines of fake.required (key TAB default TAB prompt) whose key is not in fake.config; exits 3 when it printed any,
+#                       else 0; fake.check-exit forces its content as exit code (stderr message); fake.check-raw is printed as it is, exit 3
 #   lsp warm            writes $PATH to lsp.path; fake.lsp: absent = stderr + exit 2, fail = exit 1, else exit 0
 #   cli health          exit 1 with stderr "daemon unreachable" while fake.health-fail exists, else JSON
 #   doctor              prints one line, exit code from fake.doctor-exit (default 0)
@@ -187,6 +191,18 @@ control() {
   if [ -f "$T/$1" ]; then printf '%s\n' "$(<"$T/$1")"; else printf '%s\n' "$2"; fi
 }
 
+# drop_line <file> <key>: removes the lines of <key> from a "key TAB ..." file; fails when there is none.
+drop_line() {
+  local line found=1
+  [ -f "$1" ] || return 1
+  : >"$1.new"
+  while IFS= read -r line; do
+    if [ "${line%%$'\t'*}" = "$2" ]; then found=0; else printf '%s\n' "$line" >>"$1.new"; fi
+  done <"$1"
+  mv -f "$1.new" "$1"
+  return "$found"
+}
+
 case "$1" in
 version)
   n=0
@@ -199,7 +215,7 @@ version)
 config)
   case "$2" in
   show)
-    if [ -e "$T/fake.show-fail" ]; then
+    if [ -e "$T/fake.show-fail" ] || [ -s "$T/fake.invalid" ]; then
       echo "config: invalid configuration file" >&2
       exit 1
     fi
@@ -221,31 +237,50 @@ config)
       exit 1
     fi
     if listed "$T/fake.ignore-set" "$3"; then exit 0; fi
-    : >"$cfg.new"
-    if [ -f "$cfg" ]; then
-      while IFS=$'\t' read -r key value; do
-        if [ "$key" != "$3" ]; then printf '%s\t%s\n' "$key" "$value" >>"$cfg.new"; fi
-      done <"$cfg"
+    drop_line "$T/fake.invalid" "$3" || true
+    drop_line "$cfg" "$3" || true
+    printf '%s\t%s\n' "$3" "$4" >>"$cfg"
+    ;;
+  unset)
+    if listed "$T/fake.reject" "$3"; then
+      echo "$3: rejected" >&2
+      exit 1
     fi
-    printf '%s\t%s\n' "$3" "$4" >>"$cfg.new"
-    mv -f "$cfg.new" "$cfg"
+    if listed "$T/fake.ignore-unset" "$3"; then exit 0; fi
+    found=0
+    if drop_line "$T/fake.invalid" "$3"; then found=1; fi
+    if drop_line "$cfg" "$3"; then found=1; fi
+    if [ "$found" = 0 ]; then
+      echo "$3: not set in config.toml" >&2
+      exit 1
+    fi
     ;;
   check)
     if [ -f "$T/fake.check-exit" ]; then
       echo "config check: cannot read the configuration" >&2
       exit "$(<"$T/fake.check-exit")"
     fi
-    missing=0
+    if [ -f "$T/fake.check-raw" ]; then
+      printf '%s\n' "$(<"$T/fake.check-raw")"
+      exit 3
+    fi
+    findings=0
+    if [ -f "$T/fake.invalid" ]; then
+      while IFS= read -r line; do
+        printf 'invalid\t%s\n' "$line"
+        findings=1
+      done <"$T/fake.invalid"
+    fi
     if [ -f "$T/fake.required" ]; then
       while IFS= read -r line; do
         [ -n "$line" ] || continue
         if ! stored "${line%%$'\t'*}" >/dev/null; then
-          printf '%s\n' "$line"
-          missing=1
+          printf 'missing\t%s\n' "$line"
+          findings=1
         fi
       done <"$T/fake.required"
     fi
-    [ "$missing" = 0 ] || exit 3
+    [ "$findings" = 0 ] || exit 3
     ;;
   esac
   ;;
@@ -293,6 +328,11 @@ EOF
 # seed_required <key> <default> <prompt>: the fake `config check` reports this key until `config set` wrote it.
 seed_required() {
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$BATS_TEST_TMPDIR/fake.required"
+}
+
+# seed_invalid <key> <reason>: the fake `config check` reports this key as invalid, and `config show` fails, until it is removed or set.
+seed_invalid() {
+  printf '%s\t%s\n' "$1" "$2" >>"$BATS_TEST_TMPDIR/fake.invalid"
 }
 
 # release_fixture: the default fake release 0.1.0 for both architectures behind the logging curl stub; called by setup().
@@ -503,7 +543,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   install --help
   [ "$status" -eq 0 ]
   [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
-  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
+  [[ "$output" == *"Exit codes: 1 a step failed after installation started, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
   [[ "$output" == *"--uninstall         remove the units, the binary and the plugin (asks first)"* ]]
   [[ "$output" == *"--purge             with --uninstall: also remove configuration, state and the tools this script installed"* ]]
 }
@@ -1475,7 +1515,7 @@ exit 0"
   seed_required decide.url http://d1 'Decide URL'
   run "$fake" config check --format tsv
   [ "$status" -eq 3 ]
-  [ "$output" = $'decide.url\thttp://d1\tDecide URL' ]
+  [ "$output" = $'missing\tdecide.url\thttp://d1\tDecide URL' ]
   "$fake" config set decide.url http://d1
   run "$fake" config check --format tsv
   [ "$status" -eq 0 ]
@@ -1498,6 +1538,30 @@ exit 0"
   [ "$status" -eq 0 ]
   run "$fake" version --json
   [ "$status" -eq 1 ]
+}
+
+@test "the fake aidevassist reports invalid keys and refuses config show until they are removed or set" {
+  fake="$(release_src amd64)/aidevassist"
+  seed_invalid s1.url 'unknown key'
+  seed_invalid decide.url 'not a URL'
+  seed_required decide.url http://d1 'Decide URL'
+  run "$fake" config show
+  [ "$status" -eq 1 ]
+  run "$fake" config check --format tsv
+  [ "$status" -eq 3 ]
+  [ "$output" = $'invalid\ts1.url\tunknown key\ninvalid\tdecide.url\tnot a URL\nmissing\tdecide.url\thttp://d1\tDecide URL' ]
+  run "$fake" config unset s1.url
+  [ "$status" -eq 0 ]
+  run "$fake" config unset s1.url
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"s1.url: not set in"* ]]
+  run "$fake" config set decide.url http://d2
+  [ "$status" -eq 0 ]
+  run "$fake" config check --format tsv
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run "$fake" config show
+  [ "$status" -eq 0 ]
 }
 
 # step <name> <state>: the summary printed a line for this step in this state.
@@ -1902,6 +1966,20 @@ clear_logs() {
   [ "$(systemctl_calls '--user start aidevassist.socket')" -eq 1 ]
 }
 
+@test "socket: a repaired configuration brings back the socket of a daemon that had given up" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.socket-down"
+  seed_invalid s1.url 'unknown key'
+  install --yes
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user reset-failed aidevassist.service aidevassist.socket')" -eq 1 ]
+  [ "$(systemctl_calls '--user start aidevassist.socket')" -eq 1 ]
+  [ "$(order_line '^aidevassist config unset s1.url$')" -lt "$(order_line '^systemctl --user reset-failed ')" ]
+  [ "$(order_line '^systemctl --user reset-failed ')" -lt "$(order_line '^systemctl --user start ')" ]
+  refute_grep 'restart|enable --now' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
 # tty_install <answers> [<install.sh option>...]: runs install.sh on a pseudo terminal (util-linux script) and feeds the answers
 # (printf %b escapes) to it. The tests that use it skip themselves when script is not installed.
 tty_install() {
@@ -1970,6 +2048,122 @@ tty_install() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"config set decide.url did not satisfy config check"* ]]
   [ "$(calls_of '^config set decide\.url ')" -eq 1 ]
+}
+
+@test "repair: --yes removes and logs each invalid key, touches no other key and continues" {
+  install
+  [ "$status" -eq 0 ]
+  printf 'embed.url\thttp://keep\n' >>"$BATS_TEST_TMPDIR/fake.config"
+  seed_invalid s1.url 'unknown key'
+  seed_invalid decide.timeout_ms '1 is outside 100..60000'
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"  The configuration file has keys this version does not accept:"* ]]
+  grep -qxF '    s1.url: unknown key' <<<"$output"
+  grep -qxF '    decide.timeout_ms: 1 is outside 100..60000' <<<"$output"
+  grep -qxF '  removed s1.url' <<<"$output"
+  grep -qxF '  removed decide.timeout_ms' <<<"$output"
+  [ "$(calls_of '^config unset ')" -eq 2 ]
+  grep -qx 'config unset s1.url' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx 'config unset decide.timeout_ms' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qxF $'embed.url\thttp://keep' "$BATS_TEST_TMPDIR/fake.config"
+  step config updated
+}
+
+@test "repair: without a terminal and without --yes the run exits 3, names the keys and removes nothing" {
+  seed_invalid s1.url 'unknown key'
+  seed_invalid decide.timeout_ms '1 is outside 100..60000'
+  install
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"invalid configuration keys: s1.url decide.timeout_ms (run the installer in a terminal or with --yes to remove them, or repair them with aidevassist config set or aidevassist config unset)"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+}
+
+@test "repair: on a terminal Enter removes the invalid keys" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_invalid s1.url 'unknown key'
+  tty_install '\n' --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Remove them? Removed settings fall back to their defaults. [Y/n] "* ]]
+  [[ "$output" == *"  removed s1.url"* ]]
+  [ "$(calls_of '^config unset s1\.url$')" -eq 1 ]
+}
+
+@test "repair: on a terminal n exits 3, removes nothing and restarts nothing" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  seed_invalid s1.url 'unknown key'
+  tty_install 'n\n' --no-plugin
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"the daemon does not start with these keys: s1.url; repair them with aidevassist config set or aidevassist config unset"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
+@test "repair: a --set for an invalid key replaces it at once with the last value, without a question" {
+  seed_invalid decide.url 'not a URL'
+  install --set decide.url=http://a --set decide.url=http://b
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"  decide.url replaced by --set"* ]]
+  [[ "$output" != *"does not accept"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+  [ "$(grep -m 1 '^config set decide.url ' "$BATS_TEST_TMPDIR/aidevassist.calls")" = 'config set decide.url http://b' ]
+  grep -qxF $'decide.url\thttp://b' "$BATS_TEST_TMPDIR/fake.config"
+  step config updated
+}
+
+@test "repair: a rejected --set value for an invalid key exits 64 with the message of the binary" {
+  seed_invalid decide.url 'not a URL'
+  echo decide.url >"$BATS_TEST_TMPDIR/fake.reject"
+  install --set decide.url=http://x
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"--set decide.url=http://x: decide.url: rejected"* ]]
+}
+
+@test "repair: --yes removes an invalid needed key and then takes its default" {
+  seed_invalid decide.url 'not a URL'
+  seed_required decide.url http://decide.default 'Decide URL'
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"  removed decide.url"* ]]
+  grep -qxF $'decide.url\thttp://decide.default' "$BATS_TEST_TMPDIR/fake.config"
+}
+
+@test "repair: a failing config unset exits 1 naming the key" {
+  seed_invalid s1.url 'unknown key'
+  echo s1.url >"$BATS_TEST_TMPDIR/fake.reject"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"config unset s1.url failed: s1.url: rejected"* ]]
+}
+
+@test "repair: a key that is still reported after its removal exits 1" {
+  seed_invalid s1.url 'unknown key'
+  echo s1.url >"$BATS_TEST_TMPDIR/fake.ignore-unset"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"aidevassist config check still reports invalid keys"* ]]
+  [ "$(calls_of '^config unset ')" -eq 1 ]
+}
+
+@test "a config check line of an unknown kind exits 1 instead of looping" {
+  printf 'decide.url\thttp://d\tDecide URL\n' >"$BATS_TEST_TMPDIR/fake.check-raw"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unexpected output of aidevassist config check: decide.url"* ]]
+}
+
+@test "repair: a removal alone restarts an active service once, after the config unset" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  seed_invalid s1.url 'unknown key'
+  install --yes
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
+  [ "$(order_line '^aidevassist config unset s1.url$')" -lt "$(order_line '^systemctl --user restart aidevassist.service$')" ]
+  [ ! -e "$MARKER" ]
 }
 
 @test "on a terminal Enter takes the default and a typed value is written" {
