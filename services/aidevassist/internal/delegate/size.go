@@ -61,11 +61,8 @@ func Size(ctx context.Context, d Decider, in api.SizeInput) (*api.SizeOutput, er
 	}
 
 	a := answers["q0"]
-	if a.Choice == nil {
-		return nil, errors.New("size: decision model: no valid choice answer for q0")
-	}
-
-	if _, ok := scale.options[*a.Choice]; !ok {
+	// Every option has a description, so an empty one means the choice was not offered.
+	if a.Choice == nil || scale.options[*a.Choice] == "" {
 		return nil, errors.New("size: decision model: no valid choice answer for q0")
 	}
 
