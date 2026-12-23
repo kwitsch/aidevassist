@@ -417,11 +417,12 @@ func TestWaitingForLoadingEndsWithTheContext(t *testing.T) {
 func TestStartRunsTheProgramThatTheLocateCommandPrints(t *testing.T) {
 	bin := lsptest.Binary(t)
 	root := t.TempDir()
+	seen := filepath.Join(t.TempDir(), "seen")
 	locate := func(script string) lsp.Spec {
 		return lsp.Spec{Bin: "sh", Args: []string{"-c", script}, Serve: []string{"--stdio"}, Root: root, StopGrace: time.Second}
 	}
 
-	c, err := lsp.Start(context.Background(), locate("echo a notice; pwd >cwd; echo '"+bin+"'"))
+	c, err := lsp.Start(context.Background(), locate("echo a notice; { pwd; ls -A; } >'"+seen+"'; echo '"+bin+"'"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,8 +435,19 @@ func TestStartRunsTheProgramThatTheLocateCommandPrints(t *testing.T) {
 		t.Errorf("cmdline = %q, %v", cmdline, err)
 	}
 
-	if cwd, err := os.ReadFile(filepath.Join(root, "cwd")); err != nil || strings.TrimSpace(string(cwd)) != root {
-		t.Errorf("the locate command ran in %q, %v; want %s", cwd, err, root)
+	// A repository must not decide where the server comes from, for example with an .npmrc.
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir, content, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	if dir == root || content != "package.json" {
+		t.Errorf("the locate command ran in %q with the files %q; want a directory with an empty package.json", dir, content)
+	}
+
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s is left behind: %v", dir, err)
 	}
 
 	for name, tc := range map[string]struct{ script, want string }{
@@ -457,7 +469,7 @@ func TestStartEndsALocateCommandWithTheContext(t *testing.T) {
 
 	begin := time.Now()
 
-	_, err := lsp.Start(ctx, lsp.Spec{Bin: "sh", Args: []string{"-c", "sleep 60 & echo $! >pid; wait"}, Serve: []string{}, Root: root, StopGrace: time.Second})
+	_, err := lsp.Start(ctx, lsp.Spec{Bin: "sh", Args: []string{"-c", "sleep 60 & echo $! >'" + filepath.Join(root, "pid") + "'; wait"}, Serve: []string{}, Root: root, StopGrace: time.Second})
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) > 10*time.Second {
 		t.Fatalf("Start = %v after %s, want the deadline", err, time.Since(begin))
 	}
