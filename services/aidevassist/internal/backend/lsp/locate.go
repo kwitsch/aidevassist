@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -15,11 +16,40 @@ import (
 // maxLocateError bounds the part of the locate command's error output that goes into an error.
 const maxLocateError = 300
 
+// NeutralDir creates a temporary directory to run npx in, and returns a function that removes it.
+// npx reads .npmrc and node_modules of the project around its working directory: run inside a
+// repository, it would let that repository name the registry of the program that is started next.
+// The empty package.json makes the directory a project of its own, so npx does not go on to look in
+// the parent directories, where /tmp is open to other users.
+func NeutralDir() (dir string, remove func(), err error) {
+	dir, err = os.MkdirTemp("", "aidevassist-lsp-")
+	if err != nil {
+		return "", nil, err
+	}
+
+	remove = func() { _ = os.RemoveAll(dir) }
+
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}\n"), 0o600); err != nil {
+		remove()
+
+		return "", nil, err
+	}
+
+	return dir, remove, nil
+}
+
 // locate runs spec's command and returns the program it prints: the last line of its output, an
-// absolute path. The command ends with ctx, together with the children it started.
+// absolute path. The command ends with ctx, together with the children it started. It runs in a
+// neutral directory, see NeutralDir.
 func locate(ctx context.Context, spec Spec) (string, error) {
+	dir, remove, err := NeutralDir()
+	if err != nil {
+		return "", err
+	}
+	defer remove()
+
 	cmd := exec.Command(spec.Bin, spec.Args...)
-	cmd.Dir, cmd.Env = spec.Root, spec.environ()
+	cmd.Dir, cmd.Env = dir, spec.environ()
 	// A grandchild that keeps the pipes open must not hold Wait back after the command was killed.
 	cmd.WaitDelay = time.Second
 
@@ -30,8 +60,6 @@ func locate(ctx context.Context, spec Spec) (string, error) {
 	if err := proc.Start(cmd); err != nil {
 		return "", fmt.Errorf("start %s: %w", spec.Bin, err)
 	}
-
-	var err error
 
 	exited := make(chan struct{})
 

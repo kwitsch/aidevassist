@@ -230,12 +230,11 @@ func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language
 		return Check{name, Skip, "needs " + server.Bin}
 	}
 
-	// An empty directory, as in `lsp warm`: npx would otherwise find packages of the caller's project.
-	dir, err := os.MkdirTemp("", "aidevassist-doctor-")
+	dir, remove, err := lsp.NeutralDir()
 	if err != nil {
 		return Check{name, Fail, err.Error()}
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer remove()
 
 	cmd := exec.CommandContext(ctx, path, server.Args...)
 	cmd.Dir = dir
