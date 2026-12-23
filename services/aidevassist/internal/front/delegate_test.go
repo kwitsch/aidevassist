@@ -250,7 +250,7 @@ func TestRunTaskToolHandsTheTaskBackWithoutAChild(t *testing.T) {
 
 	if tool.Description != runTaskDescription || strings.Contains(tool.Description, "claude -p") ||
 		!strings.Contains(tool.Description, `reason "subagent"`) || !strings.Contains(tool.Description, "as a subagent") || !strings.Contains(tool.Description, "must not call run_task") ||
-			!strings.Contains(tool.Description, "the daemon refuses the same task from this session for 30 minutes") {
+		!strings.Contains(tool.Description, "the daemon refuses the same task from this session for 30 minutes") {
 		t.Errorf("run_task description = %q", tool.Description)
 	}
 
