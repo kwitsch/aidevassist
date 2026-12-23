@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
@@ -103,6 +104,69 @@ func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
 	if code := in.get(t, "/v1/status", nil, &st); code != http.StatusOK || st.D1.Requests != 1 || st.D1.Hits == 0 {
 		t.Errorf("status d1 = %+v (%d)", st.D1, code)
 	}
+}
+
+func TestVerdictCacheLookupsReachTheJournalAndSurviveAReload(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := fakeD1(t, &calls)
+	defer srv.Close()
+
+	conf := func(model string) string { return fmt.Sprintf("[decide]\nurl = %q\nmodel = %q\n", srv.URL, model) }
+
+	in := start(t, conf("model-one"))
+	req := request(d1Repo(t), "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+
+	wantD1 := func(when string, want api.D1Stats) {
+		t.Helper()
+
+		var st api.Status
+		if in.get(t, "/v1/status", nil, &st); st.D1 != want {
+			t.Errorf("%s: status d1 = %+v, want %+v", when, st.D1, want)
+		}
+	}
+
+	exploreOK(t, in, req)
+	exploreOK(t, in, req)
+
+	entries := logLines(t, in.logPath)
+	if len(entries) != 2 {
+		t.Fatalf("%d journal lines, want 2", len(entries))
+	}
+
+	if e := entries[0]; e["verdictMisses"] != float64(2) || e["verdictHits"] != nil {
+		t.Errorf("first line = %v, want verdictMisses 2 and no verdictHits", e)
+	}
+
+	if e := entries[1]; e["verdictHits"] != float64(2) || e["verdictMisses"] != nil {
+		t.Errorf("second line = %v, want verdictHits 2 and no verdictMisses", e)
+	}
+
+	wantD1("before the reload", api.D1Stats{Requests: 1, Hits: 2, Misses: 2})
+
+	writeFile(t, in.configPath, withoutRealBinaries(conf("model-two")))
+	in.reload <- struct{}{}
+
+	model := func() any {
+		var eff api.EffectiveConfig
+
+		in.get(t, "/v1/config", nil, &eff)
+		e, _ := eff.Entry("decide.model")
+
+		return e.Value
+	}
+
+	for deadline := time.Now().Add(3 * time.Second); model() != "model-two"; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("decide.model = %v, want model-two after the reload", model())
+		}
+	}
+
+	wantD1("after the reload", api.D1Stats{Requests: 1, Hits: 2, Misses: 2})
+
+	// The verdict cache itself starts empty, so the same call misses again.
+	exploreOK(t, in, req)
+	wantD1("after another call", api.D1Stats{Requests: 2, Hits: 2, Misses: 4})
 }
 
 func TestExploreWorksWithoutD1(t *testing.T) {

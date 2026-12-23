@@ -109,7 +109,7 @@ func TestClaudeBackendScoresWithoutTheEndpoint(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", twoAnswers)
 	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
 
-	got, err := c.Score(context.Background(), "task", "query", []string{"a", "b"})
+	got, _, err := c.Score(context.Background(), "task", "query", []string{"a", "b"})
 	if err != nil || len(got) != 2 || got[0] != 0.9994 || got[1] != 0.0303 {
 		t.Fatalf("scores %v, err %v: want the calibrated 0.9994 and 0.0303", got, err)
 	}
@@ -131,7 +131,7 @@ func TestClaudeBackendRejectsInvalidAnswersAndCoolsDown(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"noul","noul":1.5}}`)
 	c := &Client{Timeout: 5 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
 
-	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	_, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 	if err == nil || !strings.Contains(err.Error(), "decision model (claude_p): no valid noul answer for q0") {
 		t.Fatalf("err = %v", err)
 	}
@@ -140,7 +140,7 @@ func TestClaudeBackendRejectsInvalidAnswersAndCoolsDown(t *testing.T) {
 		t.Errorf("stats = %+v, want one failure", st)
 	}
 
-	if _, err := c.Score(context.Background(), "t", "q", []string{"b"}); !errors.Is(err, ErrCoolingDown) {
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"b"}); !errors.Is(err, ErrCoolingDown) {
 		t.Errorf("second call: err = %v, want ErrCoolingDown", err)
 	}
 
@@ -154,7 +154,7 @@ func TestClaudeBackendCachesByTheClaudeModel(t *testing.T) {
 	c := &Client{Timeout: 5 * time.Second, Model: "jev-latest", Backend: BackendClaudeP, Claude: decider(bin)}
 
 	for range 2 {
-		got, err := c.Score(context.Background(), "t", "q", []string{"a"})
+		got, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 		if err != nil || got[0] != 0.9994 {
 			t.Fatalf("scores %v, err %v", got, err)
 		}
@@ -183,7 +183,7 @@ func TestClaudeBackendIsBoundByTimeout(t *testing.T) {
 
 	start := time.Now()
 
-	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	_, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
 		t.Fatalf("err = %v after %v, want a deadline error", err, time.Since(start))
 	}
@@ -204,7 +204,7 @@ func TestFallbackAnswersStatusErrors(t *testing.T) {
 			bin, logf := claudeStandIn(t, "", oneAnswer)
 			c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin)}
 
-			got, err := c.Score(context.Background(), "t", "q", []string{"a"})
+			got, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 			if err != nil || got[0] != 0.9994 {
 				t.Fatalf("scores %v, err %v: want Claude's answer", got, err)
 			}
@@ -230,7 +230,7 @@ func TestFallbackAnswersDuringAStatusCooldown(t *testing.T) {
 	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
 
 	for _, item := range []string{"a", "b"} {
-		got, err := c.Score(context.Background(), "t", "q", []string{item})
+		got, _, err := c.Score(context.Background(), "t", "q", []string{item})
 		if err != nil || got[0] != 0.9994 {
 			t.Fatalf("item %s: scores %v, err %v", item, got, err)
 		}
@@ -273,11 +273,11 @@ func TestFallbackLeavesOtherFailuresAlone(t *testing.T) {
 			bin, logf := claudeStandIn(t, "", oneAnswer)
 			c := &Client{URL: tc.url, Timeout: tc.timeout, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
 
-			if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
+			if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
 				t.Fatal("want an error")
 			}
 
-			if _, err := c.Score(context.Background(), "t", "q", []string{"b"}); !errors.Is(err, ErrCoolingDown) {
+			if _, _, err := c.Score(context.Background(), "t", "q", []string{"b"}); !errors.Is(err, ErrCoolingDown) {
 				t.Errorf("second call: err = %v, want ErrCoolingDown", err)
 			}
 
@@ -297,7 +297,7 @@ func TestWithoutFallbackTheStatusErrorStays(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", oneAnswer)
 	c := &Client{URL: srv.URL, Timeout: time.Second, Claude: decider(bin)}
 
-	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	_, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 	if err == nil || err.Error() != "decision model: status 500" {
 		t.Fatalf("err = %v, want the old message", err)
 	}
@@ -323,7 +323,7 @@ func TestFallbackGetsOnlyTheTimeLeft(t *testing.T) {
 
 	start := time.Now()
 
-	_, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	_, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v, want a deadline error: the endpoint used 250 of 400 ms", err)
 	}
@@ -354,7 +354,7 @@ func TestFallbackFailureOpensItsOwnCooldown(t *testing.T) {
 	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
 
 	for _, item := range []string{"a", "b", "c"} {
-		if _, err := c.Score(context.Background(), "t", "q", []string{item}); err == nil {
+		if _, _, err := c.Score(context.Background(), "t", "q", []string{item}); err == nil {
 			t.Fatalf("item %s: want an error", item)
 		}
 	}

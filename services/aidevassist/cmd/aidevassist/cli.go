@@ -25,7 +25,7 @@ const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli gate|rank|judge|size|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli gates   (lists the gate catalog, no daemon)
-       aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
+       aidevassist cli measure [--journal <file>] [--format json|table] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
 
 // cliCommands are the subcommands of `aidevassist cli`.
 var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "size", "decide", "summarize", "draft", "run_task", "advise", "gates", "measure"}
@@ -53,10 +53,17 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	input := flags.String("input", "-", "file with the tool input as JSON, - for stdin")
 
 	journal := flags.String("journal", "", "explore journal (default: the daemon's state directory)")
+	format := flags.String("format", "json", "output of measure: json or table")
 	subagentMs := flags.Int64("subagent-ms", 0, "measured wall time of one explore subagent, for the savings estimate")
 	coldMs := flags.Int64("cold-start-ms", 0, "measured cold start of a session without the daemon, for the savings estimate")
 
 	if !slices.Contains(cliCommands, args[0]) || flags.Parse(args[1:]) != nil || flags.NArg() != 0 {
+		fmt.Fprintln(stderr, cliUsage)
+
+		return exitUsage
+	}
+
+	if *format != "json" && *format != "table" {
 		fmt.Fprintln(stderr, cliUsage)
 
 		return exitUsage
@@ -84,7 +91,11 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if err == nil {
-		err = json.NewEncoder(stdout).Encode(out)
+		if rep, ok := out.(obs.Report); ok && *format == "table" {
+			err = rep.WriteTable(stdout)
+		} else {
+			err = json.NewEncoder(stdout).Encode(out)
+		}
 	}
 
 	if err != nil {

@@ -833,3 +833,32 @@ func TestOutlineMapperNames(t *testing.T) {
 		}
 	}
 }
+
+// A lens with a base asks the graph once per changed symbol, and each question counts.
+func TestImpactOfADiffCountsEveryGraphLookup(t *testing.T) {
+	root := twoChanged(t)
+	cached := graphAnswer{res: cbm.Result{Cached: true}}
+	asked := graphAnswer{}
+
+	cases := map[string]struct {
+		one, two     graphAnswer
+		hits, misses int
+	}{
+		"both cached":                {cached, cached, 2, 0},
+		"one cached":                 {cached, asked, 1, 1},
+		"unknown symbol":             {graphAnswer{err: cbm.ErrNotFound}, cached, 1, 1},
+		"a failure ends the lookups": {graphAnswer{err: errors.New("boom")}, cached, 0, 1},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := &fakeGraph{byName: map[string]graphAnswer{"One": c.one, "Two": c.two}}
+
+			_, st := diffEnv(g, twoOutlined(root), &fakeSearch{}).Run(context.Background(), diffParams(root), diffLens)
+
+			if st.GraphHits != c.hits || st.GraphMisses != c.misses {
+				t.Errorf("stats = %+v, want %d graph hits and %d graph misses", st, c.hits, c.misses)
+			}
+		})
+	}
+}

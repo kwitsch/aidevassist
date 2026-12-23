@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -163,7 +162,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	}
 	tr := &trace{root: root, head: head, queueMs: make([]int64, len(lenses)), tuning: tuningOf(eff)}
 
-	var usedLSP, coldLSP atomic.Int32
+	// Each lens writes only its own element; they are summed when all are done.
+	stats := make([]lens.Stats, len(lenses))
 
 	// The code graph index is checked, and built when missing or stale, while the lenses start:
 	// a lens that needs the graph waits for it, the others do not.
@@ -195,18 +195,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		go func() {
 			defer func() { <-slot; wg.Done() }()
 
-			var st lens.Stats
-
-			out.Lenses[i], st = d.runLens(ctx, env, conn, params, l)
-			tr.queueMs[i] = st.QueueMs
-
-			if st.LSP {
-				usedLSP.Add(1)
-			}
-
-			if st.Cold {
-				coldLSP.Add(1)
-			}
+			out.Lenses[i], stats[i] = d.runLens(ctx, env, conn, params, l)
 		}()
 	}
 
@@ -214,9 +203,20 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 	out.Index = <-prepared
 
+	usedLSP := false
+
+	for i, st := range stats {
+		tr.queueMs[i] = st.QueueMs
+		usedLSP = usedLSP || st.LSP
+		tr.cold = tr.cold || st.Cold
+		tr.graphHits += st.GraphHits
+		tr.graphMisses += st.GraphMisses
+		tr.verdictHits += st.VerdictHits
+		tr.verdictMisses += st.VerdictMisses
+	}
+
 	// Warm means a language server answered and none had to be started for this call.
-	tr.cold = coldLSP.Load() > 0
-	out.Daemon.Warm = usedLSP.Load() > 0 && coldLSP.Load() == 0
+	out.Daemon.Warm = usedLSP && !tr.cold
 
 	d.noteTrust(ctx, req.Scope, eff, &out.Note)
 
