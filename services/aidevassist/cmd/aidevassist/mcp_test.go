@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 )
 
 // mcpSession serves the wrapper for a project on an in-memory transport and returns the client side.
@@ -138,6 +139,27 @@ func TestMCPGateThroughTheDaemon(t *testing.T) {
 	raw, _ := json.Marshal(res.StructuredContent)
 	if err := json.Unmarshal(raw, &out); err != nil || out.Verdict != api.VerdictAccept || out.Model != "claude-haiku-5-5" {
 		t.Errorf("output = %s (%v), want accept from the claude decision model", raw, err)
+	}
+}
+
+// A session learns the catalog from the tool descriptions, also while the daemon is down.
+func TestMCPDescriptionsNameTheCatalog(t *testing.T) {
+	s := mcpSession(t, filepath.Join(t.TempDir(), "none.sock"), gitRepo(t, ""))
+
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	descriptions := map[string]string{}
+	for _, tool := range list.Tools {
+		descriptions[tool.Name] = tool.Description
+	}
+
+	for _, e := range gates.All() {
+		if d := descriptions[e.Tool]; !strings.Contains(d, e.Name+" ("+e.Description+")") {
+			t.Errorf("the description of %s lacks %s: %q", e.Tool, e.Name, d)
+		}
 	}
 }
 

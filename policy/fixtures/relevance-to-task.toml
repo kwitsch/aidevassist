@@ -1,0 +1,5 @@
+[[case]]
+name = "login bug"
+context = "Fix the login that fails when the password holds a space"
+items = ["README.md: project overview", "auth/login.go: checks name with password", "docs/logo.svg: the logo"]
+best = [1]

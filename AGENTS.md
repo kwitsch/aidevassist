@@ -12,15 +12,15 @@ Keep this repository entirely in English: all text, code, identifiers, comments,
 
 ## Repository layout and commands
 
-| Path                            | Content                                                                   |
-| ------------------------------- | ------------------------------------------------------------------------- |
-| `plugins/<name>/`               | Claude Code plugins (TypeScript); the directory is named after its plugin |
-| `services/aidevassist/`         | Go module: daemon, session wrapper and CLI in one binary                  |
-| `install/`                      | Bash install script and its bats tests                                    |
-| `units/`                        | systemd user units, shipped in the release archive                        |
-| `development/scripts/`          | developer tooling, not a plugin                                           |
-| `development/explore-training/` | cases and harness to train `explore`, see `docs/explore-training.md`      |
-| `policy/`                       | gate catalogs and contract fixtures                                       |
+| Path                            | Content                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------- |
+| `plugins/<name>/`               | Claude Code plugins (TypeScript); the directory is named after its plugin              |
+| `services/aidevassist/`         | Go module: daemon, session wrapper and CLI in one binary                               |
+| `install/`                      | Bash install script and its bats tests                                                 |
+| `units/`                        | systemd user units, shipped in the release archive                                     |
+| `development/scripts/`          | developer tooling, not a plugin                                                        |
+| `development/explore-training/` | cases and harness to train `explore`, see `docs/explore-training.md`                   |
+| `policy/`                       | contract fixtures of the gate catalog (`services/aidevassist/internal/gates/catalog/`) |
 
 ```bash
 pnpm install

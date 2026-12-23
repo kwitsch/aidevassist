@@ -114,7 +114,7 @@ jobs:
         with:
           working-directory: services/aidevassist
       - name: Test
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
       - name: Build both release targets
         env:
           CGO_ENABLED: "0"

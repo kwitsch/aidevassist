@@ -1,0 +1,9 @@
+[[case]]
+name = "about a function"
+text = "Which function parses the configuration file?"
+want = "accept"
+
+[[case]]
+name = "about a date"
+text = "Which day suits you for the release party?"
+want = "reject"

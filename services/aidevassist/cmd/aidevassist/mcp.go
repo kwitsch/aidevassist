@@ -14,6 +14,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/front"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
@@ -78,7 +79,7 @@ func serveMCP(ctx context.Context, socket string, t mcp.Transport, stderr io.Wri
 	}
 	defer c.Close()
 
-	err = front.NewServer(c, scope, adviseOn(ctx, c, stderr)).Run(ctx, t)
+	err = front.NewServer(c, scope, adviseOn(ctx, c, stderr), gates.Notes()).Run(ctx, t)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

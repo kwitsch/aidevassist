@@ -33,25 +33,32 @@ const (
 	MaxScoreLevels = 10
 )
 
-// GateInput is the input of the gate tool.
+// GateInput is the input of the gate tool. Catalog names an entry of the gate catalog and replaces
+// Question.
 type GateInput struct {
-	Question string `json:"question" jsonschema:"The yes/no question to ask about the text."`
+	Question string `json:"question,omitempty" jsonschema:"The yes/no question to ask about the text. Leave it out with catalog."`
 	Text     string `json:"text" jsonschema:"The text the question is about."`
+	Catalog  string `json:"catalog,omitempty" jsonschema:"Name of a catalog entry; it replaces the question."`
 }
 
 // GateOutput is the output of the gate tool. Verdict is accept, reject or uncertain; P is the
-// probability of yes.
+// probability of yes. Catalog and CatalogHash name the catalog entry that was asked.
 type GateOutput struct {
-	Verdict string  `json:"verdict"`
-	P       float64 `json:"p"`
-	Model   string  `json:"model"`
+	Verdict     string  `json:"verdict"`
+	P           float64 `json:"p"`
+	Model       string  `json:"model"`
+	Catalog     string  `json:"catalog,omitempty"`
+	CatalogHash string  `json:"catalogHash,omitempty"`
 }
 
-// RankInput is the input of the rank tool.
+// RankInput is the input of the rank tool. Catalog names an entry of the gate catalog and replaces
+// Criterion and Levels; Context is what the entry's criterion refers to.
 type RankInput struct {
-	Criterion string   `json:"criterion" jsonschema:"The criterion the items are ranked by."`
+	Criterion string   `json:"criterion,omitempty" jsonschema:"The criterion the items are ranked by. Leave it out with catalog."`
 	Items     []string `json:"items" jsonschema:"The items to rank: 1 to 64 short texts."`
-	Levels    []string `json:"levels,omitempty" jsonschema:"Optional score levels, lowest first: 2 to 10 entries."`
+	Levels    []string `json:"levels,omitempty" jsonschema:"Optional score levels, lowest first: 2 to 10 entries. Not allowed with catalog."`
+	Catalog   string   `json:"catalog,omitempty" jsonschema:"Name of a catalog entry; it replaces the criterion and the levels."`
+	Context   string   `json:"context,omitempty" jsonschema:"Only with catalog, required there: what the entry ranks for, in one line (for relevance-to-task: the task)."`
 }
 
 // RankedItem is one scored item; Index points into the input items.
@@ -62,25 +69,33 @@ type RankedItem struct {
 }
 
 // RankOutput is the output of the rank tool: the items by score, best first, and the number of levels.
+// Catalog and CatalogHash name the catalog entry that was asked.
 type RankOutput struct {
-	Items  []RankedItem `json:"items"`
-	Levels int          `json:"levels"`
-	Model  string       `json:"model"`
+	Items       []RankedItem `json:"items"`
+	Levels      int          `json:"levels"`
+	Model       string       `json:"model"`
+	Catalog     string       `json:"catalog,omitempty"`
+	CatalogHash string       `json:"catalogHash,omitempty"`
 }
 
-// JudgeInput is the input of the judge tool.
+// JudgeInput is the input of the judge tool. Catalog names an entry of the gate catalog and replaces
+// Criterion and Rubric.
 type JudgeInput struct {
 	Text      string   `json:"text" jsonschema:"The text to judge."`
-	Criterion string   `json:"criterion" jsonschema:"What the text is judged on."`
-	Rubric    []string `json:"rubric" jsonschema:"The ordered levels of the rubric, lowest first: 2 to 10 entries."`
+	Criterion string   `json:"criterion,omitempty" jsonschema:"What the text is judged on. Leave it out with catalog."`
+	Rubric    []string `json:"rubric,omitempty" jsonschema:"The ordered levels of the rubric, lowest first: 2 to 10 entries. Leave it out with catalog."`
+	Catalog   string   `json:"catalog,omitempty" jsonschema:"Name of a catalog entry; it replaces the criterion and the rubric."`
 }
 
 // JudgeOutput is the output of the judge tool; Level is the rubric entry at the rounded score.
+// Catalog and CatalogHash name the catalog entry that was asked.
 type JudgeOutput struct {
-	Score      float64 `json:"score"`
-	Confidence float64 `json:"confidence"`
-	Level      string  `json:"level"`
-	Model      string  `json:"model"`
+	Score       float64 `json:"score"`
+	Confidence  float64 `json:"confidence"`
+	Level       string  `json:"level"`
+	Model       string  `json:"model"`
+	Catalog     string  `json:"catalog,omitempty"`
+	CatalogHash string  `json:"catalogHash,omitempty"`
 }
 
 // DecideInput is the input of POST /v1/decide: one System One question.
