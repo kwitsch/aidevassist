@@ -351,3 +351,55 @@ func TestGitEnvIgnoresTheCallersGitVariables(t *testing.T) {
 		}
 	}
 }
+
+// route is the most restrictive backend: a project selects it without trust, also over external.
+func TestProjectRouteNeedsNoTrust(t *testing.T) {
+	for _, daemon := range []string{"external", "claude_p"} {
+		t.Run(daemon, func(t *testing.T) {
+			cfg := daemonConfig(t, "[loop]\nbackend = \""+daemon+"\"\n")
+			eff := resolve(t, cfg, fakeTrust{}, repo(t, "[loop]\nbackend = \"route\"\n"))
+
+			if e := entry(t, eff, "loop.backend"); e.Value != "route" || e.Source != api.SourceProject || e.Requested != nil || e.Note != "" {
+				t.Errorf("project route: %+v", e)
+			}
+		})
+	}
+}
+
+func TestExternalOverDaemonRouteNeedsTrust(t *testing.T) {
+	cfg := daemonConfig(t, "[loop]\nbackend = \"route\"\n")
+	dir := repo(t, "[loop]\nbackend = \"external\"\n")
+	eff := resolve(t, cfg, fakeTrust{}, dir)
+
+	if e := entry(t, eff, "loop.backend"); e.Value != "route" || e.Source != api.SourceProjectUntrusted || e.Requested != "external" || !strings.Contains(e.Note, "not trusted") {
+		t.Errorf("untrusted: %+v", e)
+	}
+
+	trust := fakeTrust{eff.CommonDir: eff.FileSHA256}
+	if e := entry(t, resolve(t, cfg, trust, dir), "loop.backend"); e.Value != "external" || e.Source != api.SourceProject {
+		t.Errorf("trusted: %+v", e)
+	}
+
+	// claude_p adds no recipient, so it applies over route without approval.
+	eff = resolve(t, cfg, fakeTrust{}, repo(t, "[loop]\nbackend = \"claude_p\"\n"))
+	if e := entry(t, eff, "loop.backend"); e.Value != "claude_p" || e.Source != api.SourceProject {
+		t.Errorf("claude_p: %+v", e)
+	}
+}
+
+func TestDaemonLimitsProjectRoute(t *testing.T) {
+	for name, c := range map[string]struct{ maySet, value string }{
+		"route forbidden":    {`["claude_p"]`, "route"},
+		"route made final":   {`["route"]`, "claude_p"},
+		"route blocks cloud": {`["route"]`, "external"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := daemonConfig(t, "[loop]\nbackend = \"route\"\nproject_may_set = "+c.maySet+"\n")
+
+			_, err := Resolve(context.Background(), cfg, fakeTrust{}, ExecGit{Bin: "git"}, repo(t, "[loop]\nbackend = \""+c.value+"\"\n"))
+			if err == nil || !strings.Contains(err.Error(), "loop.project_may_set") {
+				t.Errorf("err = %v, want a rejection by loop.project_may_set", err)
+			}
+		})
+	}
+}
