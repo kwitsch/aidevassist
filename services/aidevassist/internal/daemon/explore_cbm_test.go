@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -234,5 +235,36 @@ func TestExploreReportsAnUnavailableGraphInTheIndexState(t *testing.T) {
 	out := exploreOK(t, in, request(repo, "", textLens))
 	if out.Index.Fresh || !strings.Contains(out.Index.Reason, "code graph") || out.Lenses[0].Status == api.LensError {
 		t.Errorf("index = %+v lens = %+v", out.Index, out.Lenses[0])
+	}
+}
+
+func TestExploreImpactOfADiffThroughCBM(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	script := cbmScript(repo)
+	// The trace names no file: the snippet of the bare name says where the symbol lies.
+	script["get_code_snippet:run"] = map[string]any{"file_path": filepath.Join(repo, "def.ts"), "start_line": 1}
+
+	bin, logPath := cbmtest.Binary(t, script)
+	in := start(t, cbmConfig(bin, "mcp"))
+
+	writeFile(t, filepath.Join(repo, "def.ts"), "export function run() {\n  return 2;\n}\n")
+
+	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "d", Kind: api.KindImpact, Base: "HEAD"})).Lenses[0]
+
+	// There is no language server in the tests: the name comes from the declaration line.
+	if l.Status != api.LensPartial || len(l.Evidence) != 2 || l.Evidence[0].Symbol != "caller" || l.Evidence[0].Role != "impact" || l.Evidence[0].Note != "through run" || l.Evidence[1].Hop != 2 {
+		t.Errorf("lens = %+v", l)
+	}
+
+	names := []string{}
+
+	for _, c := range logLines(t, logPath) {
+		if args, ok := c["args"].(map[string]any); ok && c["tool"] == "trace_path" {
+			names = append(names, fmt.Sprint(args["function_name"]))
+		}
+	}
+
+	if strings.Join(names, ",") != "run" {
+		t.Errorf("traced %v, want run once", names)
 	}
 }

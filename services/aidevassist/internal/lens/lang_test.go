@@ -17,7 +17,11 @@ import (
 )
 
 type fakeLanguage struct {
-	syms     []lsp.Symbol
+	syms []lsp.Symbol
+	// byPath replaces syms by the symbols of each absolute path.
+	byPath map[string][]lsp.Symbol
+	// outlined are the paths whose symbols were asked for.
+	outlined []string
 	locs     []lsp.Location
 	calls    []lsp.Call
 	err      error
@@ -25,7 +29,13 @@ type fakeLanguage struct {
 	released int
 }
 
-func (f *fakeLanguage) DocumentSymbols(context.Context, string) ([]lsp.Symbol, error) {
+func (f *fakeLanguage) DocumentSymbols(_ context.Context, path string) ([]lsp.Symbol, error) {
+	f.outlined = append(f.outlined, path)
+
+	if f.byPath != nil {
+		return f.byPath[path], f.err
+	}
+
 	return f.syms, f.err
 }
 func (f *fakeLanguage) Definition(_ context.Context, p lsp.Position) ([]lsp.Location, error) {

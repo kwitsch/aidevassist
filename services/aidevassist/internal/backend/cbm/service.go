@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,11 +57,15 @@ const (
 // Request is one trace.
 type Request struct {
 	// Name is a symbol name; Path (relative to the root, optional) narrows an ambiguous name.
-	Name  string
-	Path  string
-	Dir   Direction
-	Depth int
-	Limit int
+	Name string
+	Path string
+	// Container is the class or receiver type of Name (optional); it picks among several symbols.
+	Container string
+	// StrictFile accepts only a symbol that lies in Path.
+	StrictFile bool
+	Dir        Direction
+	Depth      int
+	Limit      int
 }
 
 // Hit is one symbol of the trace. Path is absolute as CBM reports it.
@@ -141,7 +146,7 @@ func (s *Service) Trace(ctx context.Context, root string, r Request) (Result, er
 		return Result{}, fmt.Errorf("working tree state: %w", err)
 	}
 
-	key := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d", root, stamp.Key, r.Name, r.Path, r.Dir, r.Depth, r.Limit)
+	key := fmt.Sprintf("%s|%s|%s|%s|%s|%t|%s|%d|%d", root, stamp.Key, r.Name, r.Path, r.Container, r.StrictFile, r.Dir, r.Depth, r.Limit)
 	if res, ok := s.cached(key); ok {
 		return res, nil
 	}
@@ -386,6 +391,12 @@ func (s *Service) candidates(ctx context.Context, c Caller, project, root string
 	}
 
 	if resp.Status != "ambiguous" {
+		if r.StrictFile {
+			if err = s.checkFile(ctx, c, project, root, r); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+
 		return nil, nil, &resp, nil
 	}
 
@@ -400,16 +411,82 @@ func (s *Service) candidates(ctx context.Context, c Caller, project, root string
 	}
 
 	if len(narrowed) > 0 {
-		return narrowed[:min(len(narrowed), maxCandidates)], nil, nil, nil
+		names, gaps = inFile(narrowed, r)
+
+		return names, gaps, nil, nil
 	}
 
-	if len(all) == 0 {
+	if len(all) == 0 || r.StrictFile {
 		return nil, nil, nil, ErrNotFound
 	}
 
 	gap := fmt.Sprintf("%q matches %d symbols; results of the first %d are merged", r.Name, len(all), min(len(all), maxCandidates))
 
 	return all[:min(len(all), maxCandidates)], []string{gap}, nil, nil
+}
+
+// inFile picks among the symbols of the file: those of the container, when one matches. A strict
+// request names what the limit cuts off.
+func inFile(narrowed []string, r Request) (names, gaps []string) {
+	if r.Container != "" {
+		suffix := "." + r.Container + "." + r.Name
+
+		var own []string
+
+		for _, qn := range narrowed {
+			if strings.HasSuffix(qn, suffix) {
+				own = append(own, qn)
+			}
+		}
+
+		if len(own) > 0 {
+			narrowed = own
+		}
+	}
+
+	if r.StrictFile && len(narrowed) > maxCandidates {
+		gaps = []string{fmt.Sprintf("%q matches %d symbols in the file; results of the first %d are merged", r.Name, len(narrowed), maxCandidates)}
+	}
+
+	return narrowed[:min(len(narrowed), maxCandidates)], gaps
+}
+
+// checkFile makes sure that the unambiguous symbol of a name lies in the file of the request. The
+// trace names no file, so the snippet of the name is asked for it. The snippet lookup may ignore the
+// case of the name, so of an ambiguous answer only the exact name counts.
+func (s *Service) checkFile(ctx context.Context, c Caller, project, root string, r Request) error {
+	var sn struct {
+		File        string `json:"file_path"`
+		Status      string `json:"status"`
+		Suggestions []struct {
+			Name string `json:"name"`
+			File string `json:"file_path"`
+		} `json:"suggestions"`
+	}
+
+	args := map[string]any{"project": project, "qualified_name": r.Name, "max_lines": 1, "format": "json"}
+	if err := s.call(ctx, c, "get_code_snippet", args, &sn); err != nil {
+		return err
+	}
+
+	var files []string
+
+	if sn.Status == "ambiguous" {
+		for _, sg := range sn.Suggestions {
+			if sg.Name == r.Name {
+				files = append(files, sg.File)
+			}
+		}
+	} else if sn.File != "" {
+		files = []string{sn.File}
+	}
+
+	other := func(file string) bool { return !sameFile(file, r.Path, root) }
+	if len(files) == 0 || slices.ContainsFunc(files, other) {
+		return ErrNotFound
+	}
+
+	return nil
 }
 
 func sameFile(graphPath, want, root string) bool {

@@ -82,6 +82,7 @@ const (
 	MaxQueryLength = 2000
 	MaxTaskLength  = 4000
 	MaxGapLength   = 120
+	MaxBaseLength  = 256
 )
 
 // Pos is an exact anchor in a file, 1-based.
@@ -102,15 +103,16 @@ type Lens struct {
 	// ID is chosen by the caller and returned with the result.
 	ID     string `json:"id" jsonschema:"Your name for this lens; the result carries it."`
 	Kind   Kind   `json:"kind" jsonschema:"What to look for. impact follows callers over several hops, concept asks a small agent, auto means symbol when symbol is set, else text."`
-	Query  string `json:"query" jsonschema:"For text the literal text to find, for concept the question; for the other kinds the name when symbol is not set."`
+	Query  string `json:"query" jsonschema:"For text the literal text to find, for concept the question; for the other kinds the name when symbol is not set. With base it may be empty."`
 	Symbol string `json:"symbol,omitempty" jsonschema:"Exact name of the function, type or constant, when you know it."`
 	At     *Pos   `json:"at,omitempty" jsonschema:"Exact place of the symbol; for outline the file."`
 	// Scope holds globs relative to the root.
 	Scope []string `json:"scope,omitempty" jsonschema:"Globs relative to the root that limit the search."`
 	// Depth applies to callers, callees and impact: default 1, at most MaxLensDepth.
 	Depth int `json:"depth,omitempty" jsonschema:"Hops, at most 3: callers and callees default to 1, impact to 3."`
-	// Base is the base ref of an impact lens over a diff.
-	Base string `json:"base,omitempty" jsonschema:"Not evaluated yet: leave it out."`
+	// Base is the base ref of an impact lens over a diff: the lens follows the callers of what
+	// changed since the merge base with HEAD.
+	Base string `json:"base,omitempty" jsonschema:"Only for impact, instead of symbol and at: a branch, tag or commit such as main. The lens then follows the callers of everything changed since the merge base with HEAD, uncommitted and untracked files included."`
 }
 
 // ExploreInput is the input of the explore tool.

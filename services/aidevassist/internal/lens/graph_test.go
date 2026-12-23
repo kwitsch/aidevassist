@@ -13,13 +13,24 @@ import (
 )
 
 type fakeGraph struct {
-	res  cbm.Result
-	err  error
-	reqs []cbm.Request
+	res cbm.Result
+	err error
+	// byName replaces res and err for the symbols it names.
+	byName map[string]graphAnswer
+	reqs   []cbm.Request
+}
+
+type graphAnswer struct {
+	res cbm.Result
+	err error
 }
 
 func (f *fakeGraph) Trace(_ context.Context, _ string, r cbm.Request) (cbm.Result, error) {
 	f.reqs = append(f.reqs, r)
+
+	if a, ok := f.byName[r.Name]; ok {
+		return a.res, a.err
+	}
 
 	return f.res, f.err
 }

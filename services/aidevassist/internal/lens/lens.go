@@ -14,6 +14,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const backendRG = "rg"
@@ -39,6 +40,8 @@ type Env struct {
 	LSP Provider
 	// Graph answers impact and deep caller or callee lenses. Nil means no code graph.
 	Graph Graph
+	// Git reads the changed lines of an impact lens with a base.
+	Git projcfg.ExecGit
 	// Concept answers concept lenses. Nil means the mode is off.
 	Concept Concept
 	// Judge scores how relevant text and symbol hits are for the task. Nil means no filter.
@@ -109,7 +112,11 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		ctx, cancel := context.WithTimeout(ctx, p.Timeout)
 		defer cancel()
 
-		res = e.runGraph(ctx, p, l, kind, res, &stats, true)
+		if l.Base != "" {
+			res = e.runDiff(ctx, p, l, res, &stats)
+		} else {
+			res = e.runGraph(ctx, p, l, kind, res, &stats, true)
+		}
 
 		return finish(0)
 	}

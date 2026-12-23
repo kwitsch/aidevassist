@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -350,10 +351,16 @@ func checkLens(lens api.Lens, seen map[string]bool) string {
 		return "duplicate id"
 	case !lens.Kind.Valid():
 		return "unknown kind " + clip(string(lens.Kind), 40)
-	case lens.Query == "" || len(lens.Query) > api.MaxQueryLength:
+	case lens.Query == "" && lens.Base == "" || len(lens.Query) > api.MaxQueryLength:
 		return fmt.Sprintf("query must have 1 to %d bytes", api.MaxQueryLength)
 	case lens.Depth < 0 || lens.Depth > api.MaxLensDepth:
 		return fmt.Sprintf("depth must be between 0 and %d", api.MaxLensDepth)
+	case lens.Base != "" && lens.Kind != api.KindImpact:
+		return "base is only for kind impact"
+	case lens.Base != "" && (lens.At != nil || lens.Symbol != ""):
+		return "base cannot be combined with symbol or at"
+	case lens.Base != "" && !validBase(lens.Base):
+		return "base must be a branch, tag or commit"
 	case lens.At != nil && lens.At.Line < 1:
 		return "at.line is 1-based"
 	case lens.At != nil && !localPath(lens.At.Path):
@@ -367,6 +374,28 @@ func checkLens(lens api.Lens, seen map[string]bool) string {
 	}
 
 	return ""
+}
+
+// validBase reports whether base can name one commit. Values that git would read as an option, a
+// range, a path in a commit or a search never reach it.
+func validBase(base string) bool {
+	if len(base) > api.MaxBaseLength || strings.HasPrefix(base, "-") || strings.HasPrefix(base, "^") {
+		return false
+	}
+
+	for _, syntax := range []string{"..", ":", `\`, "^{"} {
+		if strings.Contains(base, syntax) {
+			return false
+		}
+	}
+
+	for i := range len(base) {
+		if base[i] < 0x21 || base[i] == 0x7f {
+			return false
+		}
+	}
+
+	return true
 }
 
 // localPath reports whether p is a relative path that stays inside the directory it is joined to.
