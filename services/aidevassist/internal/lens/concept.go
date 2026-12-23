@@ -14,9 +14,10 @@ const backendClaudeP = "claude_p"
 // Finding is one location a concept lens got from the agent.
 type Finding = claudep.Finding
 
-// Concept answers concept lenses with an agent. Nil in Env means the mode is off.
+// Concept answers concept lenses with an agent. Nil in Env means the mode is off. deny are the
+// patterns relative to root that the agent must not read.
 type Concept interface {
-	Ask(ctx context.Context, root, task, query string) ([]Finding, error)
+	Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error)
 }
 
 // runConcept answers one concept lens. Inside an agent that explore started (Depth > 0) it starts
@@ -41,7 +42,7 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	found, err := e.Concept.Ask(ctx, p.Root, p.Task, l.Query)
+	found, err := e.Concept.Ask(ctx, p.Root, p.Task, l.Query, p.Classes.C3)
 	if err != nil {
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(reason(err, timeout)))

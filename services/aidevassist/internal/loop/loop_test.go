@@ -235,6 +235,14 @@ func (f *fixture) eff(backend string) *api.EffectiveConfig {
 		Entries: []api.ConfigEntry{{Key: "loop.backend", Value: backend, Source: api.SourceDaemon, Class: "policy"}}}
 }
 
+// classified is eff with data classes.
+func (f *fixture) classified(backend string, c2, c3 []string) *api.EffectiveConfig {
+	eff := f.eff(backend)
+	eff.Entries = append(eff.Entries, api.ConfigEntry{Key: "data_classes.c2", Value: c2}, api.ConfigEntry{Key: "data_classes.c3", Value: c3})
+
+	return eff
+}
+
 // runExternal runs req with the daemon's external backend and fails on an error.
 func (f *fixture) runExternal(t *testing.T, req Request) *api.LoopOutput {
 	t.Helper()
@@ -1170,4 +1178,23 @@ func TestLoopRunRouteStillRejectsInvalidPaths(t *testing.T) {
 	}
 
 	f.untouched(t)
+}
+
+func TestLoopRunKeepsTheChildAwayFromSecretFiles(t *testing.T) {
+	argv := filepath.Join(t.TempDir(), "argv")
+	f := newFixture(t, "printf '%s\\n' \"$@\" > "+shQuote(argv)+"\n"+answered, egress.BackendClaudeP)
+
+	res, err := f.l.Run(context.Background(), f.classified(egress.BackendClaudeP, []string{"docs"}, []string{"secrets", "**/*.pem"}), summarizeReq)
+	if err != nil || res.Text != "a summary" {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+
+	raw, err := os.ReadFile(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.HasSuffix(string(raw), "\n--disallowedTools\nRead(./secrets)\nRead(./**/*.pem)\n") || strings.Contains(string(raw), "docs") {
+		t.Errorf("argv = %s", raw)
+	}
 }

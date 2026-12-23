@@ -39,7 +39,7 @@ func TestAskStartsClaudeInRootWithDepthAndParsesFindings(t *testing.T) {
 	root := t.TempDir()
 	bin, logf := fake(t, "cat <<'EOF'\n"+answer+"\nEOF")
 
-	got, err := runner(bin).Ask(context.Background(), root, "find the login path", "where is login handled")
+	got, err := runner(bin).Ask(context.Background(), root, "find the login path", "where is login handled", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestAskStartsClaudeInRootWithDepthAndParsesFindings(t *testing.T) {
 func TestAskToleratesProseAroundJSON(t *testing.T) {
 	bin, _ := fake(t, `printf '%s' '{"result":"Here you go:\n{\"findings\":[{\"path\":\"x.go\",\"line\":1}]}\nDone."}'`)
 
-	got, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q")
+	got, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", nil)
 	if err != nil || len(got) != 1 || got[0].Path != "x.go" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -86,7 +86,7 @@ func TestAskErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bin, _ := fake(t, body)
 
-			if _, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q"); err == nil {
+			if _, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", nil); err == nil {
 				t.Fatal("want an error")
 			}
 		})
@@ -94,7 +94,7 @@ func TestAskErrors(t *testing.T) {
 }
 
 func TestAskMissingBinary(t *testing.T) {
-	if _, err := runner("/nonexistent/claude").Ask(context.Background(), t.TempDir(), "t", "q"); err == nil {
+	if _, err := runner("/nonexistent/claude").Ask(context.Background(), t.TempDir(), "t", "q", nil); err == nil {
 		t.Fatal("want an error")
 	}
 }
@@ -106,7 +106,7 @@ func TestAskStopsChildOnTimeout(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := runner(bin).Ask(ctx, t.TempDir(), "t", "q")
+	_, err := runner(bin).Ask(ctx, t.TempDir(), "t", "q", nil)
 
 	if err == nil || time.Since(start) > 3*time.Second {
 		t.Fatalf("err = %v after %v", err, time.Since(start))
@@ -132,7 +132,7 @@ func TestLimitSharesChildren(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 
-			_, errs[i] = r.Ask(ctx, t.TempDir(), "t", "q")
+			_, errs[i] = r.Ask(ctx, t.TempDir(), "t", "q", nil)
 		}()
 	}
 

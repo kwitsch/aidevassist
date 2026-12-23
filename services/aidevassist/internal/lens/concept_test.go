@@ -3,11 +3,13 @@ package lens
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 type fakeConcept struct {
@@ -16,11 +18,12 @@ type fakeConcept struct {
 	calls int
 	task  string
 	query string
+	deny  []string
 }
 
-func (f *fakeConcept) Ask(_ context.Context, _, task, query string) ([]Finding, error) {
+func (f *fakeConcept) Ask(_ context.Context, _, task, query string, deny []string) ([]Finding, error) {
 	f.calls++
-	f.task, f.query = task, query
+	f.task, f.query, f.deny = task, query, deny
 
 	return f.found, f.err
 }
@@ -123,7 +126,7 @@ func TestConceptEmptyAnswerIsUnresolved(t *testing.T) {
 
 type slowConcept struct{ deadline time.Duration }
 
-func (s *slowConcept) Ask(ctx context.Context, _, _, _ string) ([]Finding, error) {
+func (s *slowConcept) Ask(ctx context.Context, _, _, _ string, _ []string) ([]Finding, error) {
 	d, _ := ctx.Deadline()
 	s.deadline = time.Until(d)
 
@@ -139,5 +142,17 @@ func TestConceptUsesItsOwnTimeout(t *testing.T) {
 
 	if c.deadline < 30*time.Second {
 		t.Fatalf("deadline in %v, want about a minute", c.deadline)
+	}
+}
+
+func TestConceptPassesTheDenyPatterns(t *testing.T) {
+	c := &fakeConcept{}
+	env, p, l := conceptEnv(c)
+	p.Classes = dataclass.Rules{C2: []string{"docs"}, C3: []string{"secrets"}}
+
+	env.Run(context.Background(), p, l)
+
+	if !slices.Equal(c.deny, []string{"secrets"}) {
+		t.Errorf("deny = %q, want the C3 patterns only", c.deny)
 	}
 }

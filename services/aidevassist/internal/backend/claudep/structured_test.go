@@ -238,7 +238,7 @@ func TestAskAndStructuredShareTheSlots(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := asker.Ask(context.Background(), root, "t", "q")
+		_, err := asker.Ask(context.Background(), root, "t", "q", nil)
 		done <- err
 	}()
 
