@@ -90,6 +90,18 @@ func (g ExecGit) Worktree(ctx context.Context, dir string) ([]string, error) {
 	return g.list(ctx, dir, "--cached", "--others", "--exclude-standard")
 }
 
+// Changes returns git status and the diff of tracked files against HEAD. Commands that a repository
+// can configure for a diff do not run.
+func (g ExecGit) Changes(ctx context.Context, dir string) (status, diff string, err error) {
+	if status, err = g.runFor(ctx, trackedTimeout, dir, "status", "--porcelain"); err != nil {
+		return "", "", err
+	}
+
+	diff, err = g.runFor(ctx, trackedTimeout, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD")
+
+	return status, diff, err
+}
+
 // Files returns the names git tracks below dir, relative to it, in git's order.
 func (g ExecGit) Files(ctx context.Context, dir string) ([]string, error) {
 	return g.list(ctx, dir, "--cached")

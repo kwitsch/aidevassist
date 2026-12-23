@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/advise"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
@@ -47,6 +48,8 @@ type Options struct {
 	LogPath string
 	// AuditPath is the egress audit (JSONL). Empty disables it, and then every outside call is blocked.
 	AuditPath string
+	// AdvisePath is the journal of the advise tool (JSONL). Empty disables it.
+	AdvisePath string
 	// Reload asks for a configuration reload with every value received (SIGHUP).
 	Reload <-chan struct{}
 }
@@ -70,6 +73,11 @@ type Daemon struct {
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
+	// advice counts the consults per session, advisors limits their claude children: a consult must
+	// not wait for concept lenses or loops, because Claude Code waits only two minutes for a tool.
+	advice    *advise.Sessions
+	advisors  *sched.Sched
+	adviseLog *obs.Log
 	// running counts the explore calls being answered.
 	running atomic.Int32
 }
@@ -85,12 +93,13 @@ type loadedConfig struct {
 	loop *loop.Loop
 	// planner chooses the lenses of an explore call that brings none.
 	planner *plan.Planner
+	advisor *advise.Advisor
 }
 
 // embedTimeout bounds the embedding of one repository map.
 const embedTimeout = 30 * time.Second
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children *sched.Sched, store projcfg.Trust, audit *obs.Log) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, store projcfg.Trust, audit *obs.Log) *loadedConfig {
 	judge := &d1.Client{
 		URL:       cfg.String("decide.url"),
 		TokenFile: cfg.String("decide.token_file"),
@@ -125,7 +134,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Decide: judge,
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, d1: judge, planner: planner, loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
+	return &loadedConfig{cfg: cfg, at: at, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit), loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
@@ -192,7 +201,8 @@ func New(opts Options) (*Daemon, error) {
 	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.trust, d.audit))
+	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit))
 	d.idle.since = now
 
 	return d, nil
@@ -210,7 +220,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.trust, d.audit))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.trust, d.audit))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 
@@ -227,6 +237,7 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/delegate/summarize", serveLoop(d, "summarize", summarizeLead, false))
 	mux.HandleFunc("POST /v1/delegate/draft", serveLoop(d, "draft", draftLead, false))
 	mux.HandleFunc("POST /v1/delegate/run_task", serveLoop(d, "run_task", runTaskLead, true))
+	mux.HandleFunc("POST /v1/delegate/advise", d.handleAdvise)
 	mux.HandleFunc("POST /v1/decide", serveDelegate(d, "decide", d.decide))
 
 	return checkProtocol(mux)

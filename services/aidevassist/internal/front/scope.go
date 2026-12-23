@@ -18,6 +18,8 @@ const (
 	// EnvDecideChild is set by the daemon for its decision children, whose decision requests it
 	// refuses. It repeats claudep.EnvDecideChild because the wrapper imports no domain package.
 	EnvDecideChild = "AIDEVASSIST_DECIDE_CHILD"
+	// EnvSessionID is set by Claude Code for stdio MCP servers.
+	EnvSessionID = "CLAUDE_CODE_SESSION_ID"
 )
 
 // Scope builds the scope of the calling session: the project directory from CLAUDE_PROJECT_DIR,
@@ -33,6 +35,7 @@ func Scope(getenv func(string) string, cwd, client string, pid int) api.Scope {
 		ProjectDir:  filepath.Clean(dir),
 		Depth:       depth(getenv(EnvDepth)),
 		DecideChild: getenv(EnvDecideChild) != "",
+		SessionID:   getenv(EnvSessionID),
 		Client:      client,
 		PID:         pid,
 	}

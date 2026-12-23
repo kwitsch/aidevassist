@@ -33,13 +33,20 @@ type Daemon interface {
 	Summarize(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	Draft(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	RunTask(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
+	Advise(ctx context.Context, req api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)
 }
 
 // NewServer returns the MCP server of one session with the tools explore, gate, rank, judge,
 // summarize, draft and run_task. Each call goes to the daemon with the session's scope; explore
-// extends it by the client's roots. The server holds no domain logic.
-func NewServer(d Daemon, scope api.Scope) *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, nil)
+// extends it by the client's roots. The server holds no domain logic. With advise the server also
+// offers the tool advise and says in its instructions when to use it.
+func NewServer(d Daemon, scope api.Scope, advise bool) *mcp.Server {
+	opts := &mcp.ServerOptions{}
+	if advise {
+		opts.Instructions = adviseInstructions
+	}
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, opts)
 
 	t := &session{daemon: d, scope: scope}
 
@@ -57,6 +64,10 @@ func NewServer(d Daemon, scope api.Scope) *mcp.Server {
 	addDelegate(server, SummarizeTool, summarizeDescription, schemaFor[api.LoopOutput]("summarize output"), false, scope, d.Summarize)
 	addDelegate(server, DraftTool, draftDescription, schemaFor[api.LoopOutput]("draft output"), false, scope, d.Draft)
 	addDelegate(server, RunTaskTool, runTaskDescription, schemaFor[api.LoopOutput]("run_task output"), false, scope, d.RunTask)
+
+	if advise {
+		addAdvise(server, scope, d.Advise)
+	}
 
 	return server
 }

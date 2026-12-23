@@ -1,0 +1,173 @@
+package daemon
+
+import (
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/advise"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
+)
+
+// maxAdvisors is the number of reviewer children at once over all sessions.
+const maxAdvisors = 2
+
+func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, store projcfg.Trust, audit *obs.Log) *advise.Advisor {
+	ms := func(key string) time.Duration { return time.Duration(cfg.Int(key)) * time.Millisecond }
+
+	external := newLoop(cfg, nil, judge, store, audit)
+	external.Gate.DaemonBackend, external.Gate.Fixed = cfg.String("advise.backend"), true
+	external.LLM.Effort = cfg.String("advise.external.reasoning_effort")
+
+	if m := cfg.String("advise.external.model"); m != "" {
+		external.Gate.Model = m
+	}
+
+	if n := cfg.Int("advise.external.max_tokens"); n > 0 {
+		external.LLM.MaxTokens = int(n)
+	}
+
+	return &advise.Advisor{
+		Mode:      cfg.String("advise.mode"),
+		Backend:   cfg.String("advise.backend"),
+		MaxCalls:  int(cfg.Int("advise.max_calls")),
+		Subagents: cfg.Bool("advise.subagents"),
+		Timeout:   ms("advise.timeout_ms"),
+		MaxAdvice: int(cfg.Int("advise.max_advice_bytes")),
+		DiffBytes: int(cfg.Int("advise.brief.diff_bytes")),
+		Model:     cfg.String("advise.claude_p.model"),
+		Effort:    cfg.String("advise.claude_p.effort"),
+		MaxTurns:  int(cfg.Int("advise.claude_p.max_turns")),
+		ConfigDir: cfg.String("advise.full.config_dir"),
+		Settle:    ms("advise.full.settle_ms"),
+		Claude: &claudep.Runner{
+			Bin:       cfg.String("explore.bin.claude"),
+			BudgetUSD: cfg.Float("advise.claude_p.max_budget_usd"),
+			Limit:     slots,
+			Grace:     2 * time.Second,
+		},
+		External: external,
+		Git:      projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+	}
+}
+
+// adviseEntry is one line of the advise journal. It holds no question, advice or file name.
+type adviseEntry struct {
+	Time          string  `json:"ts"`
+	Session       string  `json:"session,omitempty"`
+	Root          string  `json:"root"`
+	Stage         string  `json:"stage"`
+	Mode          string  `json:"mode"`
+	Status        string  `json:"status"`
+	Reason        string  `json:"reason,omitempty"`
+	Verdict       string  `json:"verdict,omitempty"`
+	Level         string  `json:"level,omitempty"`
+	Backend       string  `json:"backend,omitempty"`
+	Model         string  `json:"model,omitempty"`
+	CallerModel   string  `json:"callerModel,omitempty"`
+	Subagent      bool    `json:"subagent,omitempty"`
+	QuestionBytes int     `json:"questionBytes"`
+	AdviceBytes   int     `json:"adviceBytes"`
+	CostUSD       float64 `json:"costUsd,omitempty"`
+	Ms            int64   `json:"ms"`
+}
+
+// handleAdvise answers POST /v1/delegate/advise. Every outcome of a valid call is 200, a refusal and
+// a failed consult included: the caller goes on without advice.
+func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeDelegate[api.AdviseInput](w, r)
+	if !ok {
+		return
+	}
+
+	if err := advise.Check(req.Input); err != nil {
+		writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
+
+		return
+	}
+
+	ctx, scope := r.Context(), req.Scope
+	nested := scope.Depth > 0 || scope.DecideChild
+	scope.DecideChild = false // refused below as an answer, not as an error
+
+	state, eff, release, err := d.admitDelegate(ctx, "advise", scope)
+	if err == nil {
+		defer release()
+
+		var root string
+		if root, err = resolveRoot(ctx, projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}, eff.Home, eff.CommonDir, scope, req.Input.Root); err == nil {
+			writeJSON(w, http.StatusOK, d.advise(r, state, eff, scope, root, nested, req.Input))
+
+			return
+		}
+	}
+
+	writeAdmitError(w, "advise", scope, err)
+}
+
+func (d *Daemon) advise(r *http.Request, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, root string, nested bool, in api.AdviseInput) *api.AdviseOutput {
+	session := in.SessionID
+	if session == "" {
+		session = scope.SessionID
+	}
+
+	// Without any session id the connection of the wrapper stands for the session.
+	key := any(session)
+	if session == "" {
+		key = connOf(r.Context())
+	}
+
+	res := state.advisor.Run(r.Context(), d.advice, advise.Call{Session: key, Nested: nested, Eff: eff, Root: root, In: in})
+	if res.Repeated {
+		return &res.Out
+	}
+
+	if res.Full != "" {
+		path, err := writeOut(eff.CommonDir, "advise", adviceFile(in, res))
+		if err != nil {
+			log.Printf("advise: out file: %v", err)
+		} else {
+			res.Out.Path = path
+		}
+	}
+
+	d.advice.Store(in.ToolUseID, res.Out)
+
+	entry := adviseEntry{
+		Time: time.Now().UTC().Format(time.RFC3339), Session: session, Root: root, Stage: in.Stage, Mode: state.advisor.Mode,
+		Status: res.Out.Status, Reason: res.Out.Reason, Verdict: res.Out.Verdict, Level: res.Out.Level, Backend: res.Out.Backend,
+		Model: res.Out.Model, CallerModel: in.CallerModel, Subagent: in.AgentID != "", QuestionBytes: len(in.Question) + len(in.Context),
+		AdviceBytes: len(res.Full), CostUSD: res.CostUSD, Ms: res.Out.Ms,
+	}
+	if err := d.adviseLog.Write(entry); err != nil {
+		log.Printf("advise: journal: %v", err)
+	}
+
+	return &res.Out
+}
+
+// adviceFile is the out file of a consult.
+func adviceFile(in api.AdviseInput, res *advise.Result) string {
+	var b strings.Builder
+
+	b.WriteString("# Advice (" + in.Stage + ")\n\nReviewer: " + res.Out.Model + ", level " + res.Out.Level + ", verdict: " + res.Out.Verdict + "\n\n## Question\n\n" + in.Question + "\n")
+
+	if in.Context != "" {
+		b.WriteString("\n## Context\n\n" + in.Context + "\n")
+	}
+
+	if len(in.Files) > 0 {
+		b.WriteString("\n## Files\n\n- " + strings.Join(in.Files, "\n- ") + "\n")
+	}
+
+	b.WriteString("\n## Advice\n\n" + res.Full + "\n")
+
+	return b.String()
+}

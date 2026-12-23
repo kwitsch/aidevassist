@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ func mcpSession(t *testing.T, socket, project string) *mcp.ClientSession {
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 
-	go func() { done <- serveMCP(ctx, socket, serverSide) }()
+	go func() { done <- serveMCP(ctx, socket, serverSide, io.Discard) }()
 
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
 	if err != nil {
@@ -185,5 +186,33 @@ func TestMCPRunTaskHandsTheTaskBack(t *testing.T) {
 
 	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the claude stand-in ran for run_task (%v)", err)
+	}
+}
+
+// The tool advise costs context in every session, so it is only listed when it is switched on.
+func TestMCPOffersAdviseWhenItIsOn(t *testing.T) {
+	repo := gitRepo(t, "")
+
+	for name, c := range map[string]struct {
+		socket string
+		want   bool
+	}{
+		"off":       {startDaemon(t), false},
+		"on":        {startDaemonWith(t, "[advise]\nmode = \"brief\"\n"), true},
+		"no daemon": {filepath.Join(t.TempDir(), "none.sock"), false},
+	} {
+		list, err := mcpSession(t, c.socket, repo).ListTools(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := false
+		for _, tool := range list.Tools {
+			got = got || tool.Name == "advise"
+		}
+
+		if got != c.want {
+			t.Errorf("%s: advise listed = %v, want %v", name, got, c.want)
+		}
 	}
 }

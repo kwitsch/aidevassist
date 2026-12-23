@@ -84,6 +84,7 @@ type LLM struct {
 	URL       string // llm.url
 	TokenFile string // llm.token_file
 	MaxTokens int    // llm.max_tokens
+	Effort    string // reasoning_effort, "" for the client's default
 }
 
 // Loop runs generative calls. Claude is shared with the concept lenses; Gate is the egress gate of
@@ -223,7 +224,7 @@ func (l *Loop) ask(ctx context.Context, cleared *egress.Cleared) (*llm.Reply, er
 
 	client.MaxTokens, client.Timeout = l.LLM.MaxTokens, llmTimeout
 
-	return client.Chat(ctx, llm.Request{Model: l.Gate.Model, Messages: []llm.Message{{Role: "user", Content: externalPrompt(cleared)}}})
+	return client.Chat(ctx, llm.Request{Model: l.Gate.Model, ReasoningEffort: l.LLM.Effort, Messages: []llm.Message{{Role: "user", Content: externalPrompt(cleared)}}})
 }
 
 // judge asks the decision backend whether answer carries out the instructions. The state holds the

@@ -177,7 +177,7 @@ func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 }
 
 func TestNewServerBuildsEverySchema(t *testing.T) {
-	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}) == nil {
+	if NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, true) == nil {
 		t.Fatal("NewServer returned nil")
 	}
 }
