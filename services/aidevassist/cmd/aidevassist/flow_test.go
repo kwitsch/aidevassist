@@ -314,7 +314,7 @@ func TestFlowVerifySignal(t *testing.T) {
 	go func() {
 		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			if _, err := os.Stat(marker); err == nil {
-				_ = syscall.Kill(os.Getpid(), syscall.SIGHUP) // the exit code below shows a failure
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // the exit code below shows a failure
 
 				return
 			}
