@@ -740,3 +740,58 @@ func TestServeRunTaskExternalFailureRoutesWithoutAChild(t *testing.T) {
 
 	e.noOutDir(t)
 }
+
+// refusesOversized posts body to path and wants 400 bad_request naming total and limit, without
+// anything of the file's content.
+func (e *loopEnv) refusesOversized(t *testing.T, path string, body any, total int) {
+	t.Helper()
+
+	code, raw := e.post(t, path, body)
+
+	got := decodeErr(t, raw)
+	want := fmt.Sprintf("loop: invalid request: prompt and files hold %d bytes, at most 1048576 are allowed", total)
+
+	if code != http.StatusBadRequest || got.Code != api.CodeBadRequest || got.Message != want {
+		t.Errorf("%s: status %d, error %+v; want 400 %q", path, code, got, want)
+	}
+
+	if strings.Contains(string(raw), "ZZZ") {
+		t.Errorf("%s: the answer carries file content", path)
+	}
+}
+
+// The 1 MiB limit holds on claude_p and external; run_task has none while claude_p hands it over.
+func TestServeLoopRefusesAPayloadOverTheLimit(t *testing.T) {
+	const size = 1 << 20
+
+	e := newLoopEnv(t, true)
+	writeFile(t, filepath.Join(e.repo, "big.txt"), strings.Repeat("Z", size))
+
+	body := loopBody(e.repo, "the constant", "big.txt")
+
+	e.refusesOversized(t, "/v1/delegate/summarize", body, len(summarizeLead+"the constant")+size)
+	e.refusesOversized(t, "/v1/delegate/draft", body, len(draftLead+"the constant")+size)
+
+	code, raw := e.post(t, "/v1/delegate/run_task", body)
+	if out := decodeOut(t, raw); code != http.StatusOK || out.Route != loop.RouteClaude || out.Reason != "subagent" {
+		t.Errorf("run_task on claude_p: status %d, answer %+v; want the subagent route", code, out)
+	}
+
+	e.grant(t)
+	e.refusesOversized(t, "/v1/delegate/summarize", body, len(summarizeLead+"the constant")+size)
+	e.refusesOversized(t, "/v1/delegate/run_task", body, len(runTaskLead+"the constant")+size)
+
+	if n := e.hits.Load(); n != 0 {
+		t.Errorf("[llm] got %d requests, want 0", n)
+	}
+
+	if e.claudeRan() {
+		t.Error("claude started for a refused request")
+	}
+
+	if _, err := os.Stat(e.audit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("audit: %v, want no audit file", err)
+	}
+
+	e.noOutDir(t)
+}

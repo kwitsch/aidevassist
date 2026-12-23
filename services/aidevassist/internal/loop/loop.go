@@ -6,7 +6,9 @@
 // nothing and routes to claude without trying claude_p: no backend is switched silently. The same
 // holds when the check of a remote decision endpoint blocks the judge: the task was sent then, but
 // its answer stays unjudged and is not returned. With Request.Subagent, claude_p never runs a child
-// and routes the call to claude with the reason subagent.
+// and routes the call to claude with the reason subagent. Before either backend is used, a prompt
+// and files over 1 MiB, or a file that cannot be read as a regular file, is refused with
+// ErrInvalidRequest; only a claude_p call with Request.Subagent has no such limit.
 package loop
 
 import (
@@ -27,7 +29,8 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/llm"
 )
 
-// ErrInvalidRequest is a request the loop refuses before any child or check runs.
+// ErrInvalidRequest is a request the loop refuses before any child or egress check runs. It covers
+// a payload over the limit and a file that cannot be read, see egress.CheckPayload.
 var ErrInvalidRequest = errors.New("loop: invalid request")
 
 // RouteClaude tells the caller that the controlling session does the work.
@@ -107,7 +110,16 @@ func (l *Loop) Run(ctx context.Context, eff *api.EffectiveConfig, req Request) (
 	}
 
 	d := l.Gate.Policy(eff)
-	if d.Backend != egress.BackendExternal {
+	external := d.Backend == egress.BackendExternal
+
+	// A claude_p subagent call starts no child and sends nothing, so it has no limit.
+	if external || !req.Subagent {
+		if err := egress.CheckPayload(eff.Home, req.Prompt, req.Files); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		}
+	}
+
+	if !external {
 		return l.runClaude(ctx, eff, req, &api.LoopOutput{Source: d.Source}), nil
 	}
 
