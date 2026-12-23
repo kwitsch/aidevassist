@@ -24,6 +24,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
@@ -116,6 +117,12 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 			Limit:     children,
 			Grace:     2 * time.Second,
 		},
+	}
+
+	// One gate per configuration, like the client, so that all tools share its scan queue.
+	if cfg.DecideEgress() {
+		gate := &egress.Gate{Gitleaks: cfg.String("explore.bin.gitleaks"), Audit: audit, Model: cfg.String("decide.model")}
+		judge.Check = gate.CheckText
 	}
 
 	// One runner serves concept lenses and generative loops: same binary, model, budget and slots.
