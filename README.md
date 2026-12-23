@@ -2,14 +2,22 @@
 
 Lets Claude Code hand work to cheaper local executors: a per-user Go daemon for code exploration and delegated tasks, a Claude Code plugin that connects to it, and an install script that sets everything up in the home directory without root.
 
-**Status: scaffold.** The three parts build, test and release stubs; the functionality follows.
+**Status: pre-alpha (0.x).** Exploration, delegation, the installer and the releases work; the routing hooks of the plugin follow. Versions below 1.0.0 make no compatibility promise.
 
-| Part                                 | Path                    | State                                                                                                                                                                    |
-| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Daemon, session wrapper and CLI (Go) | `services/aidevassist/` | `version`, `daemon`, `config`, `trust`, `cli` (`health`, `explore` without backends); `mcp` and `doctor` are not implemented yet                                         |
-| Claude Code plugin (TypeScript)      | `plugins/aidevassist/`  | MCP entry for `aidevassist mcp`, empty mod                                                                                                                               |
-| Install script (Bash)                | `install/install.sh`    | option parsing, preflight, tool check, release download, binary and unit install; configuration, language-server warm-up, plugin and verification; `--uninstall --purge` |
-| systemd user units                   | `units/`                | socket-activated service                                                                                                                                                 |
+| Part                                 | Path                    | State                                                                                                                                                                   |
+| ------------------------------------ | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Daemon, session wrapper and CLI (Go) | `services/aidevassist/` | tool `explore`; delegate tools `gate`, `rank`, `judge`, `summarize`, `draft`, `run_task`; `doctor`, `config`, `trust`, `lsp warm`; see [docs/daemon.md](docs/daemon.md) |
+| Claude Code plugin (TypeScript)      | `plugins/aidevassist/`  | connects sessions to the daemon (MCP server `aidevassist`); the mod registers no hooks yet                                                                              |
+| Install script (Bash)                | `install/install.sh`    | tools, binary, units, configuration, plugin and verification without root; `--uninstall --purge`                                                                        |
+| systemd user units                   | `units/`                | socket-activated service                                                                                                                                                |
+
+## Install
+
+```bash
+curl -fsSL https://github.com/kwitsch/aidevassist/releases/latest/download/install.sh | bash
+```
+
+It needs an installed Claude Code (or `--no-plugin`) and asks before it installs missing tools or the plugin. `aidevassist doctor` checks the result.
 
 Linux with systemd only.
 
@@ -48,7 +56,7 @@ Plugin publishing is off until both exist in the repository settings:
 - variable `PLUGIN_RELEASE` = `true`
 - secret `RELEASE_TOKEN`: fine-grained PAT with Contents read/write on `kwitsch/claude-plugins`
 
-The marketplace entry (`aidevassist` in `.claude-plugin/marketplace.json` of `kwitsch/claude-plugins`) is added by hand once. The first release, `aidevassist-0.1.0`, is made by pushing that tag after enabling publishing.
+The marketplace entry (`aidevassist` in `.claude-plugin/marketplace.json` of `kwitsch/claude-plugins`) is added by hand once.
 
 ## License
 

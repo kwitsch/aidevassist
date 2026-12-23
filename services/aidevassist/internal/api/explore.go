@@ -82,41 +82,41 @@ const (
 
 // Pos is an exact anchor in a file, 1-based.
 type Pos struct {
-	Path      string `json:"path"`
-	Line      int    `json:"line"`
-	Character int    `json:"character,omitempty"`
+	Path      string `json:"path" jsonschema:"File, relative to the root."`
+	Line      int    `json:"line" jsonschema:"Line, counted from 1."`
+	Character int    `json:"character,omitempty" jsonschema:"Column, counted from 1. Default: where symbol stands on the line, else the first character."`
 }
 
 // Budget overrides the per-lens budgets of one call within the daemon's bounds.
 type Budget struct {
-	TokensPerLens int `json:"tokensPerLens,omitempty"`
-	TimeoutMs     int `json:"timeoutMs,omitempty"`
+	TokensPerLens int `json:"tokensPerLens,omitempty" jsonschema:"Evidence of one lens is cut to about this many tokens."`
+	TimeoutMs     int `json:"timeoutMs,omitempty" jsonschema:"Time limit of one lens in milliseconds."`
 }
 
 // Lens is one question of an explore call.
 type Lens struct {
 	// ID is chosen by the caller and returned with the result.
-	ID     string `json:"id"`
-	Kind   Kind   `json:"kind"`
-	Query  string `json:"query"`
-	Symbol string `json:"symbol,omitempty"`
-	At     *Pos   `json:"at,omitempty"`
+	ID     string `json:"id" jsonschema:"Your name for this lens; the result carries it."`
+	Kind   Kind   `json:"kind" jsonschema:"What to look for. impact follows callers over several hops, concept asks a small agent, auto means symbol when symbol is set, else text."`
+	Query  string `json:"query" jsonschema:"For text the literal text to find, for concept the question; for the other kinds the name when symbol is not set."`
+	Symbol string `json:"symbol,omitempty" jsonschema:"Exact name of the function, type or constant, when you know it."`
+	At     *Pos   `json:"at,omitempty" jsonschema:"Exact place of the symbol; for outline the file."`
 	// Scope holds globs relative to the root.
-	Scope []string `json:"scope,omitempty"`
+	Scope []string `json:"scope,omitempty" jsonschema:"Globs relative to the root that limit the search."`
 	// Depth applies to callers, callees and impact: default 1, at most MaxLensDepth.
-	Depth int `json:"depth,omitempty"`
+	Depth int `json:"depth,omitempty" jsonschema:"Hops, at most 3: callers and callees default to 1, impact to 3."`
 	// Base is the base ref of an impact lens over a diff.
-	Base string `json:"base,omitempty"`
+	Base string `json:"base,omitempty" jsonschema:"Not evaluated yet: leave it out."`
 }
 
 // ExploreInput is the input of the explore tool.
 type ExploreInput struct {
 	// Root is a working tree inside the session's scope; empty means the session's repository root.
-	Root string `json:"root,omitempty"`
+	Root string `json:"root,omitempty" jsonschema:"Absolute path of the working tree to search. Default: the repository of the session. A subagent in its own worktree must pass that worktree, or it searches the files of the main session."`
 	Task string `json:"task" jsonschema:"The whole task, in the words of the user."`
 	// Lenses are the searches to run. Empty means the daemon plans them from the task.
 	Lenses []Lens  `json:"lenses,omitempty" jsonschema:"Searches to run. Leave them out to let the daemon plan them from the task."`
-	Budget *Budget `json:"budget,omitempty"`
+	Budget *Budget `json:"budget,omitempty" jsonschema:"Overrides the budgets of the configuration, within its bounds."`
 }
 
 // ExploreRequest is the body of POST /v1/explore.

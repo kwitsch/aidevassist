@@ -46,6 +46,8 @@ linters:
               desc: the session wrapper must not import domain packages
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/cache
               desc: the session wrapper must not import domain packages
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/plan
+              desc: the session wrapper must not import domain packages
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/obs
               desc: the session wrapper must not import domain packages
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/llm

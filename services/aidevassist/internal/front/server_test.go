@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -443,5 +444,31 @@ func TestFileURIPaths(t *testing.T) {
 		if got := fileURIPath(uri); got != want {
 			t.Errorf("fileURIPath(%q) = %q, want %q", uri, got, want)
 		}
+	}
+}
+
+// The model only knows the input from its schema: a field without a description is guessed at.
+func TestExploreInputDescribesEveryField(t *testing.T) {
+	var check func(path string, s *jsonschema.Schema)
+
+	check = func(path string, s *jsonschema.Schema) {
+		for name, p := range s.Properties {
+			if p.Description == "" {
+				t.Errorf("%s%s has no description", path, name)
+			}
+
+			check(path+name+".", p)
+
+			if p.Items != nil {
+				check(path+name+"[].", p.Items)
+			}
+		}
+	}
+
+	schema := inputSchema()
+	check("", schema)
+
+	if root := schema.Properties["root"].Description; !strings.Contains(root, "worktree") {
+		t.Errorf("root = %q, want the advice for subagents in a worktree", root)
 	}
 }
