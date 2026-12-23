@@ -1,7 +1,9 @@
 package proc
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -28,6 +30,34 @@ func TestStartPutsChildInItsOwnGroupAndKillGroupEndsIt(t *testing.T) {
 	case <-exited:
 	default:
 		t.Fatal("child still running after KillGroup")
+	}
+}
+
+func TestEndGroupWaitsForTheWholeGroup(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "done")
+	cmd := exec.Command("bash", "-c", `bash -c 'trap "sleep 0.5; echo > $0; exit" TERM; echo ready; while :; do sleep 0.05; done' "$0" && true`, marker)
+
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Start(cmd); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := out.Read(make([]byte, 6)); err != nil {
+		t.Fatal(err)
+	}
+
+	exited := make(chan struct{})
+
+	go func() { _ = cmd.Wait(); close(exited) }()
+
+	EndGroup(cmd, exited, 8*time.Second)
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the child was killed while it cleaned up: %v", err)
 	}
 }
 

@@ -154,6 +154,32 @@ func TestRunCommandTimeout(t *testing.T) {
 	}
 }
 
+// A child gets the whole grace to clean up, also when bash itself ends at once.
+func TestRunCommandGivesChildrenTheGrace(t *testing.T) {
+	root := t.TempDir()
+	lim := testLimits
+	lim.grace = 8 * time.Second
+
+	command := `bash -c 'trap "sleep 1.5; echo cleaned; echo x > done; exit" TERM; echo $$ > pid; while :; do sleep 0.05; done' && true`
+
+	var evidence bytes.Buffer
+
+	res, err := runCommand(context.Background(), "bash", root, command, 2*time.Second, lim, &evidence)
+	if err != nil || !res.timedOut {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "done")); err != nil {
+		t.Errorf("the child was killed while it cleaned up: %v", err)
+	}
+
+	if !strings.HasSuffix(evidence.String(), "cleaned\nexit=timeout\n") {
+		t.Errorf("evidence = %q", evidence.String())
+	}
+
+	checkGone(t, waitForFile(filepath.Join(root, "pid")))
+}
+
 func TestRunCommandEndsLeftoverChildren(t *testing.T) {
 	root := t.TempDir()
 

@@ -498,7 +498,7 @@ func TestVerifyMovedHead(t *testing.T) {
 
 	checkSummary(t, res, "red setup=skipped test=fail lint=skipped format=skipped")
 
-	if len(res.Failures) != 1 || res.Failures[0].Detail != "moved HEAD or switched the branch; the tree was left as it is" {
+	if len(res.Failures) != 1 || res.Failures[0].Detail != "moved HEAD, switched the branch or left a merge, cherry-pick or revert open; the tree was left as it is" {
 		t.Errorf("failures = %+v", res.Failures)
 	}
 

@@ -93,12 +93,9 @@ func runCommand(ctx context.Context, bash, root, command string, timeout time.Du
 
 	cmd := exec.Command(bash, "-c", command)
 	cmd.Dir = root
-	cmd.Stdout, cmd.Stderr = out, out
-	// A child that keeps the pipe open must not hold Wait back.
-	cmd.WaitDelay = time.Second
 
 	started := time.Now()
-	res := wait(ctx, cmd, timeout, lim.grace)
+	res := wait(ctx, cmd, out, timeout, lim.grace)
 	res.ms = time.Since(started).Milliseconds()
 	res.tail = out.text()
 
@@ -134,13 +131,33 @@ func runCommand(ctx context.Context, bash, root, command string, timeout time.Du
 	return res, nil
 }
 
-// wait starts cmd and returns when its process group has ended.
-func wait(ctx context.Context, cmd *exec.Cmd, timeout, grace time.Duration) commandResult {
+// wait starts cmd with its output going to out, and returns when its process group has ended.
+func wait(ctx context.Context, cmd *exec.Cmd, out io.Writer, timeout, grace time.Duration) commandResult {
 	var res commandResult
 
-	if res.err = proc.Start(cmd); res.err != nil {
+	// A pipe of its own: exec would close its pipe a moment after bash ends, and a child that is still
+	// cleaning up would die of SIGPIPE.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		res.err = err
+
 		return res
 	}
+
+	defer func() { _ = pr.Close() }()
+
+	cmd.Stdout, cmd.Stderr = pw, pw
+	res.err = proc.Start(cmd)
+	_ = pw.Close() // the child has its own copy
+
+	if res.err != nil {
+		return res
+	}
+
+	copied := make(chan struct{})
+
+	// The only error is that of the deferred or the early Close; out takes every write.
+	go func() { _, _ = io.Copy(out, pr); close(copied) }()
 
 	var (
 		exited  = make(chan struct{})
@@ -160,14 +177,26 @@ func wait(ctx context.Context, cmd *exec.Cmd, timeout, grace time.Duration) comm
 		res.interrupted = true
 	}
 
-	proc.KillGroup(cmd, exited, grace) // returns after exited
+	// Both return after exited.
+	if res.timedOut || res.interrupted {
+		proc.EndGroup(cmd, exited, grace)
+	} else {
+		proc.KillGroup(cmd, exited, grace)
+	}
+
+	// A process that left the group may keep the pipe open; it must not hold the run back.
+	select {
+	case <-copied:
+	case <-time.After(time.Second):
+		_ = pr.Close()
+		<-copied
+	}
 
 	if res.timedOut || res.interrupted {
 		return res
 	}
 
-	// The state, not the error of Wait, is the verdict: a child that kept the pipe open makes Wait
-	// fail after a successful exit.
+	// The state, not the error of Wait, is the verdict: Wait fails for every exit code but 0.
 	if cmd.ProcessState == nil {
 		res.err = errors.Join(errors.New("the command has no exit status"), waitErr)
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const (
@@ -89,14 +90,20 @@ func shell(t *testing.T, dir, script string) {
 	}
 }
 
+// startTree is the tree as a run sees it right before its first command.
 func startTree(t *testing.T, root string) *tree {
 	t.Helper()
 
-	return &tree{
+	tr := &tree{
 		root: root, head: runGit(t, root, "rev-parse", "HEAD"), branch: "main",
 		strayDir: filepath.Join(t.TempDir(), "stray"),
 		restored: map[string]bool{}, stray: map[string]bool{},
 	}
+	if err := tr.remember(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	return tr
 }
 
 func checkClean(t *testing.T, root string) {
@@ -197,6 +204,122 @@ func TestClean(t *testing.T) {
 	}
 }
 
+func TestCleanKeepsWhatWasIgnoredBefore(t *testing.T) {
+	cases := []struct {
+		name, setup, script string
+		user                []string // ignored files of the user
+		stray               []string
+	}{
+		{"a rule file that ignores itself", "mkdir notes; echo '*' > notes/.gitignore; echo n > notes/n.txt",
+			"rm notes/.gitignore", []string{"notes/n.txt"}, nil},
+		{"another excludes file", "git config core.excludesFile .myignore; echo s > .env",
+			": > .myignore; echo n > new", []string{".env"}, []string{"new"}},
+		{"rules that reveal a rule file", "mkdir -p sub/cache; echo '*' > sub/cache/.gitignore; echo c > sub/cache/c",
+			"echo '!cache/' > sub/.gitignore", []string{"sub/cache/.gitignore", "sub/cache/c"}, []string{"sub/.gitignore"}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := newRepo(t, map[string]string{".gitignore": "cache/\n", ".myignore": ".env\n", "a": "a\n"})
+			shell(t, root, c.setup)
+
+			tr := startTree(t, root)
+			shell(t, root, c.script)
+
+			// The second round is the next command of the run.
+			for range 2 {
+				if _, moved, err := tr.clean(context.Background()); err != nil || moved {
+					t.Fatalf("moved = %v, err = %v", moved, err)
+				}
+
+				if err := tr.remember(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, name := range c.user {
+				if _, err := os.Lstat(filepath.Join(root, name)); err != nil {
+					t.Errorf("the user's file is gone: %v", err)
+				}
+			}
+
+			checkList(t, "stray", sortedKeys(tr.stray), c.stray)
+		})
+	}
+}
+
+func TestCleanMovesWhatStandsInTheWayOfARuleFile(t *testing.T) {
+	for name, c := range map[string]struct{ script, stray, at string }{
+		"a file for its directory":     {"rm -r sub; echo precious > sub", "sub", "sub"},
+		"a hidden file":                {"rm -r sub; echo precious > sub; echo sub >> .gitignore", "sub", "sub"},
+		"a directory in its own place": {"rm sub/.gitignore; mkdir sub/.gitignore; echo precious > sub/.gitignore/f", "sub/.gitignore", "sub/.gitignore/f"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newRepo(t, map[string]string{".gitignore": "out/\n", "sub/.gitignore": "tmp/\n"})
+			tr := startTree(t, root)
+			shell(t, root, c.script)
+
+			if _, _, err := tr.clean(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+			checkList(t, "stray", sortedKeys(tr.stray), []string{c.stray})
+			checkClean(t, root)
+
+			if got := readFile(t, tr.strayDir, c.at); got != "precious\n" {
+				t.Errorf("stray = %q", got)
+			}
+		})
+	}
+}
+
+func TestCleanCatchesUpWithALateWriter(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	// The filter runs while a is restored, after the new files were moved.
+	shell(t, root, "git config filter.late.smudge 'echo l > late; cat'; echo 'a filter=late' > .git/info/attributes")
+
+	tr := startTree(t, root)
+	shell(t, root, "echo x >> a")
+
+	if _, _, err := tr.clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "stray", sortedKeys(tr.stray), []string{"late"})
+	checkClean(t, root)
+}
+
+func TestMoveAllSkipsAVanishedFile(t *testing.T) {
+	tr := startTree(t, newRepo(t, map[string]string{"a": "a\n"}))
+	writeFile(t, tr.strayDir, "gone", "earlier\n")
+
+	if err := tr.moveAll(context.Background(), []string{"gone"}); err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "stray", sortedKeys(tr.stray), nil)
+
+	if got := readFile(t, tr.strayDir, "gone"); got != "earlier\n" {
+		t.Errorf("the earlier stray = %q", got)
+	}
+}
+
+func TestCanceledRestoreLeavesNoLock(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	shell(t, root, "git config filter.slow.smudge 'sleep 20; cat'; echo 'a filter=slow' > .git/info/attributes; echo x >> a")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	if _, err := git(ctx, root, "", "restore", "--worktree", "--source=HEAD", "--", "a"); err == nil {
+		t.Fatal("want an error")
+	}
+
+	if _, err := os.Lstat(filepath.Join(root, ".git", "index.lock")); err == nil {
+		t.Error("the index is still locked")
+	}
+}
+
 func TestCleanReplacesEarlierStrays(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n"})
 	tr := startTree(t, root)
@@ -224,6 +347,10 @@ func TestCleanLeavesAMovedHeadAlone(t *testing.T) {
 		"commit":        "echo x >> a; " + gitCommit + "-a -m x; echo y >> a",
 		"branch switch": "git switch -q -c other; echo y >> a",
 		"detached":      "git switch -q --detach; echo y >> a",
+		"merge without a commit": "git branch other; git switch -q other; echo o > o; git add o; " + gitCommit + "-m o; " +
+			"git switch -q main; git " + gitIdentity + " merge -q --no-commit --no-ff other; echo y >> a",
+		"cherry-pick left open": "git rev-parse HEAD > \"$(git rev-parse --git-path CHERRY_PICK_HEAD)\"; echo y >> a",
+		"revert left open":      "git rev-parse HEAD > \"$(git rev-parse --git-path REVERT_HEAD)\"; echo y >> a",
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := newRepo(t, map[string]string{"a": "a\n"})

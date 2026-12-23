@@ -655,6 +655,10 @@ func (r *run) runStep(ctx context.Context, s step) (stopped bool, err error) {
 		timeout = *r.in.TimeoutMs
 	}
 
+	if err := r.tree.remember(context.WithoutCancel(ctx)); err != nil {
+		return false, err
+	}
+
 	res, runErr := runCommand(ctx, r.bash, r.tree.root, s.script, time.Duration(timeout)*time.Millisecond, r.lim, r.evidence)
 
 	// Before the tree is cleaned: a report git does not ignore is a stray.
@@ -671,7 +675,7 @@ func (r *run) runStep(ctx context.Context, s step) (stopped bool, err error) {
 	case runErr != nil:
 		return false, runErr
 	case res.interrupted && moved:
-		return false, fmt.Errorf("%w; the command moved HEAD or switched the branch, so the tree of %s was left as it is", errInterrupted, r.tree.root)
+		return false, fmt.Errorf("%w; the command moved HEAD, switched the branch or left a merge, cherry-pick or revert open, so the tree of %s was left as it is", errInterrupted, r.tree.root)
 	case res.interrupted:
 		return false, errInterrupted
 	}
@@ -707,7 +711,7 @@ func (r *run) judge(s step, res commandResult, timeout int64, restored []string,
 	}
 
 	if moved {
-		fail("", "moved HEAD or switched the branch; the tree was left as it is", "")
+		fail("", "moved HEAD, switched the branch or left a merge, cherry-pick or revert open; the tree was left as it is", "")
 	}
 
 	// A setup command may rewrite a lockfile.

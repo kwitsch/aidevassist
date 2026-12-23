@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -18,7 +19,11 @@ import (
 )
 
 const (
-	gitTimeout    = 2 * time.Minute
+	gitTimeout = 2 * time.Minute
+	// restoreTimeout is far longer: a slow smudge filter or a large checkout must not be cut off.
+	restoreTimeout = 30 * time.Minute
+	// gitStopDelay is what git has to remove its lock files after SIGTERM.
+	gitStopDelay  = 10 * time.Second
 	maxGitMessage = 300
 	// maxCleanPasses ends the cleaning when a process outside the command's group goes on writing.
 	maxCleanPasses = 10
@@ -27,7 +32,12 @@ const (
 // git runs one git command in root; args[0] is the subcommand. The error wraps the
 // *exec.ExitError.
 func git(ctx context.Context, root, stdin string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	timeout := gitTimeout
+	if args[0] == "restore" {
+		timeout = restoreTimeout
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	global := []string{"-C", root, "--no-optional-locks", "-c", "core.hooksPath=/dev/null"}
@@ -48,7 +58,16 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.WaitDelay = time.Second
+	// SIGTERM, not SIGKILL, so that git removes .git/index.lock; the group includes its filters.
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+
+		return err
+	}
+	cmd.WaitDelay = gitStopDelay
 	// Ctrl-C in a terminal must not end a restore half way.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -162,19 +181,22 @@ type tree struct {
 	head     string // commit at the start
 	branch   string // branch at the start
 	strayDir string
+	keep     map[string]bool // paths git ignored before a command; a directory ends in "/"
+	open     *[3]string      // contents of the stateFiles at the start
 	restored map[string]bool // tracked files restored so far
 	stray    map[string]bool // new files moved so far
 }
 
 // clean restores the tracked files a command changed and moves the new files git does not ignore to
-// the stray directory. It returns the files of HEAD it restored. When the command moved HEAD or
-// switched the branch, it touches nothing: a restore would mix two commits.
+// the stray directory. It returns the files of HEAD it restored. When the command moved HEAD,
+// switched the branch or left a merge, cherry-pick or revert open, it touches nothing: a restore would
+// mix two commits.
 func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err error) {
 	if moved, err = t.moved(ctx); err != nil || moved {
 		return nil, moved, err
 	}
 
-	changes, err := status(ctx, t.root)
+	changes, err := t.changes(ctx)
 	if err != nil || len(changes) == 0 {
 		return nil, false, err
 	}
@@ -208,7 +230,7 @@ func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err er
 		return nil, false, err
 	}
 
-	left, err := status(ctx, t.root)
+	left, err := t.changes(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -223,12 +245,13 @@ func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err er
 }
 
 // cleanWorktree works in passes, because the rule files in the worktree decide which files git
-// reports: a changed .gitignore can reveal the user's ignored files or hide new ones. No other new
-// file is moved before the rules are those of the start.
+// reports: a changed .gitignore can reveal ignored files or hide new ones. No other new file is moved
+// before the rules are those of the start. The passes go on until nothing is left, so that a file a
+// process outside the command's group writes meanwhile is moved too.
 func (t *tree) cleanWorktree(ctx context.Context, found map[string]bool) error {
 	for range maxCleanPasses {
-		changes, err := status(ctx, t.root)
-		if err != nil {
+		changes, err := t.changes(ctx)
+		if err != nil || len(changes) == 0 {
 			return err
 		}
 
@@ -254,16 +277,14 @@ func (t *tree) cleanWorktree(ctx context.Context, found map[string]bool) error {
 
 		switch {
 		case len(trackedRules) > 0:
-			err = t.restore(ctx, "--worktree", trackedRules)
+			err = t.restoreRules(ctx, trackedRules)
 		case len(untrackedRules) > 0:
-			err = t.moveAll(ctx, untrackedRules)
+			err = t.moveAll(ctx, topmost(untrackedRules))
 		default:
 			// Moving comes first: a new file may stand where a tracked one belongs.
-			if err := t.moveAll(ctx, untracked); err != nil {
-				return err
+			if err = t.moveAll(ctx, untracked); err == nil {
+				err = t.restore(ctx, "--worktree", tracked)
 			}
-
-			return t.restore(ctx, "--worktree", tracked)
 		}
 
 		if err != nil {
@@ -274,7 +295,54 @@ func (t *tree) cleanWorktree(ctx context.Context, found map[string]bool) error {
 	return nil // the caller reads the status again and reports what is left
 }
 
-// moved reports whether HEAD or the branch is another one than at the start.
+// restoreRules restores rule files. git removes what stands in the way of one, so that is moved first.
+func (t *tree) restoreRules(ctx context.Context, rules []string) error {
+	for _, rule := range rules {
+		if path, ok := t.inTheWay(rule); ok && !t.kept(path) {
+			if err := t.moveAll(ctx, []string{path}); err != nil {
+				return err
+			}
+		}
+	}
+
+	return t.restore(ctx, "--worktree", rules)
+}
+
+// inTheWay returns what has to go before the file name can be written: a file or link in the place of
+// one of its directories, or a directory in its own place.
+func (t *tree) inTheWay(name string) (string, bool) {
+	for i := 0; i <= len(name); i++ {
+		if i < len(name) && name[i] != '/' {
+			continue
+		}
+
+		info, err := os.Lstat(filepath.Join(t.root, name[:i]))
+		if err != nil {
+			return "", false // nothing there
+		}
+
+		if info.IsDir() == (i == len(name)) {
+			return name[:i], true
+		}
+	}
+
+	return "", false
+}
+
+// topmost leaves out the rule files below the directory of another one: that one may reveal or hide
+// them.
+func topmost(rules []string) []string {
+	dir := func(path string) string { return path[:strings.LastIndexByte(path, '/')+1] }
+
+	return slices.DeleteFunc(slices.Clone(rules), func(path string) bool {
+		return slices.ContainsFunc(rules, func(other string) bool {
+			return dir(other) != dir(path) && strings.HasPrefix(dir(path), dir(other))
+		})
+	})
+}
+
+// moved reports whether HEAD or the branch is another one than at the start, or a merge, cherry-pick
+// or revert is open that was not open then.
 func (t *tree) moved(ctx context.Context) (bool, error) {
 	head, err := git(ctx, t.root, "", "rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil && exitCode(err) != 1 {
@@ -286,7 +354,22 @@ func (t *tree) moved(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	return strings.TrimSpace(head) != t.head || branch != t.branch, nil
+	if strings.TrimSpace(head) != t.head || branch != t.branch {
+		return true, nil
+	}
+
+	open, err := t.openOperations(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	for i, state := range open {
+		if state != "" && (t.open == nil || state != t.open[i]) {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 // restore restores paths from the start commit; where is --staged or --worktree.
@@ -302,20 +385,36 @@ func (t *tree) restore(ctx context.Context, where string, paths []string) error 
 
 func (t *tree) moveAll(ctx context.Context, paths []string) error {
 	for _, path := range paths {
-		if err := t.move(ctx, path); err != nil {
+		err := t.move(ctx, path)
+
+		switch {
+		case err == nil:
+			t.stray[path] = true
+		case vanished(filepath.Join(t.root, path)):
+			// A process outside the command's group removed it; there is nothing to list.
+		default:
 			return fmt.Errorf("move the new file %q to %s: %w", path, t.strayDir, err)
 		}
-
-		t.stray[path] = true
 	}
 
 	return nil
+}
+
+func vanished(path string) bool {
+	_, err := os.Lstat(strings.TrimSuffix(path, "/"))
+
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // move moves one untracked entry to the stray directory and replaces an earlier one of that name.
 func (t *tree) move(ctx context.Context, path string) error {
 	name := strings.TrimSuffix(path, "/")
 	from, to := filepath.Join(t.root, name), filepath.Join(t.strayDir, name)
+
+	// An earlier stray of this name stays when the file is already gone.
+	if _, err := os.Lstat(from); err != nil {
+		return err
+	}
 
 	// An earlier stray file or link may stand where this one needs a directory.
 	for i, r := range name {
