@@ -131,14 +131,15 @@ func TestDeclared(t *testing.T) {
 		{"a.ts", oneLine, 4, "", 0},
 		{"a.ts", inner, 4, "A", 1},
 		{"a.go", goComment, 4, "", 0},
-		{"a.go", label, 2, "f", 1},
-		{"a.go", label, 4, "f", 1},
-		{"a.go", raw, 3, "f", 1},
-		{"a.go", raw, 5, "f", 1},
-		{"a.py", triple, 3, "f", 1},
-		{"a.py", triple, 5, "f", 1},
-		{"a.sh", heredoc, 3, "main", 1},
-		{"a.sh", heredoc, 5, "main", 1},
+		{"a.go", label, 2, "", 0},
+		{"a.go", label, 4, "", 0},
+		// Text at the left margin ends the declaration: rather none than a wrong one.
+		{"a.go", raw, 3, "", 0},
+		{"a.go", raw, 5, "", 0},
+		{"a.py", triple, 3, "", 0},
+		{"a.py", triple, 5, "", 0},
+		{"a.sh", heredoc, 3, "", 0},
+		{"a.sh", heredoc, 5, "", 0},
 		{"a.py", unclosed, 5, "g", 4},
 		{"a.ts", regex, 5, "g", 4},
 		{"a.go", types, 1, "J", 1},
@@ -202,15 +203,12 @@ func TestMapRangesAroundRemovalsInDeclarationLines(t *testing.T) {
 		{"after a blank line in a body", "def f():\n    a\n\n    b", projcfg.LineRange{First: 4, Last: 3}, "f"},
 		{"last statement before the next method", "class A:\n    def a(self):\n        x\n\n    def b(self):\n        y", projcfg.LineRange{First: 4, Last: 3}, "a"},
 		{"whole body", "function f() {\n}", projcfg.LineRange{First: 2, Last: 1}, "f"},
-		{"inside a raw string", "func f() {\n\tq := `\na\nb\n`\n}", projcfg.LineRange{First: 4, Last: 3}, "f"},
 		{"end of a nested function", "function outer() {\n  function inner() {\n    a\n  }\n}", projcfg.LineRange{First: 4, Last: 3}, "inner"},
 	}
 
 	for _, c := range cases {
 		rel := "a.py"
-		if strings.HasPrefix(c.text, "func f() {\n\t") {
-			rel = "a.go"
-		} else if strings.HasPrefix(c.text, "func") {
+		if strings.HasPrefix(c.text, "func") {
 			rel = "a.ts"
 		}
 

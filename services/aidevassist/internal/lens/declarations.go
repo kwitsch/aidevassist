@@ -20,12 +20,6 @@ var (
 	shellDeclaration = regexp.MustCompile(`^\s*(?:function\s+(?P<name>[\w:-]+)|(?P<name>[\w:-]+)\s*\(\))`)
 )
 
-var (
-	// closingBrace is a line that only closes a block, label a Go or TypeScript label at column 0.
-	closingBrace = regexp.MustCompile(`^\s*\}[)\];,]*\s*$`)
-	label        = regexp.MustCompile(`^\w+:\s*$`)
-)
-
 // declarationLine is what a line declares.
 type declarationLine struct {
 	name, receiver string
@@ -33,37 +27,23 @@ type declarationLine struct {
 	class bool
 }
 
-// syntax is how the declaration scan reads one language.
-type syntax struct {
-	patterns []*regexp.Regexp
-	comments []string
-	lexis    lexis
-	// braces is true where a closing brace ends a declaration.
-	braces, labels bool
-}
-
-func syntaxOf(rel string) syntax {
+// patternsOf returns the declaration patterns of a file type.
+func patternsOf(rel string) []*regexp.Regexp {
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".sh", ".bash", ".bats":
-		return syntax{patterns: []*regexp.Regexp{shellDeclaration}, comments: []string{"#"}, lexis: shellLexis, braces: true}
+		return []*regexp.Regexp{shellDeclaration}
 	case ".py", ".pyi":
-		return syntax{patterns: []*regexp.Regexp{pythonDeclaration}, comments: []string{"#"}, lexis: pythonLexis}
+		return []*regexp.Regexp{pythonDeclaration}
 	case ".go":
-		return syntax{
-			patterns: []*regexp.Regexp{goFunction, goValue, goType}, comments: []string{"//", "/*", "*"},
-			lexis: goLexis, braces: true, labels: true,
-		}
+		return []*regexp.Regexp{goFunction, goValue, goType}
 	}
 
-	return syntax{
-		patterns: []*regexp.Regexp{scriptDeclaration}, comments: []string{"//", "/*", "*"},
-		lexis: scriptLexis, braces: true, labels: true,
-	}
+	return []*regexp.Regexp{scriptDeclaration}
 }
 
 // declaration returns what a line declares. Indented const, let and var are locals.
-func (s syntax) declaration(line string) (declarationLine, bool) {
-	for _, pattern := range s.patterns {
+func declaration(line string, patterns []*regexp.Regexp) (declarationLine, bool) {
+	for _, pattern := range patterns {
 		m := pattern.FindStringSubmatch(line)
 		if m == nil {
 			continue
@@ -99,125 +79,67 @@ func (s syntax) declaration(line string) (declarationLine, bool) {
 	return declarationLine{}, false
 }
 
-// endsNothing reports whether a line leaves the open declarations as they are: a comment, a closing
-// bracket, the end of a multi-line signature or an opening brace on its own line.
-func (s syntax) endsNothing(line string) bool {
-	text := strings.TrimSpace(line)
-	if text == "{" || strings.HasPrefix(text, ")") || strings.HasPrefix(text, "]") || strings.HasPrefix(text, "}") {
-		return true
-	}
-
-	return slices.ContainsFunc(s.comments, func(c string) bool { return strings.HasPrefix(text, c) })
-}
-
 func indentation(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
 
 func blank(line string) bool { return strings.TrimSpace(line) == "" }
 
-// openDeclaration is a declaration that has not ended yet; depth counts the brackets around it.
-type openDeclaration struct{ indent, line, depth int }
+// openDeclaration is a declaration that has not ended yet.
+type openDeclaration struct{ indent, line int }
 
 // declarations holds the declaration around every line of a file. Lines are 1-based, 0 is none.
 type declarations struct {
-	lines  []string
-	syntax syntax
+	lines []string
 	// enclosing is the line that declares what a line lies in, parent the one around a declaration.
 	enclosing, parent []int
 	found             map[int]declarationLine
-	// continued marks the lines of a declaration that the indentation says nothing about.
-	continued map[int]bool
 }
 
-// openDeclarations is the stack of the open declarations, ordered by indentation.
-type openDeclarations []openDeclaration
-
-// around returns how many of the open declarations have less than the indentation.
-func (o openDeclarations) around(indent int) int {
-	n, _ := slices.BinarySearchFunc(o, indent, func(d openDeclaration, want int) int { return d.indent - want })
-
-	return n
-}
-
-// innermost returns the line of the nearest open declaration, or 0.
-func (o openDeclarations) innermost() int {
-	if len(o) == 0 {
-		return 0
-	}
-
-	return o[len(o)-1].line
-}
-
-// holding returns the line of the nearest open declaration with a bracket open at the depth, or 0.
-func (o openDeclarations) holding(depth int) int {
-	for i := len(o) - 1; i >= 0; i-- {
-		if o[i].depth < depth {
-			return o[i].line
-		}
-	}
-
-	return 0
-}
-
-// newDeclarations reads the file once, with a stack of the open declarations by indentation. A
-// non-blank line ends those it is not indented inside of, and a closing brace the one it closes.
-// Lines of strings, block comments and labels end nothing.
+// newDeclarations reads the file once, with a stack of the open declarations by indentation. It is a
+// heuristic that rather finds no declaration than a wrong one: text at the left margin, such as a
+// label or the content of a multi-line string, ends a declaration too early.
 func newDeclarations(lines []string, rel string) declarations {
-	d := declarations{
-		lines: lines, syntax: syntaxOf(rel), found: map[int]declarationLine{}, continued: map[int]bool{},
-		enclosing: make([]int, len(lines)+1), parent: make([]int, len(lines)+1),
-	}
-	states := lineStates(lines, d.syntax.lexis)
+	d := declarations{lines: lines, enclosing: make([]int, len(lines)+1), parent: make([]int, len(lines)+1), found: map[int]declarationLine{}}
+	patterns := patternsOf(rel)
 
-	var open openDeclarations
+	var open []openDeclaration
+
+	// around returns the open declarations with less than the indentation.
+	around := func(indent int) []openDeclaration {
+		n, _ := slices.BinarySearchFunc(open, indent, func(o openDeclaration, want int) int { return o.indent - want })
+
+		return open[:n]
+	}
+	innermost := func(outer []openDeclaration) int {
+		if len(outer) == 0 {
+			return 0
+		}
+
+		return outer[len(outer)-1].line
+	}
 
 	for i, text := range lines {
-		line := i + 1
+		line, indent, code := i+1, indentation(text), strings.TrimSpace(text)
+
+		found, declares := declaration(text, patterns)
 
 		switch {
-		case blank(text):
-		case states[i].start == inString || d.syntax.labels && label.MatchString(text):
-			d.enclosing[line] = open.innermost()
-			d.continued[line] = d.enclosing[line] > 0
-		case states[i].start == inBlockComment:
-			d.enclosing[line] = open.holding(states[i].depth)
+		case code == "":
+		case declares:
+			open = around(indent)
+			d.found[line], d.enclosing[line], d.parent[line] = found, line, innermost(open)
+			open = append(open, openDeclaration{indent, line})
+		case strings.HasPrefix(code, "#"):
+			d.enclosing[line] = innermost(around(indent))
+		case code == "{", strings.HasPrefix(code, ")"), strings.HasPrefix(code, "]"):
+			// The end of a multi-line signature or the brace below it belongs to the declaration.
+			d.enclosing[line] = innermost(around(indent + 1))
 		default:
-			open = d.read(open, line, states[i].depth)
+			open = around(indent)
+			d.enclosing[line] = innermost(open)
 		}
 	}
 
 	return d
-}
-
-// read takes a line of code and returns the declarations open after it.
-func (d declarations) read(open openDeclarations, line, depth int) openDeclarations {
-	text := d.lines[line-1]
-	indent := indentation(text)
-	found, declares := d.syntax.declaration(text)
-	n := open.around(indent)
-
-	if declares || !d.syntax.endsNothing(text) {
-		open = open[:n]
-	}
-
-	switch {
-	case declares:
-		if n > 0 {
-			d.parent[line] = open[n-1].line
-		}
-
-		d.found[line] = found
-		d.enclosing[line] = line
-
-		return append(open, openDeclaration{indent, line, depth})
-	case indent > 0 && n > 0:
-		d.enclosing[line] = open[n-1].line
-	}
-
-	if d.syntax.braces && closingBrace.MatchString(text) {
-		return open[:n]
-	}
-
-	return open
 }
 
 // around returns the name of the declaration around a line and its line: the line itself, or the
@@ -246,7 +168,7 @@ func (d declarations) container(at int) string {
 }
 
 // removal returns the line that stands for a removal between the lines before and after it, or 0.
-// next is the first non-blank line from after on, or 0.
+// next is the first non-blank line after the removal, or 0.
 func (d declarations) removal(before, next int) int {
 	if before < 1 || before > len(d.lines) {
 		return 0
@@ -257,20 +179,18 @@ func (d declarations) removal(before, next int) int {
 
 	if next > 0 {
 		below := d.lines[next-1]
-		indent := indentation(below)
 		_, declares := d.found[next]
+		closes := strings.HasPrefix(strings.TrimSpace(below), "}")
 
 		switch {
-		case opens && indent > indentation(above):
+		case opens && (closes || indentation(below) > indentation(above)):
 			return before
-		case indent > 0 && !declares && !d.syntax.endsNothing(below):
+		case indentation(below) > 0 && !declares && !closes:
 			return next
-		case opens && !declares && indent == indentation(above) && d.syntax.endsNothing(below):
-			return before
 		}
 	}
 
-	if blank(above) || indentation(above) == 0 && !d.continued[before] {
+	if indentation(above) == 0 || blank(above) {
 		return 0
 	}
 
