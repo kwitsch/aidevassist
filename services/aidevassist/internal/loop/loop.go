@@ -157,7 +157,12 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 	reply, err := l.ask(ctx, cleared)
 	if err != nil {
 		// Never the error text: it can echo the endpoint's message.
-		log.Printf("loop: external: llm failed (%s)", failureClass(err))
+		class := llm.Class(err)
+		if class == "" {
+			class = failureClass(err)
+		}
+
+		log.Printf("loop: external: llm failed (%s)", class)
 		l.sent(cleared, l.Gate.Model, resultLLMFailed)
 
 		out.Fallback = resultLLMFailed
