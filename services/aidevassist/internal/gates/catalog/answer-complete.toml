@@ -1,0 +1,4 @@
+name = "answer-complete"
+description = "Is every part of a question answered? text: the question under 'Question:', the answer under 'Answer:'"
+tool = "gate"
+question = "Does the answer give everything that was asked for?"

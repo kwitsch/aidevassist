@@ -1,0 +1,4 @@
+name = "relevance-to-task"
+description = "Order items by relevance to a task. context: the task in one line"
+tool = "rank"
+criterion = "relevance to this task: {context}"

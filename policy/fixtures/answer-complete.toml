@@ -1,0 +1,21 @@
+[[case]]
+name = "both parts answered"
+text = """
+Question:
+Which file holds the schema, which command checks it?
+
+Answer:
+The schema is in schema.go. The command config check checks it.
+"""
+want = "accept"
+
+[[case]]
+name = "one part answered"
+text = """
+Question:
+Name the file with the cache. How is it cleared?
+
+Answer:
+The cache is in cache.go.
+"""
+want = "reject"

@@ -195,4 +195,6 @@ type ExploreOutput struct {
 	// Plan is set when the daemon planned the lenses.
 	Plan   *Plan      `json:"plan,omitempty"`
 	Daemon DaemonInfo `json:"daemon"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
 }

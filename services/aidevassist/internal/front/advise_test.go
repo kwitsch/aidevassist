@@ -16,7 +16,7 @@ func adviseSession(t *testing.T, d Daemon, on bool) *mcp.ClientSession {
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 
 	go func() {
-		_ = NewServer(d, api.Scope{ProjectDir: "/repo", SessionID: "env"}, on).Run(context.Background(), serverSide)
+		_ = NewServer(d, api.Scope{ProjectDir: "/repo", SessionID: "env"}, on, nil).Run(context.Background(), serverSide)
 	}()
 
 	s, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(context.Background(), clientSide, nil)

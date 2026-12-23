@@ -20,7 +20,7 @@ State on 2026-12-23, after the first release `v0.1.0`. This page is for the next
 | D4a          | #37 | external backend, `summarize`, `draft`, confined reads, `gitleaks:allow` blocking, out files              |
 | D4b          | #38 | `run_task` (subagent handoff in `claude_p` mode, external worker path through the loop)                   |
 
-Since then: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), release `v0.1.0`, small input gaps of the delegate tools (#51), language servers without npx in memory and without network (#52), looked up outside the repository (#56, a security fix, released as `v0.1.1`), installation test of every release on fresh machines (#55), TypeScript 7 as language server and answers that follow file changes (#58, `v0.1.2`), children without the settings of a repository (#59, a security fix), the tool `advise` ([advise.md](advise.md)) for `v0.2.0`, the egress check of a remote `decide.url` (`decide.egress`, [daemon.md](daemon.md#decision-requests)), the first session command `aidevassist flow plan_load`, which parses and checks a plan ([spec](specs/plan_load.md)), and `aidevassist flow verify`, which runs the check commands of a plan on a clean checkout ([spec](specs/verify.md)).
+Since then: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), release `v0.1.0`, small input gaps of the delegate tools (#51), language servers without npx in memory and without network (#52), looked up outside the repository (#56, a security fix, released as `v0.1.1`), installation test of every release on fresh machines (#55), TypeScript 7 as language server and answers that follow file changes (#58, `v0.1.2`), children without the settings of a repository (#59, a security fix), the tool `advise` ([advise.md](advise.md)) for `v0.2.0`, the egress check of a remote `decide.url` (`decide.egress`, [daemon.md](daemon.md#decision-requests)), the first session command `aidevassist flow plan_load`, which parses and checks a plan ([spec](specs/plan_load.md)), weekly pull requests that update the pinned tools of the installer (`pin-update.yml`, [.github/AGENTS.md](../.github/AGENTS.md)), the gate catalog with named questions for `gate`, `rank` and `judge` ([daemon.md](daemon.md#gate-catalog)), and `aidevassist flow verify`, which runs the check commands of a plan on a clean checkout ([spec](specs/verify.md)).
 
 PR #27 was a stray worker PR and was closed unmerged.
 
@@ -37,15 +37,17 @@ A blocked decision request (`decide.egress`) sends nothing, opens no cooldown an
 
 Nothing here is started. Start only on the user's word.
 
-| Item              | Detail                                                                                                                                                                                                    |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Gate catalogs     | `internal/gates` and `policy/` catalogs for `gate`, `rank`, `judge` (daemon design D2, deferred)                                                                                                          |
-| Design §9 item 6  | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                 |
-| Design §9 item 7  | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                    |
-| Design §9 item 9  | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                        |
-| Design §9 item 10 | Form and frequency of the "not trusted" note in tool results; proposal: once per session, today only as `note` in `config show` and `/v1/config`                                                          |
-| Unmerged branch   | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
-| Stale branches    | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+| Item             | Detail                                                                                                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Design §9 item 6 | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                 |
+| Design §9 item 7 | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                    |
+| Design §9 item 9 | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                        |
+| Unmerged branch  | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
+| Stale branches   | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+
+### Outstanding owner action
+
+- Turn on the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings, Actions, General). `pin-update.yml` needs it to open its pull requests; only the owner changes it. Until then the workflow still pushes the branch `pins/<tool>-<version>`, and its run is red with a link that opens the pull request by hand.
 
 ### Tools taken from `build-task`
 
@@ -72,7 +74,7 @@ Recorded in the PR texts; there is no compatibility promise below 1.0.
 
 ## Standing decisions
 
-- **PRs:** after creating any PR run `gh pr merge <n> --auto --squash`. Everything with version 0.x.y may merge to `main` once CI is green. A PR counts as finished only when `gh pr checks` is green.
+- **PRs:** after creating any PR run `gh pr merge <n> --auto --squash`. Everything with version 0.x.y may merge to `main` once CI is green. A PR counts as finished only when `gh pr checks` is green. Exception: pin pull requests (branches `pins/*`) are never set to auto-merge; a person reviews and merges them.
 - **Language:** the repository, commits, PRs and review comments are English only. Replies to the user are English.
 - **Workflow:** never work in the main checkout; use `EnterWorktree`, one PR per task, tests first, a live test with the real binary before the PR, no `Co-authored-by` trailer and no "Generated with" footer.
 - **Install script:** never `sudo`, writes only below `$HOME`, reads answers from `/dev/tty`, never installs Claude Code.

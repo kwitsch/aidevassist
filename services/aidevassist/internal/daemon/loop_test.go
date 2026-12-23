@@ -649,7 +649,7 @@ func TestServeRunTaskRoutesToTheControllerWithoutAChild(t *testing.T) {
 	}
 
 	out := decodeOut(t, raw)
-	if want := (api.LoopOutput{Backend: egress.BackendClaudeP, Source: api.SourceProjectUntrusted, Route: loop.RouteClaude, Reason: "subagent"}); *out != want {
+	if want := (api.LoopOutput{Backend: egress.BackendClaudeP, Source: api.SourceProjectUntrusted, Route: loop.RouteClaude, Reason: "subagent", Note: wantNote}); *out != want {
 		t.Errorf("answer = %+v, want %+v", *out, want)
 	}
 

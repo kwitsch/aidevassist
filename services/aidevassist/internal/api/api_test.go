@@ -117,6 +117,31 @@ func TestDelegateWireNames(t *testing.T) {
 	}
 }
 
+func TestCatalogWireNames(t *testing.T) {
+	cases := map[string]struct {
+		v    any
+		want string
+	}{
+		"gate input":   {GateInput{Text: "t", Catalog: "c"}, `{"text":"t","catalog":"c"}`},
+		"rank input":   {RankInput{Items: []string{"x"}, Catalog: "c", Context: "a task"}, `{"items":["x"],"catalog":"c","context":"a task"}`},
+		"judge input":  {JudgeInput{Text: "t", Catalog: "c"}, `{"text":"t","catalog":"c"}`},
+		"gate output":  {GateOutput{Verdict: VerdictAccept, P: 0.9, Model: "m", Catalog: "c", CatalogHash: "h"}, `{"verdict":"accept","p":0.9,"model":"m","catalog":"c","catalogHash":"h"}`},
+		"rank output":  {RankOutput{Items: []RankedItem{}, Levels: 5, Model: "m", Catalog: "c", CatalogHash: "h"}, `{"items":[],"levels":5,"model":"m","catalog":"c","catalogHash":"h"}`},
+		"judge output": {JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m", Catalog: "c", CatalogHash: "h"}, `{"score":1,"confidence":0.5,"level":"mid","model":"m","catalog":"c","catalogHash":"h"}`},
+	}
+
+	for name, c := range cases {
+		data, err := json.Marshal(c.v)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if string(data) != c.want {
+			t.Errorf("%s JSON = %s\nwant %s", name, data, c.want)
+		}
+	}
+}
+
 func TestDelegateConstants(t *testing.T) {
 	if CodeUpstream != "upstream" {
 		t.Errorf("CodeUpstream = %q", CodeUpstream)

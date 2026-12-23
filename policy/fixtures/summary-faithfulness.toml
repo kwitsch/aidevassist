@@ -1,0 +1,21 @@
+[[case]]
+name = "repeats two facts"
+text = """
+Source:
+The daemon listens on a unix socket. It stops after 30 minutes without a connection.
+
+Summary:
+The daemon uses a unix socket. Without a connection it stops after 30 minutes.
+"""
+want = "high"
+
+[[case]]
+name = "states the opposite"
+text = """
+Source:
+The daemon listens on a unix socket. It stops after 30 minutes without a connection.
+
+Summary:
+The daemon does not use a unix socket. It never stops.
+"""
+want = "low"

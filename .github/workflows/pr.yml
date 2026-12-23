@@ -2,9 +2,14 @@ name: PR
 
 on:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # base_ref is empty in a dispatched run (pin-pr.sh starts one on its branch)
+  BASE: ${{ github.base_ref || 'main' }}
 
 jobs:
   changed-plugins:
@@ -17,15 +22,14 @@ jobs:
       - name: Detect changed plugins
         id: changed
         run: |
-          plugins=$(bash .github/scripts/changed-plugins.sh "$(git merge-base "origin/${{ github.base_ref }}" HEAD)" HEAD | tr '\n' ' ')
+          plugins=$(bash .github/scripts/changed-plugins.sh "$(git merge-base "origin/$BASE" HEAD)" HEAD | tr '\n' ' ')
           echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
           echo "changed: ${plugins:-none}"
 
       - name: Version must be bumped and not yet tagged
-        if: steps.changed.outputs.plugins != '' && github.base_ref == 'main'
+        if: steps.changed.outputs.plugins != '' && env.BASE == 'main'
         env:
           PLUGINS: ${{ steps.changed.outputs.plugins }}
-          BASE: ${{ github.base_ref }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           rc=0
@@ -110,7 +114,7 @@ jobs:
         with:
           working-directory: services/aidevassist
       - name: Test
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
       - name: Build both release targets
         env:
           CGO_ENABLED: "0"
