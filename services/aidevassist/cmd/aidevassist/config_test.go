@@ -72,12 +72,12 @@ func TestConfigCheckAndSet(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if len(lines) != 1 || lines[0] != "decide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)" {
+	if len(lines) != 1 || lines[0] != "missing\tdecide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)" {
 		t.Fatalf("check output = %q", stdout)
 	}
 
-	if fields := strings.Split(lines[0], "\t"); len(fields) != 3 || fields[2] == "" {
-		t.Errorf("line %q: want key, default and prompt", lines[0])
+	if fields := strings.Split(lines[0], "\t"); len(fields) != 4 || fields[3] == "" {
+		t.Errorf("line %q: want kind, key, default and prompt", lines[0])
 	}
 
 	// The claude_p decision backend needs no decision endpoint: nothing is missing.
@@ -102,51 +102,108 @@ func TestConfigCheckAndSet(t *testing.T) {
 	// Selecting the external backend makes its endpoint a required key.
 	mustRun(t, "config", "set", "loop.backend", "external")
 
-	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "llm.url\t") {
+	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "missing\tllm.url\t") {
 		t.Errorf("check with the external backend: exit %d, stdout %q", code, stdout)
 	}
 }
 
-func TestConfigCheckReportsBrokenFiles(t *testing.T) {
-	dir := home(t)
+// writeConfig writes the configuration file of the directory home returned.
+func writeConfig(t *testing.T, dir, content string) {
+	t.Helper()
+
 	path := filepath.Join(dir, "config", "aidevassist", "config.toml")
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	write := func(content string) {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigCheckReportsBrokenFiles(t *testing.T) {
+	const missingURL = "missing\tdecide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)\n"
+
+	cases := map[string]struct{ file, want string }{
+		"an invalid needed key is invalid and missing": {
+			"[decide]\nurl = \"nope\"\n",
+			"invalid\tdecide.url\t\"nope\" is not an http(s) URL\n" + missingURL,
+		},
+		"an invalid optional key and an unknown key": {
+			"[decide]\nurl = \"http://d:1\"\ntimeout_ms = 1\n[s1]\nurl = \"http://x:1\"\n",
+			"invalid\tdecide.timeout_ms\t1 is outside 100..60000\ninvalid\ts1.url\tunknown key\n",
+		},
+		"an invalid decide.url that is not needed": {
+			"[decide]\nbackend = \"claude_p\"\nurl = \"nope\"\n",
+			"invalid\tdecide.url\t\"nope\" is not an http(s) URL\n",
+		},
+		"an unknown key with a tab and a newline": {
+			"\"a\\tb\\nc\" = 1\n[decide]\nurl = \"http://d:1\"\n",
+			"invalid\t\"a\\tb\\nc\"\tunknown key\n",
+		},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			writeConfig(t, home(t), c.file)
+
+			if code, stdout, stderr := exec1(t, "config", "check"); code != exitIncomplete || stdout != c.want || stderr != "" {
+				t.Errorf("exit %d, stdout %q, stderr %q, want exit %d and %q", code, stdout, stderr, exitIncomplete, c.want)
+			}
+		})
+	}
+
+	t.Run("a syntax error", func(t *testing.T) {
+		writeConfig(t, home(t), "[decide\n")
+
+		if code, stdout, stderr := exec1(t, "config", "check"); code != exitFailure || stdout != "" || stderr == "" {
+			t.Errorf("exit %d, stdout %q, stderr %q, want exit %d", code, stdout, stderr, exitFailure)
+		}
+	})
+}
+
+func TestConfigUnset(t *testing.T) {
+	writeConfig(t, home(t), "[decide]\nurl = \"http://d:1\"\nmodel = \"m\"\n")
+
+	if out := mustRun(t, "config", "unset", "decide.model"); out != "" {
+		t.Errorf("unset printed %q", out)
+	}
+
+	if out := mustRun(t, "config", "show"); !strings.Contains(out, "decide.model\tjev-latest\tdefault\t") || !strings.Contains(out, "decide.url\thttp://d:1\tdaemon\t") {
+		t.Errorf("show after unset = %q", out)
+	}
+
+	if code, _, stderr := exec1(t, "config", "unset", "decide.model"); code != exitFailure || !strings.Contains(stderr, "aidevassist config unset: decide.model: not set in ") {
+		t.Errorf("absent key: exit %d, stderr %q", code, stderr)
+	}
+
+	for _, args := range [][]string{{"config", "unset"}, {"config", "unset", "a", "b"}} {
+		if code, _, stderr := exec1(t, args...); code != exitUsage || !strings.Contains(stderr, "unset <key>") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, stderr)
 		}
 	}
+}
 
-	// An invalid needed key is something the install script can ask for again.
-	write("[decide]\nurl = \"nope\"\n[embed]\nurl = \"http://e:1\"\n")
+func TestConfigRepair(t *testing.T) {
+	writeConfig(t, home(t), "[decide]\nurl = \"http://d:1\"\ntimeout_ms = 1\n[s1]\nurl = \"http://x:1\"\n")
 
-	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || !strings.HasPrefix(stdout, "decide.url\t") {
-		t.Errorf("invalid needed key: exit %d, stdout %q", code, stdout)
+	if code, _, _ := exec1(t, "config", "show"); code != exitFailure {
+		t.Fatalf("show accepted the broken file: exit %d", code)
 	}
 
-	// Any other invalid key is not: the check fails and names it.
-	write("[decide]\nurl = \"http://s:1\"\ntimeout_ms = 1\n[embed]\nurl = \"http://e:1\"\n")
-
-	if code, stdout, stderr := exec1(t, "config", "check"); code != exitFailure || stdout != "" || !strings.Contains(stderr, "decide.timeout_ms") {
-		t.Errorf("invalid optional key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	if code, stdout, _ := exec1(t, "config", "check"); code != exitIncomplete || strings.Count(stdout, "invalid\t") != 2 {
+		t.Fatalf("check: exit %d, stdout %q", code, stdout)
 	}
 
-	// The old s1 section is unknown: the check fails and names the key.
-	write("[decide]\nurl = \"http://d:1\"\n[embed]\nurl = \"http://e:1\"\n[s1]\nurl = \"http://x:1\"\n")
+	mustRun(t, "config", "unset", "s1.url")
+	mustRun(t, "config", "set", "decide.timeout_ms", "15000")
 
-	if code, stdout, stderr := exec1(t, "config", "check"); code != exitFailure || stdout != "" || !strings.Contains(stderr, "s1.url") || !strings.Contains(stderr, "unknown key") {
-		t.Errorf("old s1 key: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	if out := mustRun(t, "config", "check"); out != "" {
+		t.Errorf("check after the repair = %q", out)
 	}
 
-	write("[decide\n")
-
-	if code, _, _ := exec1(t, "config", "check"); code != exitFailure {
-		t.Errorf("syntax error: exit %d, want %d", code, exitFailure)
-	}
+	mustRun(t, "config", "show")
 }
 
 func TestConfigSetRejectsInvalidValues(t *testing.T) {

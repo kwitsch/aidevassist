@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
@@ -15,7 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
-const configUsage = "usage: aidevassist config check [--format tsv] | set <key> <value> | show [--project <dir>] [--json]"
+const configUsage = "usage: aidevassist config check [--format tsv] | set <key> <value> | unset <key> | show [--project <dir>] [--json]"
 
 func runConfig(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -29,6 +30,8 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		return runConfigCheck(args[1:], stdout, stderr)
 	case "set":
 		return runConfigSet(args[1:], stderr)
+	case "unset":
+		return runConfigUnset(args[1:], stderr)
 	case "show":
 		return runConfigShow(args[1:], stdout, stderr)
 	default:
@@ -38,8 +41,9 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// runConfigCheck prints one line per required key that is missing or invalid: key, default, prompt.
-// The install script asks for exactly these values and repeats the check until it exits 0.
+// runConfigCheck prints every finding on one line: "invalid<TAB>key<TAB>reason" for a key the daemon refuses, then
+// "missing<TAB>key<TAB>default<TAB>prompt" for a key that must be set and is not. The install script removes the first kind,
+// asks for the second and repeats the check until it exits 0.
 func runConfigCheck(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("config check", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -62,39 +66,22 @@ func runConfigCheck(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, "config check", err)
 	}
 
-	code := 0
-	needed := cfg.Missing()
-
-	seen := map[string]bool{}
-	for _, k := range needed {
-		seen[k.Name] = true
-	}
+	missing := cfg.Missing()
 
 	for _, p := range problems {
-		if k, ok := config.Lookup(p.Key); ok && k.Required {
-			if !seen[k.Name] {
-				seen[k.Name] = true
-				needed = append(needed, k)
-			}
-
-			continue
-		}
-
-		// Nothing the install script could ask for: report it and fail.
-		fmt.Fprintf(stderr, "aidevassist config check: %s: %v\n", path, p)
-
-		code = exitFailure
+		// The reason goes on one line and into one field.
+		fmt.Fprintf(stdout, "invalid\t%s\t%s\n", p.Key, strings.Join(strings.Fields(p.Err.Error()), " "))
 	}
 
-	for _, k := range needed {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", k.Name, config.Format(k.Default), k.Prompt)
+	for _, k := range missing {
+		fmt.Fprintf(stdout, "missing\t%s\t%s\t%s\n", k.Name, config.Format(k.Default), k.Prompt)
 	}
 
-	if len(needed) > 0 {
+	if len(problems)+len(missing) > 0 {
 		return exitIncomplete
 	}
 
-	return code
+	return 0
 }
 
 func runConfigSet(args []string, stderr io.Writer) int {
@@ -111,6 +98,26 @@ func runConfigSet(args []string, stderr io.Writer) int {
 
 	if err != nil {
 		return fail(stderr, "config set", err)
+	}
+
+	return 0
+}
+
+// runConfigUnset removes a key, known or not, from the daemon configuration.
+func runConfigUnset(args []string, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintln(stderr, configUsage)
+
+		return exitUsage
+	}
+
+	path, err := config.DefaultPath()
+	if err == nil {
+		err = config.Unset(path, args[0])
+	}
+
+	if err != nil {
+		return fail(stderr, "config unset", err)
 	}
 
 	return 0
