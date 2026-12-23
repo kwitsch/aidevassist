@@ -96,6 +96,7 @@ const invalid = releaseCheck("v0.2.1", { unattested: "checksums.txt" });
 const undownloadable = releaseCheck("v0.2.1", { download: "broken" });
 const old = releaseCheck("v0.2.0");
 const unresolved = releaseCheck("latest");
+const noVersion = releaseCheck("latest", { latest: "nightly" });
 
 test("binary-release.yml attests dist/* with a pinned action after the build and before the release", () => {
   const workflow = readFileSync(repoFile(".github/workflows/binary-release.yml"), "utf8");
@@ -176,4 +177,12 @@ test("latest cannot be resolved -> a message, nothing is downloaded or installed
   assert.deepEqual(unresolved.gh, [VIEW]);
 
   assert.deepEqual(unresolved.curl, []);
+});
+
+test("a tag that is no version -> fails instead of skipping the verification", () => {
+  assert.equal(noVersion.status, 1, noVersion.output);
+
+  assert.match(noVersion.output, /^release check: nightly is no release version$/m);
+
+  assert.deepEqual(noVersion.curl, []);
 });

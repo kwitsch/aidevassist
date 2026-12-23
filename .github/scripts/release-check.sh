@@ -52,6 +52,7 @@ tag=$VERSION
 if [ "$tag" = latest ]; then
   tag=$(gh release view --repo "$REPO" --json tagName --jq .tagName) || fail "cannot resolve the latest release"
 fi
+[[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]] || fail "$tag is no release version"
 if [ "$(printf '%s\n' "$LAST_UNATTESTED" "$tag" | sort -V | tail -n 1)" = "$LAST_UNATTESTED" ]; then
   echo "skipped: $tag was released before attestations"
 else
