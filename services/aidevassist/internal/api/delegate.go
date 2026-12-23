@@ -126,12 +126,13 @@ type LoopJudge struct {
 // loop.backend (default, daemon, project, project-untrusted). Route "claude" means the controlling
 // session does the work; Reason is subagent (run_task hands the call over instead of running a
 // claude_p child), timeout, canceled, failed, no_model or the egress block reason, Check the egress
-// check that blocked. Fallback (llm_failed, judge_rejected, judge_failed) says why claude_p ran (or
-// was due, or for run_task why the call was handed over) after external; Model is the external
-// model that answered and Judge the judge verdict on its answer. Bytes counts the cleared bytes
-// sent to llm.url (0 when nothing was sent). Check together with the fallback judge_failed means
-// that the task was sent and only the judge's request was blocked: the answer is not returned and
-// claude_p does not run.
+// check that blocked. Fallback (llm_failed, judge_rejected, judge_failed, instructions_too_long) says
+// why claude_p ran (or was due, or for run_task why the call was handed over) after external;
+// instructions_too_long means that the instructions leave the judge no room for an answer, so nothing
+// was sent and Bytes is 0. Model is the external model that answered and Judge the judge verdict on
+// its answer. Bytes counts the cleared bytes sent to llm.url (0 when nothing was sent). Check together
+// with the fallback judge_failed means that the task was sent and only the judge's request was
+// blocked: the answer is not returned and claude_p does not run.
 type LoopOutput struct {
 	Backend  string     `json:"backend"`
 	Source   string     `json:"source"`
