@@ -143,13 +143,23 @@ The daemon configuration is `~/.config/aidevassist/config.toml` (`$XDG_CONFIG_HO
 | `tuning` | budgets and timeouts                                                | allowed; clamped to the daemon's bounds            |
 
 ```bash
-aidevassist config check                 # required keys that are missing: key, default, prompt (exit 3)
+aidevassist config check                 # invalid, unknown and missing keys (exit 3 if any)
 aidevassist config set decide.url http://127.0.0.1:8080
+aidevassist config unset decide.model    # remove a key, known or not
 aidevassist config show                  # key, value, source, class, note
 aidevassist config show --project .      # merged with the project file of this repository
 ```
 
-`config set` rewrites the file; comments in it are not kept.
+`config set` and `config unset` rewrite the file; comments in it are not kept.
+
+`config check` prints one tab-separated line per finding: `invalid`, key and reason for a key the daemon refuses (an unknown key has the reason `unknown key`), and `missing`, key, default and prompt for a key that must be set and is not. It exits with 0 without a finding, 3 with at least one, and 1 when the file cannot be read or is not valid TOML.
+
+The daemon and `config show` refuse a file with an invalid or unknown key, for example a key that a newer version removed. To repair the file, run the installer again: it names these keys, offers to remove them and starts the daemon with the repaired file. By hand, remove a key with `config unset` or correct it with `config set` (both work while other keys are invalid), then bring the socket back, because it stops after repeated failed starts of the daemon:
+
+```bash
+systemctl --user reset-failed aidevassist.service aidevassist.socket
+systemctl --user start aidevassist.socket
+```
 
 The decision keys are all `strict`. `decide.backend` selects the decision backend: `typesafe` (the default) scores through the System One endpoint `decide.url`, `claude_p` through a `claude -p` child per decision. `decide.url` is required only while `decide.backend = "typesafe"`. `decide.url` and `llm.url` may end in `/v1`. A redirect of `decide.url` is not followed; a 3xx answer is an error. `decide.model` (default `jev-latest`, must not be blank) is the model name sent with every endpoint request, and `decide.token_file` (optional, absolute path) holds a bearer token. `decide.timeout_ms` bounds one decision for both backends, for `claude_p` including the wait for a child slot. The default of 15000 ms covers a `rank` call with 64 items (5 to 9 s on a small local model); explore filters after a lens has finished, so an endpoint that hangs delays the lens by up to this time and leaves its hits unfiltered; a `claude -p` child usually needs more, so raise `decide.timeout_ms` (for example to 30000) when you use `claude_p` or the fallback. `decide.fallback = "claude_p"` (default `off`) answers an HTTP 4xx/5xx of the endpoint, and the cooldown that follows it, through Claude within the time left of `decide.timeout_ms`; timeouts, network errors and invalid 2xx answers stay errors. A failed fallback answer closes the fallback for its own cooldown, so a broken `claude` is not started again for every decision; the endpoint's cooldown is unaffected. `decide.claude_p.model` (default `claude-haiku-5-5`) is the model of the `claude_p` children. Claude's answers are checked against the System One shape and calibrated (yes/no probabilities are sharpened on the logit scale by 2.5, choice and score probabilities normalized, all rounded to 4 places); one invalid answer fails the decision. A state longer than 150000 characters is cut in the middle (60 % head, 40 % tail) before it reaches Claude. Cooldown (15 s after a failure) applies to both backends and to every user of the decision client; an endpoint status of 400, 413 or 422 opens none, because it refuses one request and says nothing about the next; the verdict cache applies to both backends but serves explore only.
 
