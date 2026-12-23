@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -55,9 +56,10 @@ func fakeDelegateClaude(t *testing.T) (bin, log string) {
 }
 
 // typedD1 answers System One requests by question type: noul 0.9 (0.1 when the state names BAD,
-// 0.5 when it names MAYBE), choice the first option by name with confidence 0.7, score 2 for a
-// rank item line that names BEST and 0 for the other items, 1 for any other score question, each
-// with confidence 0.8. It sends no probabilities and no legend.
+// 0.5 when it names MAYBE), choice the first option by name with confidence and probability 0.7
+// and 0.1 for each other option, score 2 for a rank item line that names BEST and 0 for the other
+// items, 1 for any other score question, each with confidence 0.8. Scores come without
+// probabilities and legend.
 func typedD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 
@@ -82,7 +84,16 @@ func typedD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 				var opts map[string]string
 
 				_ = json.Unmarshal(q.Criteria, &opts)
-				answers[id] = map[string]any{"type": "choice", "choice": slices.Sorted(maps.Keys(opts))[0], "confidence": 0.7}
+
+				picked := slices.Sorted(maps.Keys(opts))[0]
+				probs := make(map[string]float64, len(opts))
+
+				for name := range opts {
+					probs[name] = 0.1
+				}
+
+				probs[picked] = 0.7
+				answers[id] = map[string]any{"type": "choice", "choice": picked, "confidence": 0.7, "probabilities": probs}
 			case "score":
 				s := 1.0
 
@@ -151,6 +162,7 @@ var (
 	sampleGate   = api.GateInput{Question: "Is this ok?", Text: "GOOD"}
 	sampleRank   = api.RankInput{Criterion: "speed", Items: []string{"slow", "BEST fast"}}
 	sampleJudge  = api.JudgeInput{Text: "a text", Criterion: "clarity", Rubric: []string{"poor", "fair", "good"}}
+	sampleSize   = api.SizeInput{Task: "add a flag", Subsystems: []string{"cli: flags"}}
 	sampleChoice = api.DecideInput{State: "a state", Type: "choice", Instructions: "which?", Options: map[string]string{"a": "first", "b": "second"}}
 	sampleScore  = api.DecideInput{State: "a state", Type: "score", Instructions: "how?", Levels: []string{"lo", "mid", "hi"}}
 )
@@ -189,6 +201,13 @@ func TestDelegateTypesafe(t *testing.T) {
 		t.Errorf("judge: %d %+v", code, judge)
 	}
 
+	wantSize := api.SizeOutput{Size: "L", P: 0.7, Confident: true, Probabilities: map[string]float64{"S": 0.1, "M": 0.1, "L": 0.7, "XL": 0.1}, Scale: api.ScaleTask, Model: "fake"}
+
+	var size api.SizeOutput
+	if code := in.post(t, "/v1/delegate/size", delegateReq(repo, sampleSize), &size); code != http.StatusOK || !reflect.DeepEqual(size, wantSize) {
+		t.Errorf("size: %d %+v, want %+v", code, size, wantSize)
+	}
+
 	var choice api.DecideOutput
 	if code := in.post(t, "/v1/decide", delegateReq(repo, sampleChoice), &choice); code != http.StatusOK || choice.Type != "choice" ||
 		choice.Choice == nil || *choice.Choice != "a" || choice.Confidence == nil || *choice.Confidence != 0.7 || choice.Model != "fake" {
@@ -201,12 +220,12 @@ func TestDelegateTypesafe(t *testing.T) {
 		t.Errorf("decide score: %d %+v, want the legend filled from the levels", code, score)
 	}
 
-	if calls.Load() != 5 {
-		t.Errorf("%d requests to decide.url, want 5", calls.Load())
+	if calls.Load() != 6 {
+		t.Errorf("%d requests to decide.url, want 6", calls.Load())
 	}
 
 	var st api.Status
-	if code := in.get(t, "/v1/status", nil, &st); code != http.StatusOK || st.D1.Requests != 5 || st.D1.Hits != 0 || st.D1.Misses != 0 {
+	if code := in.get(t, "/v1/status", nil, &st); code != http.StatusOK || st.D1.Requests != 6 || st.D1.Hits != 0 || st.D1.Misses != 0 {
 		t.Errorf("status d1 = %+v (%d)", st.D1, code)
 	}
 
@@ -289,6 +308,7 @@ func TestDelegateRefusesDecisionChild(t *testing.T) {
 			"/v1/delegate/gate":  childReq(repo, sampleGate),
 			"/v1/delegate/rank":  childReq(repo, sampleRank),
 			"/v1/delegate/judge": childReq(repo, sampleJudge),
+			"/v1/delegate/size":  childReq(repo, sampleSize),
 			"/v1/decide":         childReq(repo, sampleChoice),
 		} {
 			code, e := in.failed(t, path, body)
@@ -320,17 +340,20 @@ func TestDelegateRejectsBadRequests(t *testing.T) {
 		path string
 		body any
 	}{
-		"relative project":    {"/v1/delegate/gate", delegateReq("repo", sampleGate)},
-		"no repository":       {"/v1/delegate/gate", delegateReq(t.TempDir(), sampleGate)},
-		"unknown body field":  {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"},"extra":1}`)},
-		"unknown input field": {"/v1/delegate/judge", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"text":"t","criterion":"c","rubric":["a"],"x":1}}`)},
-		"trailing garbage":    {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"}} x`)},
-		"second JSON value":   {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"}} {}`)},
-		"no JSON":             {"/v1/decide", []byte(`{`)},
-		"blank question":      {"/v1/delegate/gate", delegateReq(repo, api.GateInput{Question: " ", Text: "t"})},
-		"no items":            {"/v1/delegate/rank", delegateReq(repo, api.RankInput{Criterion: "c"})},
-		"no rubric":           {"/v1/delegate/judge", delegateReq(repo, api.JudgeInput{Text: "t", Criterion: "c"})},
-		"unknown type":        {"/v1/decide", delegateReq(repo, api.DecideInput{State: "s", Type: "rank", Instructions: "i"})},
+		"relative project":         {"/v1/delegate/gate", delegateReq("repo", sampleGate)},
+		"no repository":            {"/v1/delegate/gate", delegateReq(t.TempDir(), sampleGate)},
+		"unknown body field":       {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"},"extra":1}`)},
+		"unknown input field":      {"/v1/delegate/judge", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"text":"t","criterion":"c","rubric":["a"],"x":1}}`)},
+		"trailing garbage":         {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"}} x`)},
+		"second JSON value":        {"/v1/delegate/gate", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"question":"q","text":"t"}} {}`)},
+		"no JSON":                  {"/v1/decide", []byte(`{`)},
+		"blank question":           {"/v1/delegate/gate", delegateReq(repo, api.GateInput{Question: " ", Text: "t"})},
+		"no items":                 {"/v1/delegate/rank", delegateReq(repo, api.RankInput{Criterion: "c"})},
+		"no rubric":                {"/v1/delegate/judge", delegateReq(repo, api.JudgeInput{Text: "t", Criterion: "c"})},
+		"unknown type":             {"/v1/decide", delegateReq(repo, api.DecideInput{State: "s", Type: "rank", Instructions: "i"})},
+		"blank task":               {"/v1/delegate/size", delegateReq(repo, api.SizeInput{Task: " "})},
+		"unknown scale":            {"/v1/delegate/size", delegateReq(repo, api.SizeInput{Task: "t", Scale: "epic"})},
+		"unknown size input field": {"/v1/delegate/size", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"task":"t","instructions":"x"}}`)},
 	}
 
 	for name, tc := range cases {
@@ -483,6 +506,43 @@ func TestDelegateInvalidAnswerIsUpstream(t *testing.T) {
 	code, e = in.failed(t, "/v1/delegate/gate", delegateReq(repo, sampleGate))
 	if code != http.StatusBadGateway || e.Code != api.CodeUpstream || e.Message != "gate: decision model unavailable (cooling down after an error)" {
 		t.Errorf("cooldown: %d %+v, want 502 upstream", code, e)
+	}
+}
+
+// The claude stand-in answers every choice with the option a, which size does not offer.
+func TestDelegateSizeWithAnOptionThatWasNotOfferedIsUpstream(t *testing.T) {
+	bin, _ := fakeDelegateClaude(t)
+	in := start(t, decideConfig("http://127.0.0.1:1", bin))
+
+	code, e := in.failed(t, "/v1/delegate/size", delegateReq(repoWithCommit(t), sampleSize))
+	if code != http.StatusBadGateway || e.Code != api.CodeUpstream || e.Message != "size: decision model (claude_p): no valid choice answer for q0" {
+		t.Errorf("%d %+v, want 502 upstream", code, e)
+	}
+}
+
+// The decision client accepts a choice without probabilities, so the refusal opens no cooldown.
+func TestDelegateSizeWithoutProbabilitiesIsUpstream(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+
+		_, _ = w.Write([]byte(`{"model":"fake","answers":{"q0":{"type":"choice","choice":"M","confidence":0.7}}}`))
+	}))
+	defer srv.Close()
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	repo := repoWithCommit(t)
+
+	for range 2 {
+		code, e := in.failed(t, "/v1/delegate/size", delegateReq(repo, sampleSize))
+		if code != http.StatusBadGateway || e.Code != api.CodeUpstream || e.Message != "size: decision model: no probability for every option of q0" {
+			t.Errorf("%d %+v, want 502 upstream", code, e)
+		}
+	}
+
+	if calls.Load() != 2 {
+		t.Errorf("%d requests to decide.url, want 2", calls.Load())
 	}
 }
 

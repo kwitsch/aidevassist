@@ -86,6 +86,15 @@ func TestDelegateWireNames(t *testing.T) {
 		},
 		"judge input":  {JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"lo"}}, `{"text":"t","criterion":"c","rubric":["lo"]}`},
 		"judge output": {JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m"}, `{"score":1,"confidence":0.5,"level":"mid","model":"m"}`},
+		"size input":   {SizeInput{Task: "t"}, `{"task":"t"}`},
+		"size input with all fields": {
+			SizeInput{Task: "t", Subsystems: []string{"api: types"}, Scale: ScaleStep},
+			`{"task":"t","subsystems":["api: types"],"scale":"step"}`,
+		},
+		"size output": {
+			SizeOutput{Size: "M", P: 0.75, Confident: true, Probabilities: map[string]float64{"S": 0.25, "M": 0.75}, Scale: ScaleTask, Model: "m"},
+			`{"size":"M","p":0.75,"confident":true,"probabilities":{"M":0.75,"S":0.25},"scale":"task","model":"m","truncated":false}`,
+		},
 		"decide input": {
 			DecideInput{State: "s", Type: "choice", Instructions: "i", Options: map[string]string{"a": "first"}},
 			`{"state":"s","type":"choice","instructions":"i","options":{"a":"first"}}`,
@@ -151,8 +160,12 @@ func TestDelegateConstants(t *testing.T) {
 		t.Errorf("verdicts = %q %q %q", VerdictAccept, VerdictReject, VerdictUncertain)
 	}
 
-	got := [...]int{MaxInstructionLength, MaxRankItems, MaxItemLength, MaxRankState, MaxChoiceOptions, MaxScoreLevels}
-	if want := [...]int{2000, 64, 4000, 100000, 255, 10}; got != want {
+	if ScaleTask != "task" || ScaleStep != "step" {
+		t.Errorf("scales = %q %q", ScaleTask, ScaleStep)
+	}
+
+	got := [...]int{MaxInstructionLength, MaxRankItems, MaxItemLength, MaxRankState, MaxChoiceOptions, MaxScoreLevels, MaxSizeSubsystems, MaxSubsystemLength, MaxSizeState}
+	if want := [...]int{2000, 64, 4000, 100000, 255, 10, 8, 300, 8000}; got != want {
 		t.Errorf("limits = %v, want %v", got, want)
 	}
 

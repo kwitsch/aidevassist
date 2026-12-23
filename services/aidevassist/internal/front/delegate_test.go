@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ func delegateFake() *fakeDaemon {
 		gate:  &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "m"},
 		rank:  &api.RankOutput{Items: []api.RankedItem{{Index: 1, Score: 2, Confidence: 0.5}}, Levels: 5, Model: "m"},
 		judge: &api.JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m"},
+		size:  &api.SizeOutput{Size: "M", P: 0.75, Confident: true, Probabilities: map[string]float64{"S": 0, "M": 0.75, "L": 0.25, "XL": 0}, Scale: api.ScaleTask, Model: "m"},
 		loop:  &api.LoopOutput{Backend: "claude_p", Source: "default", Path: "/repo/.git/aidevassist/out/summarize-x.md"},
 	}
 }
@@ -27,6 +29,7 @@ var validDelegateArgs = map[string]map[string]any{
 	GateTool:      {"question": "ok?", "text": "body"},
 	RankTool:      {"criterion": "c", "items": []any{"a", "b"}},
 	JudgeTool:     {"text": "t", "criterion": "c", "rubric": []any{"lo", "mid"}},
+	SizeTool:      {"task": "add a flag", "subsystems": []any{"cli: flags"}, "scale": "task"},
 	SummarizeTool: {"instructions": "the parser", "files": []any{"a.go"}},
 	DraftTool:     {"instructions": "a note"},
 	RunTaskTool:   {"instructions": "add a test", "files": []any{"a.go"}},
@@ -57,7 +60,7 @@ func TestDelegateCallsForwardScopeAndInput(t *testing.T) {
 	scope := api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, DecideChild: true}
 	s := connect(t, d, scope, "file:///work/a")
 
-	for _, name := range []string{GateTool, RankTool, JudgeTool} {
+	for _, name := range []string{GateTool, RankTool, JudgeTool, SizeTool} {
 		if res := callTool(t, s, name, validDelegateArgs[name]); res.IsError {
 			t.Fatalf("%s: tool error %+v", name, res.Content)
 		}
@@ -87,9 +90,17 @@ func TestDelegateCallsForwardScopeAndInput(t *testing.T) {
 		t.Errorf("judge structured content = %+v", judge)
 	}
 
+	var size api.SizeOutput
+
+	structured(t, callTool(t, s, SizeTool, validDelegateArgs[SizeTool]), &size)
+
+	if !reflect.DeepEqual(size, *d.size) {
+		t.Errorf("size structured content = %+v", size)
+	}
+
 	reqs := d.delegateRequests()
-	if len(reqs) != 6 {
-		t.Fatalf("daemon got %d delegate requests, want 6", len(reqs))
+	if len(reqs) != 8 {
+		t.Fatalf("daemon got %d delegate requests, want 8", len(reqs))
 	}
 
 	g, ok := reqs[0].(api.DelegateRequest[api.GateInput])
@@ -111,6 +122,11 @@ func TestDelegateCallsForwardScopeAndInput(t *testing.T) {
 	if !ok || j.Input.Text != "t" || !slices.Equal(j.Input.Rubric, []string{"lo", "mid"}) {
 		t.Errorf("judge request = %+v", reqs[2])
 	}
+
+	z, ok := reqs[3].(api.DelegateRequest[api.SizeInput])
+	if !ok || z.Input.Task != "add a flag" || z.Input.Scale != api.ScaleTask || !slices.Equal(z.Input.Subsystems, []string{"cli: flags"}) || z.Scope.ProjectDir != "/repo" {
+		t.Errorf("size request = %+v", reqs[3])
+	}
 }
 
 func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
@@ -123,7 +139,7 @@ func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, name := range []string{GateTool, RankTool, JudgeTool, SummarizeTool, DraftTool, RunTaskTool} {
+		for _, name := range []string{GateTool, RankTool, JudgeTool, SizeTool, SummarizeTool, DraftTool, RunTaskTool} {
 			d := delegateFake()
 			d.err = tc.err
 
@@ -161,6 +177,7 @@ func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 		"gate without text":              {GateTool, map[string]any{"question": "q"}},
 		"rank items not a list":          {RankTool, map[string]any{"criterion": "c", "items": "a"}},
 		"judge unknown field":            {JudgeTool, map[string]any{"text": "t", "criterion": "c", "rubric": []any{"a"}, "extra": 1}},
+		"size without task":              {SizeTool, map[string]any{"scale": "step"}},
 		"summarize without instructions": {SummarizeTool, map[string]any{"files": []any{"a.go"}}},
 	}
 
@@ -363,7 +380,7 @@ func TestEveryToolOffersAndPassesOnTheNote(t *testing.T) {
 	d := delegateFake()
 	d.out = sampleOutput()
 	d.advise = &api.AdviseOutput{Status: api.AdviseOK, CallsLeft: 1}
-	d.out.Note, d.gate.Note, d.rank.Note, d.judge.Note, d.loop.Note, d.advise.Note = note, note, note, note, note, note
+	d.out.Note, d.gate.Note, d.rank.Note, d.judge.Note, d.size.Note, d.loop.Note, d.advise.Note = note, note, note, note, note, note, note
 
 	args := map[string]any{ToolName: validArgs, AdviseTool: map[string]any{"stage": "plan", "question": "q"}}
 	for name, a := range validDelegateArgs {
@@ -377,8 +394,8 @@ func TestEveryToolOffersAndPassesOnTheNote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(list.Tools) != 8 || len(args) != 8 {
-		t.Fatalf("%d tools listed, %d with arguments; want 8", len(list.Tools), len(args))
+	if len(list.Tools) != 9 || len(args) != 9 {
+		t.Fatalf("%d tools listed, %d with arguments; want 9", len(list.Tools), len(args))
 	}
 
 	for _, tool := range list.Tools {

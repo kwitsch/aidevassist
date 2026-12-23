@@ -16,6 +16,7 @@ const (
 	GateTool      = "gate"
 	RankTool      = "rank"
 	JudgeTool     = "judge"
+	SizeTool      = "size"
 	SummarizeTool = "summarize"
 	DraftTool     = "draft"
 	RunTaskTool   = "run_task"
@@ -25,6 +26,7 @@ const (
 	gateDescription  = "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds."
 	rankDescription  = "Order up to 64 short items by how well each meets a criterion, scored by the decision model."
 	judgeDescription = "Score a text against an ordered rubric of 2 to 10 levels with the decision model."
+	sizeDescription  = "Say how large a task is (S, M, L or XL) or, with scale \"step\", how complex one plan step is (trivial, standard or complex), as picked by the decision model. confident is false when the probability of the answer is below 0.5: keep the answer or judge yourself."
 
 	// loopNote is the shared part of the generative tools' descriptions.
 	loopNote = " The daemon chooses the backend (a claude -p child, the external LLM after the egress checks, or route: no model runs and the work is handed back with reason \"policy\")." +
@@ -42,8 +44,8 @@ const (
 
 // addDelegate registers one delegate tool. Its calls go to the daemon with the session's scope as
 // it is: delegate tools take texts and file names, not roots, so the client's roots are not asked
-// for. Gate, rank and judge only read (readOnly); summarize, draft and run_task write their out
-// file. Model answers can vary, so no tool is idempotent.
+// for. Gate, rank, judge and size only read (readOnly); summarize, draft and run_task write their
+// out file. Model answers can vary, so no tool is idempotent.
 func addDelegate[I, O any](server *mcp.Server, name, description string, output *jsonschema.Schema, readOnly bool, scope api.Scope,
 	call func(context.Context, api.DelegateRequest[I]) (*O, error),
 ) {

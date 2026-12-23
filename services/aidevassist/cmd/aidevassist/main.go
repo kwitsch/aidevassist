@@ -39,7 +39,7 @@ Commands:
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
   cli health                              ask the daemon for its health
   cli explore [--project <dir>]           run the explore tool with the JSON input from stdin
-  cli gate|rank|judge|decide|summarize|draft|run_task|advise [--project <dir>]
+  cli gate|rank|judge|size|decide|summarize|draft|run_task|advise [--project <dir>]
                                           run a delegate tool, or one decision, with the JSON input from stdin
   cli gates                               list the catalog entries of gate, rank and judge (no daemon needed)
   cli measure [--journal <file>]          summarize the journal: error rate, warm share, latency, savings estimate
@@ -48,7 +48,7 @@ Commands:
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
   lsp warm                                fetch the TypeScript language server packages into the npx cache
-  mcp [--socket <path>]                   serve explore, gate, rank, judge, summarize, draft and run_task to one Claude Code session over stdio
+  mcp [--socket <path>]                   serve explore, gate, rank, judge, size, summarize, draft and run_task to one Claude Code session over stdio
 
 `
 

@@ -30,13 +30,14 @@ type Daemon interface {
 	Gate(ctx context.Context, req api.DelegateRequest[api.GateInput]) (*api.GateOutput, error)
 	Rank(ctx context.Context, req api.DelegateRequest[api.RankInput]) (*api.RankOutput, error)
 	Judge(ctx context.Context, req api.DelegateRequest[api.JudgeInput]) (*api.JudgeOutput, error)
+	Size(ctx context.Context, req api.DelegateRequest[api.SizeInput]) (*api.SizeOutput, error)
 	Summarize(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	Draft(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	RunTask(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	Advise(ctx context.Context, req api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)
 }
 
-// NewServer returns the MCP server of one session with the tools explore, gate, rank, judge,
+// NewServer returns the MCP server of one session with the tools explore, gate, rank, judge, size,
 // summarize, draft and run_task. Each call goes to the daemon with the session's scope; explore
 // extends it by the client's roots. The server holds no domain logic. With advise the server also
 // offers the tool advise and says in its instructions when to use it. catalog holds, per tool name,
@@ -62,6 +63,7 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 	addDelegate(server, GateTool, gateDescription+catalog[GateTool], gateOutputSchema(), true, scope, d.Gate)
 	addDelegate(server, RankTool, rankDescription+catalog[RankTool], schemaFor[api.RankOutput]("rank output"), true, scope, d.Rank)
 	addDelegate(server, JudgeTool, judgeDescription+catalog[JudgeTool], schemaFor[api.JudgeOutput]("judge output"), true, scope, d.Judge)
+	addDelegate(server, SizeTool, sizeDescription, schemaFor[api.SizeOutput]("size output"), true, scope, d.Size)
 	addDelegate(server, SummarizeTool, summarizeDescription, schemaFor[api.LoopOutput]("summarize output"), false, scope, d.Summarize)
 	addDelegate(server, DraftTool, draftDescription, schemaFor[api.LoopOutput]("draft output"), false, scope, d.Draft)
 	addDelegate(server, RunTaskTool, runTaskDescription, schemaFor[api.LoopOutput]("run_task output"), false, scope, d.RunTask)

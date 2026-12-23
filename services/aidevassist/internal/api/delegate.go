@@ -1,7 +1,8 @@
 package api
 
 // DelegateRequest is the body of POST /v1/delegate/gate, /v1/delegate/rank, /v1/delegate/judge,
-// /v1/delegate/summarize, /v1/delegate/draft, /v1/delegate/run_task and POST /v1/decide.
+// /v1/delegate/size, /v1/delegate/summarize, /v1/delegate/draft, /v1/delegate/run_task and
+// POST /v1/decide.
 type DelegateRequest[I any] struct {
 	Scope Scope `json:"scope"`
 	Input I     `json:"input"`
@@ -12,6 +13,12 @@ const (
 	VerdictAccept    = "accept"
 	VerdictReject    = "reject"
 	VerdictUncertain = "uncertain"
+)
+
+// Scales of the size tool.
+const (
+	ScaleTask = "task"
+	ScaleStep = "step"
 )
 
 // Limits of the delegate tools and of /v1/decide that do not depend on the configuration.
@@ -31,6 +38,12 @@ const (
 	MinScoreLevels = 2
 	// MaxScoreLevels is the largest number of levels of a score question.
 	MaxScoreLevels = 10
+	// MaxSizeSubsystems is the largest number of subsystem lines one size call takes.
+	MaxSizeSubsystems = 8
+	// MaxSubsystemLength bounds one subsystem line, in bytes.
+	MaxSubsystemLength = 300
+	// MaxSizeState is how much of the state size builds is kept, in bytes; a longer one is cut in the middle.
+	MaxSizeState = 8000
 )
 
 // GateInput is the input of the gate tool. Catalog names an entry of the gate catalog and replaces
@@ -100,6 +113,27 @@ type JudgeOutput struct {
 	Model       string  `json:"model"`
 	Catalog     string  `json:"catalog,omitempty"`
 	CatalogHash string  `json:"catalogHash,omitempty"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
+}
+
+// SizeInput is the input of the size tool.
+type SizeInput struct {
+	Task       string   `json:"task" jsonschema:"The task in the user's words, or the title, files and interfaces of a plan task."`
+	Subsystems []string `json:"subsystems,omitempty" jsonschema:"Optional parts the task touches, one line each (name and focus): at most 8 entries of at most 300 bytes."`
+	Scale      string   `json:"scale,omitempty" jsonschema:"task (default) for S, M, L or XL; step for trivial, standard or complex."`
+}
+
+// SizeOutput is the output of the size tool: the picked option, its probability P, and the
+// probability of every option. Confident says that P is at least 0.5, Truncated that the state was cut.
+type SizeOutput struct {
+	Size          string             `json:"size"`
+	P             float64            `json:"p"`
+	Confident     bool               `json:"confident"`
+	Probabilities map[string]float64 `json:"probabilities"`
+	Scale         string             `json:"scale"`
+	Model         string             `json:"model"`
+	Truncated     bool               `json:"truncated"`
 	// Note says once per session that the project file is not trusted and which keys are ignored.
 	Note string `json:"note,omitempty"`
 }

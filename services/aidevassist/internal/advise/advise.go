@@ -335,7 +335,7 @@ func (a *Advisor) changes(ctx context.Context, c Call) (text string, notes []str
 		return "", []string{"git status and diff could not be read"}
 	}
 
-	cut, was := cutMiddle(diff, a.DiffBytes)
+	cut, was := delegate.CutMiddle(diff, a.DiffBytes)
 	if was {
 		notes = append(notes, "the diff was cut in the middle for the reviewer")
 	}

@@ -176,6 +176,23 @@ func TestBriefConsult(t *testing.T) {
 	}
 }
 
+func TestALongDiffIsCutInTheMiddle(t *testing.T) {
+	r := &fakeReviewer{}
+	a := advisor(r)
+	head, tail := strings.Repeat("h", 60), strings.Repeat("t", 40)
+	a.Git = fakeGit{" M a.go", head + strings.Repeat("m", 50) + tail}
+
+	out := a.Run(context.Background(), NewSessions(), call(func(c *Call) { c.In.Diff = true })).Out
+
+	if out.Status != api.AdviseOK || !slices.Equal(out.Notes, []string{"the diff was cut in the middle for the reviewer"}) {
+		t.Errorf("result = %+v", out)
+	}
+
+	if want := head + "\n[... 50 bytes cut ...]\n" + tail; !strings.Contains(r.got[0].Input, want) {
+		t.Errorf("the prompt lacks %q:\n%s", want, r.got[0].Input)
+	}
+}
+
 func TestCallsPerSessionAreLimited(t *testing.T) {
 	r := &fakeReviewer{answers: []func(context.Context) (*claudep.Reply, error){good, fails}}
 	a, s := advisor(r), NewSessions()
@@ -409,17 +426,6 @@ func TestExternalConsult(t *testing.T) {
 		if !e.got.Subagent || !slices.Equal(e.got.Files, []string{"a.go"}) || strings.Contains(e.got.Prompt, "transcript") {
 			t.Errorf("%s: request = %+v", name, e.got)
 		}
-	}
-}
-
-func TestCutMiddle(t *testing.T) {
-	got, cut := cutMiddle(strings.Repeat("a", 60)+strings.Repeat("b", 100)+strings.Repeat("c", 40), 100)
-	if !cut || !strings.HasPrefix(got, strings.Repeat("a", 60)+"\n[") || !strings.HasSuffix(got, "]\n"+strings.Repeat("c", 40)) || !strings.Contains(got, "100 bytes cut") {
-		t.Errorf("cut = %v, %q", cut, got)
-	}
-
-	if got, cut := cutMiddle("short", 100); cut || got != "short" {
-		t.Errorf("short text: %q, %v", got, cut)
 	}
 }
 
