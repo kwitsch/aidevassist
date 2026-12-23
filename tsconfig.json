@@ -6,6 +6,9 @@
     },
     {
       "path": "./tsconfig.tests.json"
+    },
+    {
+      "path": "./development/explore-training/tsconfig.json"
     }
   ]
 }

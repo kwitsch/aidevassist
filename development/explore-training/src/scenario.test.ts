@@ -1,0 +1,157 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, expect, test } from "vitest";
+
+import { pickRandom, planned, wordLenses } from "./arms.ts";
+import { frequentFiles, readCases } from "./main.ts";
+import { baseUrl } from "./models.ts";
+import { fillPrompt, parsePlan } from "./plan.ts";
+import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
+import type { Case, Truth } from "./types.ts";
+import { gitIn, toml } from "./workspace.ts";
+
+const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-training-"));
+
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+test("declarations carry their line ranges", () => {
+  const source = "package a\n\nconst x = 1\n\nfunc (c *C) Run(a int) error {\n\treturn nil\n}\n\nvar list = []int{\n\t1,\n}\n";
+
+  expect(declarations("a.go", source)).toEqual([
+    { path: "a.go", symbol: "x", start: 3, end: 3 },
+    { path: "a.go", symbol: "Run", start: 5, end: 7 },
+    { path: "a.go", symbol: "list", start: 9, end: 11 },
+  ]);
+
+  expect(declarations("i.sh", "main() {\n  echo\n}\n")).toEqual([{ path: "i.sh", symbol: "main", start: 1, end: 3 }]);
+});
+
+test("a diff gives the changed lines of the old side", () => {
+  expect(oldRanges("@@ -3 +3 @@ x\n-a\n@@ -10,2 +10,0 @@\n@@ -20,0 +19,4 @@\n")).toEqual([[3, 3], [10, 11], [20, 20]]);
+});
+
+test("tests, documents and manifests are companions", () => {
+  expect(["a/b_test.go", "docs/x.md", "README.md", "install/test/i.bats", "go.mod", "src/x.test.ts"].filter((file) => !isCompanion(file))).toEqual([]);
+  expect(["a/b.go", "install/install.sh", ".github/workflows/pr.yml", "a/latest.go"].filter((file) => isCompanion(file))).toEqual([]);
+});
+
+test("the truth leaves out created files and declarations that only got a new neighbor", () => {
+  const git = gitIn(tmp);
+
+  const commit = (files: Record<string, string>): string => {
+    for (const [file, content] of Object.entries(files)) {
+      writeFileSync(path.join(tmp, file), content);
+    }
+
+    git("add", ".");
+
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c");
+
+    return git("rev-parse", "HEAD").trim();
+  };
+
+  git("init", "-q");
+
+  const base = commit({ "a.go": "func Keep() {\n\told()\n}\n\nfunc Edit() {\n\told()\n}\n", "a_test.go": "x\n" });
+  const change = commit({ "a.go": "func Keep() {\n\told()\n}\n\nfunc Added() {\n}\n\nfunc Edit() {\n\tnewer()\n}\n", "a_test.go": "y\n", "b.go": "func New() {\n}\n" });
+  const truth = readTruth(git, { id: "t", split: "train", base, change, task: "" });
+
+  expect(truth).toMatchObject({ tracked: ["a.go", "a_test.go"], core: ["a.go"], companion: ["a_test.go"] });
+  expect(truth.targets.map(({ symbol }) => symbol)).toEqual(["Edit"]);
+});
+
+test("a plan becomes lenses; fences, unknown kinds, duplicates and the surplus are dropped", () => {
+  const plan = "```json\n{\"lenses\":[{\"kind\":\"outline\",\"target\":\"a.go\"},{\"kind\":\"concept\",\"target\":\"x\"},{\"kind\":\"symbol\",\"target\":\"Run\",\"scope\":[\"a/**\"]},{\"kind\":\"symbol\",\"target\":\"Run\"},{\"kind\":\"text\",\"target\":\"y\"}]}\n```";
+
+  expect(parsePlan(plan, 2)).toEqual([
+    { id: "l1", kind: "outline", query: "structure of a.go", at: { path: "a.go", line: 1 } },
+    { id: "l2", kind: "symbol", query: "Run", symbol: "Run", scope: ["a/**"] },
+  ]);
+
+  expect(() => parsePlan("no plan", 2)).toThrow("no usable lens");
+  expect(() => parsePlan("{\"lenses\":[]}", 2)).toThrow("no usable lens");
+});
+
+test("a plan with a missing brace or a broken entry keeps its good lenses", () => {
+  const cut = String.raw`{"lenses":[{"kind":"text","target":"a"},{"kind":"text","target":"s1\."},{"kind":"outline","target":"b.go"}]`;
+
+  expect(parsePlan(cut, 9).map(({ query }) => query)).toEqual(["a", "structure of b.go"]);
+});
+
+test("a value in the prompt is inserted as it is and an unknown placeholder is an error", () => {
+  expect(fillPrompt("{{A}} {{A}}", { A: "$& {{B}}" })).toBe("$& {{B}} $& {{B}}");
+  expect(() => fillPrompt("{{X}}", {})).toThrow("{{X}}");
+});
+
+test("every run of a planner sends its own prompt", async () => {
+  const prompts: Array<string> = [];
+  const candidate = { template: "{{TASK}}", maxLenses: 1, claude_p: { model: "m" }, external: { reasoningEffort: "low" }, budget: {}, config: {} };
+
+  const daemon = { explore: async () => await Promise.resolve({ files: [], locations: [], text: "" }) };
+
+  const arm = planned(async (_, prompt) => {
+    prompts.push(prompt);
+
+    return await Promise.resolve({ text: "{\"kind\":\"text\",\"target\":\"x\"}", usage: { claudeTokens: 0, costUsd: 0, externalTokens: 0 } });
+  });
+
+  for (const run of [1, 2]) {
+    await arm({ task: { id: "c", split: "train", base: "", change: "", task: "t" }, truth: { tracked: [], core: [], companion: [], targets: [] }, cwd: "", daemon, candidate, frequent: [], run });
+  }
+
+  expect(new Set(prompts).size).toBe(2);
+});
+
+test("settings of the candidate go into the daemon configuration", () => {
+  expect(toml({ "explore.evidence_per_lens": 16 }, "http://h/v1")).toBe("explore.evidence_per_lens = 16\ndecide.url = \"http://h\"\n");
+  expect(toml({}, undefined)).toBe("decide.backend = \"claude_p\"\n");
+});
+
+test("the controls are deterministic", () => {
+  const files = Array.from({ length: 50 }, (_, index) => `f${index}`);
+
+  expect(pickRandom(files, 5, "a")).toEqual(pickRandom(files, 5, "a"));
+  expect(pickRandom(files, 5, "a")).not.toEqual(pickRandom(files, 5, "b"));
+  expect(wordLenses("The retry of requests must wait", 2).map(({ query }) => query)).toEqual(["requests", "retry"]);
+});
+
+const entry = (id: string, split: Case["split"], core: Array<string>): [Case, Truth] => [{ id, split, base: "", change: "", task: "" }, { tracked: [], core, companion: [], targets: [] }];
+
+test("frequent files leave out the case itself and the holdout", () => {
+  const truths = new Map([entry("1", "train", ["a", "b"]), entry("2", "train", ["b"]), entry("3", "holdout", ["c"])]);
+
+  expect(frequentFiles([...truths.keys()][1], truths)).toEqual(["a", "b"]);
+});
+
+test("the base URL works with and without /v1", () => {
+  expect(["http://h", "http://h/", "http://h/v1", "http://h/v1/"].map((url) => baseUrl(url))).toEqual(Array.from({ length: 4 }, () => "http://h"));
+});
+
+const read = (file: string): string => readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), "utf8");
+const tracked = execFileSync("git", ["ls-files", ":/"], { cwd: fileURLToPath(new URL(".", import.meta.url)), encoding: "utf8" }).split("\n").filter((file) => file.includes("/"));
+
+test("no task names a file, so the answer is not in the question", () => {
+  const names = tracked.map((file) => path.basename(file)).filter((name) => name.includes("."));
+
+  for (const { id, task } of readCases()) {
+    expect({ id, named: names.filter((name) => task.includes(name)) }).toEqual({ id, named: [] });
+  }
+});
+
+test("the planner prompt knows nothing about the repository it is trained on", () => {
+  const prompt = read("prompts/planner.md");
+  const folders = new Set(tracked.flatMap((file) => path.dirname(file).split("/")).filter((name) => name.length > 5));
+
+  expect([...folders].filter((name) => new RegExp(`\\b${name.replaceAll(".", String.raw`\.`)}/`).test(prompt))).toEqual([]);
+});
+
+test("both splits hold cases and every id is unique", () => {
+  const cases = readCases();
+
+  expect(new Set(cases.map(({ id }) => id)).size).toBe(cases.length);
+  expect(cases.filter(({ split }) => split === "train").length).toBeGreaterThanOrEqual(8);
+  expect(cases.filter(({ split }) => split === "holdout").length).toBeGreaterThanOrEqual(5);
+});

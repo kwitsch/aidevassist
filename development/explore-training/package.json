@@ -1,0 +1,9 @@
+{
+  "name": "explore-training",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "train": "node src/main.ts",
+    "test": "vitest run --config \"$(git rev-parse --show-toplevel)/vitest.config.mts\""
+  }
+}

@@ -75,6 +75,10 @@ jobs:
       - name: Test CI scripts
         run: pnpm --filter build-scripts test
 
+      # scoring, ground truth and plan reading of the explore training scenario; no model is called
+      - name: Test the explore training scenario
+        run: pnpm --filter explore-training test
+
       - name: Build, test and check the layout of every plugin
         run: |
           for d in plugins/*/; do
