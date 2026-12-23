@@ -16,6 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/front"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
@@ -23,10 +24,11 @@ import (
 const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli gate|rank|judge|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
+       aidevassist cli gates   (lists the gate catalog, no daemon)
        aidevassist cli measure [--journal <file>] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
 
 // cliCommands are the subcommands of `aidevassist cli`.
-var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "summarize", "draft", "run_task", "advise", "measure"}
+var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "decide", "summarize", "draft", "run_task", "advise", "gates", "measure"}
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -71,6 +73,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "health":
 		out, err = cliHealth(ctx, *socket)
+	case "gates":
+		out = gates.All()
 	case "measure":
 		out, err = cliMeasure(*journal, obs.Baseline{SubagentMs: *subagentMs, ColdStartMs: *coldMs})
 	case "explore":
