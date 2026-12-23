@@ -37,6 +37,17 @@ func TestNewKeepsTheTokenFileAndReadsNothing(t *testing.T) {
 	}
 }
 
+func TestNewAcceptsABaseURLWithV1(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://h:1": "http://h:1", "http://h:1/": "http://h:1", "http://h:1/v1": "http://h:1", "http://h:1/v1/": "http://h:1", "http://h:1/p/v1": "http://h:1/p",
+	} {
+		c, err := New(in, "")
+		if err != nil || c.URL != want {
+			t.Errorf("New(%q) = %+v, %v; want URL %q", in, c, err, want)
+		}
+	}
+}
+
 func TestNewRefusals(t *testing.T) {
 	cases := map[string]struct{ url, want string }{
 		"non-http url":     {"ftp://x", "http"},

@@ -189,7 +189,7 @@ func TestConfigShowNamesTheSourceOfEachKey(t *testing.T) {
 		"decide.backend\ttypesafe\tdefault\tstrict\t",
 		"decide.model\tjev-latest\tdefault\tstrict\t",
 		"decide.token_file\t\tdefault\tstrict\t",
-		"decide.timeout_ms\t3000\tdefault\tstrict\t",
+		"decide.timeout_ms\t15000\tdefault\tstrict\t",
 		"decide.fallback\toff\tdefault\tstrict\t",
 		"decide.claude_p.model\tclaude-haiku-5-5\tdefault\tstrict\t",
 	} {

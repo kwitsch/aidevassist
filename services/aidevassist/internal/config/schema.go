@@ -73,7 +73,7 @@ var schema = []Key{
 	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
 	{Name: "decide.model", Class: Strict, Default: "jev-latest", check: checkNonEmpty},
 	{Name: "decide.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
-	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(3000), Min: 100, Max: 60000},
+	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(15000), Min: 100, Max: 60000},
 	{Name: "decide.fallback", Class: Strict, Default: "off", Enum: []string{"off", backendClaudeP}},
 	{Name: "decide.claude_p.model", Class: Strict, Default: "claude-haiku-5-5", check: checkNonEmpty},
 	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Required: true, Prompt: "Embedding endpoint (OpenAI-compatible base URL)", check: checkURL},

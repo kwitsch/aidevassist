@@ -72,7 +72,7 @@ func TestDecideKeysLeadTheSchema(t *testing.T) {
 	}
 
 	timeout, _ := Lookup("decide.timeout_ms")
-	if timeout.Kind != KindInt || timeout.Default != int64(3000) || timeout.Min != 100 || timeout.Max != 60000 {
+	if timeout.Kind != KindInt || timeout.Default != int64(15000) || timeout.Min != 100 || timeout.Max != 60000 {
 		t.Errorf("decide.timeout_ms = %+v", timeout)
 	}
 }
@@ -106,8 +106,8 @@ func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 		}
 	}
 
-	if got := cfg.Int("decide.timeout_ms"); got != 3000 {
-		t.Errorf("decide.timeout_ms = %d, want 3000", got)
+	if got := cfg.Int("decide.timeout_ms"); got != 15000 {
+		t.Errorf("decide.timeout_ms = %d, want 15000", got)
 	}
 
 	if got := names(cfg.Missing()); got != "decide.url,embed.url" {

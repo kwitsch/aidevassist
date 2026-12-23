@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -403,5 +405,32 @@ func TestDelegateGateThresholdsFromConfig(t *testing.T) {
 		if code := tc.in.post(t, "/v1/delegate/gate", delegateReq(repo, gateWith(tc.text)), &out); code != http.StatusOK || out.Verdict != tc.want {
 			t.Errorf("case %d (%s): %d %+v, want %s", i, tc.text, code, out, tc.want)
 		}
+	}
+}
+
+// The endpoint's reason may quote the request: the caller sees it, the log does not.
+func TestDelegateEndpointReasonGoesToTheCallerOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"cannot parse: private text"}}`))
+	}))
+	defer srv.Close()
+
+	var logged bytes.Buffer
+
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+
+	code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repoWithCommit(t), sampleGate))
+	if code != http.StatusBadGateway || e.Message != "gate: decision model: status 400: cannot parse: private text" {
+		t.Errorf("%d %+v, want 502 with the endpoint's reason", code, e)
+	}
+
+	log.SetOutput(os.Stderr)
+
+	if got := logged.String(); !strings.Contains(got, "gate: decision model: status 400") || strings.Contains(got, "private text") {
+		t.Errorf("log = %q, want the status without the endpoint's text", got)
 	}
 }

@@ -27,6 +27,7 @@ import (
 
 const (
 	maxAnswer   = 1 << 20
+	maxReason   = 200
 	defaultTTL  = 30 * time.Minute
 	defaultKeep = 2048
 )
@@ -40,14 +41,33 @@ const (
 	BackendClaudeP  = "claude_p"
 )
 
-// StatusError is a non-200 answer of the endpoint.
-type StatusError struct{ Code int }
+// StatusError is a non-200 answer of the endpoint. Message is the endpoint's own reason, without
+// the token and cut to maxReason bytes; it may quote the request.
+type StatusError struct {
+	Code    int
+	Message string
+}
 
-func (e *StatusError) Error() string { return fmt.Sprintf("decision model: status %d", e.Code) }
+func (e *StatusError) Error() string {
+	if e.Message == "" {
+		return e.Status()
+	}
+
+	return e.Status() + ": " + e.Message
+}
+
+// Status is the error without the endpoint's text, for logs that must not hold input.
+func (e *StatusError) Status() string { return fmt.Sprintf("decision model: status %d", e.Code) }
+
+// refused reports whether the endpoint turned down this one request (its shape or size). That says
+// nothing about the next request, so it opens no cooldown.
+func (e *StatusError) refused() bool {
+	return e.Code == http.StatusBadRequest || e.Code == http.StatusRequestEntityTooLarge || e.Code == http.StatusUnprocessableEntity
+}
 
 // Client talks to the decision model. The zero value of the optional fields picks the defaults.
 type Client struct {
-	// URL is the base URL (`decide.url`).
+	// URL is the base URL (`decide.url`), with or without a trailing /v1.
 	URL     string
 	Timeout time.Duration
 	// Limit bounds concurrent requests over all calls; 0 means 1.
@@ -286,7 +306,11 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 
 	// A caller that gave up says nothing about the endpoint.
 	if ctx.Err() == nil {
-		c.fail(isStatus)
+		if isStatus && se.refused() {
+			c.countFailure()
+		} else {
+			c.fail(isStatus)
+		}
 	}
 
 	if c.Fallback && isStatus {
@@ -342,6 +366,13 @@ func (c *Client) fail(status bool) {
 	c.mu.Unlock()
 }
 
+// countFailure counts a failure without closing the backend.
+func (c *Client) countFailure() {
+	c.mu.Lock()
+	c.stats.Failures++
+	c.mu.Unlock()
+}
+
 func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, error) {
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -360,7 +391,7 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.URL, "/")+"/v1/systemone", bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(strings.TrimRight(c.URL, "/"), "/v1")+"/v1/systemone", bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +415,7 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	defer res.Body.Close()
 
 	if res.StatusCode != http.StatusOK {
-		return nil, &StatusError{Code: res.StatusCode}
+		return nil, &StatusError{Code: res.StatusCode, Message: statusReason(res.Body, token)}
 	}
 
 	var out wireResponse
@@ -393,6 +424,30 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	}
 
 	return validate(&out, body)
+}
+
+// statusReason reads the endpoint's error message, {"error":{"message"}}, without the token.
+func statusReason(body io.Reader, token string) string {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+
+	if json.NewDecoder(io.LimitReader(body, maxAnswer)).Decode(&e) != nil {
+		return ""
+	}
+
+	msg := e.Error.Message
+	if token != "" {
+		msg = strings.ReplaceAll(msg, token, "<token>")
+	}
+
+	if len(msg) > maxReason {
+		msg = strings.ToValidUTF8(msg[:maxReason], "")
+	}
+
+	return msg
 }
 
 // validate checks that the answer holds exactly one valid answer per question that was sent. A
