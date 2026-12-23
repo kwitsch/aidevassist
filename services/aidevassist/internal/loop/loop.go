@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
@@ -319,7 +320,8 @@ func validate(eff *api.EffectiveConfig, req Request) error {
 	}
 
 	for _, p := range req.Files {
-		if !filepath.IsLocal(p) || p != filepath.Clean(p) {
+		// The prompts name every file on a line of its own, so a control character could forge lines.
+		if !filepath.IsLocal(p) || p != filepath.Clean(p) || strings.ContainsFunc(p, unicode.IsControl) {
 			return fmt.Errorf("%w: invalid file path %q", ErrInvalidRequest, p)
 		}
 	}

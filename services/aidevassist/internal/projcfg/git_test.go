@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -73,5 +74,15 @@ func TestExecGitRemotes(t *testing.T) {
 func TestTrackedAndGitTimeouts(t *testing.T) {
 	if gitTimeout != 5*time.Second || trackedTimeout != 30*time.Second {
 		t.Errorf("gitTimeout = %v, trackedTimeout = %v", gitTimeout, trackedTimeout)
+	}
+}
+
+// The daemon logs these errors, and file names of a caller stay out of the log.
+func TestExecGitTrackedErrorNamesNoFile(t *testing.T) {
+	for name, g := range map[string]ExecGit{"missing binary": {Bin: "/nonexistent/git"}, "not a repository": {Bin: "git"}} {
+		_, err := g.Tracked(context.Background(), t.TempDir(), []string{"private-name.go"})
+		if err == nil || strings.Contains(err.Error(), "private-name") || !strings.Contains(err.Error(), "ls-files") {
+			t.Errorf("%s: error %v, want one that names ls-files and no file", name, err)
+		}
 	}
 }

@@ -11,7 +11,7 @@ The daemon is started by systemd through socket activation (`units/`). There is 
 | Enable                      | `systemctl --user enable --now aidevassist.socket`             |
 | Reload the configuration    | `systemctl --user reload aidevassist.service` (sends `SIGHUP`) |
 | Restart after an update     | `systemctl --user restart aidevassist.service`                 |
-| Logs                        | `journalctl --user -u aidevassist`                             |
+| Logs                        | `journalctl --user-unit aidevassist`                           |
 | Without systemd (CI, tests) | `aidevassist daemon --foreground --socket <path>`              |
 
 - The daemon reads its configuration before it serves. An invalid file stops the start; an invalid file on reload keeps the running configuration.
@@ -81,7 +81,7 @@ The daemon decides what a session may look at, in this order:
 - judge: `level` is the rubric entry at the rounded score.
 - `/v1/decide`: `choice` needs `options` (name to description; an empty description is allowed) and no `levels`, `score` needs `levels` (lowest first) and no `options`, `noul` takes neither. The answer carries `noul`; or `choice`, `confidence` and `probabilities`; or `score`, `confidence`, `probabilities` and `legend` (level index to level). It has no MCP tool.
 
-Limits: `question`, `criterion`, `instructions`, every level and every option description have at most 2000 bytes and, except option descriptions, must not be blank; `text` and `state` must not be blank and are bounded only by the body limit; rank takes 1 to 64 items of at most 4000 bytes each, and the criterion with all item lines must fit into 100000 bytes; levels and rubrics hold 2 to 10 entries (the System One endpoint refuses a single level); a choice has 1 to 255 options with non-blank names. An input outside these limits is answered with `bad_request` before any question is asked, so it never opens the cooldown.
+Limits: `question`, `criterion`, `instructions`, every level and every option description have at most 2000 bytes and, except option descriptions, must not be blank; `text` and `state` must not be blank and are bounded only by the body limit; rank takes 1 to 64 items of at most 4000 bytes each, neither its criterion nor an item may contain a line break, and the criterion with all item lines must fit into 100000 bytes; levels and rubrics hold 2 to 10 entries (the System One endpoint refuses a single level); a choice has 1 to 255 options with non-blank names. An input outside these limits is answered with `bad_request` before any question is asked, so it never opens the cooldown.
 
 The daemon handles a request in this order: the body, an absolute `scope.projectDir`, the decision child check, the project file and repository (as for explore: `config` or `bad_request`), one of the session's `explore.limits.calls_per_conn` call slots, then the question. A request from a decision child (`AIDEVASSIST_DECIDE_CHILD`, sent as `scope.decideChild`) is refused with `scope` before any decision request; the refusal is logged with client and pid. When the decision backend fails (an invalid answer, the cooldown, an endpoint status, a timeout, a failed `claude` child) the answer is `upstream` (502) with the backend's message, for example `gate: decision model (claude_p): no valid noul answer for q0`, or the endpoint's status and reason (`gate: decision model: status 400: model 'x' not found`, at most 200 bytes of it); no verdict or score is made up. Log lines name tool and error, never the input text and never the endpoint's reason.
 
@@ -180,7 +180,7 @@ An approval pins the SHA-256 of the file under the repository's git common direc
 
 ## Generative loops and egress
 
-The generative tools `summarize`, `draft` (see [Summarize and draft](#summarize-and-draft)) and `run_task` (see [Run task](#run-task)) run through a loop that picks the backend per call, and an egress gate checks every call to a recipient other than this machine and Claude. Ensemble review is not there yet. The egress gate does not cover `decide.url`: the judge of an external answer sends the instructions and the answer there, never file content.
+The generative tools `summarize`, `draft` (see [Summarize and draft](#summarize-and-draft)) and `run_task` (see [Run task](#run-task)) run through a loop that picks the backend per call, and an egress gate checks every call to a recipient other than this machine and Claude. Ensemble review is not there yet. The egress gate does not cover the decision backend: the judge of an external answer sends the instructions and the answer to `decide.url`, or to a `claude -p` child with `decide.backend = "claude_p"` (and as its fallback), never file content.
 
 The backend of a call follows the effective `loop.backend`:
 

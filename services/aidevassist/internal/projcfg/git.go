@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -125,6 +126,7 @@ func (g ExecGit) run(ctx context.Context, dir string, args ...string) (string, e
 }
 
 // runFor executes git in dir with the given timeout and returns its output without trailing newlines.
+// Its error leaves out the arguments after "--": they are file names of a caller, and errors are logged.
 func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -134,6 +136,10 @@ func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, 
 
 	out, err := cmd.Output()
 	if err != nil {
+		if i := slices.Index(args, "--"); i >= 0 {
+			args = args[:i]
+		}
+
 		return "", fmt.Errorf("run %s %s: %w", g.Bin, strings.Join(args, " "), err)
 	}
 
