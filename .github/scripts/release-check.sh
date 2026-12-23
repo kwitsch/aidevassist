@@ -64,6 +64,11 @@ jq -c '.lenses[] | [.id, .status, .backends, .gaps]' "$work/explore.json"
 jq -e 'all(.lenses[]; .status == "resolved") and any(.lenses[]; .backends | index("lsp"))' "$work/explore.json" >/dev/null || fail "a lens is not resolved, or no language server answered"
 
 echo "== Claude Code starts the MCP server of the installed plugin"
+# Claude Code starts no server in a folder nobody has trusted; there is no command for it.
+config="$HOME/.claude.json"
+[ -f "$config" ] || echo '{}' >"$config"
+jq --arg dir "$PWD" '.projects[$dir].hasTrustDialogAccepted = true' "$config" >"$work/claude.json"
+cp -- "$work/claude.json" "$config"
 claude mcp list | tee "$work/mcp.out"
 grep -E 'aidevassist.*Connected' "$work/mcp.out" >/dev/null || fail "the MCP server of the plugin is not connected"
 
