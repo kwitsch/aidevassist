@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -98,6 +99,8 @@ type Client struct {
 	// Check clears the text of a request before it goes to the endpoint; nil sends unchecked. It is
 	// not used with BackendClaudeP. Its error ends the decision: no request, no cooldown, no fallback.
 	Check func(ctx context.Context, text string) error
+	// Counters hold the numbers of Stats; nil means the client's own.
+	Counters *Counters
 
 	once sync.Once
 	sem  chan struct{}
@@ -111,13 +114,16 @@ type Client struct {
 	downStatus bool
 	// fallbackDownTill closes the claude_p fallback after it failed, apart from the endpoint's cooldown.
 	fallbackDownTill time.Time
-	stats            Stats
 }
 
 // Stats are counters for the daemon's status and KPIs.
 type Stats struct {
 	Requests, Failures, Hits, Misses int64
 }
+
+// Counters hold the numbers of Stats. The daemon shares one between the clients of successive
+// configurations, so that a reload does not reset them.
+type Counters struct{ requests, failures, hits, misses atomic.Int64 }
 
 type verdict struct {
 	key   string
@@ -196,15 +202,23 @@ func (c *Client) init() {
 		c.sem = make(chan struct{}, max(c.Limit, 1))
 		c.verdicts = map[string]*list.Element{}
 		c.lru = list.New()
+
+		if c.Counters == nil {
+			c.Counters = &Counters{}
+		}
 	})
 }
 
 // Stats returns the counters.
 func (c *Client) Stats() Stats {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.init()
 
-	return c.stats
+	return Stats{
+		Requests: c.Counters.requests.Load(),
+		Failures: c.Counters.failures.Load(),
+		Hits:     c.Counters.hits.Load(),
+		Misses:   c.Counters.misses.Load(),
+	}
 }
 
 // Score returns one relevance score in [0,1] for each item, in order. Items with a cached verdict
@@ -225,12 +239,12 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 
 		if v, ok := c.cached(keys[i]); ok {
 			scores[i] = v
-			c.stats.Hits++
+			c.Counters.hits.Add(1)
 
 			continue
 		}
 
-		c.stats.Misses++
+		c.Counters.misses.Add(1)
 		ask[i] = text
 	}
 
@@ -296,7 +310,7 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 		return nil, ErrCoolingDown
 	}
 
-	c.stats.Requests++
+	c.Counters.requests.Add(1)
 	viaClaude := time.Now().Before(c.downTill)
 	c.mu.Unlock()
 
@@ -430,8 +444,9 @@ func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.T
 				cool = 15 * time.Second
 			}
 
+			c.Counters.failures.Add(1)
+
 			c.mu.Lock()
-			c.stats.Failures++
 			c.fallbackDownTill = time.Now().Add(cool)
 			c.mu.Unlock()
 		}
@@ -450,19 +465,16 @@ func (c *Client) fail(status bool) {
 		cool = 15 * time.Second
 	}
 
+	c.Counters.failures.Add(1)
+
 	c.mu.Lock()
-	c.stats.Failures++
 	c.downTill = time.Now().Add(cool)
 	c.downStatus = status
 	c.mu.Unlock()
 }
 
 // countFailure counts a failure without closing the backend.
-func (c *Client) countFailure() {
-	c.mu.Lock()
-	c.stats.Failures++
-	c.mu.Unlock()
-}
+func (c *Client) countFailure() { c.Counters.failures.Add(1) }
 
 func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, error) {
 	if c.Timeout > 0 {
