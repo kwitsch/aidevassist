@@ -128,7 +128,9 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 		return Result{}, fmt.Errorf("rg: %s", strings.TrimSpace(stderr.String()))
 	}
 
-	if waitErr != nil && !errors.As(waitErr, &exit) {
+	// The outer context is fine, so a cancellation here is our own stop at the scan limit, which
+	// Wait reports when rg had already exited successfully.
+	if waitErr != nil && !errors.As(waitErr, &exit) && !errors.Is(waitErr, context.Canceled) {
 		return Result{}, fmt.Errorf("rg: %w", waitErr)
 	}
 

@@ -128,6 +128,7 @@ func TestProjectFileIsRejectedAsAWhole(t *testing.T) {
 		"strict backend":    {"[decide]\nbackend = \"claude_p\"\n", "decide.backend: strict key"},
 		"strict may-set":    {"[loop]\nproject_may_set = [\"external\"]\n", "loop.project_may_set: strict key"},
 		"strict trust rule": {"[project]\nrequire_trust = false\n", "project.require_trust: strict key"},
+		"strict egress":     {"[decide]\negress = \"off\"\n", "decide.egress: strict key"},
 		"unknown key":       {"[loop]\nbackends = \"external\"\n", "loop.backends: unknown key"},
 		"bad value":         {"[loop]\nbackend = \"cloud\"\n", "loop.backend"},
 		"wrong type":        {"[explore]\ntokens_per_lens = \"many\"\n", "explore.tokens_per_lens"},

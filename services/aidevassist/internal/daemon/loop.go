@@ -118,7 +118,7 @@ func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req 
 
 	defer release()
 
-	ctx, cancel := context.WithTimeout(ctx, loopTimeout)
+	ctx, cancel := context.WithTimeout(egress.WithCaller(ctx, tool, eff.Home), loopTimeout)
 	defer cancel()
 
 	out, err := state.loop.Run(ctx, eff, req)

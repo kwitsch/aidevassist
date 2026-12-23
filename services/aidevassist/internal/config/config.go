@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -252,4 +255,39 @@ func (c *Config) needs(k Key) bool {
 	}
 
 	return k.Required
+}
+
+// DecideEgress reports whether requests to decide.url pass the egress check: decide.egress decides
+// for the typesafe backend, and auto checks unless the host of decide.url is a loopback address.
+func (c *Config) DecideEgress() bool {
+	if c.String("decide.backend") != backendTypesafe {
+		return false
+	}
+
+	switch c.String("decide.egress") {
+	case "on":
+		return true
+	case "off":
+		return false
+	}
+
+	return !loopback(c.String("decide.url"))
+}
+
+// loopback reports whether the host of raw is localhost or a loopback IP address. No name is
+// resolved; anything that is not clearly loopback is not.
+func loopback(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
 }

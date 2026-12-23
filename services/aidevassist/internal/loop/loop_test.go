@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -591,6 +592,27 @@ func TestLoopRunExternalJudgeErrorFallsBack(t *testing.T) {
 	}
 
 	sentLine(t, f.audit, "real-model", "judge_failed")
+}
+
+// A block of the judge's own egress check tries no other backend. The task did go to llm.url, so the
+// bytes and the sent line stay; the unjudged answer is not returned.
+func TestLoopRunExternalBlockedJudgeRoutesToClaude(t *testing.T) {
+	for name, req := range map[string]Request{"summarize": summarizeReq, "run_task": taskReq} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendExternal)
+			f.judge.err = fmt.Errorf("judge: %w", &egress.Blocked{Check: "secrets", Reason: "gitleaks found a secret in the payload"})
+
+			res := f.runExternal(t, req)
+			sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "gitleaks found a secret in the payload",
+				Check: "secrets", Fallback: "judge_failed", Model: "real-model", Bytes: 19})
+
+			if n := f.claudeRuns(t); n != 0 {
+				t.Errorf("claude ran %d times, want 0", n)
+			}
+
+			sentLine(t, f.audit, "real-model", "judge_failed")
+		})
+	}
 }
 
 func TestLoopRunExternalLLMErrorFallsBack(t *testing.T) {

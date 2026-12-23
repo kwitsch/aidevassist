@@ -1,11 +1,14 @@
 package egress
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +77,7 @@ func TestGateScanSecretsRunsGitleaksOverStdinInAPrivateDirectory(t *testing.T) {
 	}
 
 	stdin, err := os.ReadFile(filepath.Join(dir, "stdin"))
-	if err != nil || string(stdin) != "summarize\npackage a\nhello\n" {
+	if err != nil || string(stdin) != gitleaksPrefix+"summarize\npackage a\nhello\n" {
 		t.Errorf("stdin = %q (%v)", stdin, err)
 	}
 
@@ -135,4 +138,100 @@ func TestGateScanSecretsStopsWithTheContext(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Errorf("scan took %v after the deadline", time.Since(start))
 	}
+}
+
+// No file signature may sit at its expected offset, or gitleaks skips the input as a binary file.
+// The farthest one is that of tar, at offset 257.
+func TestGitleaksInputStartsWithNewlines(t *testing.T) {
+	raw, err := io.ReadAll(gitleaksInput(gitleaksBody("MZ", nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(gitleaksPrefix) < 512 || string(raw) != strings.Repeat("\n", len(gitleaksPrefix))+"MZ\n" {
+		t.Errorf("input = %q", raw)
+	}
+}
+
+func TestGitleaksWindows(t *testing.T) {
+	size := maxSharedBytes - len(gitleaksPrefix)
+
+	for _, n := range []int{0, 1, size, size + 1, 2 * size, 1<<20 + 1} {
+		body := make([]byte, n)
+		for i := range body {
+			body[i] = byte(i % 251)
+		}
+
+		windows := gitleaksWindows(body)
+		joined := slices.Clone(windows[0])
+
+		for i, w := range windows {
+			if len(w) > size {
+				t.Errorf("n=%d: window %d holds %d bytes, at most %d", n, i, len(w), size)
+			}
+
+			if i == 0 {
+				continue
+			}
+
+			if !bytes.Equal(w[:windowOverlap], joined[len(joined)-windowOverlap:]) {
+				t.Fatalf("n=%d: window %d does not overlap its predecessor", n, i)
+			}
+
+			joined = append(joined, w[windowOverlap:]...)
+		}
+
+		if !bytes.Equal(joined, body) {
+			t.Errorf("n=%d: the windows do not cover the body", n)
+		}
+
+		if (n <= size) != (len(windows) == 1) || len(windows) > 14 {
+			t.Errorf("n=%d: %d windows", n, len(windows))
+		}
+	}
+}
+
+func TestGateScanSecretsScansALargeInputInWindows(t *testing.T) {
+	const n = 300_000
+
+	cut := maxSharedBytes - len(gitleaksPrefix)
+	clean := strings.Repeat("x", n)
+
+	g, _, dir := countingGitleaks(t, "exit 0")
+	if b := g.scanSecrets(context.Background(), clean, nil); b != nil {
+		t.Fatalf("clean text: %+v", b)
+	}
+
+	runs := scanRuns(t, dir)
+	if len(runs) != len(gitleaksWindows([]byte(clean+"\n"))) {
+		t.Errorf("%d runs", len(runs))
+	}
+
+	for _, in := range runs {
+		if len(in) > maxSharedBytes || !strings.HasPrefix(in, gitleaksPrefix) {
+			t.Errorf("a run reads %d bytes", len(in))
+		}
+	}
+
+	for name, at := range map[string]int{"across a window end": cut - 5, "at the end": n - len(secretMarker)} {
+		t.Run(name, func(t *testing.T) {
+			g, _, _ := countingGitleaks(t, "exit 0")
+			text := clean[:at] + secretMarker + clean[at+len(secretMarker):]
+
+			wantBlocked(t, g.scanSecrets(context.Background(), text, nil), "secrets", reasonSecret)
+		})
+	}
+
+	t.Run("failing scanner", func(t *testing.T) {
+		g, _, _ := countingGitleaks(t, "exit 1")
+		wantBlocked(t, g.scanSecrets(context.Background(), clean, nil), "secrets", "gitleaks failed")
+	})
+
+	t.Run("expired context", func(t *testing.T) {
+		g, _, _ := countingGitleaks(t, "exit 0")
+		ctx, cancel := context.WithCancel(context.Background())
+
+		cancel()
+		wantBlocked(t, g.scanSecrets(ctx, clean, nil), "secrets", "gitleaks failed")
+	})
 }

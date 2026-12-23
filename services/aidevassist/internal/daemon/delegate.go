@@ -14,6 +14,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -29,7 +30,7 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 
 		ctx := r.Context()
 
-		state, _, release, err := d.admitDelegate(ctx, tool, req.Scope)
+		state, eff, release, err := d.admitDelegate(ctx, tool, req.Scope)
 		if err != nil {
 			writeAdmitError(w, tool, req.Scope, err)
 
@@ -38,7 +39,7 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 
 		defer release()
 
-		out, err := run(ctx, state, req.Input)
+		out, err := run(egress.WithCaller(ctx, tool, eff.Home), state, req.Input)
 
 		var inErr *delegate.InputError
 

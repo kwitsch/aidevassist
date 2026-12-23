@@ -106,6 +106,8 @@ node src/main.ts run --arm claude_p,external --runs 3 --bin /tmp/aidevassist --w
 node src/main.ts compare results/baseline.json /tmp/new.json --arm external
 ```
 
+A run against a decision endpoint that is not on a loopback address needs `gitleaks` on the `PATH` of the daemon, or the setting `decide.egress = "off"`.
+
 1. Copy `candidate.json` and change one thing: the planner prompt, what the planner sees (`files`), the effort, `maxLenses`, the budget of the call, or daemon settings under `config` (dotted keys such as `explore.evidence_per_lens`).
 2. Run the arm you train on `train` with 3 runs and compare it with the best candidate so far. Keep the change only when the verdict is `better`.
 3. A change of `explore` itself is measured the same way: build the binary and pass it with `--bin`.

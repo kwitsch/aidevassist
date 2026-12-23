@@ -3,9 +3,10 @@
 // controlling session is told to do the work itself ({route:"claude"}). external sends exactly the
 // bytes the egress gate cleared to llm.url, has the decision backend judge the answer, audits the
 // outcome, and runs claude_p once when the request or the judge fails. An egress block sends
-// nothing and routes to claude without trying claude_p: no backend is switched silently. With
-// Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
-// subagent.
+// nothing and routes to claude without trying claude_p: no backend is switched silently. The same
+// holds when the check of a remote decision endpoint blocks the judge: the task was sent then, but
+// its answer stays unjudged and is not returned. With Request.Subagent, claude_p never runs a child
+// and routes the call to claude with the reason subagent.
 package loop
 
 import (
@@ -144,7 +145,8 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 }
 
 // external sends the cleared bytes to llm.url, judges the answer and falls back once to claude_p
-// when the request or the judge fails. Only an error of the gate that is not a block is returned.
+// when the request or the judge fails. A judge whose own egress check blocks ends the call without
+// the fallback. Only an error of the gate that is not a block is returned.
 func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Request, source string) (*api.LoopOutput, error) {
 	out := &api.LoopOutput{Backend: egress.BackendExternal, Source: source}
 
@@ -194,7 +196,17 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 
 	verdict, err := l.judge(ctx, req.Prompt, reply.Content)
 
+	var blocked *egress.Blocked
+
 	switch {
+	case errors.As(err, &blocked):
+		// As for a block of the call itself, no other backend is tried. The task did go to llm.url.
+		log.Printf("loop: external: judge blocked (%s)", blocked.Check)
+		l.sent(cleared, out.Model, resultJudgeFailed)
+
+		out.Fallback, out.Route, out.Reason, out.Check = resultJudgeFailed, RouteClaude, blocked.Reason, blocked.Check
+
+		return out, nil
 	case err != nil:
 		log.Printf("loop: external: judge failed (%s)", failureClass(err))
 		l.sent(cleared, out.Model, resultJudgeFailed)

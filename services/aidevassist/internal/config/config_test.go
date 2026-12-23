@@ -51,7 +51,7 @@ func TestSchemaDefaultsAreValid(t *testing.T) {
 func TestDecideKeysLeadTheSchema(t *testing.T) {
 	want := []string{
 		"decide.backend", "decide.url", "decide.model", "decide.token_file", "decide.timeout_ms",
-		"decide.fallback", "decide.claude_p.model", "embed.url",
+		"decide.fallback", "decide.claude_p.model", "decide.egress", "embed.url",
 	}
 
 	keys := Keys()
@@ -98,6 +98,7 @@ func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 		"decide.token_file":     "",
 		"decide.fallback":       "off",
 		"decide.claude_p.model": "claude-haiku-5-5",
+		"decide.egress":         "auto",
 	}
 
 	for name, want := range defaults {
@@ -339,6 +340,7 @@ func TestDecideValueMessages(t *testing.T) {
 	cases := map[[2]string]string{
 		{"decide.backend", "bogus"}:      `"bogus" is not one of typesafe, claude_p`,
 		{"decide.fallback", "bogus"}:     `"bogus" is not one of off, claude_p`,
+		{"decide.egress", "maybe"}:       `"maybe" is not one of auto, on, off`,
 		{"decide.model", ""}:             "must not be empty",
 		{"decide.claude_p.model", "   "}: "must not be empty",
 	}
@@ -364,5 +366,67 @@ func TestLLMMaxTokensIsOptional(t *testing.T) {
 
 	if _, err := Load(write(t, "[llm]\nmax_tokens = -1\n")); err == nil {
 		t.Error("a negative max_tokens was accepted")
+	}
+}
+
+func TestDecideEgress(t *testing.T) {
+	if Defaults().DecideEgress() {
+		t.Error("the default configuration (loopback) is checked")
+	}
+
+	hosts := map[string]bool{
+		"localhost":         false,
+		"LOCALHOST":         false,
+		"127.0.0.1":         false,
+		"127.9.9.9":         false,
+		"[::1]":             false,
+		"0.0.0.0":           true,
+		"192.0.2.1":         true,
+		"decide.example":    true,
+		"localhost.example": true,
+		"127.0.0.1.example": true,
+		"[2001:db8::1]":     true,
+	}
+
+	load := func(t *testing.T, backend, mode, host string) *Config {
+		t.Helper()
+
+		cfg, err := Load(write(t, "[decide]\nbackend = \""+backend+"\"\negress = \""+mode+"\"\nurl = \"http://"+host+":8080/v1\"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cfg
+	}
+
+	for host, remote := range hosts {
+		t.Run(host, func(t *testing.T) {
+			if got := load(t, "typesafe", "auto", host).DecideEgress(); got != remote {
+				t.Errorf("auto = %v, want %v", got, remote)
+			}
+
+			if !load(t, "typesafe", "on", host).DecideEgress() {
+				t.Error("on = false, want true")
+			}
+
+			if load(t, "typesafe", "off", host).DecideEgress() {
+				t.Error("off = true, want false")
+			}
+
+			for _, mode := range []string{"auto", "on", "off"} {
+				if load(t, "claude_p", mode, host).DecideEgress() {
+					t.Errorf("claude_p with %s = true, want false", mode)
+				}
+			}
+		})
+	}
+}
+
+// What cannot be parsed is not known to be loopback, so it is checked.
+func TestLoopbackOfABrokenURL(t *testing.T) {
+	for _, raw := range []string{"http://[::1", "", "127.0.0.1:8080"} {
+		if loopback(raw) {
+			t.Errorf("loopback(%q) = true", raw)
+		}
 	}
 }

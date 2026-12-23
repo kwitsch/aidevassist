@@ -129,7 +129,9 @@ type LoopJudge struct {
 // check that blocked. Fallback (llm_failed, judge_rejected, judge_failed) says why claude_p ran (or
 // was due, or for run_task why the call was handed over) after external; Model is the external
 // model that answered and Judge the judge verdict on its answer. Bytes counts the cleared bytes
-// sent to llm.url (0 when nothing was sent).
+// sent to llm.url (0 when nothing was sent). Check together with the fallback judge_failed means
+// that the task was sent and only the judge's request was blocked: the answer is not returned and
+// claude_p does not run.
 type LoopOutput struct {
 	Backend  string     `json:"backend"`
 	Source   string     `json:"source"`

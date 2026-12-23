@@ -267,3 +267,34 @@ func TestRegexQueryMatchesAsRegex(t *testing.T) {
 		t.Errorf("hits = %v", got)
 	}
 }
+
+// Stopping at the scan limit may hit a process that has already exited successfully; Wait then
+// reports the cancellation of our own context, which is not a failure.
+func TestScanLimitAfterRgExitedIsNotAnError(t *testing.T) {
+	dir := t.TempDir()
+
+	match := `{"type":"match","data":{"path":{"text":"a.txt"},"line_number":1}}` + "\n"
+	output := filepath.Join(dir, "output.json")
+
+	if err := os.WriteFile(output, []byte(strings.Repeat(match, maxScan+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The fake exits at once; a background child writes the matches afterwards and holds the pipe
+	// open, so the cancellation reaches the exited process before Wait reaps it.
+	bin := filepath.Join(dir, "rg")
+	script := "#!/bin/sh\n(sleep 0.2; cat '" + output + "'; sleep 0.2) &\n"
+
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := (Searcher{Bin: bin}).Search(context.Background(), Query{Root: dir, Pattern: "x", Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(res.Hits) != 3 || res.Total != maxScan || !res.Truncated {
+		t.Errorf("hits %d total %d truncated %v; want 3, %d, true", len(res.Hits), res.Total, res.Truncated, maxScan)
+	}
+}

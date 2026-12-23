@@ -89,6 +89,9 @@ type Client struct {
 	Fallback bool
 	// Claude runs the decision children (model decide.claude_p.model); needed when Backend is claude_p or Fallback is set.
 	Claude *claudep.Runner
+	// Check clears the text of a request before it goes to the endpoint; nil sends unchecked. It is
+	// not used with BackendClaudeP. Its error ends the decision: no request, no cooldown, no fallback.
+	Check func(ctx context.Context, text string) error
 
 	once sync.Once
 	sem  chan struct{}
@@ -253,24 +256,38 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 
 // request answers body through the configured backend. With the typesafe backend and Fallback, an
 // HTTP 4xx/5xx (and the cooldown it opens) is answered by Claude within the time left of Timeout.
+// Check runs first, before the cooldown fallback too: a blocked text must not reach Claude only
+// because the endpoint is down.
 func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, error) {
 	c.mu.Lock()
-	if time.Now().Before(c.downTill) {
-		viaClaude := c.Backend != BackendClaudeP && c.Fallback && c.downStatus
-		if !viaClaude {
-			c.mu.Unlock()
+	closed := c.closed()
+	c.mu.Unlock()
 
-			return nil, ErrCoolingDown
+	if closed {
+		return nil, ErrCoolingDown
+	}
+
+	if c.Backend != BackendClaudeP && c.Check != nil {
+		if err := c.clear(ctx, body); err != nil {
+			return nil, err
 		}
+	}
 
-		c.stats.Requests++
+	c.mu.Lock()
+	// The cooldown may have changed during the check.
+	if c.closed() {
 		c.mu.Unlock()
 
-		return c.fallback(ctx, body, time.Now().Add(c.Timeout))
+		return nil, ErrCoolingDown
 	}
 
 	c.stats.Requests++
+	viaClaude := time.Now().Before(c.downTill)
 	c.mu.Unlock()
+
+	if viaClaude {
+		return c.fallback(ctx, body, time.Now().Add(c.Timeout))
+	}
 
 	if c.Backend == BackendClaudeP {
 		resp, err := c.ask(ctx, body, time.Now().Add(c.Timeout))
@@ -318,6 +335,66 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	}
 
 	return nil, err
+}
+
+// closed reports whether a cooldown keeps the client from answering at all: the backend failed
+// recently and Claude does not step in. It needs mu.
+func (c *Client) closed() bool {
+	viaClaude := c.Backend != BackendClaudeP && c.Fallback && c.downStatus
+
+	return time.Now().Before(c.downTill) && !viaClaude
+}
+
+// clear runs Check within a Timeout of its own, so that a slow check neither uses up the time of the
+// request nor opens the cooldown. A caller that gave up gets its own error instead of a block.
+func (c *Client) clear(ctx context.Context, body wireRequest) error {
+	limited := ctx
+
+	if c.Timeout > 0 {
+		var cancel context.CancelFunc
+
+		limited, cancel = context.WithTimeout(ctx, c.Timeout)
+		defer cancel()
+	}
+
+	err := c.Check(limited, payload(body))
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	return err
+}
+
+// payload is every caller-controlled string of a request, one per line: the state, then for each
+// question its instructions and criteria. These are the raw strings, because the escapes of the JSON
+// body could hide a match from a scanner.
+func payload(body wireRequest) string {
+	var b strings.Builder
+
+	line := func(s string) {
+		b.WriteString(s)
+		b.WriteByte('\n')
+	}
+
+	line(body.State)
+
+	for _, id := range slices.Sorted(maps.Keys(body.Questions)) {
+		q := body.Questions[id]
+		line(q.Instructions)
+
+		switch criteria := q.Criteria.(type) {
+		case map[string]string:
+			for _, name := range slices.Sorted(maps.Keys(criteria)) {
+				line(name + ": " + criteria[name])
+			}
+		case []string:
+			for _, level := range criteria {
+				line(level)
+			}
+		}
+	}
+
+	return b.String()
 }
 
 // fallback answers through Claude after the endpoint failed with a status. A failed answer counts
@@ -402,12 +479,7 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-
-	res, err := hc.Do(req)
+	res, err := c.client().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("decision model: %w", err)
 	}
@@ -424,6 +496,20 @@ func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, err
 	}
 
 	return validate(&out, body)
+}
+
+// client never follows a redirect: it would send the request to a host that the egress check did
+// not look at.
+func (c *Client) client() *http.Client {
+	base := c.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+
+	cp := *base
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	return &cp
 }
 
 // statusReason reads the endpoint's error message, {"error":{"message"}}, without the token.

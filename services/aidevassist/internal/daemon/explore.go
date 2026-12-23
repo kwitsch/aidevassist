@@ -16,6 +16,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/plan"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
@@ -88,6 +89,9 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	if err != nil {
 		return nil, nil, err
 	}
+
+	// For the audit of the filter's and the planner's decision requests.
+	ctx = egress.WithCaller(ctx, "explore", eff.Home)
 
 	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, req.Scope, req.Input.Root)
 	if err != nil {
