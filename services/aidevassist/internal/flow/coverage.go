@@ -188,7 +188,8 @@ func parseLcov(text string) (map[string][]span, error) {
 			at, lineErr := strconv.Atoi(fields[0])
 			hits, hitsErr := strconv.ParseInt(fields[1], 10, 64)
 
-			if lineErr != nil || hitsErr != nil {
+			// A count beyond an integer is returned as the largest one of its sign.
+			if lineErr != nil || (hitsErr != nil && !errors.Is(hitsErr, strconv.ErrRange)) {
 				return nil, malformed()
 			}
 

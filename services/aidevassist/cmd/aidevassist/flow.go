@@ -93,10 +93,31 @@ func verifyHere(in flow.VerifyInput) (*flow.VerifyResult, error) {
 		return nil, err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
+	ctx := context.Background()
+
+	// Without signals NotifyContext would catch all of them.
+	if signals := interruptSignals(signal.Ignored); len(signals) > 0 {
+		var stop context.CancelFunc
+
+		ctx, stop = signal.NotifyContext(ctx, signals...)
+		defer stop()
+	}
 
 	return flow.Verify(ctx, dir, in)
+}
+
+// interruptSignals lists the signals that interrupt a run. One that the caller ignores, as nohup
+// does with SIGHUP, stays ignored.
+func interruptSignals(ignored func(os.Signal) bool) []os.Signal {
+	var signals []os.Signal
+
+	for _, sig := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if !ignored(sig) {
+			signals = append(signals, sig)
+		}
+	}
+
+	return signals
 }
 
 func writeFlowOutput(stdout io.Writer, v any) error {

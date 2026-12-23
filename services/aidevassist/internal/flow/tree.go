@@ -349,7 +349,10 @@ func (t *tree) move(ctx context.Context, path string) error {
 
 // moveAcross moves a file, link or directory to another file system.
 func moveAcross(ctx context.Context, from, to string) error {
-	if out, err := exec.CommandContext(ctx, "mv", "--", from, to).CombinedOutput(); err != nil {
+	cmd := exec.CommandContext(ctx, "mv", "--", from, to)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as in git: a SIGINT of the terminal must not end it
+
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("mv: %w: %s", err, strings.TrimSpace(string(out[:min(len(out), maxGitMessage)])))
 	}
 

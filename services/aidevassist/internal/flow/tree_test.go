@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -367,5 +369,30 @@ func TestParseChangedLinesRefusesBrokenDiffs(t *testing.T) {
 		if lines, err := parseChangedLines(diff); err == nil {
 			t.Errorf("%q: lines = %v, want an error", diff, lines)
 		}
+	}
+}
+
+// The terminal sends SIGINT to the foreground process group, which must not end a move half way.
+func TestMoveAcrossOwnProcessGroup(t *testing.T) {
+	bin, group := t.TempDir(), filepath.Join(t.TempDir(), "group")
+	writeFile(t, bin, "mv", "#!/bin/sh\nps -o pgid= -p $$ > '"+group+"'\n")
+
+	if err := os.Chmod(filepath.Join(bin, "mv"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := moveAcross(context.Background(), "from", "to"); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.TrimSpace(string(data)); got == "" || got == strconv.Itoa(syscall.Getpgrp()) {
+		t.Errorf("process group of mv = %q, want one of its own", got)
 	}
 }

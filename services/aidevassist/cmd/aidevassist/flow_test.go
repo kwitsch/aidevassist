@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -329,5 +330,20 @@ func TestFlowVerifySignal(t *testing.T) {
 
 	if data, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(data) != "a\n" {
 		t.Errorf("a.txt = %q, err = %v, want it restored", data, err)
+	}
+}
+
+func TestInterruptSignals(t *testing.T) {
+	cases := map[string]struct{ ignored, want []os.Signal }{
+		"none ignored": {nil, []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}},
+		"under nohup":  {[]os.Signal{syscall.SIGHUP}, []os.Signal{syscall.SIGINT, syscall.SIGTERM}},
+		"all ignored":  {[]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}, nil},
+	}
+
+	for name, c := range cases {
+		got := interruptSignals(func(sig os.Signal) bool { return slices.Contains(c.ignored, sig) })
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: signals = %v, want %v", name, got, c.want)
+		}
 	}
 }
