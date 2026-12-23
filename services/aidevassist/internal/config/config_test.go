@@ -110,18 +110,17 @@ func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 		t.Errorf("decide.timeout_ms = %d, want 15000", got)
 	}
 
-	if got := names(cfg.Missing()); got != "decide.url,embed.url" {
-		t.Errorf("missing = %q, want decide.url,embed.url", got)
+	if got := names(cfg.Missing()); got != "decide.url" {
+		t.Errorf("missing = %q, want decide.url", got)
 	}
 }
 
 func TestMissingFollowsTheBackends(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
-		"claude_p needs no decide.url":  {"[decide]\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n", ""},
-		"typesafe needs decide.url":     {"[decide]\nbackend = \"typesafe\"\n[embed]\nurl = \"http://e:1\"\n", "decide.url"},
-		"claude_p lists only embed.url": {"[decide]\nbackend = \"claude_p\"\n", "embed.url"},
-		"typesafe with decide.url set":  {"[decide]\nurl = \"http://d:1\"\n[embed]\nurl = \"http://e:1\"\n", ""},
-		"external loop needs llm.url":   {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[embed]\nurl = \"http://e:1\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
+		"claude_p needs no decide.url":  {"[decide]\nbackend = \"claude_p\"\n", ""},
+		"typesafe needs decide.url":     {"[decide]\nbackend = \"typesafe\"\n", "decide.url"},
+		"typesafe with decide.url set":  {"[decide]\nurl = \"http://d:1\"\n", ""},
+		"external loop needs llm.url":   {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
 	}
 
 	for name, c := range cases {
