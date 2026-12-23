@@ -15,7 +15,9 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
@@ -91,6 +93,8 @@ func Run(ctx context.Context, o Options) Report {
 	}
 
 	add(checkGo(cctx, o.Config.String("explore.bin.go")))
+	add(checkServerCache(cctx, o.Config, lsp.TypeScript))
+	add(checkServerCache(cctx, o.Config, lsp.Shell))
 	add(checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir()))
 
 	return r
@@ -213,6 +217,36 @@ func checkGo(ctx context.Context, bin string) Check {
 	}
 
 	return Check{"bin.go", OK, path + ": " + strings.TrimSpace(string(out))}
+}
+
+// checkServerCache asks npx, without network, for the language server the daemon would start. A cold
+// cache still works: the first explore call then waits for the download.
+func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language) Check {
+	name := "lsp." + string(lang)
+	server := daemon.LanguageServer(cfg, lang, false)
+
+	path, err := exec.LookPath(server.Bin)
+	if err != nil {
+		return Check{name, Skip, "needs " + server.Bin}
+	}
+
+	// An empty directory, as in `lsp warm`: npx would otherwise find packages of the caller's project.
+	dir, err := os.MkdirTemp("", "aidevassist-doctor-")
+	if err != nil {
+		return Check{name, Fail, err.Error()}
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	cmd := exec.CommandContext(ctx, path, server.Args...)
+	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), server.Env...), "npm_config_offline=true")
+
+	out, err := cmd.Output()
+	if err != nil {
+		return Check{name, Warn, "not in the npx cache, so the first explore call downloads it; run `aidevassist lsp warm`"}
+	}
+
+	return Check{name, OK, strings.TrimSpace(string(out))}
 }
 
 // checkCBM starts the graph binary as an MCP server and compares its tool list with what the adapter calls.

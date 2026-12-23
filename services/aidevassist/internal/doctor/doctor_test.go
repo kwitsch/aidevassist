@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm/cbmtest"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
 )
@@ -179,12 +180,71 @@ func TestRunWithoutDaemon(t *testing.T) {
 		}
 	}
 
-	// The language server runs through npx; the removed tsls key has no check.
+	// The language servers run through npx; the removed tsls key has no check.
 	find(t, r, "bin.npx")
+	find(t, r, "lsp.typescript")
+	find(t, r, "lsp.shell")
 
 	for _, c := range r.Checks {
 		if c.Name == "bin.tsls" {
 			t.Errorf("unexpected check: %+v", c)
 		}
+	}
+}
+
+// fakeNPX writes an npx stand-in that records its arguments and npm_config_offline, then runs body.
+func fakeNPX(t *testing.T, body string) (cfg *config.Config, log string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	bin, log := filepath.Join(dir, "npx"), filepath.Join(dir, "log")
+
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"offline=$npm_config_offline $*\" >>'"+log+"'\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[explore.bin]\nnpx = \""+bin+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return cfg, log
+}
+
+func TestLanguageServerCache(t *testing.T) {
+	warm, log := fakeNPX(t, "echo /cache/bin/server")
+
+	if c := checkServerCache(context.Background(), warm, lsp.Shell); c.Name != "lsp.shell" || c.Status != OK || !strings.Contains(c.Detail, "/cache/bin/server") {
+		t.Errorf("warm: %+v", c)
+	}
+
+	// The check asks what the daemon asks, but must never download.
+	data, _ := os.ReadFile(log)
+	if !strings.HasPrefix(string(data), "offline=true --yes ") || !strings.Contains(string(data), "--package=bash-language-server@5 ") {
+		t.Errorf("npx call = %q", data)
+	}
+
+	cold, _ := fakeNPX(t, "echo ENOTCACHED >&2; exit 1")
+	if c := checkServerCache(context.Background(), cold, lsp.TypeScript); c.Name != "lsp.typescript" || c.Status != Warn || !strings.Contains(c.Detail, "aidevassist lsp warm") {
+		t.Errorf("cold: %+v", c)
+	}
+}
+
+func TestLanguageServerCacheWithoutNPX(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	_ = os.WriteFile(path, []byte("[explore.bin]\nnpx = \"/nonexistent/npx\"\n"), 0o600)
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if c := checkServerCache(context.Background(), cfg, lsp.TypeScript); c.Status != Skip {
+		t.Errorf("without npx: %+v", c)
 	}
 }

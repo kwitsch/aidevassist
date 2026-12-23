@@ -62,7 +62,7 @@ func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []string{"--yes", "--package=typescript@5", "--package=typescript-language-server", "--", "typescript-language-server", "--version",
+	want := []string{"--yes", "--package=typescript@5", "--package=typescript-language-server@6", "--", "typescript-language-server", "--version",
 		"--yes", "--package=bash-language-server@5", "--", "bash-language-server", "--version"}
 	if got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"); !slices.Equal(got, want) {
 		t.Errorf("npx argv = %q, want %q", got, want)
