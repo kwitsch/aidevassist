@@ -136,7 +136,8 @@ release_src() {
 #   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node,
 #                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
-#                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config
+#                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config, where one trailing "/" of the
+#                       value is dropped, as the real binary stores 0.90 as 0.9
 #   config unset <k>    key listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-unset: exit 0 without writing;
 #                       otherwise removes the key from fake.invalid and fake.config; exit 1 when it is in neither
 #   config check --format tsv   prints "invalid TAB <line>" for every line of fake.invalid (key TAB reason) and "missing TAB <line>" for the
@@ -239,7 +240,7 @@ config)
     if listed "$T/fake.ignore-set" "$3"; then exit 0; fi
     drop_line "$T/fake.invalid" "$3" || true
     drop_line "$cfg" "$3" || true
-    printf '%s\t%s\n' "$3" "$4" >>"$cfg"
+    printf '%s\t%s\n' "$3" "${4%/}" >>"$cfg"
     ;;
   unset)
     if listed "$T/fake.reject" "$3"; then
@@ -1854,6 +1855,34 @@ clear_logs() {
   [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
   [ "$(last_order_line '^aidevassist config set')" -lt "$(order_line '^systemctl --user restart aidevassist.service$')" ]
   refute_grep 'reload' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
+@test "a value the binary stores in another spelling does not restart the service again" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  install --set decide.url=http://x/
+  [ "$status" -eq 0 ]
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
+  clear_logs
+  install --set decide.url=http://x/
+  [ "$status" -eq 0 ]
+  step config unchanged
+  refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ ! -e "$MARKER" ]
+}
+
+@test "a run without a configuration change keeps the marker of an earlier run" {
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
+  install --set decide.url=http://x/
+  [ "$status" -eq 0 ]
+  clear_logs
+  : >"$MARKER"
+  install --set decide.url=http://x/
+  [ "$status" -eq 0 ]
+  step config unchanged
+  [ "$(systemctl_calls '--user restart aidevassist.service')" -eq 1 ]
   [ ! -e "$MARKER" ]
 }
 

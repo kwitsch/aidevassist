@@ -927,7 +927,7 @@ config_check() {
 
 # configure_repair: the daemon and `config show` refuse a file with an unknown or invalid key, so these go first. A key named by --set gets
 # that value; the others are listed and removed after one question (--yes removes without asking). A declined removal, or no terminal
-# without --yes, exits 3 and removes nothing. Only keys `config check` calls invalid are removed, never a valid setting.
+# without --yes, exits 3 and removes nothing. Only keys `config check` calls invalid are removed.
 configure_repair() {
   local bin="$HOME/.local/bin/aidevassist" line key rest i keys=() reasons=()
   config_check
@@ -1057,9 +1057,11 @@ configure_missing() {
 # `config check` still reports. The first `config show` snapshot is possible only after the repair, so the summary reports a change when the
 # repair changed the file or the snapshots differ. Every step is idempotent: a second run writes nothing. start_units restarts the daemon.
 configure() {
-  local before after
+  local before after marker due=0
   log "Configuration:"
   CONFIG_CHANGED=0
+  marker=$(restart_marker)
+  if [ -e "$marker" ]; then due=1; fi
   configure_repair
   before=$(config_snapshot)
   configure_tools
@@ -1071,6 +1073,8 @@ configure() {
     log "  configuration updated"
     record_step config updated
   else
+    # config_set_raw marks before it writes; a write that changed nothing needs no restart.
+    if [ "$due" = 0 ]; then rm -f -- "$marker"; fi
     log "  configuration unchanged"
     record_step config unchanged
   fi
