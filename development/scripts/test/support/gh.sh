@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test stub for gh. Logs every call to $STUB_DIR/gh.log with its arguments kept apart (NUL after each, --end-of-call-- after
 # the last) and serves $STUB_DIR/releases.json and $STUB_DIR/prs.json. $STUB_DIR/fail lists what is refused: `releases`,
-# `pr create` or the file name of a workflow.
+# `pr create`, `api --method PATCH` or the file name of a workflow.
 set -euo pipefail
 
 printf '%s\0' "$@" --end-of-call-- >>"$STUB_DIR/gh.log"
@@ -31,7 +31,10 @@ case "$1 $2" in
   refuse_listed releases
   cat "$STUB_DIR/releases.json"
   ;;
-"api --method") echo '{}' ;;
+"api --method")
+  refuse_listed "api --method PATCH"
+  echo '{}'
+  ;;
 "pr list")
   jq --arg state "$(option --state "$@")" --arg head "$(option --head "$@")" \
     'map(select(($state == "all" or .state == ($state | ascii_upcase)) and ($head == "" or .headRefName == $head)))' "$STUB_DIR/prs.json"

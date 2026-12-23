@@ -94,7 +94,8 @@ function project() {
   return { run, tip, inOrigin, pushBranch };
 }
 
-const pull = (headRefName: string, state: string, isCrossRepository = false) => ({ number: 7, headRefName, isCrossRepository, state });
+const titleOf = (headRefName: string) => `Installer: update the rg pin to ${headRefName.replace("pins/rg-", "")}`;
+const pull = (headRefName: string, state: string, isCrossRepository = false, title = titleOf(headRefName)) => ({ number: 7, headRefName, isCrossRepository, state, title });
 
 const RELEASES = [release("10.0.0")];
 const BRANCH = "pins/rg-10.0.0";
@@ -130,6 +131,19 @@ const forkClosed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSE
 const closed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSED")] });
 const afterClosed = project().run({ releases: [release("10.1.0"), ...RELEASES], prs: [pull(BRANCH, "CLOSED")] });
 
+const closedAfterUpdate = project().run({ releases: RELEASES, prs: [pull(OLDER, "CLOSED", false, "Installer: update the rg pin to 10.0.0")] });
+const merged = project().run({ releases: RELEASES, prs: [pull(OLDER, "MERGED", false, "Installer: update the rg pin to 10.0.0")] });
+
+const interruptedProject = project();
+
+interruptedProject.pushBranch(OLDER, [["first", [["install/install.sh", rgAt("9.5.0")]]]]);
+
+const interruptedTip = interruptedProject.tip(OLDER);
+const interrupted = interruptedProject.run({ releases: RELEASES, prs: [pull(OLDER, "OPEN")], fail: ["api --method PATCH"] });
+const interruptedTipAfter = interruptedProject.tip(OLDER);
+const repaired = interruptedProject.run({ releases: RELEASES, prs: [pull(OLDER, "OPEN")] });
+const repairedCommits = interruptedProject.inOrigin("log", SUBJECTS, `main..${OLDER}`);
+
 const refusedProject = project();
 const refused = refusedProject.run({ releases: RELEASES, fail: ["pr create"] });
 const refusedTip = refusedProject.tip(BRANCH);
@@ -140,7 +154,7 @@ const firstDispatchFails = project().run({ releases: RELEASES, fail: ["pr.yml"] 
 const bothDispatchesFail = project().run({ releases: RELEASES, fail: ["pr.yml", "pins.yml"] });
 const updateFails = project().run({ releases: RELEASES, fail: ["releases"] });
 
-const RUNS = [fresh, older, current, forkOpen, forkClosed, closed, afterClosed, refused, retried, firstDispatchFails, bothDispatchesFail, updateFails];
+const RUNS = [fresh, older, current, forkOpen, forkClosed, closed, afterClosed, refused, retried, firstDispatchFails, bothDispatchesFail, updateFails, closedAfterUpdate, merged, interrupted, repaired];
 
 test("no pull request -> one commit on a new branch, a pull request and both dispatches", () => {
   assert.equal(fresh.status, 0, fresh.output);
@@ -212,6 +226,36 @@ test("a closed pull request of the same version -> notice, nothing pushed or ope
   assert.deepEqual(closed.branches, ["main"]);
 
   assert.deepEqual(closed.writes, []);
+});
+
+test("a closed pull request that was updated to the version from an older branch -> notice, nothing pushed or opened", () => {
+  assert.equal(closedAfterUpdate.status, 0, closedAfterUpdate.output);
+
+  assert.match(closedAfterUpdate.output, /^::notice::rg 10\.0\.0: pull request was closed without a merge, not opened again$/m);
+
+  assert.deepEqual(closedAfterUpdate.branches, ["main"]);
+
+  assert.deepEqual(closedAfterUpdate.writes, []);
+});
+
+test("a merged pull request does not reject its version", () => {
+  assert.equal(merged.status, 0, merged.output);
+
+  assert.deepEqual(merged.writes, [createCall(BRANCH, TITLE), ...dispatches(BRANCH)]);
+});
+
+test("a refused edit -> exit 1, nothing pushed; the next run pushes, edits and dispatches", () => {
+  assert.equal(interrupted.status, 1, interrupted.output);
+
+  assert.match(interrupted.output, /^::error::rg: cannot edit pull request 7$/m);
+
+  assert.equal(interruptedTipAfter, interruptedTip);
+
+  assert.equal(repaired.status, 0, repaired.output);
+
+  assert.equal(repairedCommits, `${TITLE}\nfirst`);
+
+  assert.deepEqual(repaired.writes, [`api --method PATCH repos/octo/demo/pulls/7 -f title=${TITLE} -f`, ...dispatches(OLDER)]);
 });
 
 test("a newer version than the closed one -> a new pull request", () => {

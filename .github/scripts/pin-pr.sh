@@ -46,17 +46,20 @@ if [ -z "$result" ]; then
 fi
 read -r _ new page <<<"$result"
 
+title="Installer: update the $tool pin to $new"
 if [ -z "$number" ]; then
   branch="pins/$tool-$new"
-  known=$(gh pr list --state all --head "$branch" --json state,isCrossRepository) || fail "cannot list the pull requests of $branch"
-  closed=$(jq 'any(.[]; .state == "CLOSED" and .isCrossRepository == false)' <<<"$known") || fail "cannot read the pull requests of $branch"
+  # An updated pull request keeps the branch name of its first version, so the title tells which version was rejected.
+  known=$(gh pr list --state closed --base main --limit 1000 --json headRefName,title,state,isCrossRepository) || fail "cannot list the closed pull requests"
+  closed=$(jq --arg head "pins/$tool-" --arg title "$title" \
+    'any(.[]; .state == "CLOSED" and .isCrossRepository == false and (.headRefName | startswith($head)) and .title == $title)' <<<"$known") ||
+    fail "cannot read the closed pull requests"
   if [ "$closed" = true ]; then
     echo "::notice::$tool $new: pull request was closed without a merge, not opened again"
     exit 0
   fi
 fi
 
-title="Installer: update the $tool pin to $new"
 GIT_AUTHOR_NAME=$BOT GIT_AUTHOR_EMAIL=$BOT_MAIL GIT_COMMITTER_NAME=$BOT GIT_COMMITTER_EMAIL=$BOT_MAIL \
   git -C "$tree" commit --quiet -m "$title" -- install/install.sh || fail "cannot commit"
 
@@ -64,11 +67,6 @@ pushed=''
 if [ -z "$number" ]; then
   pushed=$(git ls-remote origin "refs/heads/$branch") || fail "cannot read the branches of origin"
 fi
-# A branch without a pull request was pushed by an earlier run that could not open the pull request.
-if [ -z "$pushed" ]; then
-  git -C "$tree" push --quiet origin "HEAD:refs/heads/$branch" || fail "cannot push $branch"
-fi
-
 body=$(
   cat <<EOF
 Updates the pin of \`$tool\` in \`install/install.sh\` to $new: $page
@@ -87,11 +85,19 @@ The checks were started by \`workflow_dispatch\`. If the pull request does not s
 EOF
 )
 
+# Edited before the push: if either fails, the branch keeps the old version and the next run repeats both.
+if [ -n "$number" ]; then
+  gh api --method PATCH "repos/$repo/pulls/$number" -f title="$title" -f body="$body" >/dev/null || fail "cannot edit pull request $number"
+fi
+
+# A branch without a pull request was pushed by an earlier run that could not open the pull request.
+if [ -z "$pushed" ]; then
+  git -C "$tree" push --quiet origin "HEAD:refs/heads/$branch" || fail "cannot push $branch"
+fi
+
 if [ -z "$number" ]; then
   gh pr create --base main --head "$branch" --title "$title" --body "$body" ||
     fail "cannot open the pull request; open it by hand: https://github.com/$repo/compare/main...${branch}?expand=1 (or allow GitHub Actions to create pull requests in the repository settings)"
-else
-  gh api --method PATCH "repos/$repo/pulls/$number" -f title="$title" -f body="$body" >/dev/null || fail "cannot edit pull request $number"
 fi
 
 failed=()
