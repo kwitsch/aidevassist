@@ -228,7 +228,7 @@ func TestTokenFileKeysAreOptionalStrictPaths(t *testing.T) {
 func TestNPXLaunchKeys(t *testing.T) {
 	cases := map[string]string{
 		"explore.bin.npx":                           "npx",
-		"explore.lsp.typescript.package":            "typescript-language-server",
+		"explore.lsp.typescript.package":            "typescript-language-server@6",
 		"explore.lsp.typescript.typescript_package": "typescript@5",
 	}
 

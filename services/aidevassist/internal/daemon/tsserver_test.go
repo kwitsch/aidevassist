@@ -85,12 +85,12 @@ func TestLanguageServerCommands(t *testing.T) {
 		want    ServerCommand
 	}{
 		// A bare name adds no environment: the child keeps the daemon's PATH.
-		{"typescript", defaults, lsp.TypeScript, false, ServerCommand{"npx", []string{"--yes", "--package=typescript@5", "--package=typescript-language-server", "--", "typescript-language-server", "--stdio"}, nil}},
-		{"go", defaults, lsp.Go, false, ServerCommand{"go", []string{"run", "golang.org/x/tools/gopls@v0.25.0", "serve"}, nil}},
-		{"shell", defaults, lsp.Shell, false, ServerCommand{"npx", []string{"--yes", "--package=bash-language-server@5", "--", "bash-language-server", "start"}, nil}},
-		{"typescript version", custom, lsp.TypeScript, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=typescript@5.6.3", "--package=typescript-language-server@4", "--", "typescript-language-server", "--version"}, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
-		{"go version", custom, lsp.Go, true, ServerCommand{"/opt/go/bin/go", []string{"run", "golang.org/x/tools/gopls@v0.1.0", "version"}, []string{"PATH=/opt/go/bin:/usr/bin:/bin"}}},
-		{"shell version", custom, lsp.Shell, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=bash-language-server@4", "--", "bash-language-server", "--version"}, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
+		{"typescript", defaults, lsp.TypeScript, false, ServerCommand{"npx", []string{"--yes", "--prefer-offline", "--package=typescript@5", "--package=typescript-language-server@6", "-c", "command -v typescript-language-server"}, []string{"--stdio"}, nil}},
+		{"go", defaults, lsp.Go, false, ServerCommand{"go", []string{"run", "golang.org/x/tools/gopls@v0.25.0", "serve"}, nil, nil}},
+		{"shell", defaults, lsp.Shell, false, ServerCommand{"npx", []string{"--yes", "--prefer-offline", "--package=bash-language-server@5", "-c", "command -v bash-language-server"}, []string{"start"}, nil}},
+		{"typescript version", custom, lsp.TypeScript, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=typescript@5.6.3", "--package=typescript-language-server@4", "--", "typescript-language-server", "--version"}, nil, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
+		{"go version", custom, lsp.Go, true, ServerCommand{"/opt/go/bin/go", []string{"run", "golang.org/x/tools/gopls@v0.1.0", "version"}, nil, []string{"PATH=/opt/go/bin:/usr/bin:/bin"}}},
+		{"shell version", custom, lsp.Shell, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=bash-language-server@4", "--", "bash-language-server", "--version"}, nil, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
 	}
 
 	for _, c := range cases {
@@ -106,5 +106,15 @@ func TestLanguageServerCommandWithAnEmptyPath(t *testing.T) {
 
 	if got := pathWith("/opt/node/bin/node"); !slices.Equal(got, []string{"PATH=/opt/node/bin"}) {
 		t.Errorf("env = %q", got)
+	}
+}
+
+// tsserver must not download type packages on its own.
+func TestTypeScriptServerAcquiresNoTypings(t *testing.T) {
+	spec := languageServerSpec(config.Defaults(), lsp.TypeScript, t.TempDir())
+
+	opts, _ := spec.InitOptions.(map[string]any)
+	if opts["disableAutomaticTypingAcquisition"] != true || opts["tsserver"] == nil {
+		t.Errorf("init options = %+v", spec.InitOptions)
 	}
 }

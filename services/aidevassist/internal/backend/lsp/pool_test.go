@@ -3,6 +3,7 @@ package lsp_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -327,5 +328,34 @@ func TestPoolKeepsOneServerPerLanguage(t *testing.T) {
 	got := p.Snapshot()
 	if len(got) != 2 || got[0].Language != lsp.Go || got[1].Language != lsp.TypeScript || pids[lsp.Go] == pids[lsp.TypeScript] {
 		t.Errorf("snapshot %+v, pids %v", got, pids)
+	}
+}
+
+// tsserver runs as a child of the language server: the memory of an instance is that of its group.
+func TestSnapshotCountsTheMemoryOfChildren(t *testing.T) {
+	alone, dir := newPool(t, nil, nil)
+	l, _ := acquire(t, alone, dir())
+
+	defer l.Release()
+
+	parent, dir := newPool(t, map[string]any{"childPidFile": filepath.Join(t.TempDir(), "pid")}, nil)
+	lp, _ := acquire(t, parent, dir())
+
+	defer lp.Release()
+
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", lp.PID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var size, own int
+	if _, err := fmt.Sscan(string(data), &size, &own); err != nil {
+		t.Fatal(err)
+	}
+
+	// The child is a `sleep`; the server's own size may still move by a few pages.
+	ownKB := own * os.Getpagesize() / 1024
+	if got := parent.Snapshot()[0].RSSKB; got < ownKB+500 {
+		t.Errorf("instance with a child = %d KB, the server alone %d KB (without a child %d KB)", got, ownKB, alone.Snapshot()[0].RSSKB)
 	}
 }

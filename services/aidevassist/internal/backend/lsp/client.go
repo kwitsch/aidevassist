@@ -21,6 +21,10 @@ const defaultStopGrace = 5 * time.Second
 type Spec struct {
 	Bin  string
 	Args []string
+	// Serve, when not nil, makes Bin with Args a locate command: it prints the absolute path of the
+	// server program and exits, and the server is that program run with Serve. A launcher such as npx
+	// then does not stay in memory next to the server.
+	Serve []string
 	// Root is the workspace folder and the working directory.
 	Root string
 	// Env is added to the minimal environment of the process (PATH, HOME).
@@ -92,6 +96,10 @@ type Client struct {
 	stopOnce sync.Once
 }
 
+func (s Spec) environ() []string {
+	return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, s.Env...)
+}
+
 type pipes struct {
 	io.Reader
 	io.Writer
@@ -108,7 +116,7 @@ func (p pipes) Close() error {
 	return err
 }
 
-// Start launches the server and performs the initialize handshake. ctx bounds the handshake only;
+// Start launches the server and performs the initialize handshake. ctx bounds the locate command and the handshake only;
 // the server keeps running after Start returns.
 func Start(ctx context.Context, spec Spec) (*Client, error) {
 	if spec.StopGrace == 0 {
@@ -119,10 +127,19 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 		spec.MaxOpenDocs = 64
 	}
 
+	if spec.Serve != nil {
+		path, err := locate(ctx, spec)
+		if err != nil {
+			return nil, err
+		}
+
+		spec.Bin, spec.Args = path, spec.Serve
+	}
+
 	// No CommandContext: the process must outlive the caller's context.
 	cmd := exec.Command(spec.Bin, spec.Args...)
 	cmd.Dir = spec.Root
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, spec.Env...)
+	cmd.Env = spec.environ()
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -8,51 +8,64 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 )
 
-// ServerCommand is the process of a language server. Env holds the entries the child needs on top of
-// PATH and HOME.
+// ServerCommand is the process of a language server. Serve, when not nil, makes Bin with Args a
+// command that only prints the path of the server program, which then runs with Serve (see
+// lsp.Spec). Env holds the entries the child needs on top of PATH and HOME.
 type ServerCommand struct {
-	Bin       string
-	Args, Env []string
+	Bin              string
+	Args, Serve, Env []string
 }
 
-// LanguageServer returns the command that serves lang on stdio, or, with version, the same command
-// printing its version for `aidevassist lsp warm`. Both use the same packages, so that warming
+// LanguageServer returns the command that serves lang on stdio, or, with version, the command
+// that prints the server's version for `aidevassist lsp warm`. Both use the same packages, so that warming
 // fills the cache the daemon starts from: the npx cache, and Go's build cache for `go run`.
 func LanguageServer(cfg *config.Config, lang lsp.Language, version bool) ServerCommand {
-	pick := func(serve, print string) string {
-		if version {
-			return print
-		}
-
-		return serve
-	}
-
 	switch lang {
 	case lsp.Go:
-		bin := cfg.String("explore.bin.go")
+		bin, arg := cfg.String("explore.bin.go"), "serve"
+		if version {
+			arg = "version"
+		}
 
 		// go run builds the package on first use. gopls itself calls go, so its directory goes on PATH.
-		return ServerCommand{Bin: bin, Args: []string{"run", cfg.String("explore.lsp.go.package"), pick("serve", "version")}, Env: pathWith(bin)}
+		return ServerCommand{Bin: bin, Args: []string{"run", cfg.String("explore.lsp.go.package"), arg}, Env: pathWith(bin)}
 	case lsp.Shell:
-		return npx(cfg, []string{cfg.String("explore.lsp.shell.package")}, "bash-language-server", pick("start", "--version"))
+		return npx(cfg, []string{cfg.String("explore.lsp.shell.package")}, "bash-language-server", "start", version)
 	default:
 		packages := []string{cfg.String("explore.lsp.typescript.typescript_package"), cfg.String("explore.lsp.typescript.package")}
 
-		return npx(cfg, packages, "typescript-language-server", pick("--stdio", "--version"))
+		return npx(cfg, packages, "typescript-language-server", "--stdio", version)
 	}
 }
 
-// npx runs command from packages with arg.
-func npx(cfg *config.Config, packages []string, command, arg string) ServerCommand {
+// npx finds command in packages and serves with arg, or prints its version. To serve, npx only
+// prints the path of command: it would otherwise stay as a parent of the server, with more than
+// 100 MiB. It takes a cached package without asking the registry, because without network that
+// question hangs for minutes; only the version command, which `aidevassist lsp warm` runs, looks for
+// newer versions.
+func npx(cfg *config.Config, packages []string, command, arg string, version bool) ServerCommand {
 	// --yes: no install prompt without a terminal. --package=<v> as one token: a value starting with
-	// "-" cannot become an npx flag. "--": arg goes to the language server, not to npx.
+	// "-" cannot become an npx flag.
 	args := []string{"--yes"}
+	if !version {
+		args = append(args, "--prefer-offline")
+	}
+
 	for _, p := range packages {
 		args = append(args, "--package="+p)
 	}
 
 	// The package scripts start with `#!/usr/bin/env node`; the unit's PATH may not contain node.
-	return ServerCommand{Bin: cfg.String("explore.bin.npx"), Args: append(args, "--", command, arg), Env: pathWith(cfg.String("explore.bin.node"))}
+	cmd := ServerCommand{Bin: cfg.String("explore.bin.npx"), Env: pathWith(cfg.String("explore.bin.node"))}
+
+	if version {
+		// "--": the argument goes to the language server, not to npx.
+		cmd.Args = append(args, "--", command, "--version")
+	} else {
+		cmd.Args, cmd.Serve = append(args, "-c", "command -v "+command), []string{arg}
+	}
+
+	return cmd
 }
 
 // pathWith puts the directory of an absolute binary in front of PATH; a bare name needs nothing.
@@ -72,7 +85,7 @@ func pathWith(bin string) []string {
 // languageServerSpec is the pool's process for a language and root.
 func languageServerSpec(cfg *config.Config, lang lsp.Language, root string) lsp.Spec {
 	cmd := LanguageServer(cfg, lang, false)
-	spec := lsp.Spec{Bin: cmd.Bin, Args: cmd.Args, Env: cmd.Env, Root: root, MaxOpenDocs: int(cfg.Int("explore.lsp.max_open_documents"))}
+	spec := lsp.Spec{Bin: cmd.Bin, Args: cmd.Args, Serve: cmd.Serve, Env: cmd.Env, Root: root, MaxOpenDocs: int(cfg.Int("explore.lsp.max_open_documents"))}
 
 	switch lang {
 	case lsp.Go:
@@ -89,7 +102,9 @@ func languageServerSpec(cfg *config.Config, lang lsp.Language, root string) lsp.
 			opts["path"], spec.Label = tsserver, "tsserver: "+tsserver+" ("+why+")"
 		}
 
-		spec.InitOptions = map[string]any{"tsserver": opts}
+		// Without this tsserver downloads type packages for plain JavaScript on its own, in a process
+		// of its own.
+		spec.InitOptions = map[string]any{"tsserver": opts, "disableAutomaticTypingAcquisition": true}
 	}
 
 	return spec

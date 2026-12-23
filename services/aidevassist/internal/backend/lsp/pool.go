@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -41,8 +42,10 @@ type Info struct {
 	State    string // "starting" or "ready"
 	Leases   int
 	LastUse  time.Time
-	RSSKB    int
-	Detail   string
+	// RSSKB sums the resident set of the server's process group: the server and its children. Pages
+	// they share count for each.
+	RSSKB  int
+	Detail string
 }
 
 // key identifies an instance: a root with files of several languages has several servers.
@@ -347,7 +350,7 @@ func (p *Pool) Snapshot() []Info {
 		info := Info{Language: e.lang, Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse, Detail: e.label}
 		if e.client != nil {
 			info.State, info.PID = "ready", e.client.PID()
-			info.RSSKB = rssKB(info.PID)
+			info.RSSKB = groupRSSKB(info.PID)
 		}
 
 		out = append(out, info)
@@ -362,6 +365,30 @@ func (p *Pool) Snapshot() []Info {
 	})
 
 	return out
+}
+
+// groupRSSKB sums the resident set sizes of the processes in a process group.
+func groupRSSKB(pgid int) int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+
+	sum := 0
+
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+
+		// A process that ends in between has no group.
+		if g, err := syscall.Getpgid(pid); err == nil && g == pgid {
+			sum += rssKB(pid)
+		}
+	}
+
+	return sum
 }
 
 // rssKB reads the resident set size of a process from /proc, 0 if unknown.

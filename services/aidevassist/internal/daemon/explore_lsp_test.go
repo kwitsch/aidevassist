@@ -16,13 +16,14 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp/lsptest"
 )
 
-// fakeServer writes a wrapper script that starts the scripted language server and returns its path. It stands in for npx: the fake ignores the npx arguments it is given.
+// fakeServer writes a wrapper script that starts the scripted language server and returns its path. It stands in for npx and go:
+// asked like npx for the path of a command it prints its own, any other call serves.
 func fakeServer(t *testing.T, script map[string]any) string {
 	t.Helper()
 
 	env, _ := lsptest.Script(t, script)
 	path := filepath.Join(t.TempDir(), "npx")
-	body := "#!/bin/sh\nexport " + strings.Join(env, " ") + "\nexec " + lsptest.Binary(t) + ` "$@"` + "\n"
+	body := "#!/bin/sh\ncase \"$*\" in *\"-c command -v \"*) echo \"$0\"; exit ;; esac\nexport " + strings.Join(env, " ") + "\nexec " + lsptest.Binary(t) + ` "$@"` + "\n"
 
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)

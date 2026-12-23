@@ -107,7 +107,7 @@ var schema = []Key{
 	{Name: "explore.limits.d1", Class: Strict, Kind: KindInt, Default: int64(8), Min: 1, Max: 64},
 	{Name: "explore.limits.lsp_instances", Class: Strict, Kind: KindInt, Default: int64(6), Min: 1, Max: 16},
 	{Name: "explore.lsp.typescript.tsserver_path", Class: Strict, Default: ""},
-	{Name: "explore.lsp.typescript.package", Class: Strict, Default: "typescript-language-server"},
+	{Name: "explore.lsp.typescript.package", Class: Strict, Default: "typescript-language-server@6"},
 	{Name: "explore.lsp.typescript.typescript_package", Class: Strict, Default: "typescript@5"},
 	{Name: "explore.lsp.typescript.max_tsserver_memory_mb", Class: Strict, Kind: KindInt, Default: int64(4096), Min: 256, Max: 65536},
 	{Name: "explore.lsp.cold_start_timeout_ms", Class: Strict, Kind: KindInt, Default: int64(60000), Min: 1000, Max: 600000},

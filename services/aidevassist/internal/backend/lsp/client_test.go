@@ -3,6 +3,8 @@ package lsp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -409,5 +411,72 @@ func TestWaitingForLoadingEndsWithTheContext(t *testing.T) {
 
 	if time.Since(started) > 2*time.Second {
 		t.Errorf("took %v, the context deadline was ignored", time.Since(started))
+	}
+}
+
+func TestStartRunsTheProgramThatTheLocateCommandPrints(t *testing.T) {
+	bin := lsptest.Binary(t)
+	root := t.TempDir()
+	locate := func(script string) lsp.Spec {
+		return lsp.Spec{Bin: "sh", Args: []string{"-c", script}, Serve: []string{"--stdio"}, Root: root, StopGrace: time.Second}
+	}
+
+	c, err := lsp.Start(context.Background(), locate("echo a notice; pwd >cwd; echo '"+bin+"'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer c.Stop()
+
+	// The server itself is the pool's process, not a wrapper around it.
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", c.PID()))
+	if err != nil || string(cmdline) != bin+"\x00--stdio\x00" {
+		t.Errorf("cmdline = %q, %v", cmdline, err)
+	}
+
+	if cwd, err := os.ReadFile(filepath.Join(root, "cwd")); err != nil || strings.TrimSpace(string(cwd)) != root {
+		t.Errorf("the locate command ran in %q, %v; want %s", cwd, err, root)
+	}
+
+	for name, tc := range map[string]struct{ script, want string }{
+		"no output":     {"true", "printed no absolute path"},
+		"relative path": {"echo server", "printed no absolute path"},
+		"failure":       {"echo no such package >&2; exit 3", "exit status 3: no such package"},
+	} {
+		if _, err := lsp.Start(context.Background(), locate(tc.script)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestStartEndsALocateCommandWithTheContext(t *testing.T) {
+	root := t.TempDir()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	begin := time.Now()
+
+	_, err := lsp.Start(ctx, lsp.Spec{Bin: "sh", Args: []string{"-c", "sleep 60 & echo $! >pid; wait"}, Serve: []string{}, Root: root, StopGrace: time.Second})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) > 10*time.Second {
+		t.Fatalf("Start = %v after %s, want the deadline", err, time.Since(begin))
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
+}
+
+func waitUntil(t *testing.T, ok func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the condition did not come true within 5 s")
+		}
 	}
 }
