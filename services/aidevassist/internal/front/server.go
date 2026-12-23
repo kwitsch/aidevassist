@@ -39,8 +39,9 @@ type Daemon interface {
 // NewServer returns the MCP server of one session with the tools explore, gate, rank, judge,
 // summarize, draft and run_task. Each call goes to the daemon with the session's scope; explore
 // extends it by the client's roots. The server holds no domain logic. With advise the server also
-// offers the tool advise and says in its instructions when to use it.
-func NewServer(d Daemon, scope api.Scope, advise bool) *mcp.Server {
+// offers the tool advise and says in its instructions when to use it. catalog holds, per tool name,
+// a text that is appended to the description of gate, rank and judge; nil adds nothing.
+func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string) *mcp.Server {
 	opts := &mcp.ServerOptions{}
 	if advise {
 		opts.Instructions = adviseInstructions
@@ -58,9 +59,9 @@ func NewServer(d Daemon, scope api.Scope, advise bool) *mcp.Server {
 		OutputSchema: outputSchema(),
 	}, t.explore)
 
-	addDelegate(server, GateTool, gateDescription, gateOutputSchema(), true, scope, d.Gate)
-	addDelegate(server, RankTool, rankDescription, schemaFor[api.RankOutput]("rank output"), true, scope, d.Rank)
-	addDelegate(server, JudgeTool, judgeDescription, schemaFor[api.JudgeOutput]("judge output"), true, scope, d.Judge)
+	addDelegate(server, GateTool, gateDescription+catalog[GateTool], gateOutputSchema(), true, scope, d.Gate)
+	addDelegate(server, RankTool, rankDescription+catalog[RankTool], schemaFor[api.RankOutput]("rank output"), true, scope, d.Rank)
+	addDelegate(server, JudgeTool, judgeDescription+catalog[JudgeTool], schemaFor[api.JudgeOutput]("judge output"), true, scope, d.Judge)
 	addDelegate(server, SummarizeTool, summarizeDescription, schemaFor[api.LoopOutput]("summarize output"), false, scope, d.Summarize)
 	addDelegate(server, DraftTool, draftDescription, schemaFor[api.LoopOutput]("draft output"), false, scope, d.Draft)
 	addDelegate(server, RunTaskTool, runTaskDescription, schemaFor[api.LoopOutput]("run_task output"), false, scope, d.RunTask)
