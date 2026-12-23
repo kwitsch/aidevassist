@@ -105,8 +105,11 @@ type Client struct {
 	stopOnce sync.Once
 }
 
-func (s Spec) environ() []string {
-	return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, s.Env...)
+// Environ is the whole environment of a language server and of the commands that find or fetch it:
+// PATH and HOME of this process, then extra. The daemon, `aidevassist lsp warm` and `aidevassist
+// doctor` all use it, so that they work on the same npm and Go caches.
+func Environ(extra []string) []string {
+	return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, extra...)
 }
 
 type pipes struct {
@@ -167,7 +170,7 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 	// No CommandContext: the process must outlive the caller's context.
 	cmd := exec.Command(spec.Bin, spec.Args...)
 	cmd.Dir = spec.Root
-	cmd.Env = spec.environ()
+	cmd.Env = Environ(spec.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

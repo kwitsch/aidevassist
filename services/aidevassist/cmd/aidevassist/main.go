@@ -47,7 +47,7 @@ Commands:
   flow verify                             run the check commands of a plan on the checked-out branch, JSON input from stdin (no daemon)
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
-  lsp warm                                fetch the TypeScript language server packages into the npx cache
+  lsp warm                                fetch and build the language servers in the npx and Go caches the daemon uses
   mcp [--socket <path>]                   serve explore, gate, rank, judge, size, summarize, draft and run_task to one Claude Code session over stdio
 
 `
