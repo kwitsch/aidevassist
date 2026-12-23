@@ -68,7 +68,7 @@ func TestExploreDefinitionThroughTheLanguageServerIsWarmOnTheSecondCall(t *testi
 	}
 
 	data, err := os.ReadFile(in.logPath)
-	if err != nil || !strings.Contains(string(data), `"warm":true`) || !strings.Contains(string(data), `"warm":false`) {
+	if err != nil || !strings.Contains(string(data), `"warm":true`) || !strings.Contains(string(data), `"warm":false`) || strings.Count(string(data), `"cold":true`) != 1 {
 		t.Errorf("journal = %s (%v), want one cold and one warm entry", data, err)
 	}
 }
@@ -84,13 +84,43 @@ func TestStatusListsLanguageServerInstances(t *testing.T) {
 		t.Errorf("instances before any call: %+v", before.LSP)
 	}
 
+	if before.RSSKB <= 0 || before.Calls != 0 || before.LSPStarts != 0 {
+		t.Errorf("rss = %d, calls = %d, starts = %d before any call", before.RSSKB, before.Calls, before.LSPStarts)
+	}
+
 	exploreOK(t, in, request(repo, "", defLens))
 
 	var after api.Status
 	in.get(t, "/v1/status", nil, &after)
 
+	if after.Calls != 0 || after.LSPStarts != 1 {
+		t.Errorf("calls = %d, starts = %d after one call; want 0 and 1", after.Calls, after.LSPStarts)
+	}
+
 	if len(after.LSP) != 1 || after.LSP[0].Root != repo || after.LSP[0].State != "ready" || after.LSP[0].PID == 0 || after.LSP[0].RSSKB <= 0 || after.LSP[0].LastUse == "" || !strings.Contains(after.LSP[0].Detail, "tsserver") {
 		t.Errorf("instances = %+v", after.LSP)
+	}
+}
+
+func TestStatusCountsRunningCalls(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	script := definitionScript(repo)
+	script["initDelayMs"] = 1500
+
+	in := start(t, fmt.Sprintf("[explore.bin]\nnpx = %q\n", fakeServer(t, script)))
+	done := make(chan struct{})
+
+	go func() { exploreOK(t, in, request(repo, "", defLens)); close(done) }()
+
+	var s api.Status
+	for deadline := time.Now().Add(time.Second); s.Calls != 1 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		in.get(t, "/v1/status", nil, &s)
+	}
+
+	<-done
+
+	if s.Calls != 1 {
+		t.Errorf("calls = %d while one runs", s.Calls)
 	}
 }
 
