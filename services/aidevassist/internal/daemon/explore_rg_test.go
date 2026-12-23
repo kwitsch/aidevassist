@@ -57,8 +57,8 @@ func TestExploreSymbolAndTextLensesAnswerFromRg(t *testing.T) {
 		t.Errorf("lens without match = %+v", none)
 	}
 
-	if def := byID["def"]; def.Status != api.LensUnresolved || len(def.Backends) != 0 {
-		t.Errorf("definition lens = %+v, want unresolved without backend", def)
+	if def := byID["def"]; def.Status != api.LensPartial || len(def.Backends) != 1 {
+		t.Errorf("definition lens = %+v, want text matches without a TypeScript project", def)
 	}
 
 	if auto := byID["auto"]; auto.Kind != api.KindText || auto.Status != api.LensResolved {

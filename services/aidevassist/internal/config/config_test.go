@@ -117,10 +117,10 @@ func TestLoadMissingFileYieldsDefaults(t *testing.T) {
 
 func TestMissingFollowsTheBackends(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
-		"claude_p needs no decide.url":  {"[decide]\nbackend = \"claude_p\"\n", ""},
-		"typesafe needs decide.url":     {"[decide]\nbackend = \"typesafe\"\n", "decide.url"},
-		"typesafe with decide.url set":  {"[decide]\nurl = \"http://d:1\"\n", ""},
-		"external loop needs llm.url":   {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
+		"claude_p needs no decide.url": {"[decide]\nbackend = \"claude_p\"\n", ""},
+		"typesafe needs decide.url":    {"[decide]\nbackend = \"typesafe\"\n", "decide.url"},
+		"typesafe with decide.url set": {"[decide]\nurl = \"http://d:1\"\n", ""},
+		"external loop needs llm.url":  {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
 	}
 
 	for name, c := range cases {

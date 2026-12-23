@@ -215,8 +215,10 @@ func (c *Conn) readLoop() {
 		case m.Method != "" && m.ID != nil:
 			go c.serve(m)
 		case m.Method != "":
+			// In order and before the next message: a progress report that ends must not overtake its
+			// begin. A handler of notifications must therefore not block.
 			if c.handler != nil {
-				go func() { _, _ = c.handler(m.Method, m.Params) }()
+				_, _ = c.handler(m.Method, m.Params)
 			}
 		case m.ID != nil:
 			c.deliver(m)

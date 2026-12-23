@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -17,8 +19,8 @@ import (
 
 const backendLSP = "lsp"
 
-// Language is a running language server for one root.
-type Language interface {
+// Server is a running language server for one root.
+type Server interface {
 	anchor.Language
 	Definition(ctx context.Context, pos lsp.Position) ([]lsp.Location, error)
 	References(ctx context.Context, pos lsp.Position) ([]lsp.Location, error)
@@ -27,18 +29,18 @@ type Language interface {
 	Outgoing(ctx context.Context, pos lsp.Position) ([]lsp.Call, error)
 }
 
-// Provider hands out the language server of a root. release must be called when the lens is done;
+// Provider hands out the language server of a language and root. release must be called when the lens is done;
 // warm is false if the server had to be started for this request.
 type Provider interface {
-	Acquire(ctx context.Context, root string) (lang Language, release func(), warm bool, err error)
+	Acquire(ctx context.Context, lang lsp.Language, root string) (srv Server, release func(), warm bool, err error)
 }
 
 // PoolProvider serves language servers from a pool.
 type PoolProvider struct{ Pool *lsp.Pool }
 
 // Acquire implements Provider.
-func (p PoolProvider) Acquire(ctx context.Context, root string) (Language, func(), bool, error) {
-	l, warm, err := p.Pool.Acquire(ctx, root)
+func (p PoolProvider) Acquire(ctx context.Context, lang lsp.Language, root string) (Server, func(), bool, error) {
+	l, warm, err := p.Pool.Acquire(ctx, lang, root)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -87,48 +89,55 @@ func (s *searchSlot) Search(ctx context.Context, q rg.Query) (rg.Result, error) 
 	return s.e.Search.Search(ctx, q)
 }
 
-// runLanguage answers a lens that needs a language server.
+// runLanguage answers a lens that needs a language server. The server follows from the file the lens
+// names or its symbol is found in. Without a usable server a text search answers.
 func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats) (out api.LensResult) {
-	if !hasTSProject(p.Root) {
-		res.Gaps = append(res.Gaps, "no TypeScript project at the root (tsconfig.json, jsconfig.json or package.json)")
-
-		return res
-	}
-
-	lang, release, warm, err := e.LSP.Acquire(ctx, p.Root)
-	if err != nil {
-		return e.fallback(ctx, p, l, kind, res, err)
-	}
-	defer release()
-
-	st.LSP, st.Cold = true, !warm
-	res.Backends = append(res.Backends, backendLSP)
-
+	langs := &languages{prov: e.LSP, root: p.Root}
 	helper := &searchSlot{e: e}
+
 	defer func() {
-		if helper.used {
+		st.LSP, st.Cold = st.LSP || langs.used(), st.Cold || langs.cold
+		langs.close()
+
+		if helper.used && !slices.Contains(out.Backends, backendRG) {
 			out.Backends = append(out.Backends, backendRG)
 		}
 	}()
 
+	// The server works under a shorter deadline, so that ctx still has time for the text search.
+	srvCtx, cancel := context.WithTimeout(ctx, serverTime(p.Timeout))
+	defer cancel()
+
 	if kind == api.KindOutline {
-		return e.outline(ctx, p, l, lang, res)
+		return e.outline(ctx, srvCtx, p, l, langs, res)
 	}
 
-	a, gaps, err := (&anchor.Resolver{Lang: lang, Search: helper}).Resolve(ctx, p.Root, l)
-	if err != nil {
-		if ctx.Err() != nil {
-			res.Status = api.LensError
-			res.Gaps = append(res.Gaps, clip(reason(ctx.Err(), p.Timeout)))
+	a, gaps, err := (&anchor.Resolver{Lang: langs, Search: helper}).Resolve(srvCtx, p.Root, l)
 
-			return res
-		}
+	switch {
+	case ctx.Err() != nil:
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(reason(ctx.Err(), p.Timeout)))
 
+		return res
+	case srvCtx.Err() != nil:
+		return e.fallback(ctx, p, l, kind, res, srvCtx.Err())
+	case err != nil:
 		res.Gaps = append(res.Gaps, clip(err.Error()))
 
 		return res
 	}
 
+	if err := unsupported(a.Path, kind); err != nil {
+		return e.fallback(ctx, p, l, kind, res, err)
+	}
+
+	lang, err := langs.server(srvCtx, a.Path)
+	if err != nil {
+		return e.fallback(ctx, p, l, kind, res, err)
+	}
+
+	res.Backends = append(res.Backends, backendLSP)
 	res.Gaps = append(res.Gaps, gaps...)
 	pos := lsp.Position{Path: a.Path, Line: a.Line, Char: a.Char}
 
@@ -140,23 +149,27 @@ func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Ki
 
 	switch kind {
 	case api.KindDefinition:
-		locs, err = lang.Definition(ctx, pos)
+		locs, err = lang.Definition(srvCtx, pos)
 		role = "definition"
 	case api.KindReferences:
-		locs, err = lang.References(ctx, pos)
+		locs, err = lang.References(srvCtx, pos)
 		role = "reference"
 	case api.KindImplementations:
-		locs, err = lang.Implementation(ctx, pos)
+		locs, err = lang.Implementation(srvCtx, pos)
 		role = "implementation"
 	case api.KindCallers:
-		calls, err = lang.Incoming(ctx, pos)
+		calls, err = lang.Incoming(srvCtx, pos)
 		role = "caller"
 	case api.KindCallees:
-		calls, err = lang.Outgoing(ctx, pos)
+		calls, err = lang.Outgoing(srvCtx, pos)
 		role = "callee"
 	}
 
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return e.fallback(ctx, p, l, kind, fresh(res), err)
+		}
+
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
 
@@ -188,7 +201,15 @@ func endLine(loc lsp.Location) int {
 	return 0
 }
 
-func (e *Env) outline(ctx context.Context, p Params, l api.Lens, lang Language, res api.LensResult) api.LensResult {
+// fresh drops what a language server that gave no answer left in the result.
+func fresh(res api.LensResult) api.LensResult {
+	res.Backends, res.Gaps = []string{}, []string{}
+
+	return res
+}
+
+// outline lists the declarations of a file. srvCtx bounds the language server, ctx the lens.
+func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *languages, res api.LensResult) api.LensResult {
 	rel, ok := anchor.OutlineFile(l)
 	if !ok {
 		res.Gaps = append(res.Gaps, "an outline lens needs at.path or a file name in scope")
@@ -196,8 +217,19 @@ func (e *Env) outline(ctx context.Context, p Params, l api.Lens, lang Language, 
 		return res
 	}
 
-	syms, err := lang.DocumentSymbols(ctx, filepath.Join(p.Root, rel))
+	lang, err := langs.server(srvCtx, rel)
 	if err != nil {
+		return e.fallback(ctx, p, l, api.KindOutline, res, err)
+	}
+
+	res.Backends = append(res.Backends, backendLSP)
+
+	syms, err := lang.DocumentSymbols(srvCtx, filepath.Join(p.Root, rel))
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return e.fallback(ctx, p, l, api.KindOutline, fresh(res), err)
+		}
+
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
 
@@ -336,10 +368,25 @@ const declarationPattern = `^\s*(export\s+)?(default\s+)?(declare\s+)?(async\s+)
 // headingPattern matches Markdown headings, the outline of a document.
 const headingPattern = `^#{1,6}\s+\S`
 
+// Patterns of the other file types: functions of a shell script (and bats tests), the first two
+// levels of a YAML file, the tables of a TOML file.
+const (
+	shellPattern = `^\s*(function\s+[\w:-]+|[\w:-]+\s*\(\))|^@test\s`
+	yamlPattern  = `^(  )?[\w"'.-]+:`
+	tomlPattern  = `^\s*\[`
+)
+
 // outlinePattern is the pattern that lists the declarations of a file by its extension.
 func outlinePattern(rel string) string {
-	if ext := strings.ToLower(filepath.Ext(rel)); ext == ".md" || ext == ".markdown" {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".md", ".markdown":
 		return headingPattern
+	case ".sh", ".bash", ".bats":
+		return shellPattern
+	case ".yml", ".yaml":
+		return yamlPattern
+	case ".toml":
+		return tomlPattern
 	}
 
 	return declarationPattern
@@ -388,10 +435,10 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 	return res
 }
 
-func shortCause(err error, timeout interface{ Milliseconds() int64 }) string {
+func shortCause(err error, timeout time.Duration) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Sprintf("still starting after %d ms", timeout.Milliseconds())
+		return fmt.Sprintf("still starting or loading after %d ms", serverTime(timeout).Milliseconds())
 	case errors.Is(err, lsp.ErrBusy):
 		return "all instances are in use"
 	}

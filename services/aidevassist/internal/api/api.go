@@ -144,12 +144,14 @@ type CBMInstance struct {
 
 // LSPInstance describes one language server of the daemon.
 type LSPInstance struct {
-	Root    string `json:"root"`
-	PID     int    `json:"pid,omitempty"`
-	State   string `json:"state"`
-	Leases  int    `json:"leases"`
-	LastUse string `json:"lastUse"`
-	RSSKB   int    `json:"rssKb,omitempty"`
-	// Detail says which tsserver the instance uses.
+	// Language is typescript, go or shell.
+	Language string `json:"language"`
+	Root     string `json:"root"`
+	PID      int    `json:"pid,omitempty"`
+	State    string `json:"state"`
+	Leases   int    `json:"leases"`
+	LastUse  string `json:"lastUse"`
+	RSSKB    int    `json:"rssKb,omitempty"`
+	// Detail says which tsserver or package the instance uses.
 	Detail string `json:"detail,omitempty"`
 }

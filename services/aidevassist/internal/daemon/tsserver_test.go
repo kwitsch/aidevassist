@@ -3,9 +3,11 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 )
 
@@ -67,44 +69,42 @@ func loadConfig(t *testing.T, content string) *config.Config {
 	return cfg
 }
 
-func TestTypeScriptCommand(t *testing.T) {
-	t.Setenv("PATH", "/usr/local/bin:/usr/bin:/bin")
+func TestLanguageServerCommands(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
 
-	nodeDir := filepath.Join(t.TempDir(), "node", "bin")
-	cfg := loadConfig(t, "[explore.bin]\nnpx = \"/opt/npm/bin/npx\"\nnode = \""+filepath.Join(nodeDir, "node")+"\"\n"+
-		"[explore.lsp.typescript]\npackage = \"typescript-language-server@4.3.3\"\ntypescript_package = \"typescript@5.6.3\"\n")
+	defaults := config.Defaults()
+	custom := loadConfig(t, "[explore.bin]\nnpx = \"/opt/npm/bin/npx\"\nnode = \"/opt/node/bin/node\"\ngo = \"/opt/go/bin/go\"\n"+
+		"[explore.lsp.typescript]\npackage = \"typescript-language-server@4\"\ntypescript_package = \"typescript@5.6.3\"\n"+
+		"[explore.lsp.go]\npackage = \"golang.org/x/tools/gopls@v0.1.0\"\n[explore.lsp.shell]\npackage = \"bash-language-server@4\"\n")
 
-	bin, args, env := TypeScriptCommand(cfg, "--version")
+	cases := []struct {
+		name    string
+		cfg     *config.Config
+		lang    lsp.Language
+		version bool
+		want    ServerCommand
+	}{
+		// A bare name adds no environment: the child keeps the daemon's PATH.
+		{"typescript", defaults, lsp.TypeScript, false, ServerCommand{"npx", []string{"--yes", "--package=typescript@5", "--package=typescript-language-server", "--", "typescript-language-server", "--stdio"}, nil}},
+		{"go", defaults, lsp.Go, false, ServerCommand{"go", []string{"run", "golang.org/x/tools/gopls@v0.25.0", "serve"}, nil}},
+		{"shell", defaults, lsp.Shell, false, ServerCommand{"npx", []string{"--yes", "--package=bash-language-server@5", "--", "bash-language-server", "start"}, nil}},
+		{"typescript version", custom, lsp.TypeScript, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=typescript@5.6.3", "--package=typescript-language-server@4", "--", "typescript-language-server", "--version"}, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
+		{"go version", custom, lsp.Go, true, ServerCommand{"/opt/go/bin/go", []string{"run", "golang.org/x/tools/gopls@v0.1.0", "version"}, []string{"PATH=/opt/go/bin:/usr/bin:/bin"}}},
+		{"shell version", custom, lsp.Shell, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=bash-language-server@4", "--", "bash-language-server", "--version"}, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
+	}
 
-	wantArgs := []string{"--yes", "--package=typescript@5.6.3", "--package=typescript-language-server@4.3.3", "--", "typescript-language-server", "--version"}
-	wantEnv := []string{"PATH=" + nodeDir + ":/usr/local/bin:/usr/bin:/bin"}
-
-	if bin != "/opt/npm/bin/npx" || !slices.Equal(args, wantArgs) || !slices.Equal(env, wantEnv) {
-		t.Errorf("TypeScriptCommand = %q %q %q; want %q %q %q", bin, args, env, "/opt/npm/bin/npx", wantArgs, wantEnv)
+	for _, c := range cases {
+		if got := LanguageServer(c.cfg, c.lang, c.version); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }
 
 // An empty PATH adds no trailing separator: "PATH=<dir>:" would put the current directory on PATH.
-func TestTypeScriptCommandEmptyPath(t *testing.T) {
+func TestLanguageServerCommandWithAnEmptyPath(t *testing.T) {
 	t.Setenv("PATH", "")
 
-	nodeDir := filepath.Join(t.TempDir(), "node", "bin")
-	cfg := loadConfig(t, "[explore.bin]\nnode = \""+filepath.Join(nodeDir, "node")+"\"\n")
-
-	_, _, env := TypeScriptCommand(cfg, "--version")
-
-	if want := []string{"PATH=" + nodeDir}; !slices.Equal(env, want) {
-		t.Errorf("env = %q, want %q", env, want)
-	}
-}
-
-func TestTypeScriptCommandDefaults(t *testing.T) {
-	bin, args, env := TypeScriptCommand(config.Defaults(), "--version")
-
-	wantArgs := []string{"--yes", "--package=typescript@5", "--package=typescript-language-server", "--", "typescript-language-server", "--version"}
-
-	// A bare node name adds nothing: the child keeps the daemon's PATH.
-	if bin != "npx" || !slices.Equal(args, wantArgs) || env != nil {
-		t.Errorf("TypeScriptCommand = %q %q %q; want %q %q nil", bin, args, env, "npx", wantArgs)
+	if got := pathWith("/opt/node/bin/node"); !slices.Equal(got, []string{"PATH=/opt/node/bin"}) {
+		t.Errorf("env = %q", got)
 	}
 }

@@ -119,36 +119,16 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 	}}
 }
 
-// newPool builds the language server pool. Its limits and the server command are read once: a
+// newPool builds the language server pool. Its limits and the server commands are read once: a
 // reload does not change running servers, and the next start of the daemon applies new values.
 func newPool(cfg *config.Config) *lsp.Pool {
 	ms := func(key string) time.Duration { return time.Duration(cfg.Int(key)) * time.Millisecond }
 
 	return lsp.NewPool(lsp.PoolConfig{
 		Max:              int(cfg.Int("explore.limits.lsp_instances")),
-		IdleShutdown:     ms("explore.lsp.typescript.idle_shutdown_ms"),
-		ColdStartTimeout: ms("explore.lsp.typescript.cold_start_timeout_ms"),
-		Spec: func(root string) lsp.Spec {
-			bin, args, env := TypeScriptCommand(cfg, "--stdio")
-			tsserver, why := resolveTSServer(cfg.String("explore.lsp.typescript.tsserver_path"), root)
-
-			opts := map[string]any{"maxTsServerMemory": cfg.Int("explore.lsp.typescript.max_tsserver_memory_mb")}
-			label := "tsserver: not found, the language server's own lookup applies"
-
-			if tsserver != "" {
-				opts["path"], label = tsserver, "tsserver: "+tsserver+" ("+why+")"
-			}
-
-			return lsp.Spec{
-				Bin:         bin,
-				Args:        args,
-				Env:         env,
-				Root:        root,
-				Label:       label,
-				MaxOpenDocs: int(cfg.Int("explore.lsp.typescript.max_open_documents")),
-				InitOptions: map[string]any{"tsserver": opts},
-			}
-		},
+		IdleShutdown:     ms("explore.lsp.idle_shutdown_ms"),
+		ColdStartTimeout: ms("explore.lsp.cold_start_timeout_ms"),
+		Spec:             func(lang lsp.Language, root string) lsp.Spec { return languageServerSpec(cfg, lang, root) },
 	})
 }
 
@@ -296,7 +276,7 @@ func (d *Daemon) instances() []api.LSPInstance {
 	out := []api.LSPInstance{}
 
 	for _, i := range d.pool.Snapshot() {
-		out = append(out, api.LSPInstance{Root: i.Root, PID: i.PID, State: i.State, Leases: i.Leases, LastUse: i.LastUse.UTC().Format(time.RFC3339), RSSKB: i.RSSKB, Detail: i.Detail})
+		out = append(out, api.LSPInstance{Language: string(i.Language), Root: i.Root, PID: i.PID, State: i.State, Leases: i.Leases, LastUse: i.LastUse.UTC().Format(time.RFC3339), RSSKB: i.RSSKB, Detail: i.Detail})
 	}
 
 	return out

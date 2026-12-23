@@ -377,19 +377,6 @@ func (c *Client) evict() {
 	}
 }
 
-func languageID(path string) string {
-	switch filepath.Ext(path) {
-	case ".tsx":
-		return "typescriptreact"
-	case ".js", ".mjs", ".cjs":
-		return "javascript"
-	case ".jsx":
-		return "javascriptreact"
-	}
-
-	return "typescript"
-}
-
 func pathURI(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
 
 func uriPath(uri string) string {
