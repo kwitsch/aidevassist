@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,7 +112,10 @@ func TestCBMContract(t *testing.T) {
 	}
 }
 
-func TestRunAgainstDaemon(t *testing.T) {
+// runAgainstDaemon runs all checks against a daemon with the given config.toml.
+func runAgainstDaemon(t *testing.T, text string) Report {
+	t.Helper()
+
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "r", "daemon.sock")
 
@@ -117,7 +123,12 @@ func TestRunAgainstDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d, err := daemon.New(daemon.Options{ConfigPath: filepath.Join(dir, "config.toml"), TrustPath: filepath.Join(dir, "trust.json")})
+	daemonConfig := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(daemonConfig, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := daemon.New(daemon.Options{ConfigPath: daemonConfig, TrustPath: filepath.Join(dir, "trust.json")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +162,11 @@ func TestRunAgainstDaemon(t *testing.T) {
 	cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	r := Run(cctx, Options{Socket: sock, Config: cfg})
+	return Run(cctx, Options{Socket: sock, Config: cfg})
+}
+
+func TestRunAgainstDaemon(t *testing.T) {
+	r := runAgainstDaemon(t, "")
 
 	// The test configuration lacks decide.url (typesafe backend): status warns about it.
 	if c := find(t, r, "status"); c.Status != Warn || !strings.Contains(c.Detail, "decide.url") {
@@ -167,6 +182,25 @@ func TestRunAgainstDaemon(t *testing.T) {
 	if r.Failed() {
 		// Missing optional tools on the test machine (node, claude, …) fail their own checks only.
 		t.Logf("report: %+v", r.Checks)
+	}
+}
+
+// The decision model could judge the fixture irrelevant, and a decision costs time or quota.
+func TestRunAsksNoDecisionModel(t *testing.T) {
+	var decisions atomic.Int32
+
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		decisions.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(model.Close)
+
+	if c := find(t, runAgainstDaemon(t, "[decide]\nurl = \""+model.URL+"\"\n"), "explore"); c.Status != OK {
+		t.Errorf("explore: %+v", c)
+	}
+
+	if n := decisions.Load(); n != 0 {
+		t.Errorf("doctor sent %d requests to the decision model, want none", n)
 	}
 }
 

@@ -168,7 +168,7 @@ func checkExplore(ctx context.Context, c *rpc.Client) Check {
 		return Check{"explore", Fail, err.Error()}
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "fixture.txt"), []byte("doctor-fixture-needle\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "fixture.txt"), []byte("doctorFixtureNeedle\n"), 0o600); err != nil {
 		return Check{"explore", Fail, err.Error()}
 	}
 
@@ -182,18 +182,20 @@ func checkExplore(ctx context.Context, c *rpc.Client) Check {
 	}
 
 	scope := api.Scope{ProjectDir: dir, Client: api.ClientCLI, PID: os.Getpid()}
-	in := api.ExploreInput{Task: "doctor", Lenses: []api.Lens{{ID: "doctor", Kind: api.KindText, Query: "doctor-fixture-needle"}}}
+	// No language server knows a .txt file, so this is a text search; unlike the hits of a text lens
+	// its hits are not sent to the decision model.
+	in := api.ExploreInput{Task: "doctor", Lenses: []api.Lens{{ID: "doctor", Kind: api.KindReferences, Query: "doctorFixtureNeedle"}}}
 
 	out, err := c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
 	if err != nil {
 		return Check{"explore", Fail, err.Error()}
 	}
 
-	if len(out.Lenses) != 1 || out.Lenses[0].Status != api.LensResolved || len(out.Lenses[0].Evidence) == 0 {
-		return Check{"explore", Fail, fmt.Sprintf("the text lens did not find the fixture: %+v", out.Lenses)}
+	if len(out.Lenses) != 1 || len(out.Lenses[0].Evidence) == 0 {
+		return Check{"explore", Fail, fmt.Sprintf("the text search did not find the fixture: %+v", out.Lenses)}
 	}
 
-	return Check{"explore", OK, "a text lens found the fixture"}
+	return Check{"explore", OK, "the text search found the fixture"}
 }
 
 // checkBinary resolves bin and prints the first line of `bin --version`.
