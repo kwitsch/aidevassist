@@ -75,14 +75,14 @@ The daemon decides what a session may look at, in this order:
 
 `POST /v1/delegate/gate`, `POST /v1/delegate/rank`, `POST /v1/delegate/judge` and `POST /v1/decide` ask the decision backend (`decide.backend`, see [Configuration](#configuration)) small questions about texts the caller passes. The body is `{scope, input}` like explore's (at most 1 MiB, unknown fields are rejected). For these four the daemon writes nothing: no journal line and nothing under `.git/aidevassist/out/`; the result comes back inline. The generative tools are described in [Summarize and draft](#summarize-and-draft) and [Run task](#run-task).
 
-| Tool         | Input                                                      | Output                                                             | System One questions                               |
-| ------------ | ---------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
-| gate         | `{"question", "text"}`                                     | `{"verdict", "p", "model"}`                                        | one `noul` question about the text                 |
-| rank         | `{"criterion", "items", "levels"?}`                        | `{"items": [{"index", "score", "confidence"}], "levels", "model"}` | one `score` question per item, all in one request  |
-| judge        | `{"text", "criterion", "rubric"}`                          | `{"score", "confidence", "level", "model"}`                        | one `score` question with the rubric as its levels |
-| `/v1/decide` | `{"state", "type", "instructions", "options"?, "levels"?}` | the System One answer with `model` and `type`                      | one question of type `noul`, `choice` or `score`   |
+| Tool         | Input                                                                    | Output                                                                                         | System One questions                               |
+| ------------ | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| gate         | `{"question" or "catalog", "text"}`                                      | `{"verdict", "p", "model", "catalog"?, "catalogHash"?}`                                        | one `noul` question about the text                 |
+| rank         | `{"criterion", "items", "levels"?}` or `{"catalog", "context", "items"}` | `{"items": [{"index", "score", "confidence"}], "levels", "model", "catalog"?, "catalogHash"?}` | one `score` question per item, all in one request  |
+| judge        | `{"text", "criterion", "rubric"}` or `{"text", "catalog"}`               | `{"score", "confidence", "level", "model", "catalog"?, "catalogHash"?}`                        | one `score` question with the rubric as its levels |
+| `/v1/decide` | `{"state", "type", "instructions", "options"?, "levels"?}`               | the System One answer with `model` and `type`                                                  | one question of type `noul`, `choice` or `score`   |
 
-- gate: the probability `p` of yes becomes a verdict in this order: `p >= gates.accept` is `accept`, else `p <= gates.reject` is `reject`, else `uncertain`. When `gates.accept` lies below `gates.reject`, accept wins. Gate asks the caller's question; there are no named gates or gate catalogs yet.
+- gate: the probability `p` of yes becomes a verdict in this order: `p >= gates.accept` is `accept`, else `p <= gates.reject` is `reject`, else `uncertain`. When `gates.accept` lies below `gates.reject`, accept wins. Gate asks the caller's question, or a tested one of the [gate catalog](#gate-catalog).
 - rank: the state names the criterion and lists every item as a line `i<k>: <item>`; each item gets a score question over the levels (default: `does not meet the criterion`, `meets it barely`, `meets it partly`, `meets it mostly`, `meets it fully`). `items` comes back sorted by score, best first, ties in input order; `index` points into the input and `levels` is the number of levels. One invalid answer fails the whole call.
 - `score` is the expected level: the mean level index over the probabilities. The endpoint itself names the most likely level, which would tie most items of a rank call; the daemon computes the mean when the answer holds a probability for every level and keeps the endpoint's value otherwise.
 - judge: `level` is the rubric entry at the rounded score.
@@ -96,12 +96,41 @@ What leaves the machine: the texts go to the decision backend. With `typesafe` t
 
 ```bash
 echo '{"question":"Does this change touch the public API?","text":"..."}' | aidevassist cli gate
+echo '{"catalog":"answer-complete","text":"Question:\nWhich file holds the schema?\n\nAnswer:\nschema.go"}' | aidevassist cli gate
 echo '{"criterion":"relevance to the login flow","items":["auth.go","README.md"]}' | aidevassist cli rank
 echo '{"text":"...","criterion":"clarity","rubric":["unclear","mostly clear","clear"]}' | aidevassist cli judge
 echo '{"state":"...","type":"choice","instructions":"Which area does it touch?","options":{"api":"the public API","internal":"internals only"}}' | aidevassist cli decide
 ```
 
-The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge` next to `explore` (`readOnlyHint`, not idempotent), and `summarize`, `draft` and `run_task` (not `readOnlyHint`, because they write their out file; not idempotent). With `advise.mode` other than `off` it also offers `advise`, see [advise.md](advise.md); it asks the daemon once at the start.
+The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank` and `judge` next to `explore` (`readOnlyHint`, not idempotent), and `summarize`, `draft` and `run_task` (not `readOnlyHint`, because they write their out file; not idempotent). With `advise.mode` other than `off` it also offers `advise`, see [advise.md](advise.md); it asks the daemon once at the start. The descriptions of `gate`, `rank` and `judge` name the entries of the [gate catalog](#gate-catalog) that shipped with the binary; a session that started before an update shows the old names, and the error for an unknown name lists the current ones.
+
+### Gate catalog
+
+The binary ships tested questions with a name. `catalog: "<name>"` replaces the caller's `question` (gate), `criterion` and `levels` (rank) or `criterion` and `rubric` (judge), so the wording is the same in every call.
+
+| Entry                           | Tool  | What it asks                                             | What to pass                                                        |
+| ------------------------------- | ----- | -------------------------------------------------------- | ------------------------------------------------------------------- |
+| `answer-complete`               | gate  | Is every part of the question answered?                  | `text`: the question under `Question:`, the answer under `Answer:`  |
+| `commit-message-matches-diff`   | gate  | Is the commit message about the same change as the diff? | `text`: the message under `Commit message:`, the diff under `Diff:` |
+| `question-is-about-the-program` | gate  | Is it a technical question about a program?              | `text`: the question alone                                          |
+| `relevance-to-task`             | rank  | How relevant is each item to a task?                     | `context`: the task in one line; `items`                            |
+| `summary-faithfulness`          | judge | Does the summary stay with its source?                   | `text`: the source under `Source:`, the summary under `Summary:`    |
+
+- Each label stands on its own line with its text below it, and a blank line separates the two parts. The questions were measured in this form; nothing checks it. `question-is-about-the-program` judges the kind of question, because the model does not see the repository.
+- Keep the text short, a diff of a few hundred lines at most: long texts run into `decide.timeout_ms`.
+- `context` belongs to the entries of rank. It is required there, has no line break, and shares the 2000 bytes of a criterion with the entry's own words (1976 bytes are left for `relevance-to-task`). Without `catalog` it is an error.
+- An unknown name, a name of another tool and `catalog` together with an own question are `bad_request`; the message lists the entries of the tool. No question is asked and no cooldown opens.
+- The answer carries `catalog` and `catalogHash`, the first 12 hex digits of the SHA-256 of the entry's file. The hash says which wording was asked; it is no security measure.
+- An entry may set `accept` and `reject`, but only stricter than the defaults of `gates.accept` and `gates.reject`, and the stricter one of entry and daemon applies. No shipped entry sets them.
+- `aidevassist cli gates` prints the catalog of the binary as JSON and needs no daemon. After an update without a restart of the daemon its hashes can differ from the ones in an answer.
+- Neither a project file nor the daemon configuration can add or change entries.
+
+To add an entry, write `services/aidevassist/internal/gates/catalog/<name>.toml` and its cases in `policy/fixtures/<name>.toml`: at least one `accept` and one `reject` case for gate, one `high` and one `low` case for judge, one ranking for rank. Questions, criteria and rubric levels are one line of at most 200 bytes without "and" or "or" (one property per question, see [llm-endpoints.md](llm-endpoints.md)); a description has at most 120 bytes. Then run the tests in `services/aidevassist`, and the live test against a real decision model. `-count=1` is needed because Go's test cache does not see changes in `policy/fixtures/`:
+
+```bash
+go test -count=1 ./internal/gates
+AIDEVASSIST_LIVE_DECIDE_URL=<url> go test -count=1 ./internal/gates -run TestLiveCatalog -v
+```
 
 ### Summarize and draft
 
@@ -171,7 +200,7 @@ The decision keys are all `strict`. `decide.backend` selects the decision backen
 
 `decide.egress` says whether requests to `decide.url` pass the egress check (see [Decision requests](#decision-requests)). `auto` (the default) checks them unless the host of `decide.url` is `localhost`, in 127.0.0.0/8 or `::1`; no name is resolved, so every other host is checked. `on` always checks and `off` never does, for a decision model in your own network. With `decide.backend = "claude_p"` the key has no effect. It is independent of `egress.gitleaks`, which governs the generative loops only. Loopback says nothing about forwarding: set `on` when a gateway on this machine passes requests on to another one. The check has a limit of `decide.timeout_ms` of its own, in addition to the request. One gitleaks run takes about 0.7 s on a small machine, and a request that waits behind a running scan needs up to two runs. A request that shares a run with a finding needs a third round of up to 8 parallel scans (about 2 s on such a machine). With an active check and `decide.timeout_ms` below about 4 s, parallel requests can therefore be blocked with "gitleaks did not finish in time".
 
-`gates.accept` (default 0.85) and `gates.reject` (default 0.35) are `strict`: explore drops hits at or below `gates.reject`, and the gate tool accepts at or above `gates.accept` and rejects at or below `gates.reject`.
+`gates.accept` (default 0.85) and `gates.reject` (default 0.35) are `strict`: explore drops hits at or below `gates.reject`, and the gate tool accepts at or above `gates.accept` and rejects at or below `gates.reject`. An entry of the [gate catalog](#gate-catalog) can only tighten them for its own call.
 
 ## Project file and trust
 

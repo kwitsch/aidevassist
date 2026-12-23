@@ -20,7 +20,7 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
 
   `gate`, `judge` and the judge of external answers accept far more text than such a model answers in time. Cut the text before you ask.
 - **A request that timed out keeps the server busy.** After the 60 kB request was given up, even one-line questions waited or timed out for a while. A cooldown after a timeout is therefore right, and retrying a timeout is not.
-- **Ask for one property per question.** Several questions about the same state in one request cost little. A question that joins several conditions with "and" gets a middling probability for good texts. "Does it have this defect?" separates more clearly than "Is it complete and correct?".
+- **Ask for one property per question.** Several questions about the same state in one request cost little. A question that joins several conditions with "and" gets a middling probability for good texts. "Does it have this defect?" separates more clearly than "Is it complete and correct?". Some properties do not separate at all: five wordings of the question whether a diff changes behavior left a behavior change between 0.27 and 0.47, or a comment change at 0.43 to 0.63. The gate catalog therefore has no entry `change-needs-tests`.
 - **The secret scan of a remote endpoint costs a fixed time per run.** With an active `decide.egress` one check of the size of an explore filter request took 0.7 s and 12 parallel checks took 1.3 to 2 s (gitleaks 8.30.1, small arm64 machine). Starting gitleaks takes most of it.
 - **Do not ask what the state does not show.** A judge that sees the answer but not the source files cannot confirm correctness. It also recognizes a text that breaks off only sometimes; use `finish_reason` for that.
 
@@ -51,4 +51,5 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
 - Never put the address or a token of a private endpoint into this repository, a commit or a pull request.
 - A model list can contain paid models. Name the model explicitly.
 - To compare judge questions, collect real answers, damage copies of them (refusal, promise, cut, placeholder, other task) and count what each rule accepts. Check the chosen rule on answers that were not used to choose it.
+- The live test of the gate catalog runs in `services/aidevassist` with `AIDEVASSIST_LIVE_DECIDE_URL` set to the endpoint: `go test -count=1 ./internal/gates -run TestLiveCatalog -v`. It keeps the address out of its errors.
 - The race detector does not run on kernels with 47-bit user addresses (Raspberry Pi OS: `ThreadSanitizer: unsupported VMA range`). Run `go test ./...` there and leave `-race` to CI.
