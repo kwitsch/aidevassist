@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -608,5 +609,45 @@ func TestUnknownKeyWithControlCharactersStaysOnOneLine(t *testing.T) {
 
 	if _, err := Load(path); err != nil {
 		t.Errorf("Load after Unset: %v", err)
+	}
+}
+
+// The route backend is the most restrictive one: valid for both keys, never external, and it needs
+// no other key.
+func TestLoopBackendRoute(t *testing.T) {
+	cfg, err := Load(write(t, "[loop]\nbackend = \"route\"\nproject_may_set = [\"route\"]\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+
+	if got := cfg.String("loop.backend"); got != "route" {
+		t.Errorf("loop.backend = %q, want route", got)
+	}
+
+	if got := cfg.Strings("loop.project_may_set"); !slices.Equal(got, []string{"route"}) {
+		t.Errorf("loop.project_may_set = %v, want [route]", got)
+	}
+
+	// Only decide.url, whose backend is the default, is missing: route needs no key.
+	if got := names(cfg.Missing()); got != "decide.url" {
+		t.Errorf("missing = %q, want decide.url", got)
+	}
+
+	if got, want := Defaults().Strings("loop.project_may_set"), []string{"claude_p", "external", "route"}; !slices.Equal(got, want) {
+		t.Errorf("default loop.project_may_set = %v, want %v", got, want)
+	}
+
+	if got := Defaults().String("loop.backend"); got != "claude_p" {
+		t.Errorf("default loop.backend = %q, want claude_p", got)
+	}
+
+	backend, _ := Lookup("loop.backend")
+	if backend.IsExternal("route") {
+		t.Error("route is listed as external")
+	}
+
+	advise, _ := Lookup("advise.backend")
+	if want := []string{"claude_p", "external"}; !slices.Equal(advise.Enum, want) {
+		t.Errorf("advise.backend enum = %v, want %v", advise.Enum, want)
 	}
 }
