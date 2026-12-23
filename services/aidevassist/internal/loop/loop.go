@@ -4,10 +4,10 @@
 // bytes the egress gate cleared to llm.url, has the decision backend judge the answer, audits the
 // outcome, and runs claude_p once when the request or the judge fails. Instructions that leave the
 // judge no room for an answer are neither checked nor sent: the call continues as after a judge
-// failure. An egress block sends
-// nothing and routes to claude without trying claude_p: no backend is switched silently. The same
-// holds when the check of a remote decision endpoint blocks the judge: the task was sent then, but
-// its answer stays unjudged and is not returned. With Request.Subagent, claude_p never runs a child
+// failure. An egress block sends nothing and routes to claude without trying claude_p: no backend
+// is switched silently. The same holds when the check of a remote decision endpoint blocks the
+// judge: the task was sent then, but its answer stays unjudged and is not returned. With
+// Request.Subagent, claude_p never runs a child
 // and routes the call to claude with the reason subagent. Before either backend is used, a prompt
 // and files over 1 MiB, or a file that cannot be read as a regular file, is refused with
 // ErrInvalidRequest; only a claude_p call with Request.Subagent has no such limit.
@@ -373,7 +373,8 @@ func validate(eff *api.EffectiveConfig, req Request) error {
 	return nil
 }
 
-// failureClass is the reason of a failed child or request.
+// FailureClass is the reason of a failed child or request: timeout, canceled or failed. It never
+// holds text of the error.
 func FailureClass(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
