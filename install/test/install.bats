@@ -2547,6 +2547,58 @@ seed_installed() {
   [ -e "$HOME/.config/systemd/user/aidevassist.socket" ]
 }
 
+# dangling_socket: turns the seeded socket unit into a link without a target and adds the link `systemctl enable` creates.
+dangling_socket() {
+  local dir="$HOME/.config/systemd/user"
+  rm "$dir/aidevassist.socket"
+  ln -s "$BATS_TEST_TMPDIR/nowhere" "$dir/aidevassist.socket"
+  mkdir -p "$dir/sockets.target.wants"
+  ln -s "$dir/aidevassist.socket" "$dir/sockets.target.wants/aidevassist.socket"
+}
+
+@test "uninstall: a dangling socket link is removed with its enable link and without a disable call" {
+  seed_installed
+  dangling_socket
+  systemctl_stub disable
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -L "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -L "$HOME/.config/systemd/user/sockets.target.wants/aidevassist.socket" ]
+  [ ! -e "$HOME/.config/systemd/user/aidevassist.service" ]
+  [ ! -e "$HOME/.local/bin/aidevassist" ]
+  refute_grep '--user (disable|stop)' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ "$(systemctl_calls '--user daemon-reload')" -eq 1 ]
+  step units removed
+}
+
+@test "uninstall: a socket that systemd still holds behind a dangling link is stopped before the service" {
+  seed_installed
+  dangling_socket
+  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  refute_grep 'disable' "$BATS_TEST_TMPDIR/systemctl.log"
+  [ "$(order_line '^systemctl --user stop aidevassist.socket$')" -lt "$(order_line '^systemctl --user stop aidevassist.service$')" ]
+}
+
+@test "uninstall: the enable link is removed without a reachable user manager" {
+  seed_installed
+  dangling_socket
+  systemctl_stub show-environment
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  [ ! -L "$HOME/.config/systemd/user/aidevassist.socket" ]
+  [ ! -L "$HOME/.config/systemd/user/sockets.target.wants/aidevassist.socket" ]
+}
+
+@test "uninstall: an enable link that cannot be removed exits 1 naming it" {
+  seed_installed
+  mkdir -p "$HOME/.config/systemd/user/sockets.target.wants/aidevassist.socket"
+  install --uninstall --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not remove $HOME/.config/systemd/user/sockets.target.wants/aidevassist.socket"* ]]
+}
+
 @test "uninstall: an unreachable systemd user manager only warns, the files are removed and no unit is touched through systemctl" {
   seed_installed
   systemctl_stub show-environment

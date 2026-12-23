@@ -1152,10 +1152,11 @@ user_manager_reachable() {
 }
 
 # remove_units: stops and disables the units, removes the unit files and drops the units line of the log. Every systemctl call is
-# guarded per unit so that a half-removed installation still succeeds; without a reachable user manager the files are removed
+# guarded per unit so that a half-removed installation still succeeds. A dangling socket link cannot be disabled: systemd may still
+# hold the socket, so it is only stopped, and the enable link is removed here. Without a reachable user manager the files are removed
 # with a warning. Nothing to do (no unit file) is recorded as absent.
 remove_units() {
-  local dir path reachable=0
+  local dir path wants reachable=0
   if [ ${#RM_UNITS[@]} -eq 0 ]; then
     record_step units absent
     return 0
@@ -1163,7 +1164,11 @@ remove_units() {
   dir=$(units_dir)
   if user_manager_reachable; then
     reachable=1
-    if [ -e "$dir/aidevassist.socket" ] || [ -L "$dir/aidevassist.socket" ]; then user_systemctl disable --now aidevassist.socket; fi
+    if [ -e "$dir/aidevassist.socket" ]; then
+      user_systemctl disable --now aidevassist.socket
+    elif [ -L "$dir/aidevassist.socket" ] && systemctl --user is-active --quiet aidevassist.socket </dev/null; then
+      user_systemctl stop aidevassist.socket
+    fi
     if systemctl --user is-active --quiet aidevassist.service </dev/null; then user_systemctl stop aidevassist.service; fi
   else
     warn "systemd user manager not reachable: unit files are removed without stopping the daemon"
@@ -1171,6 +1176,9 @@ remove_units() {
   for path in "${RM_UNITS[@]}"; do
     rm -f -- "$path" || die "$EXIT_FAILED" "could not remove $path"
   done
+  # normally gone after disable; if it stayed, a later installation would take the socket for enabled
+  wants="$dir/sockets.target.wants/aidevassist.socket"
+  rm -f -- "$wants" || die "$EXIT_FAILED" "could not remove $wants"
   if [ "$reachable" = 1 ]; then user_systemctl daemon-reload; fi
   drop_log_entry units
   record_step units removed
