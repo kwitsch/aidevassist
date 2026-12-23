@@ -86,5 +86,5 @@ func locate(ctx context.Context, spec Spec) (string, error) {
 		return "", fmt.Errorf("%s printed no absolute path of the server", spec.Bin)
 	}
 
-	return path, nil
+	return filepath.Clean(path), nil
 }

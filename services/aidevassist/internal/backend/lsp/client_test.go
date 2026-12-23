@@ -123,11 +123,11 @@ func TestStartHandshakeAndStop(t *testing.T) {
 }
 
 func TestDefinitionOpensTheDocumentAndConvertsPositions(t *testing.T) {
-	root := t.TempDir()
-	_ = root
+	other := filepath.Join(t.TempDir(), "b.ts")
+	write(t, other, "")
 
 	c, dir, logPath := startFake(t, map[string]any{"results": map[string]any{
-		"textDocument/definition": []any{loc("file:///elsewhere/b.ts", 4, 6)},
+		"textDocument/definition": []any{loc("file://"+other, 4, 6)},
 	}}, nil)
 
 	// "const x = é();" — the é starts at byte 10 and UTF-16 unit 10 on line 1.
@@ -136,7 +136,7 @@ func TestDefinitionOpensTheDocumentAndConvertsPositions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(locs) != 1 || locs[0].Path != "/elsewhere/b.ts" || locs[0].Line != 4 || locs[0].EndLine != 6 {
+	if len(locs) != 1 || locs[0].Path != other || locs[0].Line != 4 || locs[0].EndLine != 6 {
 		t.Errorf("locations = %+v", locs)
 	}
 
@@ -162,9 +162,12 @@ func TestDefinitionOpensTheDocumentAndConvertsPositions(t *testing.T) {
 }
 
 func TestLocationShapes(t *testing.T) {
-	link := []any{map[string]any{"targetUri": "file:///t/x.ts", "targetRange": map[string]any{"start": map[string]int{"line": 2}, "end": map[string]int{"line": 5}}, "targetSelectionRange": map[string]any{"start": map[string]int{"line": 3}, "end": map[string]int{"line": 3}}}}
+	x := filepath.Join(t.TempDir(), "x.ts")
+	write(t, x, "")
 
-	for name, result := range map[string]any{"single": loc("file:///t/x.ts", 2, 5), "array": []any{loc("file:///t/x.ts", 2, 5)}, "links": link, "null": nil, "empty": []any{}} {
+	link := []any{map[string]any{"targetUri": "file://" + x, "targetRange": map[string]any{"start": map[string]int{"line": 2}, "end": map[string]int{"line": 5}}, "targetSelectionRange": map[string]any{"start": map[string]int{"line": 3}, "end": map[string]int{"line": 3}}}}
+
+	for name, result := range map[string]any{"single": loc("file://"+x, 2, 5), "array": []any{loc("file://"+x, 2, 5)}, "links": link, "null": nil, "empty": []any{}} {
 		c, dir, _ := startFake(t, map[string]any{"results": map[string]any{"textDocument/references": result}}, nil)
 
 		locs, err := c.References(context.Background(), lsp.Position{Path: filepath.Join(dir, "a.ts")})

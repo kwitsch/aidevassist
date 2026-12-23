@@ -158,6 +158,6 @@ type LSPInstance struct {
 	Leases   int    `json:"leases"`
 	LastUse  string `json:"lastUse"`
 	RSSKB    int    `json:"rssKb,omitempty"`
-	// Detail says which tsserver or package the instance uses.
+	// Detail names the package the instance comes from.
 	Detail string `json:"detail,omitempty"`
 }

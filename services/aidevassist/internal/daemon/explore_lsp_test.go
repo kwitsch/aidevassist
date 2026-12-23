@@ -23,7 +23,7 @@ func fakeServer(t *testing.T, script map[string]any) string {
 
 	env, _ := lsptest.Script(t, script)
 	path := filepath.Join(t.TempDir(), "npx")
-	body := "#!/bin/sh\ncase \"$*\" in *\"-c command -v \"*) echo \"$0\"; exit ;; esac\nexport " + strings.Join(env, " ") + "\nexec " + lsptest.Binary(t) + ` "$@"` + "\n"
+	body := "#!/bin/sh\ncase \"$*\" in *\" -c \"*) echo \"$0\"; exit ;; esac\nexport " + strings.Join(env, " ") + "\nexec " + lsptest.Binary(t) + ` "$@"` + "\n"
 
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestStatusListsLanguageServerInstances(t *testing.T) {
 		t.Errorf("calls = %d, starts = %d after one call; want 0 and 1", after.Calls, after.LSPStarts)
 	}
 
-	if len(after.LSP) != 1 || after.LSP[0].Root != repo || after.LSP[0].State != "ready" || after.LSP[0].PID == 0 || after.LSP[0].RSSKB <= 0 || after.LSP[0].LastUse == "" || !strings.Contains(after.LSP[0].Detail, "tsserver") {
+	if len(after.LSP) != 1 || after.LSP[0].Root != repo || after.LSP[0].State != "ready" || after.LSP[0].PID == 0 || after.LSP[0].RSSKB <= 0 || after.LSP[0].LastUse == "" || !strings.Contains(after.LSP[0].Detail, "typescript@7") {
 		t.Errorf("instances = %+v", after.LSP)
 	}
 }

@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // ServerCommand is the process of a language server. Serve, when not nil, makes Bin with Args a
@@ -30,39 +33,31 @@ func LanguageServer(cfg *config.Config, lang lsp.Language, version bool) ServerC
 		// go run builds the package on first use. gopls itself calls go, so its directory goes on PATH.
 		return ServerCommand{Bin: bin, Args: []string{"run", cfg.String("explore.lsp.go.package"), arg}, Env: pathWith(bin)}
 	case lsp.Shell:
-		return npx(cfg, []string{cfg.String("explore.lsp.shell.package")}, "bash-language-server", "start", version)
+		return npx(cfg, cfg.String("explore.lsp.shell.package"), "bash-language-server", "command -v bash-language-server", []string{"start"}, version)
 	default:
-		packages := []string{cfg.String("explore.lsp.typescript.typescript_package"), cfg.String("explore.lsp.typescript.package")}
-
-		return npx(cfg, packages, "typescript-language-server", "--stdio", version)
+		return npx(cfg, cfg.String("explore.lsp.typescript.package"), "tsc", findTSC, []string{"--lsp", "--stdio"}, version)
 	}
 }
 
-// npx finds command in packages and serves with arg, or prints its version. To serve, npx only
-// prints the path of command: it would otherwise stay as a parent of the server, with more than
-// 100 MiB. It takes a cached package without asking the registry, because without network that
-// question hangs for minutes; only the version command, which `aidevassist lsp warm` runs, looks for
-// newer versions.
-func npx(cfg *config.Config, packages []string, command, arg string, version bool) ServerCommand {
-	// --yes: no install prompt without a terminal. --package=<v> as one token: a value starting with
-	// "-" cannot become an npx flag.
-	args := []string{"--yes"}
-	if !version {
-		args = append(args, "--prefer-offline")
-	}
+// findTSC prints the native compiler of a TypeScript 7 package. The tsc npm puts on PATH is a node
+// script that would stay as a parent of it.
+const findTSC = `ls "$(dirname "$(command -v tsc)")"/../@typescript/typescript-linux-*/lib/tsc`
 
-	for _, p := range packages {
-		args = append(args, "--package="+p)
-	}
-
+// npx runs find, a shell command that prints the path of the server program in pkg, which then
+// serves with args; with version it prints the version of command. npx does not start the server
+// itself: it would stay as a parent, with more than 100 MiB. It takes a cached package without
+// asking the registry, because without network that question hangs for minutes; only the version
+// command, which `aidevassist lsp warm` runs, looks for newer versions.
+func npx(cfg *config.Config, pkg, command, find string, args []string, version bool) ServerCommand {
 	// The package scripts start with `#!/usr/bin/env node`; the unit's PATH may not contain node.
 	cmd := ServerCommand{Bin: cfg.String("explore.bin.npx"), Env: pathWith(cfg.String("explore.bin.node"))}
 
+	// --yes: no install prompt without a terminal. --package=<v> as one token: a value starting with
+	// "-" cannot become an npx flag. "--": the argument goes to the language server, not to npx.
 	if version {
-		// "--": the argument goes to the language server, not to npx.
-		cmd.Args = append(args, "--", command, "--version")
+		cmd.Args = []string{"--yes", "--package=" + pkg, "--", command, "--version"}
 	} else {
-		cmd.Args, cmd.Serve = append(args, "-c", "command -v "+command), []string{arg}
+		cmd.Args, cmd.Serve = []string{"--yes", "--prefer-offline", "--package=" + pkg, "-c", find}, args
 	}
 
 	return cmd
@@ -87,24 +82,26 @@ func languageServerSpec(cfg *config.Config, lang lsp.Language, root string) lsp.
 	cmd := LanguageServer(cfg, lang, false)
 	spec := lsp.Spec{Bin: cmd.Bin, Args: cmd.Args, Serve: cmd.Serve, Env: cmd.Env, Root: root, MaxOpenDocs: int(cfg.Int("explore.lsp.max_open_documents"))}
 
+	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
+	spec.Files = func(ctx context.Context) ([]string, error) {
+		names, err := git.Worktree(ctx, root)
+
+		return slices.DeleteFunc(names, func(n string) bool { return !lsp.Watched(lang, n) }), err
+	}
+
 	switch lang {
 	case lsp.Go:
 		spec.Label = cfg.String("explore.lsp.go.package")
 	case lsp.Shell:
 		spec.Label = cfg.String("explore.lsp.shell.package")
+		// It has no handler for file events.
+		spec.OpenChanged = true
 		// Only locations are asked for: no linting of every opened file.
 		spec.Env = append(spec.Env, "SHELLCHECK_PATH=")
 	case lsp.TypeScript:
-		opts := map[string]any{"maxTsServerMemory": cfg.Int("explore.lsp.typescript.max_tsserver_memory_mb")}
-		spec.Label = "tsserver: not found, the language server's own lookup applies"
-
-		if tsserver, why := resolveTSServer(cfg.String("explore.lsp.typescript.tsserver_path"), root); tsserver != "" {
-			opts["path"], spec.Label = tsserver, "tsserver: "+tsserver+" ("+why+")"
-		}
-
-		// Without this tsserver downloads type packages for plain JavaScript on its own, in a process
-		// of its own.
-		spec.InitOptions = map[string]any{"tsserver": opts, "disableAutomaticTypingAcquisition": true}
+		spec.Label = cfg.String("explore.lsp.typescript.package")
+		// Without this the server runs npm to download type packages for plain JavaScript.
+		spec.InitOptions = map[string]any{"userPreferences": map[string]any{"disableAutomaticTypeAcquisition": true}}
 	}
 
 	return spec

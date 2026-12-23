@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,5 +85,27 @@ func TestExecGitTrackedErrorNamesNoFile(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "private-name") || !strings.Contains(err.Error(), "ls-files") {
 			t.Errorf("%s: error %v, want one that names ls-files and no file", name, err)
 		}
+	}
+}
+
+func TestExecGitWorktreeListsUntrackedButNotIgnoredFiles(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"a.go": "", ".gitignore": "ignored.go\n", "ignored.go": "", "new file.go": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, args := range [][]string{{"init", "-q"}, {"add", "a.go"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+
+	got, err := ExecGit{Bin: "git"}.Worktree(context.Background(), dir)
+	slices.Sort(got)
+
+	if err != nil || !slices.Equal(got, []string{".gitignore", "a.go", "new file.go"}) {
+		t.Errorf("Worktree = %q, %v", got, err)
 	}
 }
