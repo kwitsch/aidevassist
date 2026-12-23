@@ -27,6 +27,8 @@ const (
 	MaxRankState = 100_000
 	// MaxChoiceOptions is the largest number of options of a choice question.
 	MaxChoiceOptions = 255
+	// MinScoreLevels is the smallest number of levels of a score question.
+	MinScoreLevels = 2
 	// MaxScoreLevels is the largest number of levels of a score question.
 	MaxScoreLevels = 10
 )
@@ -49,7 +51,7 @@ type GateOutput struct {
 type RankInput struct {
 	Criterion string   `json:"criterion" jsonschema:"The criterion the items are ranked by."`
 	Items     []string `json:"items" jsonschema:"The items to rank: 1 to 64 short texts."`
-	Levels    []string `json:"levels,omitempty" jsonschema:"Optional score levels, lowest first: 1 to 10 entries."`
+	Levels    []string `json:"levels,omitempty" jsonschema:"Optional score levels, lowest first: 2 to 10 entries."`
 }
 
 // RankedItem is one scored item; Index points into the input items.
@@ -70,7 +72,7 @@ type RankOutput struct {
 type JudgeInput struct {
 	Text      string   `json:"text" jsonschema:"The text to judge."`
 	Criterion string   `json:"criterion" jsonschema:"What the text is judged on."`
-	Rubric    []string `json:"rubric" jsonschema:"The ordered levels of the rubric, lowest first: 1 to 10 entries."`
+	Rubric    []string `json:"rubric" jsonschema:"The ordered levels of the rubric, lowest first: 2 to 10 entries."`
 }
 
 // JudgeOutput is the output of the judge tool; Level is the rubric entry at the rounded score.

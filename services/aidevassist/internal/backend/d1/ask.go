@@ -60,8 +60,11 @@ func wireQuestions(qs map[string]Question) (map[string]wireQuestion, error) {
 }
 
 // checkTypesafe checks one answer of the typesafe endpoint against its question. It requires what
-// the API reference guarantees and neither calibrates nor renormalizes: probabilities are only
-// range-checked where present. A score answer without a legend gets one from the levels.
+// the API reference guarantees and does not calibrate: probabilities are only range-checked where
+// present and returned as they came. The endpoint's score is the most likely level; when the answer
+// holds a probability for every level, it is replaced by the expected level, as for claude_p, so
+// that items sharing the most likely level still differ. A score answer without a legend gets one
+// from the levels.
 func checkTypesafe(id string, q wireQuestion, a Answer) (Answer, error) {
 	if a.Type != q.Type {
 		return a, fmt.Errorf("decision model: answer %q has type %q, want %q", id, a.Type, q.Type)
@@ -87,6 +90,10 @@ func checkTypesafe(id string, q wireQuestion, a Answer) (Answer, error) {
 			return a, fmt.Errorf("decision model: no valid score answer for %s", id)
 		}
 
+		if mean, ok := expectedLevel(a.Probabilities, len(lv)); ok {
+			a.Score = &mean
+		}
+
 		if a.Legend == nil {
 			a.Legend = make(map[string]string, len(lv))
 			for i, l := range lv {
@@ -98,6 +105,28 @@ func checkTypesafe(id string, q wireQuestion, a Answer) (Answer, error) {
 	}
 
 	return a, nil
+}
+
+// expectedLevel is the mean level index of a distribution over n levels keyed "0".."n-1", divided
+// by its sum. ok is false when a level is missing or the sum is 0.
+func expectedLevel(probs map[string]float64, n int) (mean float64, ok bool) {
+	var sum float64
+
+	for i := range n {
+		p, found := probs[strconv.Itoa(i)]
+		if !found {
+			return 0, false
+		}
+
+		sum += p
+		mean += float64(i) * p
+	}
+
+	if sum <= 0 {
+		return 0, false
+	}
+
+	return round4(mean / sum), true
 }
 
 // finiteIn reports whether v is set, finite and within 0..top.

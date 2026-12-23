@@ -216,7 +216,7 @@ func TestToolListing(t *testing.T) {
 	descriptions := map[string]string{
 		GateTool:  "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds.",
 		RankTool:  "Order up to 64 short items by how well each meets a criterion, scored by the decision model.",
-		JudgeTool: "Score a text against an ordered rubric of 1 to 10 levels with the decision model.",
+		JudgeTool: "Score a text against an ordered rubric of 2 to 10 levels with the decision model.",
 	}
 
 	for name, want := range descriptions {

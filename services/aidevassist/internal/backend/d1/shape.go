@@ -21,6 +21,7 @@ const (
 	noulStretch = 2.5
 
 	maxChoiceOptions = 255
+	minScoreLevels   = 2 // the endpoint refuses a single level
 	maxScoreLevels   = 10
 )
 
@@ -92,7 +93,7 @@ func questionSchema(id string, q wireQuestion) (object, error) {
 	case "score":
 		lv, ok := levels(q)
 		if !ok {
-			return nil, fmt.Errorf("decision model (claude_p): question %s: score criteria need 1 to %d levels", id, maxScoreLevels)
+			return nil, fmt.Errorf("decision model (claude_p): question %s: score criteria need %d to %d levels", id, minScoreLevels, maxScoreLevels)
 		}
 
 		probs := make(object, len(lv))
@@ -124,7 +125,7 @@ func options(q wireQuestion) ([]string, bool) {
 // levels returns the levels of a score question, lowest first.
 func levels(q wireQuestion) ([]string, bool) {
 	lv, ok := q.Criteria.([]string)
-	if !ok || len(lv) == 0 || len(lv) > maxScoreLevels {
+	if !ok || len(lv) < minScoreLevels || len(lv) > maxScoreLevels {
 		return nil, false
 	}
 

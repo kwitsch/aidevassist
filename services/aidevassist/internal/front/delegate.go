@@ -24,7 +24,7 @@ const (
 const (
 	gateDescription  = "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds."
 	rankDescription  = "Order up to 64 short items by how well each meets a criterion, scored by the decision model."
-	judgeDescription = "Score a text against an ordered rubric of 1 to 10 levels with the decision model."
+	judgeDescription = "Score a text against an ordered rubric of 2 to 10 levels with the decision model."
 
 	// loopNote is the shared part of the generative tools' descriptions.
 	loopNote = " The daemon chooses the backend (a claude -p child, or the external LLM after the egress checks)." +

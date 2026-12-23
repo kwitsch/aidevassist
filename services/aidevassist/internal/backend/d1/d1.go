@@ -110,13 +110,13 @@ type wireQuestion struct {
 	Instructions string `json:"instructions"`
 	// Criteria is optional for noul (map[string]string with "true" and "false"), the options of a
 	// choice (map[string]string option -> description, 1..255) and the levels of a score
-	// ([]string, 1..10, lowest first). Noul questions of the typesafe path carry none, so their
+	// ([]string, 2..10, lowest first). Noul questions of the typesafe path carry none, so their
 	// wire bytes are unchanged.
 	Criteria any `json:"criteria,omitempty"`
 }
 
 // Question is one System One question. Options are the choices of a "choice" question (name ->
-// description, 1..255), Levels the levels of a "score" question (1..10, lowest first).
+// description, 1..255), Levels the levels of a "score" question (2..10, lowest first).
 type Question struct {
 	Type         string // "noul" | "choice" | "score"
 	Instructions string

@@ -138,6 +138,7 @@ func TestRankRejectsInvalidInput(t *testing.T) {
 		{"item with a carriage return", api.RankInput{Criterion: "c", Items: []string{"a\rb"}}, false},
 		{"item at the limit", api.RankInput{Criterion: "c", Items: []string{strings.Repeat("i", api.MaxItemLength)}}, true},
 		{"item over the limit", api.RankInput{Criterion: "c", Items: []string{strings.Repeat("i", api.MaxItemLength+1)}}, false},
+		{"one level", api.RankInput{Criterion: "c", Items: []string{"a"}, Levels: many(1)}, false},
 		{"ten levels", api.RankInput{Criterion: "c", Items: []string{"a"}, Levels: many(api.MaxScoreLevels)}, true},
 		{"eleven levels", api.RankInput{Criterion: "c", Items: []string{"a"}, Levels: many(api.MaxScoreLevels + 1)}, false},
 		{"blank level", api.RankInput{Criterion: "c", Items: []string{"a"}, Levels: []string{"lo", ""}}, false},

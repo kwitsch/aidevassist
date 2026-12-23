@@ -167,16 +167,17 @@ func TestJudgeRejectsInvalidInput(t *testing.T) {
 		in   api.JudgeInput
 		ok   bool
 	}{
-		{"blank text", api.JudgeInput{Text: " ", Criterion: "c", Rubric: []string{"a"}}, false},
-		{"blank criterion", api.JudgeInput{Text: "t", Criterion: "", Rubric: []string{"a"}}, false},
-		{"criterion over the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength+1), Rubric: []string{"a"}}, false},
-		{"criterion at the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength), Rubric: []string{"a"}}, true},
+		{"blank text", api.JudgeInput{Text: " ", Criterion: "c", Rubric: []string{"a", "b"}}, false},
+		{"blank criterion", api.JudgeInput{Text: "t", Criterion: "", Rubric: []string{"a", "b"}}, false},
+		{"criterion over the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength+1), Rubric: []string{"a", "b"}}, false},
+		{"criterion at the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength), Rubric: []string{"a", "b"}}, true},
 		{"no rubric", api.JudgeInput{Text: "t", Criterion: "c"}, false},
+		{"one level", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a"}}, false},
 		{"ten levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: ten}, true},
 		{"eleven levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: append(append([]string{}, ten...), "10")}, false},
 		{"blank level", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", " "}}, false},
-		{"level at the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{strings.Repeat("l", api.MaxInstructionLength)}}, true},
-		{"level over the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{strings.Repeat("l", api.MaxInstructionLength+1)}}, false},
+		{"level at the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", strings.Repeat("l", api.MaxInstructionLength)}}, true},
+		{"level over the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", strings.Repeat("l", api.MaxInstructionLength+1)}}, false},
 	}
 
 	for _, tc := range cases {
@@ -192,7 +193,7 @@ func TestJudgeRejectsInvalidInput(t *testing.T) {
 func TestJudgeWrapsDeciderErrors(t *testing.T) {
 	f := &fakeDecider{err: errors.New("decision model: status 500")}
 
-	_, err := Judge(context.Background(), f, api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a"}})
+	_, err := Judge(context.Background(), f, api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", "b"}})
 	if err == nil || err.Error() != "judge: decision model: status 500" {
 		t.Errorf("err = %v", err)
 	}
