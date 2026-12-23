@@ -214,6 +214,11 @@ func TestATextTooLongForTheBackendIsAnInputError(t *testing.T) {
 
 			return err
 		}},
+		"size": {"task", func(d Decider) error {
+			_, err := Size(context.Background(), d, api.SizeInput{Task: "t"})
+
+			return err
+		}},
 		"decide": {"state", func(d Decider) error {
 			_, err := Decide(context.Background(), d, api.DecideInput{State: "s", Type: "noul", Instructions: "i"})
 

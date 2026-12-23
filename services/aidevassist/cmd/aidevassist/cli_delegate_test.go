@@ -15,11 +15,12 @@ import (
 )
 
 // delegateScript is a claude stand-in for delegate decisions. It answers by what the prompt
-// (stdin) holds: a choice question, a rank state (Items:), any other score question, else yes
-// with 0.95.
+// (stdin) holds: the size question of the task scale (an option XL), any other choice question, a
+// rank state (Items:), any other score question, else yes with 0.95.
 const delegateScript = `#!/bin/sh
 in=$(cat)
 case "$in" in
+*'"XL":'*) a='{"q0":{"type":"choice","choice":"M","confidence":0.6,"probabilities":{"S":0,"M":0.6,"L":0.2,"XL":0}}}' ;;
 *'"type":"choice"'*) a='{"q0":{"type":"choice","choice":"a","confidence":0.7,"probabilities":{"a":0.6,"b":0.2}}}' ;;
 *'Items:'*) a='{"q0":{"type":"score","score":0,"confidence":0.9,"probabilities":{"0":1,"1":0,"2":0,"3":0,"4":0}},"q1":{"type":"score","score":4,"confidence":0.8,"probabilities":{"0":0,"1":0,"2":0,"3":0,"4":1}}}' ;;
 *'"type":"score"'*) a='{"q0":{"type":"score","score":1.2,"confidence":0.6,"probabilities":{"0":0.2,"1":0.2,"2":0.6}}}' ;;
@@ -68,6 +69,14 @@ func TestCLIDelegateTools(t *testing.T) {
 	var judge api.JudgeOutput
 	if err := json.Unmarshal([]byte(mustRun(t, "cli", "judge", "--socket", socket, "--input", input)), &judge); err != nil || judge.Level != "fair" || judge.Score != 1.4 {
 		t.Errorf("judge = %+v (%v)", judge, err)
+	}
+
+	withStdin(t, `{"task":"Add a --json flag to the status command"}`)
+
+	var size api.SizeOutput
+	if err := json.Unmarshal([]byte(mustRun(t, "cli", "size", "--socket", socket)), &size); err != nil || size.Size != "M" || size.P != 0.75 || !size.Confident ||
+		len(size.Probabilities) != 4 || size.Scale != api.ScaleTask || size.Model == "" || size.Truncated {
+		t.Errorf("size = %+v (%v)", size, err)
 	}
 
 	withStdin(t, `{"state":"a state","type":"choice","instructions":"which?","options":{"a":"first","b":"second"}}`)

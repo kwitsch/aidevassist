@@ -214,6 +214,8 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 			_, _ = w.Write([]byte(`{"items":[{"index":1,"score":2,"confidence":0.5}],"levels":5,"model":"m"}`))
 		case "/v1/delegate/judge":
 			_, _ = w.Write([]byte(`{"score":1,"confidence":0.5,"level":"mid","model":"m"}`))
+		case "/v1/delegate/size":
+			_, _ = w.Write([]byte(`{"size":"M","p":0.75,"confident":true,"probabilities":{"S":0,"M":0.75,"L":0.25,"XL":0},"scale":"task","model":"m","truncated":false}`))
 		case "/v1/decide":
 			_, _ = w.Write([]byte(`{"model":"m","type":"noul","noul":0.7}`))
 		default:
@@ -239,6 +241,11 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 		t.Errorf("Judge = %+v, %v", judge, err)
 	}
 
+	size, err := c.Size(ctx, api.DelegateRequest[api.SizeInput]{Scope: scope, Input: api.SizeInput{Task: "t", Subsystems: []string{"cli: flags"}, Scale: "task"}})
+	if err != nil || size.Size != "M" || size.P != 0.75 || !size.Confident || len(size.Probabilities) != 4 {
+		t.Errorf("Size = %+v, %v", size, err)
+	}
+
 	decide, err := c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: api.DecideInput{State: "s", Type: "noul", Instructions: "i"}})
 	if err != nil || decide.Noul == nil || *decide.Noul != 0.7 {
 		t.Errorf("Decide = %+v, %v", decide, err)
@@ -247,7 +254,7 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	wantPaths := []string{"POST /v1/delegate/gate", "POST /v1/delegate/rank", "POST /v1/delegate/judge", "POST /v1/decide"}
+	wantPaths := []string{"POST /v1/delegate/gate", "POST /v1/delegate/rank", "POST /v1/delegate/judge", "POST /v1/delegate/size", "POST /v1/decide"}
 	if !slices.Equal(paths, wantPaths) {
 		t.Errorf("paths = %v, want %v", paths, wantPaths)
 	}
@@ -256,6 +263,7 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 		`{"scope":{"projectDir":"/r"},"input":{"question":"q","text":"t"}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"criterion":"c","items":["x"]}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"text":"t","criterion":"c","rubric":["lo"]}}`,
+		`{"scope":{"projectDir":"/r"},"input":{"task":"t","subsystems":["cli: flags"],"scale":"task"}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"state":"s","type":"noul","instructions":"i"}}`,
 	}
 	if !slices.Equal(bodies, wantBodies) {

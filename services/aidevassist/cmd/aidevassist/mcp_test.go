@@ -142,6 +142,30 @@ func TestMCPGateThroughTheDaemon(t *testing.T) {
 	}
 }
 
+func TestMCPSizeThroughTheDaemon(t *testing.T) {
+	socket := delegateDaemon(t)
+
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+
+	s := mcpSession(t, socket, gitRepo(t, ""))
+
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "size", Arguments: map[string]any{"task": "Add a --json flag to the status command"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	var out api.SizeOutput
+
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil || out.Size != "M" || out.P != 0.75 || !out.Confident || out.Scale != api.ScaleTask || out.Model != "claude-haiku-5-5" {
+		t.Errorf("output = %s (%v), want M from the claude decision model", raw, err)
+	}
+}
+
 // A session learns the catalog from the tool descriptions, also while the daemon is down.
 func TestMCPDescriptionsNameTheCatalog(t *testing.T) {
 	s := mcpSession(t, filepath.Join(t.TempDir(), "none.sock"), gitRepo(t, ""))

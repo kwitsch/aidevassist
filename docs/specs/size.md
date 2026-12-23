@@ -1,6 +1,6 @@
-# Draft spec: tool `size`
+# Spec: daemon tool `size`
 
-As of: 2026-12-23 · Status: draft, not implemented · Kind: daemon tool (`POST /v1/delegate/size`, MCP tool `size`, `aidevassist cli size`) · Context: [build-task-tools.md](../build-task-tools.md)
+As of: 2026-12-23 · Status: implemented (`services/aidevassist/internal/delegate`) · Kind: daemon tool (`POST /v1/delegate/size`, MCP tool `size`, `aidevassist cli size`) · Context: [build-task-tools.md](../build-task-tools.md)
 
 Says how large a task is, as one closed question to the decision backend. Pipelines use the answer to pick models and review depth.
 
@@ -23,17 +23,17 @@ Both questions already work through the daemon: `/v1/decide` takes a `choice` qu
 echo '{"task":"Add a --json flag to the status command"}' | aidevassist cli size
 ```
 
-| Field        | Type     | Required | Meaning                                                                                                           |
-| ------------ | -------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
-| `task`       | string   | yes      | the task in the words of the user, or the title, files and interfaces of a plan task; must not be blank           |
-| `subsystems` | string[] | no       | parts the task touches, one line each (`<name> — <focus>`); at most 8 entries of at most 300 bytes, no line break |
-| `scale`      | string   | no       | `task` (default) or `step`                                                                                        |
+| Field        | Type     | Required | Meaning                                                                                                                      |
+| ------------ | -------- | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `task`       | string   | yes      | the task in the words of the user, or the title, files and interfaces of a plan task; must not be blank                      |
+| `subsystems` | string[] | no       | parts the task touches, one line each (`<name> — <focus>`); at most 8 entries of at most 300 bytes, not blank, no line break |
+| `scale`      | string   | no       | `task` (default) or `step`                                                                                                   |
 
 The body follows the rules of the other delegate tools: `{scope, input}`, at most 1 MiB, unknown fields refused.
 
 ## Question
 
-One `choice` question. The state is the task, followed by a line `Subsystems:` and the entries when there are any. A state above 8000 bytes is cut in the middle (60 % head, 40 % tail) and the output says so: the local decision model needs 2 s for 8 kB and 16 s for 30 kB ([llm-endpoints.md](../llm-endpoints.md)).
+One `choice` question. The state is the task, followed by a line `Subsystems:` and the entries when there are any. Of a state above 8000 bytes the first 4800 and the last 3200 bytes are kept, with a line `[... <n> bytes cut ...]` between them that comes on top, and the output says `truncated`. The subsystem lines always fit into the kept end, so only the task loses text. The reason for the cut: the local decision model needs 2 s for 8 kB and 16 s for 30 kB ([llm-endpoints.md](../llm-endpoints.md)).
 
 | Scale  | Instructions                                                                                                                            |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -58,13 +58,16 @@ The wording is taskflow's, with "package" for its "plugin". It is part of the to
 { "size": "M", "p": 0.81, "confident": true, "probabilities": { "S": 0.05, "M": 0.81, "L": 0.12, "XL": 0.02 }, "scale": "task", "model": "jev-latest", "truncated": false }
 ```
 
-| Field           | Meaning                                          |
-| --------------- | ------------------------------------------------ |
-| `size`          | the option the backend picked                    |
-| `p`             | the probability of that option                   |
-| `confident`     | `p` is at least 0.5, the threshold taskflow uses |
-| `probabilities` | of every option                                  |
-| `truncated`     | the state was cut                                |
+| Field           | Meaning                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `size`          | the option the backend picked                                                                                                                    |
+| `p`             | the probability of that option                                                                                                                   |
+| `confident`     | `p` is at least 0.5, the threshold taskflow uses                                                                                                 |
+| `probabilities` | of every option of the scale                                                                                                                     |
+| `scale`         | the scale that was asked, `task` when the input named none                                                                                       |
+| `model`         | the model that answered                                                                                                                          |
+| `truncated`     | the state was cut                                                                                                                                |
+| `note`          | only when the project file is not trusted, once per session: which of its keys are ignored, see [daemon.md](../daemon.md#project-file-and-trust) |
 
 `confident: false` is an answer, not an error. The tool makes no second call to a stronger model; the caller keeps the size or judges itself. Sizing must never stop a pipeline.
 
@@ -72,11 +75,11 @@ The wording is taskflow's, with "package" for its "plugin". It is part of the to
 
 The daemon handles a request like `gate`: the body, an absolute `scope.projectDir`, the decision child check, the project file and repository, a call slot, then the question. It writes nothing: no journal line, no out file.
 
-| Case                                                             | Result                           |
-| ---------------------------------------------------------------- | -------------------------------- |
-| Blank `task`, an unknown `scale`, a subsystem outside its limits | `bad_request`, no question asked |
-| A call from a decision child                                     | `scope`                          |
-| The backend fails, or answers with an option that is not offered | `upstream`; no size is made up   |
+| Case                                                                                                              | Result                           |
+| ----------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Blank `task`, an unknown `scale`, more than 8 subsystems, a subsystem that is blank, too long or has a line break | `bad_request`, no question asked |
+| A call from a decision child                                                                                      | `scope`                          |
+| The backend fails, answers with an option that is not offered, or leaves out the probability of an option         | `upstream`; no size is made up   |
 
 The MCP tool has `readOnlyHint` and is not idempotent, like `gate`.
 
@@ -108,15 +111,15 @@ On 2026-12-23, release `v0.2.0`, a daemon in the foreground and the local decisi
 
 ## Tests
 
-Unit tests come first, in `internal/delegate`: the input limits, the state with and without subsystems, the cut of a long state, the options per scale, `confident` on both sides of 0.5, an answer with an option that was not offered. Then the handler in `internal/api` (the order of the checks, the error codes), the tool list of `internal/front`, and `aidevassist cli size` against the stub `claude` of `cli_delegate_test.go`.
+Unit tests come first, in `internal/delegate`: the input limits, the state with and without subsystems, the cut of a long state, the options per scale, `confident` on both sides of 0.5, an answer with an option that was not offered. Then the handler in `internal/daemon` (the order of the checks, the error codes, the egress check, the trust note), the tool list of `internal/front`, and `aidevassist cli size` against the stub `claude` of `cli_delegate_test.go`.
 
 Live test: a daemon in the foreground, `aidevassist cli size` and one MCP session against the real endpoint.
 
-## Open questions
+## Decisions
 
-| #   | Question                                                                                                                                                                                          |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | There is no labelled data. A first check: compare with `mcp__taskflow__size-task` on the 14 task texts of the explore training set; both ask the same model, so differences come from the wording |
-| 2   | What a caller does with `confident: false`: keep the answer, take the larger of the two most likely sizes, or ask a model. taskflow asks Opus today                                               |
-| 3   | With `decide.backend = "claude_p"` the probabilities come from Claude and are normalized, not measured. Whether 0.5 means the same there is open                                                  |
-| 4   | Review depth by size (`S` to `medium`, `M` to `high`, `L` to `xhigh`, `XL` to `max` in taskflow) stays with the caller                                                                            |
+| #   | Question                                             | Decision                                                                                                                                                                                                          |
+| --- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | No labelled data                                     | The wording stays as specified. The comparison with `mcp__taskflow__size-task` on the 14 task texts of the explore training set is a follow-up in the [handover list](../handover.md) and does not block the tool |
+| 2   | What a caller does with `confident: false`           | The tool returns the answer and asks nothing more. The caller keeps the size or judges itself; `probabilities` holds what it needs to take the larger of the two most likely sizes                                |
+| 3   | The threshold 0.5 with `decide.backend = "claude_p"` | The same threshold for both backends. The probabilities of `claude_p` are normalized, not measured, so `confident` says less there; there is no separate value                                                    |
+| 4   | Review depth by size                                 | Stays with the caller; the tool returns no depth                                                                                                                                                                  |
