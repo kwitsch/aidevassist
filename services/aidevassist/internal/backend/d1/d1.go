@@ -221,12 +221,12 @@ func (c *Client) Stats() Stats {
 	}
 }
 
-// Score returns one relevance score in [0,1] for each item, in order. Items with a cached verdict
-// are not sent again.
-func (c *Client) Score(ctx context.Context, task, query string, items []string) ([]float64, error) {
+// Score returns one relevance score in [0,1] for each item, in order, and how many of them came from
+// the verdict cache; hits is valid with an error too. Items with a cached verdict are not sent again.
+func (c *Client) Score(ctx context.Context, task, query string, items []string) (scores []float64, hits int, err error) {
 	c.init()
 
-	scores := make([]float64, len(items))
+	scores = make([]float64, len(items))
 	keys := make([]string, len(items))
 
 	ask := map[int]string{}
@@ -239,6 +239,8 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 
 		if v, ok := c.cached(keys[i]); ok {
 			scores[i] = v
+			hits++
+
 			c.Counters.hits.Add(1)
 
 			continue
@@ -251,12 +253,12 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 	c.mu.Unlock()
 
 	if len(ask) == 0 {
-		return scores, nil
+		return scores, hits, nil
 	}
 
 	resp, err := c.request(ctx, buildRequest(c.Model, task, query, ask))
 	if err != nil {
-		return nil, err
+		return nil, hits, err
 	}
 
 	c.mu.Lock()
@@ -271,7 +273,7 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 		c.store(cacheKey(task, query, items[i], resp.Model), *a.Noul)
 	}
 
-	return scores, nil
+	return scores, hits, nil
 }
 
 // request answers body through the configured backend. With the typesafe backend and Fallback, an

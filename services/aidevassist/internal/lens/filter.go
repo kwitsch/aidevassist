@@ -10,9 +10,10 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
-// Judge scores how relevant each item is for a task and query, in [0,1], in the order given.
+// Judge scores how relevant each item is for a task and query, in [0,1], in the order given. The
+// int is how many scores came from a cache; it is valid with an error too.
 type Judge interface {
-	Score(ctx context.Context, task, query string, items []string) ([]float64, error)
+	Score(ctx context.Context, task, query string, items []string) ([]float64, int, error)
 }
 
 // refusedGap is the gap of a lens whose filter was skipped because the caller is a decision child.
@@ -20,7 +21,7 @@ const refusedGap = "not filtered: decision requests from a decision child are re
 
 // refine applies the relevance filter and the token budget to a finished result. It never makes a
 // result worse than it came in: a failing filter leaves the evidence as it was.
-func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResult) (out api.LensResult) {
+func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) (out api.LensResult) {
 	out = res
 
 	defer func() {
@@ -35,7 +36,7 @@ func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		if p.DecideChild {
 			out.Gaps = append(out.Gaps, refusedGap)
 		} else {
-			out = e.filter(ctx, p, l, out)
+			out = e.filter(ctx, p, l, out, st)
 		}
 	}
 
@@ -68,13 +69,16 @@ func item(ev api.Evidence) string {
 	return s
 }
 
-func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResult) api.LensResult {
+func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) api.LensResult {
 	items := make([]string, len(res.Evidence))
 	for i, ev := range res.Evidence {
 		items[i] = item(ev)
 	}
 
-	scores, err := e.Judge.Score(ctx, p.Task, l.Query, items)
+	scores, hits, err := e.Judge.Score(ctx, p.Task, l.Query, items)
+	st.VerdictHits += hits
+	st.VerdictMisses += len(items) - hits
+
 	if err != nil || len(scores) != len(items) {
 		if err == nil {
 			err = fmt.Errorf("decision model answered %d scores for %d items", len(scores), len(items))

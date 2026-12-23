@@ -81,7 +81,7 @@ func TestWireFormat(t *testing.T) {
 
 	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 1, Model: "jev-preview"}
 
-	scores, err := c.Score(context.Background(), "find login", "login", []string{"auth.go:1 definition", "doc.md:3 mention"})
+	scores, _, err := c.Score(context.Background(), "find login", "login", []string{"auth.go:1 definition", "doc.md:3 mention"})
 	if err != nil || scores[0] != 0.9 || scores[1] != 0.1 {
 		t.Fatalf("scores %v, err %v", scores, err)
 	}
@@ -109,7 +109,7 @@ func TestScore(t *testing.T) {
 
 	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 2}
 
-	got, err := c.Score(context.Background(), "task", "query", []string{"a", "b", "c"})
+	got, _, err := c.Score(context.Background(), "task", "query", []string{"a", "b", "c"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,9 +130,9 @@ func TestScoreCachesVerdicts(t *testing.T) {
 
 	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 2}
 
-	for range 2 {
-		if _, err := c.Score(context.Background(), "task", "q", []string{"a", "b"}); err != nil {
-			t.Fatal(err)
+	for i, want := range []int{0, 2} {
+		if _, hits, err := c.Score(context.Background(), "task", "q", []string{"a", "b"}); err != nil || hits != want {
+			t.Fatalf("call %d: %d hits, err %v; want %d hits", i, hits, err, want)
 		}
 	}
 
@@ -141,21 +141,64 @@ func TestScoreCachesVerdicts(t *testing.T) {
 	}
 
 	// A new item is sent alone; the cached ones are not asked again.
-	if _, err := c.Score(context.Background(), "task", "q", []string{"a", "z"}); err != nil {
-		t.Fatal(err)
+	if _, hits, err := c.Score(context.Background(), "task", "q", []string{"a", "z"}); err != nil || hits != 1 {
+		t.Fatalf("%d hits, err %v; want 1 hit", hits, err)
 	}
 
 	if calls.Load() != 2 {
 		t.Fatalf("%d requests, want 2", calls.Load())
 	}
 
+	if st := c.Stats(); st.Hits != 3 || st.Misses != 3 {
+		t.Errorf("stats = %+v, want 3 hits and 3 misses like the calls returned", st)
+	}
+
 	// Another task is another key.
-	if _, err := c.Score(context.Background(), "other", "q", []string{"a"}); err != nil {
+	if _, _, err := c.Score(context.Background(), "other", "q", []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
 
 	if calls.Load() != 3 {
 		t.Fatalf("%d requests, want 3: the task is part of the key", calls.Load())
+	}
+}
+
+// The hits are valid with an error too: the cached item was a hit, whatever happened to the other.
+func TestScoreReturnsItsHitsWithAnError(t *testing.T) {
+	var (
+		calls atomic.Int32
+		fail  atomic.Bool
+	)
+
+	good := server(t, nil, &calls)
+	defer good.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			http.Error(w, "boom", http.StatusInternalServerError)
+
+			return
+		}
+
+		good.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	c := &Client{URL: srv.URL, Timeout: time.Second}
+
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	fail.Store(true)
+
+	scores, hits, err := c.Score(context.Background(), "t", "q", []string{"a", "new"})
+	if err == nil || scores != nil || hits != 1 {
+		t.Fatalf("scores %v, %d hits, err %v; want no scores, 1 hit and an error", scores, hits, err)
+	}
+
+	if st := c.Stats(); st.Hits != 1 || st.Misses != 2 {
+		t.Errorf("stats = %+v, want 1 hit and 2 misses", st)
 	}
 }
 
@@ -172,7 +215,7 @@ func TestClientsWithOneCountersAddUp(t *testing.T) {
 	second := &Client{URL: srv.URL, Timeout: time.Second, Counters: shared}
 
 	for _, c := range []*Client{first, first, second} {
-		if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+		if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -198,12 +241,12 @@ func TestScoreErrorsAndBreaker(t *testing.T) {
 
 	c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 2, Cooldown: time.Minute}
 
-	if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
 		t.Fatal("want an error for status 500")
 	}
 
 	// While cooling down the endpoint is not called again.
-	_, err := c.Score(context.Background(), "t", "q", []string{"b"})
+	_, _, err := c.Score(context.Background(), "t", "q", []string{"b"})
 	if err == nil || calls.Load() != 1 {
 		t.Fatalf("breaker open: err %v, requests %d", err, calls.Load())
 	}
@@ -227,7 +270,7 @@ func TestScoreRejectsMalformedAnswers(t *testing.T) {
 			defer srv.Close()
 
 			c := &Client{URL: srv.URL, Timeout: time.Second, Limit: 1}
-			if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
+			if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
 				t.Fatal("want an error")
 			}
 		})
@@ -245,7 +288,7 @@ func TestScoreTimeout(t *testing.T) {
 	c := &Client{URL: srv.URL, Timeout: 50 * time.Millisecond, Limit: 1}
 
 	start := time.Now()
-	if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
 		t.Fatal("want a timeout")
 	}
 
@@ -291,7 +334,7 @@ func TestLimitBoundsConcurrency(t *testing.T) {
 		go func() {
 			defer func() { done <- struct{}{} }()
 
-			_, _ = c.Score(context.Background(), "t", "q", []string{string(rune('a' + i))})
+			_, _, _ = c.Score(context.Background(), "t", "q", []string{string(rune('a' + i))})
 		}()
 	}
 
@@ -332,11 +375,11 @@ func TestBearerTokenOnlyWhenConfigured(t *testing.T) {
 	with := &Client{URL: srv.URL, Timeout: time.Second, TokenFile: file}
 	without := &Client{URL: srv.URL, Timeout: time.Second}
 
-	if _, err := with.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+	if _, _, err := with.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := without.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+	if _, _, err := without.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -352,7 +395,7 @@ func TestUnreadableTokenFileFailsTheRequest(t *testing.T) {
 	defer srv.Close()
 
 	c := &Client{URL: srv.URL, Timeout: time.Second, TokenFile: filepath.Join(t.TempDir(), "none")}
-	if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil || calls.Load() != 0 {
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil || calls.Load() != 0 {
 		t.Fatalf("err %v, requests %d: want an error without a request", err, calls.Load())
 	}
 }

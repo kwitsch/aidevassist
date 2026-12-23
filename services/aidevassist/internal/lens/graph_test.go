@@ -271,3 +271,33 @@ func TestShallowCallersKeepTheLanguageServerErrorWhenTheGraphFailsToo(t *testing
 		t.Fatalf("result = %+v", got)
 	}
 }
+
+func TestGraphLookupsAreCounted(t *testing.T) {
+	root := t.TempDir()
+	cached := hits(root)
+	cached.Cached = true
+
+	named := api.Lens{ID: "i", Kind: api.KindImpact, Query: "who calls run", Symbol: "run"}
+	nameless := api.Lens{ID: "i", Kind: api.KindImpact, Query: "what breaks if I change the cache?"}
+
+	cases := map[string]struct {
+		graph        *fakeGraph
+		lens         api.Lens
+		hits, misses int
+	}{
+		"hit":              {&fakeGraph{res: cached}, named, 1, 0},
+		"miss":             {&fakeGraph{res: hits(root)}, named, 0, 1},
+		"error":            {&fakeGraph{err: errors.New("cbm down")}, named, 0, 1},
+		"no symbol to ask": {&fakeGraph{res: hits(root)}, nameless, 0, 0},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, st := graphEnv(c.graph, nil).Run(context.Background(), langParams(root), c.lens)
+
+			if st.GraphHits != c.hits || st.GraphMisses != c.misses || st.VerdictHits != 0 || st.VerdictMisses != 0 {
+				t.Errorf("stats = %+v, want %d graph hits, %d graph misses and no verdicts", st, c.hits, c.misses)
+			}
+		})
+	}
+}

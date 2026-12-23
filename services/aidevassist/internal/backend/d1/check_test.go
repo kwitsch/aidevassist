@@ -63,7 +63,7 @@ func TestCheckSeesOnlyUncachedItems(t *testing.T) {
 	}}
 
 	for _, items := range [][]string{{"first", "second"}, {"first", "third"}, {"third", "second"}} {
-		if _, err := c.Score(context.Background(), "the task", "the query", items); err != nil {
+		if _, _, err := c.Score(context.Background(), "the task", "the query", items); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +93,7 @@ func TestBlockedRequestSendsNothingAndOpensNoCooldown(t *testing.T) {
 		return nil
 	}}
 
-	if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); !errors.Is(err, errBlocked) {
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); !errors.Is(err, errBlocked) {
 		t.Fatalf("err = %v, want the block", err)
 	}
 
@@ -103,7 +103,7 @@ func TestBlockedRequestSendsNothingAndOpensNoCooldown(t *testing.T) {
 
 	blocked = false
 
-	if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
 		t.Fatalf("after the block: %v, want no cooldown and no cached verdict", err)
 	}
 

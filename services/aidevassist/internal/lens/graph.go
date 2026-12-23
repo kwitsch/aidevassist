@@ -90,6 +90,8 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	}
 
 	graph, err := e.Graph.Trace(ctx, p.Root, req)
+	st.countGraph(graph.Cached)
+
 	if err != nil {
 		return e.graphFailed(ctx, p, l, kind, res, st, err, name, withLSP)
 	}

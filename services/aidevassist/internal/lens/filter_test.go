@@ -14,13 +14,14 @@ import (
 type fakeJudge struct {
 	mu     sync.Mutex
 	scores map[string]float64 // by item text prefix "path:line"
+	hits   int                // reported as answered from the verdict cache
 	err    error
 	asked  [][]string
 	task   string
 	query  string
 }
 
-func (f *fakeJudge) Score(_ context.Context, task, query string, items []string) ([]float64, error) {
+func (f *fakeJudge) Score(_ context.Context, task, query string, items []string) ([]float64, int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -28,7 +29,7 @@ func (f *fakeJudge) Score(_ context.Context, task, query string, items []string)
 	f.asked = append(f.asked, items)
 
 	if f.err != nil {
-		return nil, f.err
+		return nil, f.hits, f.err
 	}
 
 	out := make([]float64, len(items))
@@ -43,7 +44,7 @@ func (f *fakeJudge) Score(_ context.Context, task, query string, items []string)
 		}
 	}
 
-	return out, nil
+	return out, f.hits, nil
 }
 
 func judged(f *fakeSearch, j *fakeJudge) (*Env, Params) {
@@ -232,5 +233,31 @@ func TestFilterRefusesDecisionChild(t *testing.T) {
 
 	if !hasGap(got.Gaps, "not filtered: decision requests from a decision child are refused") {
 		t.Errorf("gaps %v", got.Gaps)
+	}
+}
+
+func TestVerdictLookupsAreCounted(t *testing.T) {
+	cases := map[string]struct {
+		judge        *fakeJudge
+		child        bool
+		hits, misses int
+	}{
+		"answered":       {&fakeJudge{hits: 1}, false, 1, 2},
+		"failed":         {&fakeJudge{hits: 1, err: errors.New("decision model: status 500")}, false, 1, 2},
+		"decision child": {&fakeJudge{hits: 1}, true, 0, 0},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}, Total: 3}}
+			e, p := judged(f, c.judge)
+			p.DecideChild = c.child
+
+			_, st := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+			if st.VerdictHits != c.hits || st.VerdictMisses != c.misses || st.GraphHits != 0 || st.GraphMisses != 0 {
+				t.Errorf("stats = %+v, want %d verdict hits, %d verdict misses and no graph lookups", st, c.hits, c.misses)
+			}
+		})
 	}
 }
