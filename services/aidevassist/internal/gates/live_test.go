@@ -124,6 +124,10 @@ func liveCase(t *testing.T, d delegate.Decider, e Entry, c fixture) (bool, error
 
 		t.Logf("order %+v, want %v first", out.Items, c.Best)
 
+		if len(out.Items) < len(c.Best) {
+			return false, nil
+		}
+
 		for _, item := range out.Items[:len(c.Best)] {
 			if !slices.Contains(c.Best, item.Index) {
 				return false, nil
