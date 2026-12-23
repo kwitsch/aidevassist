@@ -1,1 +1,17 @@
-{ "mod": "./src/mod/register.ts" }
+{
+  "mod": "./src/mod/register.ts",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_aidevassist_aidevassist__advise",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/aidevassist\" hook advise",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

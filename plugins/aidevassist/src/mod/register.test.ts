@@ -34,7 +34,7 @@ test("a session with an old binary starts and shows a hint", async ($, on) => {
 
   expect(await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true })).toEqual({ cwd: "/proj" });
   expect(runs).toEqual([["/home/u/.local/bin/aidevassist", "version", "--json"]]);
-  expect(toasts).toEqual([`the binary is 0.0.1, the plugin needs 0.1.0 or newer. ${INSTALL}`]);
+  expect(toasts).toEqual([`the binary is 0.0.1, the plugin needs 0.2.0 or newer. ${INSTALL}`]);
 });
 
 test("a session without the binary starts and shows a hint", async ($, on) => {
