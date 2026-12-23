@@ -1,6 +1,6 @@
-# Draft spec: session command `plan_load`
+# Spec: session command `plan_load`
 
-As of: 2026-12-23 · Status: draft, not implemented · Kind: session command (`aidevassist flow plan_load`) · Context: [build-task-tools.md](../build-task-tools.md)
+As of: 2026-12-23 · Status: implemented (`services/aidevassist/internal/flow`) · Kind: session command (`aidevassist flow plan_load`) · Context: [build-task-tools.md](../build-task-tools.md)
 
 Reads an implementation plan, checks its structure and returns its tasks, waves and toolchain. No model takes part.
 
@@ -36,12 +36,12 @@ The file may lie anywhere the session can read, because the command runs as the 
 
 The format is the one taskflow's planner writes. The command reads four parts and ignores the rest.
 
-| Part                        | Rule                                                                                                                                                                                               |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `## Global Constraints`     | the text below the heading up to the next `##` heading, verbatim                                                                                                                                   |
-| `## Verification toolchain` | five bullet lines `Setup`, `Test`, `Lint`, `Format check`, `Coverage`. A line is `none` or holds commands in backticks; `Setup` may hold several, in order. Text after the last backtick is a note |
-| `### Task <n>: <title>`     | one heading per task                                                                                                                                                                               |
-| `## Machine-readable tasks` | the first fenced `json` block below the heading: an array of `{id, title, files, consumes, produces, complexity}`                                                                                  |
+| Part                        | Rule                                                                                                                                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `## Global Constraints`     | the text below the heading up to the next `##` heading, verbatim                                                                                                                                         |
+| `## Verification toolchain` | five bullet lines `Setup`, `Test`, `Lint`, `Format check`, `Coverage`. A line is `none` or holds its command in backticks; only `Setup` may hold several, in order. Text outside the backticks is a note |
+| `### Task <n>: <title>`     | one heading per task                                                                                                                                                                                     |
+| `## Machine-readable tasks` | the first fenced `json` block below the heading: an array of `{id, title, files, consumes, produces, complexity}`                                                                                        |
 
 Headings inside fenced code blocks do not count.
 
@@ -69,28 +69,30 @@ One JSON object on stdout.
 }
 ```
 
-| Field       | Meaning                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------ |
-| `status`    | `ok`, or `invalid` when a finding is `blocking`. An invalid plan still carries everything that could be read |
-| `sha256`    | of the file as read, so that a caller notices when the plan changed between two steps                        |
-| `toolchain` | a line that says `none` is `null` (`setup`: an empty list)                                                   |
-| `tasks`     | as in the block, sorted by id, each with its `wave`                                                          |
-| `waves`     | task ids per wave, in order                                                                                  |
-| `findings`  | `{severity, check, detail, line?}`, `severity` is `blocking` or `minor`                                      |
+| Field       | Meaning                                                                                                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `status`    | `ok`, or `invalid` when a finding is `blocking`. An invalid plan still carries everything that could be read, see below |
+| `sha256`    | of the file as read, so that a caller notices when the plan changed between two steps                                   |
+| `toolchain` | a line that says `none` is `null` (`setup`: an empty list)                                                              |
+| `tasks`     | as in the block, sorted by id, each with its `wave`; `files` keep their notes such as `(lines 10-20)`                   |
+| `waves`     | task ids per wave, in order                                                                                             |
+| `findings`  | `{severity, check, detail, line?}`, `severity` is `blocking` or `minor`                                                 |
+
+What an invalid plan carries: `tasks` holds every task with a usable id; a field that could not be read is `""` or `[]`, and an unknown `complexity` is kept as written. Tasks without a usable id and repetitions of an id are left out. `waves` covers the tasks in `tasks` and is for information only, so read `status` first.
 
 ## Checks
 
-| Check           | Finding                                                                                               | Severity   |
-| --------------- | ----------------------------------------------------------------------------------------------------- | ---------- |
-| `constraints`   | the section is missing                                                                                | `blocking` |
-| `toolchain`     | the section or one of its five lines is missing, or a line is neither `none` nor has a command        | `blocking` |
-| `format_files`  | the format command has no `<files>` placeholder (it would run on the whole repository)                | `minor`    |
-| `tasks_block`   | the heading or the block is missing, the block is no JSON array, or it is empty                       | `blocking` |
-| `task_fields`   | a task lacks a field, has a wrong type, or a `complexity` other than `trivial`, `standard`, `complex` | `blocking` |
-| `task_ids`      | an id is no whole number above zero, or occurs twice                                                  | `blocking` |
-| `task_headings` | the ids of the block differ from the numbers of the `### Task` headings                               | `blocking` |
-| `serialized`    | a task has no files, or consumes a name no earlier task produces; it then waits for all earlier tasks | `minor`    |
-| `placeholder`   | a line contains `TBD`, `TODO` or `similar to Task` outside a code block                               | `minor`    |
+| Check           | Finding                                                                                                                                                                                                             | Severity   |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `constraints`   | the section is missing                                                                                                                                                                                              | `blocking` |
+| `toolchain`     | the section or one of its five lines is missing, a line is neither `none` nor has a command, a line occurs twice (the first counts), or a line other than `Setup` has more than one command (the first is returned) | `blocking` |
+| `format_files`  | the format command has no `<files>` placeholder (it would run on the whole repository)                                                                                                                              | `minor`    |
+| `tasks_block`   | the heading or the block is missing, the block is no JSON array, or it is empty                                                                                                                                     | `blocking` |
+| `task_fields`   | a task lacks a field, has a wrong type, or a `complexity` other than `trivial`, `standard`, `complex`                                                                                                               | `blocking` |
+| `task_ids`      | an id is no whole number from 1 to 2^53, or occurs twice                                                                                                                                                            | `blocking` |
+| `task_headings` | the ids of the block differ from the numbers of the `### Task` headings, a number occurs twice, or a line that starts with `### Task` and a space is not of the form `### Task <n>: <title>`                        | `blocking` |
+| `serialized`    | a task has no files, or consumes a name no earlier task produces; it then waits for all earlier tasks                                                                                                               | `minor`    |
+| `placeholder`   | a line contains `TBD`, `TODO` or `similar to Task` outside a code block                                                                                                                                             | `minor`    |
 
 `placeholder` is `minor` because a plan may be about such a text; the plan checker decides.
 
@@ -107,11 +109,11 @@ A task never depends on a later one.
 
 ## Failures
 
-| Case                                                         | Result                                                     |
-| ------------------------------------------------------------ | ---------------------------------------------------------- |
-| Invalid JSON on stdin, a relative path, an unknown field     | exit 2, a message on stderr, nothing on stdout             |
-| The file is missing, unreadable, too large or no valid UTF-8 | exit 1, a message on stderr                                |
-| The plan has blocking findings                               | exit 0 with `status: "invalid"`: the caller reads `status` |
+| Case                                                                                                              | Result                                                     |
+| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Invalid JSON on stdin, more than 1 MiB of it, data after the object, a missing or relative path, an unknown field | exit 2, a message on stderr, nothing on stdout             |
+| The file is missing, unreadable, not a regular file, too large or no valid UTF-8                                  | exit 1, a message on stderr, nothing on stdout             |
+| The plan has blocking findings                                                                                    | exit 0 with `status: "invalid"`: the caller reads `status` |
 
 ## Security
 

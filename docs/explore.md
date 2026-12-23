@@ -125,7 +125,7 @@ Claude Code session A          Claude Code session B          shell / hooks
 
 Principles (in addition to Spec v1 §4):
 
-- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`, `doctor`. `mcp` is in the repository.
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|show`, `trust`, `cli health|explore|measure`, `flow plan_load`, `doctor`. `mcp` is in the repository.
 - Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
 - The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
 - The daemon starts with the environment of the systemd unit, never with that of a session.
@@ -147,6 +147,7 @@ Principles (in addition to Spec v1 §4):
 | `internal/backend/{cbm,claudep,d1,embed,lsp,rg}`    | adapters: code graph, `claude -p`, decision model, embeddings, language servers, text search                                      | `api`, `proc`, `sched`, `secret` | present |
 | `internal/delegate`, `loop`, `egress`, `llm`        | the delegate tools: decisions, generative loop, checks before data leaves, external LLM (Daemon spec §5, §6)                      | domain packages                  | present |
 | `internal/doctor`, `obs`, `proc`, `sched`, `secret` | installation checks, JSONL files, child processes, limits, token files                                                            | – (`doctor`: domain packages)    | present |
+| `internal/flow`                                     | session commands (`aidevassist flow plan_load`): plan parser, checks and waves; no daemon                                         | –                                | present |
 
 Lint (`.golangci.yml`, `depguard`), all in the repository:
 
@@ -155,6 +156,7 @@ Lint (`.golangci.yml`, `depguard`), all in the repository:
 | `internal/front` and `internal/rpc` import no domain package (`daemon`, `backend`, `delegate`, `loop`, `lens`, `anchor`, `plan`, `obs`, `llm`, `egress`, and names reserved for later) |
 | `internal/front` and `internal/rpc` do not import `config`, `projcfg`, `trust`: the daemon reads configuration, project files and trust                                                |
 | only `internal/loop` imports `internal/llm`                                                                                                                                            |
+| only `cmd/aidevassist` imports `internal/flow`                                                                                                                                         |
 
 Note: the git lookups for the scope (`home`, `commonDir`) live in `internal/projcfg`. The scope check uses the same interface `projcfg.Git`; there is no separate package for it.
 
