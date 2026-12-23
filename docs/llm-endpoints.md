@@ -31,7 +31,7 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
 - **`502` can mean one failed provider.** The gateway tries several itself first, so such an answer may take a minute. The next attempt may reach another provider.
 - **An alias hides who answers.** `model` in the answer repeats the alias (`auto`), so the audit line names the alias and not the provider.
 - **The address does not tell where data goes.** A gateway in the local network can pass prompts to cloud providers. `llm.url` is treated as external whatever its address is. `decide.url` has no egress check, so point it only at a server that answers itself.
-- **Input limits differ by provider.** A file of about 100 kB was refused with `413`.
+- **Input limits differ by provider.** A file of 130 kB was refused with `413`.
 
 ## Embeddings (`embed.url`)
 
