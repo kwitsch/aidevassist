@@ -94,6 +94,8 @@ func typedD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 				p := 0.9
 
 				switch {
+				case id == "refuses" || id == "unfinished": // the loop judge's defects
+					p = 0.05
 				case strings.Contains(req.State, "BAD"):
 					p = 0.1
 				case strings.Contains(req.State, "MAYBE"):

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -105,14 +106,17 @@ func (m *llmMock) last() (body map[string]any, auth string, hits int32) {
 	return m.body, m.auth, m.hits.Load()
 }
 
-// fakeDecider answers every question with the noul probability p as model "judge-model", or err.
+// fakeDecider answers the judge questions as model "judge-model", or fails with err: p says that the
+// answer follows the instructions, refuses and unfinished that it has the defect.
 type fakeDecider struct {
-	mu       sync.Mutex
-	p        float64
-	err      error
-	calls    int
-	state    string
-	question d1.Question
+	mu         sync.Mutex
+	p          float64
+	refuses    float64
+	unfinished float64
+	err        error
+	calls      int
+	state      string
+	questions  map[string]d1.Question
 }
 
 func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Question) (string, map[string]d1.Answer, error) {
@@ -120,22 +124,26 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 	defer f.mu.Unlock()
 
 	f.calls++
-	f.state, f.question = state, qs["q0"]
+	f.state, f.questions = state, qs
 
 	if f.err != nil {
 		return "", nil, f.err
 	}
 
-	p := f.p
+	p, refuses, unfinished := f.p, f.refuses, f.unfinished
 
-	return "judge-model", map[string]d1.Answer{"q0": {Type: "noul", Noul: &p}}, nil
+	return "judge-model", map[string]d1.Answer{
+		"follows":    {Type: "noul", Noul: &p},
+		"refuses":    {Type: "noul", Noul: &refuses},
+		"unfinished": {Type: "noul", Noul: &unfinished},
+	}, nil
 }
 
-func (f *fakeDecider) seen() (state string, q d1.Question, calls int) {
+func (f *fakeDecider) seen() (state string, qs map[string]d1.Question, calls int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.state, f.question, f.calls
+	return f.state, f.questions, f.calls
 }
 
 // fixture is a repository with the tracked file a.go, a real claudep.Runner over a claude stand-in
@@ -434,7 +442,7 @@ func TestLoopRunExternalSendsTheClearedBytes(t *testing.T) {
 
 	res := f.runExternal(t, summarizeReq)
 	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Text: externalAnswer, Model: "real-model", Bytes: 19,
-		Judge: &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "judge-model"}})
+		Judge: &api.LoopJudge{Verdict: api.VerdictAccept, Follows: 0.9, Model: "judge-model"}})
 
 	body, auth, hits := f.llm.last()
 	if hits != 1 || auth != "Bearer "+loopToken {
@@ -455,9 +463,9 @@ func TestLoopRunExternalSendsTheClearedBytes(t *testing.T) {
 		t.Errorf("request body = %v", body)
 	}
 
-	state, q, calls := f.judge.seen()
-	if calls != 1 || state != "Instructions:\nSummarize\n\nAnswer:\n"+externalAnswer || q.Type != "noul" || q.Instructions != judgeQuestion {
-		t.Errorf("judge: %d calls, state %q, question %+v", calls, state, q)
+	state, qs, calls := f.judge.seen()
+	if calls != 1 || state != "Instructions:\nSummarize\n\nAnswer:\n"+externalAnswer || !reflect.DeepEqual(qs, judgeQuestions) {
+		t.Errorf("judge: %d calls, state %q, questions %+v", calls, state, qs)
 	}
 
 	sentLine(t, f.audit, "real-model", "accepted")
@@ -540,22 +548,23 @@ func TestLoopRunExternalWithoutModelRoutesToClaude(t *testing.T) {
 
 func TestLoopRunExternalJudgeRejectFallsBackOnce(t *testing.T) {
 	cases := []struct {
-		name    string
-		p       float64
-		verdict string
+		name       string
+		p          float64
+		unfinished float64
+		verdict    string
 	}{
-		{"reject", 0.1, api.VerdictReject},
-		{"uncertain", 0.5, api.VerdictUncertain},
+		{"reject", 0.1, 0, api.VerdictReject},
+		{"uncertain", 0.9, 0.5, api.VerdictUncertain},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, answered, egress.BackendExternal)
-			f.judge.p = c.p
+			f.judge.p, f.judge.unfinished = c.p, c.unfinished
 
 			res := f.runExternal(t, summarizeReq)
 			sameOutput(t, res, api.LoopOutput{Backend: "claude_p", Source: "daemon", Text: "a summary", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
-				Judge: &api.GateOutput{Verdict: c.verdict, P: c.p, Model: "judge-model"}})
+				Judge: &api.LoopJudge{Verdict: c.verdict, Follows: c.p, Unfinished: c.unfinished, Model: "judge-model"}})
 
 			if n := f.claudeRuns(t); n != 1 {
 				t.Errorf("claude ran %d times, want exactly once", n)
@@ -626,7 +635,7 @@ func TestLoopRunExternalFallbackFailureRoutesToClaude(t *testing.T) {
 
 	res := f.runExternal(t, summarizeReq)
 	sameOutput(t, res, api.LoopOutput{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: "failed", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
-		Judge: &api.GateOutput{Verdict: api.VerdictReject, P: 0.1, Model: "judge-model"}})
+		Judge: &api.LoopJudge{Verdict: api.VerdictReject, Follows: 0.1, Model: "judge-model"}})
 
 	if n := f.claudeRuns(t); n != 1 {
 		t.Errorf("claude ran %d times, want exactly one attempt", n)
@@ -749,7 +758,7 @@ func TestLoopRunSubagentExternalAcceptReturnsTheAnswer(t *testing.T) {
 
 	res := f.runExternal(t, taskReq)
 	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Text: externalAnswer, Model: "real-model", Bytes: 19,
-		Judge: &api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "judge-model"}})
+		Judge: &api.LoopJudge{Verdict: api.VerdictAccept, Follows: 0.9, Model: "judge-model"}})
 
 	if f.claudeRan(t) {
 		t.Error("an accepted external subagent call started claude")
@@ -770,11 +779,11 @@ func TestLoopRunSubagentExternalFailureRoutesWithoutAChild(t *testing.T) {
 			"m1", "llm_failed"},
 		{"judge rejected", func(f *fixture) { f.judge.p = 0.1 },
 			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
-				Judge: &api.GateOutput{Verdict: api.VerdictReject, P: 0.1, Model: "judge-model"}},
+				Judge: &api.LoopJudge{Verdict: api.VerdictReject, Follows: 0.1, Model: "judge-model"}},
 			"real-model", "rejected"},
-		{"judge uncertain", func(f *fixture) { f.judge.p = 0.5 },
+		{"judge uncertain", func(f *fixture) { f.judge.unfinished = 0.5 },
 			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "judge_rejected", Model: "real-model", Bytes: 19,
-				Judge: &api.GateOutput{Verdict: api.VerdictUncertain, P: 0.5, Model: "judge-model"}},
+				Judge: &api.LoopJudge{Verdict: api.VerdictUncertain, Follows: 0.9, Unfinished: 0.5, Model: "judge-model"}},
 			"real-model", "rejected"},
 		{"judge failed", func(f *fixture) { f.judge.err = errors.New("decision model unavailable") },
 			api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "judge_failed", Model: "real-model", Bytes: 19},

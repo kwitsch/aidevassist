@@ -110,6 +110,17 @@ type LoopInput struct {
 	Files        []string `json:"files,omitempty" jsonschema:"Repository files to work from, relative to the repository root."`
 }
 
+// LoopJudge is the judge's verdict on an external answer: the probabilities that it follows the
+// instructions, that it refuses or only announces the work, and that it breaks off or holds
+// placeholders.
+type LoopJudge struct {
+	Verdict    string  `json:"verdict"`
+	Follows    float64 `json:"follows"`
+	Refuses    float64 `json:"refuses"`
+	Unfinished float64 `json:"unfinished"`
+	Model      string  `json:"model"`
+}
+
 // LoopOutput is the output of the summarize, draft and run_task tools. Backend is claude_p or
 // external: the backend that answered, or the last one tried. Source is the source of the effective
 // loop.backend (default, daemon, project, project-untrusted). Route "claude" means the controlling
@@ -120,15 +131,15 @@ type LoopInput struct {
 // model that answered and Judge the judge verdict on its answer. Bytes counts the cleared bytes
 // sent to llm.url (0 when nothing was sent).
 type LoopOutput struct {
-	Backend  string      `json:"backend"`
-	Source   string      `json:"source"`
-	Path     string      `json:"path,omitempty" jsonschema:"Absolute path of the file under .git/aidevassist/out/ that holds the full answer; read the answer from there."`
-	Text     string      `json:"text,omitempty" jsonschema:"The answer, present only when the out file could not be written."`
-	Route    string      `json:"route,omitempty"`
-	Reason   string      `json:"reason,omitempty"`
-	Check    string      `json:"check,omitempty"`
-	Fallback string      `json:"fallback,omitempty"`
-	Model    string      `json:"model,omitempty"`
-	Judge    *GateOutput `json:"judge,omitempty"`
-	Bytes    int         `json:"bytes"`
+	Backend  string     `json:"backend"`
+	Source   string     `json:"source"`
+	Path     string     `json:"path,omitempty" jsonschema:"Absolute path of the file under .git/aidevassist/out/ that holds the full answer; read the answer from there."`
+	Text     string     `json:"text,omitempty" jsonschema:"The answer, present only when the out file could not be written."`
+	Route    string     `json:"route,omitempty"`
+	Reason   string     `json:"reason,omitempty"`
+	Check    string     `json:"check,omitempty"`
+	Fallback string     `json:"fallback,omitempty"`
+	Model    string     `json:"model,omitempty"`
+	Judge    *LoopJudge `json:"judge,omitempty"`
+	Bytes    int        `json:"bytes"`
 }

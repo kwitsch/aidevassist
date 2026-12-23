@@ -143,8 +143,8 @@ func TestLoopShapes(t *testing.T) {
 	}
 
 	raw, err = json.Marshal(LoopOutput{Backend: "external", Source: "daemon", Path: "/r/.git/aidevassist/out/summarize-x.md", Model: "m",
-		Judge: &GateOutput{Verdict: VerdictAccept, P: 0.9, Model: "j"}, Bytes: 3})
-	if want := `{"backend":"external","source":"daemon","path":"/r/.git/aidevassist/out/summarize-x.md","model":"m","judge":{"verdict":"accept","p":0.9,"model":"j"},"bytes":3}`; err != nil || string(raw) != want {
+		Judge: &LoopJudge{Verdict: VerdictAccept, Follows: 0.9, Refuses: 0.1, Model: "j"}, Bytes: 3})
+	if want := `{"backend":"external","source":"daemon","path":"/r/.git/aidevassist/out/summarize-x.md","model":"m","judge":{"verdict":"accept","follows":0.9,"refuses":0.1,"unfinished":0,"model":"j"},"bytes":3}`; err != nil || string(raw) != want {
 		t.Errorf("external output = %s (%v), want %s", raw, err, want)
 	}
 
