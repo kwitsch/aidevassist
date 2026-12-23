@@ -101,6 +101,37 @@ func TestExploreImpactThroughCBMInBothModes(t *testing.T) {
 	}
 }
 
+func TestGraphCacheLookupsReachStatusAndJournal(t *testing.T) {
+	repo := tsRepoWithCommit(t)
+	bin, _ := cbmtest.Binary(t, cbmScript(repo))
+	in := start(t, cbmConfig(bin, "cli"))
+
+	for range 2 {
+		exploreOK(t, in, request(repo, "", impactLens))
+	}
+
+	entries := logLines(t, in.logPath)
+	if len(entries) != 2 {
+		t.Fatalf("%d journal lines, want 2", len(entries))
+	}
+
+	// A counter of 0 is left out.
+	if e := entries[0]; e["graphMisses"] != float64(1) || e["graphHits"] != nil {
+		t.Errorf("first line = %v, want graphMisses 1 and no graphHits", e)
+	}
+
+	if e := entries[1]; e["graphHits"] != float64(1) || e["graphMisses"] != nil {
+		t.Errorf("second line = %v, want graphHits 1 and no graphMisses", e)
+	}
+
+	var st api.Status
+	in.get(t, "/v1/status", nil, &st)
+
+	if st.CBMCacheHits != 1 || st.CBMCacheMisses != 1 {
+		t.Errorf("status = %d hits, %d misses; want 1 and 1", st.CBMCacheHits, st.CBMCacheMisses)
+	}
+}
+
 func TestMissingCBMBinaryIsAGapNotAFailure(t *testing.T) {
 	repo := tsRepoWithCommit(t)
 	in := start(t, cbmConfig("/nonexistent/cbm", "mcp"))

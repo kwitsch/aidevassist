@@ -78,6 +78,8 @@ type Daemon struct {
 	handBacks *handBacks
 	// trustNoted holds the sessions already told about an untrusted project file; a reload keeps it.
 	trustNoted *handBacks
+	// decisions counts decision requests and verdict cache lookups; it lives here so that a reload keeps it.
+	decisions d1.Counters
 	// advice counts the consults per session, advisors limits their claude children: a consult must
 	// not wait for concept lenses or loops, because Claude Code waits only two minutes for a tool.
 	advice    *advise.Sessions
@@ -104,8 +106,9 @@ type loadedConfig struct {
 // embedTimeout bounds the embedding of one repository map.
 const embedTimeout = 30 * time.Second
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, store projcfg.Trust, audit *obs.Log) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters) *loadedConfig {
 	judge := &d1.Client{
+		Counters:  decisions,
 		URL:       cfg.String("decide.url"),
 		TokenFile: cfg.String("decide.token_file"),
 		Timeout:   time.Duration(cfg.Int("decide.timeout_ms")) * time.Millisecond,
@@ -217,7 +220,7 @@ func New(opts Options) (*Daemon, error) {
 	d.handBacks = newHandBacks()
 	d.trustNoted = newHandBacks()
 	d.trustNoted.keep = trustNoteKeep
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit, &d.decisions))
 	d.idle.since = now
 
 	return d, nil
@@ -235,7 +238,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.trust, d.audit))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.trust, d.audit, &d.decisions))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 
@@ -300,6 +303,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		missing = append(missing, k.Name)
 	}
 
+	hits, misses := d.graph.CacheLookups()
+
 	writeJSON(w, http.StatusOK, api.Status{
 		Health:         d.health(),
 		Connections:    d.idle.connections(),
@@ -313,6 +318,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		LSP:            d.instances(),
 		CBM:            d.frontends(),
 		CBMCache:       d.graph.CacheSize(),
+		CBMCacheHits:   hits,
+		CBMCacheMisses: misses,
 		D1:             d1Stats(state.d1),
 		LensesWaiting:  d.lenses.Waiting(),
 	})
