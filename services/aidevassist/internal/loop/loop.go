@@ -19,6 +19,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/llm"
@@ -34,13 +35,27 @@ const (
 	// llmTimeout bounds one request to llm.url, so that the judge and the fallback keep time within
 	// the caller's deadline.
 	llmTimeout = 3 * time.Minute
-	// judgeQuestion is the yes/no question the decision backend answers about an external answer.
-	judgeQuestion = "Does the answer carry out the instructions completely and correctly, as a finished result without placeholders or refusals?"
 	// reasonNoModel routes an external call to claude when llm.models is empty.
 	reasonNoModel = "no_model"
 	// reasonSubagent routes a Request.Subagent call to claude wherever claude_p would run a child.
 	reasonSubagent = "subagent"
 )
+
+// Judge questions about an external answer, asked together in one request.
+const (
+	askFollows    = "follows"
+	askRefuses    = "refuses"
+	askUnfinished = "unfinished"
+)
+
+// judgeQuestions ask for one property each. The judge sees no file content, so it cannot tell
+// whether an answer is correct; a single question that also asks for that stays below gates.accept
+// for most good answers.
+var judgeQuestions = map[string]d1.Question{
+	askFollows:    {Type: "noul", Instructions: "Does the answer carry out the instructions?"},
+	askRefuses:    {Type: "noul", Instructions: "Does the answer refuse, or only announce or promise the work instead of doing it?"},
+	askUnfinished: {Type: "noul", Instructions: "Does the answer break off in the middle or leave parts as placeholders?"},
+}
 
 // Outcomes of a cleared external call: the result of its "sent" audit line, and the fallback
 // labels (llm_failed, judge_rejected, judge_failed).
@@ -211,8 +226,11 @@ func (l *Loop) ask(ctx context.Context, cleared *egress.Cleared) (*llm.Reply, er
 }
 
 // judge asks the decision backend whether answer carries out the instructions. The state holds the
-// instructions and the answer only, never file content, and at most api.MaxRankState bytes.
-func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.GateOutput, error) {
+// instructions and the answer only, never file content, and at most api.MaxRankState bytes. The
+// answer is rejected when it does not follow the instructions (at or below the reject threshold) or
+// surely has a defect (at or above accept), accepted when both defects are ruled out (at or below
+// reject), and uncertain otherwise.
+func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.LoopJudge, error) {
 	state := "Instructions:\n" + instructions + "\n\nAnswer:\n" + answer
 	if len(state) > api.MaxRankState {
 		return nil, fmt.Errorf("loop: the judge state takes %d bytes, at most %d are allowed", len(state), api.MaxRankState)
@@ -222,7 +240,35 @@ func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.Gat
 		return nil, errors.New("loop: no decision backend")
 	}
 
-	return delegate.Gate(ctx, l.Judge, l.Thresholds, api.GateInput{Question: judgeQuestion, Text: state})
+	model, answers, err := l.Judge.Ask(ctx, state, judgeQuestions)
+	if err != nil {
+		return nil, err
+	}
+
+	for id := range judgeQuestions {
+		if answers[id].Noul == nil {
+			return nil, fmt.Errorf("loop: the judge gave no answer for %q", id)
+		}
+	}
+
+	out := &api.LoopJudge{
+		Verdict:    api.VerdictUncertain,
+		Follows:    *answers[askFollows].Noul,
+		Refuses:    *answers[askRefuses].Noul,
+		Unfinished: *answers[askUnfinished].Noul,
+		Model:      model,
+	}
+
+	defect := max(out.Refuses, out.Unfinished)
+
+	switch {
+	case out.Follows <= l.Thresholds.Reject || defect >= l.Thresholds.Accept:
+		out.Verdict = api.VerdictReject
+	case defect <= l.Thresholds.Reject:
+		out.Verdict = api.VerdictAccept
+	}
+
+	return out, nil
 }
 
 // fallback runs claude_p exactly once after a failed external call (with req.Subagent it routes to
