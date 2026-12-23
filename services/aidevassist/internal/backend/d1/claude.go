@@ -40,7 +40,7 @@ func (c *Client) ask(ctx context.Context, body wireRequest, deadline time.Time) 
 		return nil, fmt.Errorf("decision model (claude_p): %w", err)
 	}
 
-	user := "Text:\n" + cutState(body.State, maxStateRunes) + "\n\nQuestions (JSON):\n" + string(questions)
+	user := "Text:\n" + body.State + "\n\nQuestions (JSON):\n" + string(questions)
 
 	raw, err := c.Claude.Structured(ctx, systemPrompt, user, schema)
 	if err != nil {

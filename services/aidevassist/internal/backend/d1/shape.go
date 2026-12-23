@@ -8,15 +8,15 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"unicode/utf8"
 )
 
 const (
 	// maxSchemaBytes keeps the schema, which goes into argv, below the 131072 bytes one argument may
 	// hold (MAX_ARG_STRLEN); a larger exact schema is replaced by a generic one.
 	maxSchemaBytes = 100_000
-	// maxStateRunes is the state length a claude child sees; a longer state is cut in the middle.
-	maxStateRunes = 150_000
+	// MaxStateRunes is the longest state, in characters, that a claude decision child is given; a
+	// longer one is refused.
+	MaxStateRunes = 150_000
 	// noulStretch sharpens a claude yes/no probability on the logit scale.
 	noulStretch = 2.5
 
@@ -302,19 +302,4 @@ func stretch(p float64) float64 {
 	c := min(max(p, 0.001), 0.999)
 
 	return round4(1 / (1 + math.Exp(-noulStretch*math.Log(c/(1-c)))))
-}
-
-// cutState keeps at most keep runes of state: 60 % from the head and the rest from the tail, joined
-// by a marker that names the omitted rune count (the marker is not counted).
-func cutState(state string, keep int) string {
-	n := utf8.RuneCountInString(state)
-	if n <= keep {
-		return state
-	}
-
-	runes := []rune(state)
-	head := int(math.Round(float64(keep) * 0.6))
-	tail := keep - head
-
-	return string(runes[:head]) + fmt.Sprintf("\n[... %d characters omitted ...]\n", n-keep) + string(runes[n-tail:])
 }

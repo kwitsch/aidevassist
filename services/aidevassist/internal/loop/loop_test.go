@@ -200,7 +200,7 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 
 	gitleaksIn := filepath.Join(f.gitleaksDir, "stdin")
 	gitleaksBin := filepath.Join(f.gitleaksDir, "gitleaks")
-	writeTestFile(t, gitleaksBin, "#!/bin/sh\ncat > "+shQuote(gitleaksIn)+"\ngrep -q AKIA_FAKE_SECRET "+shQuote(gitleaksIn)+" && exit 3\nexit 0\n", 0o755)
+	writeTestFile(t, gitleaksBin, "#!/bin/sh\n[ \"$(tee "+shQuote(gitleaksIn)+" | grep -c AKIA_FAKE_SECRET)\" = 0 ] || exit 3\n", 0o755)
 
 	tokenFile := filepath.Join(t.TempDir(), "llm-token")
 	writeTestFile(t, tokenFile, loopToken+"\n", 0o600)
@@ -996,5 +996,140 @@ func TestLoopRunSubagentPayloadLimit(t *testing.T) {
 
 			ext.untouched(t)
 		})
+	}
+}
+
+// judgeRoom is the longest state of the judge without its fixed framing: a prompt of this many bytes
+// leaves no room for an answer.
+const judgeRoom = api.MaxRankState - len("Instructions:\n\n\nAnswer:\n")
+
+// clearedOnly asserts one allowed audit line: the call passed the gate and nothing was sent.
+func clearedOnly(t *testing.T, path string) {
+	t.Helper()
+
+	if lines := auditLines(t, path); len(lines) != 1 || lines[0]["verdict"] != "allowed" {
+		t.Errorf("audit lines = %v, want one allowed line and no sent line", lines)
+	}
+}
+
+// Instructions too long for the judge never switch the backend of a call the egress gate blocks.
+func TestLoopRunExternalBlockedWithoutRoomForAnAnswerTriesNoOtherBackend(t *testing.T) {
+	long := strings.Repeat("p", judgeRoom)
+
+	cases := []struct {
+		name          string
+		req           Request
+		check, reason string
+	}{
+		{"untracked file", Request{Prompt: long, Files: []string{"notes.txt"}}, "origin", "not tracked by git: notes.txt"},
+		{"secret", Request{Prompt: long + " AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets", "gitleaks found a secret in the payload"},
+		{"subagent", Request{Prompt: long + " AKIA_FAKE_SECRET", Subagent: true}, "secrets", "gitleaks found a secret in the payload"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendExternal)
+			writeTestFile(t, filepath.Join(f.home, "notes.txt"), "draft\n", 0o600)
+
+			res := f.runExternal(t, c.req)
+			sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: c.reason, Check: c.check})
+
+			if _, _, hits := f.llm.last(); hits != 0 || f.claudeRan(t) {
+				t.Errorf("a blocked call reached llm.url (%d) or claude", hits)
+			}
+
+			if lines := auditLines(t, f.audit); len(lines) != 1 || lines[0]["verdict"] != "blocked" || lines[0]["check"] != c.check {
+				t.Errorf("audit lines = %v, want one blocked line of %s", lines, c.check)
+			}
+		})
+	}
+}
+
+// The judge could only fail, so a cleared call is not sent and claude_p runs once.
+func TestLoopRunExternalWithoutRoomForAnAnswerSendsNothing(t *testing.T) {
+	cases := []struct {
+		name, body string
+		want       api.LoopOutput
+	}{
+		{"claude answers", answered, api.LoopOutput{Backend: "claude_p", Source: "daemon", Text: "a summary", Fallback: "instructions_too_long"}},
+		{"claude fails", "exit 1", api.LoopOutput{Backend: "claude_p", Source: "daemon", Route: RouteClaude, Reason: "failed", Fallback: "instructions_too_long"}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, c.body, egress.BackendExternal)
+
+			res := f.runExternal(t, Request{Prompt: strings.Repeat("p", judgeRoom), Files: []string{"a.go"}})
+			sameOutput(t, res, c.want)
+
+			if _, _, hits := f.llm.last(); hits != 0 {
+				t.Errorf("llm.url got %d requests, want none", hits)
+			}
+
+			if _, _, calls := f.judge.seen(); calls != 0 {
+				t.Errorf("the judge was asked %d times, want never", calls)
+			}
+
+			clearedOnly(t, f.audit)
+
+			if n := f.claudeRuns(t); n != 1 {
+				t.Errorf("claude ran %d times, want exactly once", n)
+			}
+		})
+	}
+}
+
+func TestLoopRunExternalWithRoomForOneByteIsSentAndJudged(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+	f.llm.set(func(m *llmMock) { m.content = "x" })
+
+	res := f.runExternal(t, Request{Prompt: strings.Repeat("p", judgeRoom-1)})
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Text: "x", Model: "real-model", Bytes: judgeRoom - 1,
+		Judge: &api.LoopJudge{Verdict: api.VerdictAccept, Follows: 0.9, Model: "judge-model"}})
+
+	if _, _, hits := f.llm.last(); hits != 1 {
+		t.Errorf("llm.url got %d requests, want 1", hits)
+	}
+
+	if state, _, calls := f.judge.seen(); calls != 1 || len(state) != api.MaxRankState {
+		t.Errorf("judge: %d calls, state of %d bytes; want one call with %d bytes", calls, len(state), api.MaxRankState)
+	}
+
+	if f.claudeRan(t) {
+		t.Error("an accepted external call started claude")
+	}
+}
+
+func TestLoopRunSubagentWithoutRoomForAnAnswerRoutesWithoutAChild(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+
+	res := f.runExternal(t, Request{Prompt: strings.Repeat("p", judgeRoom), Subagent: true})
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "subagent", Fallback: "instructions_too_long"})
+
+	if _, _, hits := f.llm.last(); hits != 0 || f.claudeRan(t) {
+		t.Errorf("a subagent call that is never sent reached llm.url (%d) or claude", hits)
+	}
+
+	clearedOnly(t, f.audit)
+}
+
+// A canceled call cannot clear the gate: it ends as blocked, whatever the length of the instructions.
+func TestLoopRunCanceledWithoutRoomForAnAnswerRoutesToClaude(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	res, err := f.l.Run(ctx, f.eff(egress.BackendExternal), Request{Prompt: strings.Repeat("p", judgeRoom)})
+	if err != nil {
+		t.Fatalf("Run error = %v, want a route result", err)
+	}
+
+	if res.Route != RouteClaude || res.Check == "" || res.Fallback != "" {
+		t.Errorf("Run = %+v, want a blocked route to claude", *res)
+	}
+
+	if _, _, hits := f.llm.last(); hits != 0 || f.claudeRan(t) {
+		t.Errorf("a canceled call reached llm.url (%d) or claude", hits)
 	}
 }

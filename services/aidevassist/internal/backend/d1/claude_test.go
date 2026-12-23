@@ -2,6 +2,7 @@ package d1
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -393,5 +394,164 @@ func TestAskClaudeBackend(t *testing.T) {
 
 	if st := c.Stats(); st.Requests != 1 || st.Hits != 0 || st.Misses != 0 {
 		t.Errorf("stats = %+v", st)
+	}
+}
+
+// longState has n two-byte characters, so that a limit counted in bytes would show.
+func longState(n int) string { return strings.Repeat("ä", n) }
+
+func TestClaudeBackendRefusesAStateOverTheLimit(t *testing.T) {
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{Timeout: 10 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+
+	_, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo)
+	if !errors.Is(err, ErrStateTooLong) || !strings.Contains(err.Error(), "150000") {
+		t.Fatalf("err = %v, want ErrStateTooLong naming 150000", err)
+	}
+
+	if n := len(starts(t, logf)); n != 0 || c.Stats() != (Stats{}) {
+		t.Errorf("%d children, stats %+v: want nothing asked and nothing counted", n, c.Stats())
+	}
+
+	for name, state := range map[string]string{"short": "s", "at the limit": longState(MaxStateRunes)} {
+		if _, _, err := c.Ask(context.Background(), state, yesNo); err != nil {
+			t.Errorf("%s: err = %v, want an answer: the refusal opens no cooldown", name, err)
+		}
+	}
+
+	if n := len(starts(t, logf)); n != 2 {
+		t.Errorf("%d children, want one per answered state", n)
+	}
+}
+
+// The answer to the same input does not depend on the state of the backend.
+func TestClaudeBackendRefusesALongStateDuringTheCooldown(t *testing.T) {
+	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"noul","noul":1.5}}`)
+	c := &Client{Timeout: 10 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+
+	if _, _, err := c.Ask(context.Background(), "s", yesNo); err == nil {
+		t.Fatal("want an error for the invalid answer")
+	}
+
+	if _, _, err := c.Ask(context.Background(), "s", yesNo); !errors.Is(err, ErrCoolingDown) {
+		t.Fatalf("short state: err = %v, want ErrCoolingDown", err)
+	}
+
+	if _, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo); !errors.Is(err, ErrStateTooLong) {
+		t.Errorf("long state: err = %v, want ErrStateTooLong", err)
+	}
+
+	if n := len(starts(t, logf)); n != 1 {
+		t.Errorf("%d children, want 1", n)
+	}
+}
+
+func TestFallbackDoesNotStepInForALongState(t *testing.T) {
+	var calls, checks atomic.Int32
+
+	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
+	defer srv.Close()
+
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), Check: func(context.Context, string) error {
+		checks.Add(1)
+
+		return nil
+	}}
+
+	counts := func(step string, wantCalls, wantChecks int32, wantChildren int) {
+		t.Helper()
+
+		if n := len(starts(t, logf)); calls.Load() != wantCalls || checks.Load() != wantChecks || n != wantChildren {
+			t.Errorf("%s: %d requests, %d checks, %d children; want %d, %d, %d", step, calls.Load(), checks.Load(), n, wantCalls, wantChecks, wantChildren)
+		}
+	}
+
+	_, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo)
+
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusInternalServerError {
+		t.Fatalf("err = %v, want the endpoint's status 500", err)
+	}
+
+	counts("endpoint error", 1, 1, 0)
+
+	if _, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo); !errors.Is(err, ErrCoolingDown) {
+		t.Fatalf("during the cooldown: err = %v, want ErrCoolingDown", err)
+	}
+
+	counts("cooldown", 1, 1, 0)
+
+	// The fallback has no cooldown of its own: a short state is still answered by Claude.
+	if _, _, err := c.Ask(context.Background(), "s", yesNo); err != nil {
+		t.Fatalf("short state: err = %v, want Claude's answer", err)
+	}
+
+	counts("short state", 1, 2, 1)
+
+	if st := c.Stats(); st.Requests != 2 || st.Failures != 1 {
+		t.Errorf("stats = %+v, want 2 requests and the endpoint's failure", st)
+	}
+}
+
+// The endpoint has its own size rule, so a long state reaches it in full.
+func TestEndpointGetsALongStateInFull(t *testing.T) {
+	for name, fallback := range map[string]bool{"without fallback": false, "with fallback": true} {
+		t.Run(name, func(t *testing.T) {
+			var (
+				calls atomic.Int32
+				raw   []byte
+			)
+
+			srv := answering(t, noulAnswer, &calls, &raw)
+			defer srv.Close()
+
+			bin, logf := claudeStandIn(t, "", oneAnswer)
+			c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Fallback: fallback, Claude: decider(bin)}
+			state := longState(MaxStateRunes + 1)
+
+			if _, _, err := c.Ask(context.Background(), state, yesNo); err != nil {
+				t.Fatal(err)
+			}
+
+			var sent struct{ State string }
+			if err := json.Unmarshal(raw, &sent); err != nil {
+				t.Fatal(err)
+			}
+
+			if sent.State != state {
+				t.Errorf("the endpoint got %d bytes, want %d", len(sent.State), len(state))
+			}
+
+			if n := len(starts(t, logf)); calls.Load() != 1 || n != 0 {
+				t.Errorf("%d requests, %d children, want 1 and 0", calls.Load(), n)
+			}
+		})
+	}
+}
+
+func TestClaudeChildGetsTheWholeState(t *testing.T) {
+	dir := t.TempDir()
+	bin, stdin := filepath.Join(dir, "claude"), filepath.Join(dir, "stdin")
+	script := "#!/bin/sh\ncat > " + stdin + "\nprintf '%s' '{\"is_error\":false,\"result\":\"\",\"structured_output\":{\"answers\":" + oneAnswer + "}}'\n"
+
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Client{Timeout: 10 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
+	state := longState(MaxStateRunes)
+
+	if _, _, err := c.Ask(context.Background(), state, yesNo); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := os.ReadFile(stdin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.HasPrefix(string(got), "Text:\n"+state+"\n\nQuestions (JSON):\n") || strings.Contains(string(got), "characters omitted") {
+		t.Errorf("the child got %d bytes without the whole state of %d bytes", len(got), len(state))
 	}
 }

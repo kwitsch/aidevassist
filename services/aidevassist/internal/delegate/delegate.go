@@ -52,7 +52,7 @@ func Gate(ctx context.Context, d Decider, t Thresholds, in api.GateInput) (*api.
 
 	model, answers, err := d.Ask(ctx, in.Text, map[string]d1.Question{"q0": {Type: typeNoul, Instructions: in.Question}})
 	if err != nil {
-		return nil, fmt.Errorf("gate: %w", err)
+		return nil, askError("gate", "text", err)
 	}
 
 	a := answers["q0"]
@@ -90,7 +90,7 @@ func Judge(ctx context.Context, d Decider, in api.JudgeInput) (*api.JudgeOutput,
 
 	model, answers, err := d.Ask(ctx, in.Text, map[string]d1.Question{"q0": {Type: typeScore, Instructions: in.Criterion, Levels: in.Rubric}})
 	if err != nil {
-		return nil, fmt.Errorf("judge: %w", err)
+		return nil, askError("judge", "text", err)
 	}
 
 	a := answers["q0"]
@@ -103,7 +103,17 @@ func Judge(ctx context.Context, d Decider, in api.JudgeInput) (*api.JudgeOutput,
 	return &api.JudgeOutput{Score: *a.Score, Confidence: *a.Confidence, Level: in.Rubric[level], Model: model}, nil
 }
 
-// checkText requires a text that is not blank; its length is bounded by the request body only.
+// askError names the tool of a failed decision. A text too long for the backend is the caller's to fix.
+func askError(tool, field string, err error) error {
+	if errors.Is(err, d1.ErrStateTooLong) {
+		return invalid("%s is longer than %d characters, the most the decision backend claude_p takes", field, d1.MaxStateRunes)
+	}
+
+	return fmt.Errorf("%s: %w", tool, err)
+}
+
+// checkText requires a text that is not blank. Its length is bounded by the request body, and by
+// d1.MaxStateRunes when the decision backend is claude_p, which refuses a longer one (askError).
 func checkText(field, s string) error {
 	if strings.TrimSpace(s) == "" {
 		return invalid("%s must not be blank", field)

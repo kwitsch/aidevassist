@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/secret"
@@ -34,6 +35,10 @@ const (
 
 // ErrCoolingDown is returned while a recent failure keeps the client from calling the endpoint.
 var ErrCoolingDown = errors.New("decision model unavailable (cooling down after an error)")
+
+// ErrStateTooLong is returned when BackendClaudeP is asked about a state longer than MaxStateRunes.
+// Nothing was asked, so it counts as no request and opens no cooldown.
+var ErrStateTooLong = fmt.Errorf("decision model (claude_p): the text is longer than %d characters", MaxStateRunes)
 
 // Decision backends (decide.backend).
 const (
@@ -86,6 +91,7 @@ type Client struct {
 	// Backend is decide.backend: "" or BackendTypesafe asks the endpoint, BackendClaudeP sends every decision to Claude.
 	Backend string
 	// Fallback (decide.fallback = claude_p) answers an HTTP 4xx/5xx of the endpoint through Claude.
+	// It is not used for a state over MaxStateRunes.
 	Fallback bool
 	// Claude runs the decision children (model decide.claude_p.model); needed when Backend is claude_p or Fallback is set.
 	Claude *claudep.Runner
@@ -257,10 +263,19 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 // request answers body through the configured backend. With the typesafe backend and Fallback, an
 // HTTP 4xx/5xx (and the cooldown it opens) is answered by Claude within the time left of Timeout.
 // Check runs first, before the cooldown fallback too: a blocked text must not reach Claude only
-// because the endpoint is down.
+// because the endpoint is down. Claude never gets a shortened state: BackendClaudeP refuses one over
+// MaxStateRunes with ErrStateTooLong, cooldown or not, and the fallback does not step in for it.
 func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, error) {
+	tooLong := utf8.RuneCountInString(body.State) > MaxStateRunes
+	if tooLong && c.Backend == BackendClaudeP {
+		return nil, ErrStateTooLong
+	}
+
+	// Whether Claude may answer for the endpoint.
+	stepIn := c.Fallback && c.Backend != BackendClaudeP && !tooLong
+
 	c.mu.Lock()
-	closed := c.closed()
+	closed := c.closed(stepIn)
 	c.mu.Unlock()
 
 	if closed {
@@ -275,7 +290,7 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 
 	c.mu.Lock()
 	// The cooldown may have changed during the check.
-	if c.closed() {
+	if c.closed(stepIn) {
 		c.mu.Unlock()
 
 		return nil, ErrCoolingDown
@@ -330,7 +345,7 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 		}
 	}
 
-	if c.Fallback && isStatus {
+	if stepIn && isStatus {
 		return c.fallback(ctx, body, start.Add(c.Timeout))
 	}
 
@@ -338,11 +353,10 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 }
 
 // closed reports whether a cooldown keeps the client from answering at all: the backend failed
-// recently and Claude does not step in. It needs mu.
-func (c *Client) closed() bool {
-	viaClaude := c.Backend != BackendClaudeP && c.Fallback && c.downStatus
-
-	return time.Now().Before(c.downTill) && !viaClaude
+// recently and Claude does not answer for it. stepIn says whether Claude may; it does so only in a
+// cooldown that a status opened. It needs mu.
+func (c *Client) closed(stepIn bool) bool {
+	return time.Now().Before(c.downTill) && (!stepIn || !c.downStatus)
 }
 
 // clear runs Check within a Timeout of its own, so that a slow check neither uses up the time of the
