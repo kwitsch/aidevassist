@@ -1,0 +1,317 @@
+package flow
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	gitIdentity = "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false"
+	// gitCommit starts a commit in a script of a test.
+	gitCommit = "git " + gitIdentity + " commit -q "
+)
+
+func writeFile(t *testing.T, root, name, content string) {
+	t.Helper()
+
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, root, name string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(root, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(data)
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+
+	cmd := exec.Command("git", slices.Concat([]string{"-C", dir}, strings.Fields(gitIdentity), args)...)
+	cmd.Env = gitEnv()
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+
+	return strings.TrimSpace(string(out))
+}
+
+// newRepo returns a repository on the branch main with one commit that holds files.
+func newRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runGit(t, root, "init", "-q", "-b", "main")
+
+	for name, content := range files {
+		writeFile(t, root, name, content)
+	}
+
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "commit", "-q", "-m", "start")
+
+	return root
+}
+
+func shell(t *testing.T, dir, script string) {
+	t.Helper()
+
+	cmd := exec.Command("bash", "-ec", script)
+	cmd.Dir, cmd.Env = dir, gitEnv()
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, out)
+	}
+}
+
+func startTree(t *testing.T, root string) *tree {
+	t.Helper()
+
+	return &tree{
+		root: root, head: runGit(t, root, "rev-parse", "HEAD"), branch: "main",
+		strayDir: filepath.Join(t.TempDir(), "stray"),
+		restored: map[string]bool{}, stray: map[string]bool{},
+	}
+}
+
+func checkClean(t *testing.T, root string) {
+	t.Helper()
+
+	if out := runGit(t, root, "status", "--porcelain"); out != "" {
+		t.Errorf("status = %q, want a clean tree", out)
+	}
+}
+
+func checkList(t *testing.T, name string, got, want []string) {
+	t.Helper()
+
+	if !slices.Equal(got, want) {
+		t.Errorf("%s = %q, want %q", name, got, want)
+	}
+}
+
+func TestClean(t *testing.T) {
+	files := map[string]string{
+		".gitignore": ".env\ncache/\nout/\n", ".gitattributes": "# none\n",
+		"a.txt": "a\n", "d/b.txt": "b\n", "s p": "s\n", "q'\"q": "q\n", "n\nl": "n\n", "*": "star\n",
+	}
+
+	cases := []struct {
+		name, script    string
+		restored, stray []string
+	}{
+		{"nothing", "true", nil, nil},
+		{"modified", "echo x >> a.txt", []string{"a.txt"}, nil},
+		{"deleted with its directory", "rm -r d", []string{"d/b.txt"}, nil},
+		{"staged", "echo x >> a.txt; git add a.txt", []string{"a.txt"}, nil},
+		{"staged and modified again", "echo x >> a.txt; git add a.txt; echo y >> a.txt", []string{"a.txt"}, nil},
+		{"git rm", "git rm -q a.txt", []string{"a.txt"}, nil},
+		{"git rm --cached", "git rm -q --cached a.txt", []string{"a.txt"}, nil},
+		{"git add of a new file", "echo n > n; git add n", nil, []string{"n"}},
+		{"intent to add", "echo n > n; git add -N n", nil, []string{"n"}},
+		{"new file in a new directory", "mkdir -p new/x; echo n > new/x/n", nil, []string{"new/x/n"}},
+		{"names", "for f in 's p' \"q'\\\"q\" $'n\\nl' '*'; do echo x >> \"$f\"; echo n > \"$f.new\"; done",
+			[]string{"*", "n\nl", "q'\"q", "s p"}, []string{"*.new", "n\nl.new", "q'\"q.new", "s p.new"}},
+		{"file replaced by a directory", "rm a.txt; mkdir a.txt; echo x > a.txt/x", []string{"a.txt"}, []string{"a.txt/x"}},
+		{"directory replaced by a file", "rm -r d; echo x > d", []string{"d/b.txt"}, []string{"d"}},
+		{"nested repository", "git init -q -b main nested; cd nested; echo x > f; git add f; " + gitCommit + "-m x", nil, []string{"nested/"}},
+		{"new ignored file", "echo x > cache/new; rm cache/new", nil, nil},
+
+		{"rules emptied", ": > .gitignore", []string{".gitignore"}, nil},
+		{"rules deleted", "rm .gitignore", []string{".gitignore"}, nil},
+		{"rules removed from git", "git rm -q -f .gitignore", []string{".gitignore"}, nil},
+		{"rules emptied and a new file", ": > .gitignore; echo n > n", []string{".gitignore"}, []string{"n"}},
+		{"rules extended to hide a file", "echo gen/ >> .gitignore; mkdir gen; echo g > gen/g", []string{".gitignore"}, []string{"gen/g"}},
+		{"new rules that hide a file", "mkdir -p sub/gen; echo gen/ > sub/.gitignore; echo g > sub/gen/g", nil, []string{"sub/.gitignore", "sub/gen/g"}},
+		{"new rules below new rules", "mkdir -p sub/gen; echo gen/ > sub/.gitignore; echo g > sub/gen/.gitignore; echo g > sub/gen/g",
+			nil, []string{"sub/.gitignore", "sub/gen/.gitignore", "sub/gen/g"}},
+		{"new rules that reveal a file", "mkdir sub; echo x > sub/.env; echo '!.env' > sub/.gitignore", nil, []string{"sub/.gitignore"}},
+		{"new rules that ignore themselves", "mkdir c2; echo '*' > c2/.gitignore; echo x > c2/x", nil, nil},
+		{"changed attributes", "echo '* text eol=crlf' > .gitattributes; echo x >> .gitignore; echo x >> a.txt",
+			[]string{".gitattributes", ".gitignore", "a.txt"}, nil},
+		{"new attributes", "echo '* text eol=crlf' > d/.gitattributes; echo x >> d/b.txt", []string{"d/b.txt"}, []string{"d/.gitattributes"}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := newRepo(t, files)
+			writeFile(t, root, ".env", "secret\n")
+			writeFile(t, root, "cache/x", "cached\n")
+
+			tr := startTree(t, root)
+			shell(t, root, c.script)
+
+			restored, moved, err := tr.clean(context.Background())
+			if err != nil || moved {
+				t.Fatalf("moved = %v, err = %v", moved, err)
+			}
+
+			checkList(t, "restored by this command", restored, c.restored)
+			checkList(t, "restored", sortedKeys(tr.restored), c.restored)
+			checkList(t, "stray", sortedKeys(tr.stray), c.stray)
+			checkClean(t, root)
+
+			for name, content := range files {
+				if got := readFile(t, root, name); got != content {
+					t.Errorf("%q = %q, want %q", name, got, content)
+				}
+			}
+
+			if readFile(t, root, ".env") != "secret\n" || readFile(t, root, "cache/x") != "cached\n" {
+				t.Error("an ignored file changed")
+			}
+
+			for _, name := range c.stray {
+				if _, err := os.Lstat(filepath.Join(tr.strayDir, name)); err != nil {
+					t.Errorf("the stray file is gone: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestCleanReplacesEarlierStrays(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	tr := startTree(t, root)
+
+	for _, script := range []string{"echo 1 > n", "echo 2 > n", "mkdir n; echo 3 > n/f", "echo 4 > n"} {
+		shell(t, root, script)
+
+		if _, _, err := tr.clean(context.Background()); err != nil {
+			t.Fatalf("%s: %v", script, err)
+		}
+
+		// The directory the third command left behind is empty; git does not see it.
+		_ = os.Remove(filepath.Join(root, "n")) // absent after the other commands
+	}
+
+	if got := readFile(t, tr.strayDir, "n"); got != "4\n" {
+		t.Errorf("stray = %q, want the last content", got)
+	}
+
+	checkList(t, "stray", sortedKeys(tr.stray), []string{"n", "n/f"})
+}
+
+func TestCleanLeavesAMovedHeadAlone(t *testing.T) {
+	for name, script := range map[string]string{
+		"commit":        "echo x >> a; " + gitCommit + "-a -m x; echo y >> a",
+		"branch switch": "git switch -q -c other; echo y >> a",
+		"detached":      "git switch -q --detach; echo y >> a",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newRepo(t, map[string]string{"a": "a\n"})
+			tr := startTree(t, root)
+			shell(t, root, script)
+
+			before := readFile(t, root, "a")
+
+			restored, moved, err := tr.clean(context.Background())
+			if err != nil || !moved || len(restored) != 0 {
+				t.Fatalf("restored = %q, moved = %v, err = %v", restored, moved, err)
+			}
+
+			if got := readFile(t, root, "a"); got != before {
+				t.Errorf("a = %q, want it untouched", got)
+			}
+		})
+	}
+}
+
+func TestCleanReportsWhatItCannotRestore(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	shell(t, root, "git init -q -b main mod; cd mod; echo a > f; git add f; "+gitCommit+"-m x")
+	shell(t, root, "git add mod; "+gitCommit+"-m mod")
+
+	tr := startTree(t, root)
+	shell(t, root, "echo b > mod/f")
+
+	if _, _, err := tr.clean(context.Background()); err == nil {
+		t.Error("a modified submodule must be an error")
+	}
+}
+
+func TestRestoreTakesNamesLiterally(t *testing.T) {
+	root := newRepo(t, map[string]string{"*": "s\n", "a": "a\n"})
+	tr := startTree(t, root)
+	shell(t, root, "echo x >> '*'; echo x >> a")
+
+	if err := tr.restore(context.Background(), "--worktree", []string{"*"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if readFile(t, root, "*") != "s\n" || readFile(t, root, "a") != "a\nx\n" {
+		t.Error("only the file named * may be restored")
+	}
+}
+
+func TestIgnored(t *testing.T) {
+	root := newRepo(t, map[string]string{".gitignore": "out/\n"})
+
+	check := func(t *testing.T) {
+		t.Helper()
+
+		for name, want := range map[string]bool{"out/x.json": true, "out/": true, "x.json": false, "stray/": false} {
+			if got, err := ignored(context.Background(), root, root+"/"+name); err != nil || got != want {
+				t.Errorf("%s: ignored = %v, err = %v, want %v", name, got, err, want)
+			}
+		}
+	}
+
+	check(t)
+
+	if _, err := ignored(context.Background(), root, "/outside/x"); err == nil || exitCode(err) != 128 {
+		t.Errorf("a path outside: err = %v, want exit code 128", err)
+	}
+
+	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+	t.Setenv("GIT_DIR", "/missing")
+	check(t)
+}
+
+func TestGitErrorsNameTheCommand(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+
+	_, err := git(context.Background(), root, "", "restore", "--source="+strings.Repeat("f", 40), "--", "a")
+	if err == nil || !strings.HasPrefix(err.Error(), "git restore: ") || len(err.Error()) > 500 {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMoveAcross(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "-from/f", "x\n")
+
+	if err := moveAcross(context.Background(), filepath.Join(dir, "-from"), filepath.Join(dir, "to")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFile(t, dir, "to/f"); got != "x\n" {
+		t.Errorf("f = %q", got)
+	}
+
+	if err := moveAcross(context.Background(), filepath.Join(dir, "missing"), filepath.Join(dir, "x")); err == nil {
+		t.Error("a missing source must be an error")
+	}
+}

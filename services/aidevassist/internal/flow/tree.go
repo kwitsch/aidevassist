@@ -1,0 +1,357 @@
+package flow
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	gitTimeout    = 2 * time.Minute
+	maxGitMessage = 300
+	// maxCleanPasses ends the cleaning when a process outside the command's group goes on writing.
+	maxCleanPasses = 10
+)
+
+// git runs one git command in root; args[0] is the subcommand. The error wraps the
+// *exec.ExitError.
+func git(ctx context.Context, root, stdin string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
+
+	global := []string{"-C", root, "--no-optional-locks", "-c", "core.hooksPath=/dev/null"}
+	env := gitEnv()
+
+	// restore is the only subcommand that takes a list of paths; check-ignore refuses the option.
+	if args[0] == "restore" {
+		global = append(global, "--literal-pathspecs")
+
+		for _, arg := range args {
+			// Line ends are converted by the attributes of the source, not by those in the worktree.
+			if source, ok := strings.CutPrefix(arg, "--source="); ok {
+				env = append(env, "GIT_ATTR_SOURCE="+source)
+			}
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
+	cmd.Env = env
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.WaitDelay = time.Second
+	// Ctrl-C in a terminal must not end a restore half way.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	var stdout, stderr bytes.Buffer
+
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg[:min(len(msg), maxGitMessage)])
+	}
+
+	return stdout.String(), nil
+}
+
+// gitEnv is the environment of the session without the variables that redirect git or change how it
+// reads paths.
+func gitEnv() []string {
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+
+	return append(env, "LC_ALL=C")
+}
+
+// exitCode returns the exit code err carries, or -1 when the program did not end by itself.
+func exitCode(err error) int {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+
+	return -1
+}
+
+func splitNul(out string) []string {
+	return slices.DeleteFunc(strings.Split(out, "\x00"), func(s string) bool { return s == "" })
+}
+
+// change is one entry of git status.
+type change struct {
+	code string // two letters: index and worktree
+	path string // relative to the root; an untracked repository ends in "/"
+}
+
+func (c change) untracked() bool { return c.code == "??" }
+
+// inHead reports whether HEAD has the file of a tracked entry.
+func (c change) inHead() bool {
+	switch c.code {
+	case "AA", "AU", "UU", "UD":
+		return true
+	case "UA", "DU", "DD":
+		return false
+	default:
+		return !strings.Contains(c.code, "A")
+	}
+}
+
+// rules reports whether git reads the file from the worktree to decide what it ignores or converts.
+func (c change) rules() bool {
+	base := c.path[strings.LastIndexByte(c.path, '/')+1:]
+
+	return base == ".gitignore" || base == ".gitattributes"
+}
+
+// status lists what differs from HEAD, independently of the user's configuration.
+func status(ctx context.Context, root string) ([]change, error) {
+	out, err := git(ctx, root, "", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none")
+	if err != nil {
+		return nil, err
+	}
+
+	var changes []change
+
+	for _, record := range splitNul(out) {
+		if len(record) < 4 {
+			return nil, fmt.Errorf("git status: unexpected entry %q", record)
+		}
+
+		changes = append(changes, change{code: record[:2], path: record[3:]})
+	}
+
+	return changes, nil
+}
+
+// currentBranch is empty for a detached HEAD.
+func currentBranch(ctx context.Context, root string) (string, error) {
+	out, err := git(ctx, root, "", "branch", "--show-current")
+
+	return strings.TrimSuffix(out, "\n"), err
+}
+
+// ignored reports whether git ignores the absolute path below root. A path that names a directory
+// that does not exist yet ends in "/". Any answer of git but yes and no is an error.
+func ignored(ctx context.Context, root, path string) (bool, error) {
+	_, err := git(ctx, root, "", "check-ignore", "-q", "--", path)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// tree brings the checkout back to its clean start after a command.
+type tree struct {
+	root     string
+	head     string // commit at the start
+	branch   string // branch at the start
+	strayDir string
+	restored map[string]bool // tracked files restored so far
+	stray    map[string]bool // new files moved so far
+}
+
+// clean restores the tracked files a command changed and moves the new files git does not ignore to
+// the stray directory. It returns the files of HEAD it restored. When the command moved HEAD or
+// switched the branch, it touches nothing: a restore would mix two commits.
+func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err error) {
+	if moved, err = t.moved(ctx); err != nil || moved {
+		return nil, moved, err
+	}
+
+	changes, err := status(ctx, t.root)
+	if err != nil || len(changes) == 0 {
+		return nil, false, err
+	}
+
+	var (
+		found  = map[string]bool{}
+		staged []string
+	)
+
+	for _, c := range changes {
+		if c.untracked() {
+			continue
+		}
+
+		staged = append(staged, c.path)
+
+		if c.inHead() {
+			found[c.path] = true
+		}
+	}
+
+	// Afterwards the index is that of HEAD: a file the command only added is untracked.
+	if err := t.restore(ctx, "--staged", staged); err != nil {
+		return nil, false, err
+	}
+
+	if err := t.cleanWorktree(ctx, found); err != nil {
+		return nil, false, err
+	}
+
+	left, err := status(ctx, t.root)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if len(left) > 0 {
+		return nil, false, fmt.Errorf("%d entries could not be restored, the first is %q", len(left), left[0].path)
+	}
+
+	maps.Copy(t.restored, found)
+
+	return sortedKeys(found), false, nil
+}
+
+// cleanWorktree works in passes, because the rule files in the worktree decide which files git
+// reports: a changed .gitignore can reveal the user's ignored files or hide new ones. No other new
+// file is moved before the rules are those of the start.
+func (t *tree) cleanWorktree(ctx context.Context, found map[string]bool) error {
+	for range maxCleanPasses {
+		changes, err := status(ctx, t.root)
+		if err != nil {
+			return err
+		}
+
+		var tracked, trackedRules, untracked, untrackedRules []string
+
+		for _, c := range changes {
+			switch {
+			case c.untracked():
+				untracked = append(untracked, c.path)
+
+				if c.rules() {
+					untrackedRules = append(untrackedRules, c.path)
+				}
+			default:
+				found[c.path] = true
+				tracked = append(tracked, c.path)
+
+				if c.rules() {
+					trackedRules = append(trackedRules, c.path)
+				}
+			}
+		}
+
+		switch {
+		case len(trackedRules) > 0:
+			err = t.restore(ctx, "--worktree", trackedRules)
+		case len(untrackedRules) > 0:
+			err = t.moveAll(ctx, untrackedRules)
+		default:
+			// Moving comes first: a new file may stand where a tracked one belongs.
+			if err := t.moveAll(ctx, untracked); err != nil {
+				return err
+			}
+
+			return t.restore(ctx, "--worktree", tracked)
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil // the caller reads the status again and reports what is left
+}
+
+// moved reports whether HEAD or the branch is another one than at the start.
+func (t *tree) moved(ctx context.Context) (bool, error) {
+	head, err := git(ctx, t.root, "", "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil && exitCode(err) != 1 {
+		return false, err
+	}
+
+	branch, err := currentBranch(ctx, t.root)
+	if err != nil {
+		return false, err
+	}
+
+	return strings.TrimSpace(head) != t.head || branch != t.branch, nil
+}
+
+// restore restores paths from the start commit; where is --staged or --worktree.
+func (t *tree) restore(ctx context.Context, where string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+
+	_, err := git(ctx, t.root, strings.Join(paths, "\x00"), "restore", where, "--source="+t.head, "--pathspec-from-file=-", "--pathspec-file-nul")
+
+	return err
+}
+
+func (t *tree) moveAll(ctx context.Context, paths []string) error {
+	for _, path := range paths {
+		if err := t.move(ctx, path); err != nil {
+			return fmt.Errorf("move the new file %q to %s: %w", path, t.strayDir, err)
+		}
+
+		t.stray[path] = true
+	}
+
+	return nil
+}
+
+// move moves one untracked entry to the stray directory and replaces an earlier one of that name.
+func (t *tree) move(ctx context.Context, path string) error {
+	name := strings.TrimSuffix(path, "/")
+	from, to := filepath.Join(t.root, name), filepath.Join(t.strayDir, name)
+
+	// An earlier stray file or link may stand where this one needs a directory.
+	for i, r := range name {
+		if r != '/' {
+			continue
+		}
+
+		parent := filepath.Join(t.strayDir, name[:i])
+		if info, err := os.Lstat(parent); err == nil && !info.IsDir() {
+			if err := os.Remove(parent); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		return err
+	}
+
+	if err := os.RemoveAll(to); err != nil {
+		return err
+	}
+
+	err := os.Rename(from, to)
+	if errors.Is(err, syscall.EXDEV) {
+		return moveAcross(ctx, from, to)
+	}
+
+	return err
+}
+
+// moveAcross moves a file, link or directory to another file system.
+func moveAcross(ctx context.Context, from, to string) error {
+	if out, err := exec.CommandContext(ctx, "mv", "--", from, to).CombinedOutput(); err != nil {
+		return fmt.Errorf("mv: %w: %s", err, strings.TrimSpace(string(out[:min(len(out), maxGitMessage)])))
+	}
+
+	return nil
+}
+
+// sortedKeys never returns nil: an empty list is [] in the output.
+func sortedKeys(set map[string]bool) []string {
+	return append([]string{}, slices.Sorted(maps.Keys(set))...)
+}
