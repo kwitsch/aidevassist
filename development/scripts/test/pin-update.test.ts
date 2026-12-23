@@ -183,3 +183,27 @@ test.each(REFUSED)("%s -> exit 1 with an ::error::, file unchanged", (_name, run
 
   assert.equal(run.after, run.before);
 });
+
+function mergeOfNeighbours() {
+  const dir = mkdtempSync(path.join(box.root, "merge-"));
+  const base = setPin(rgAt("9.9.9"), "CBM_VERSION", "0.9.0");
+
+  writeFileSync(path.join(dir, "base"), base);
+
+  writeFileSync(path.join(dir, "rg"), withPins(base, "RG", "10.0.0", RG_AMD64, RG_ARM64));
+
+  writeFileSync(path.join(dir, "cbm"), update("codebase-memory-mcp", { before: base, releases: [release("v0.10.0")] }).after);
+
+  return spawnSync("git", ["merge-file", "-p", "rg", "base", "cbm"], { cwd: dir, encoding: "utf8" });
+}
+
+const merged = mergeOfNeighbours();
+
+test("the updates of two neighbouring tools merge without a conflict", () => {
+  assert.equal(merged.status, 0, merged.stderr);
+
+  assert.equal(
+    merged.stdout,
+    withPins(withPins(real, "RG", "10.0.0", RG_AMD64, RG_ARM64), "CBM", "0.10.0", `${CBM_DIR}/codebase-memory-mcp-linux-amd64-portable.tar.gz`, `${CBM_DIR}/codebase-memory-mcp-linux-arm64-portable.tar.gz`),
+  );
+});
