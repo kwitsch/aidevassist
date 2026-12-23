@@ -23,7 +23,7 @@ const (
 	// MaxItemLength bounds one rank item, in bytes.
 	MaxItemLength = 4000
 	// MaxRankState bounds the state rank builds (criterion and item lines), in bytes; it stays below
-	// the 150000 characters a claude decision child sees uncut.
+	// the 150000 characters over which a claude decision child is refused.
 	MaxRankState = 100_000
 	// MaxChoiceOptions is the largest number of options of a choice question.
 	MaxChoiceOptions = 255

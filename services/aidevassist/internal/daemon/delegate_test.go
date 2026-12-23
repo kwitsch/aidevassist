@@ -436,3 +436,39 @@ func TestDelegateEndpointReasonGoesToTheCallerOnly(t *testing.T) {
 		t.Errorf("log = %q, want the status without the endpoint's text", got)
 	}
 }
+
+func TestDelegateRefusesATextTooLongForClaude(t *testing.T) {
+	bin, logf := fakeDelegateClaude(t)
+	in := start(t, decideConfig("http://127.0.0.1:1", bin))
+	repo := repoWithCommit(t)
+	long := strings.Repeat("ä", 150_001)
+
+	judge, decide := sampleJudge, sampleChoice
+	judge.Text, decide.State = long, long
+
+	cases := map[string]struct {
+		field string
+		body  any
+	}{
+		"/v1/delegate/gate":  {"text", delegateReq(repo, gateWith(long))},
+		"/v1/delegate/judge": {"text", delegateReq(repo, judge)},
+		"/v1/decide":         {"state", delegateReq(repo, decide)},
+	}
+
+	for path, tc := range cases {
+		want := api.Error{Code: api.CodeBadRequest, Message: tc.field + " is longer than 150000 characters, the most the decision backend claude_p takes"}
+		if code, e := in.failed(t, path, tc.body); code != http.StatusBadRequest || e.Code != want.Code || e.Message != want.Message {
+			t.Errorf("%s: %d %+v, want 400 %+v", path, code, e, want)
+		}
+	}
+
+	if _, err := os.Stat(logf); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("child log: %v, want no child", err)
+	}
+
+	// The refusals opened no cooldown, and exactly 150000 characters are answered.
+	var out api.GateOutput
+	if code := in.post(t, "/v1/delegate/gate", delegateReq(repo, gateWith(strings.Repeat("ä", 150_000))), &out); code != http.StatusOK || out.Verdict != api.VerdictAccept {
+		t.Errorf("at the limit: %d %+v, want 200 accept", code, out)
+	}
+}

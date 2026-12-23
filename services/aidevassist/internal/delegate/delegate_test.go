@@ -198,3 +198,42 @@ func TestJudgeWrapsDeciderErrors(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestATextTooLongForTheBackendIsAnInputError(t *testing.T) {
+	cases := map[string]struct {
+		field string
+		ask   func(d Decider) error
+	}{
+		"gate": {"text", func(d Decider) error {
+			_, err := Gate(context.Background(), d, Thresholds{Accept: 0.85, Reject: 0.35}, api.GateInput{Question: "q", Text: "t"})
+
+			return err
+		}},
+		"judge": {"text", func(d Decider) error {
+			_, err := Judge(context.Background(), d, api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", "b"}})
+
+			return err
+		}},
+		"decide": {"state", func(d Decider) error {
+			_, err := Decide(context.Background(), d, api.DecideInput{State: "s", Type: "noul", Instructions: "i"})
+
+			return err
+		}},
+	}
+
+	for tool, tc := range cases {
+		t.Run(tool, func(t *testing.T) {
+			var inErr *InputError
+
+			err := tc.ask(&fakeDecider{err: d1.ErrStateTooLong})
+			if want := tc.field + " is longer than 150000 characters, the most the decision backend claude_p takes"; !errors.As(err, &inErr) || inErr.Msg != want {
+				t.Errorf("err = %v, want the InputError %q", err, want)
+			}
+
+			err = tc.ask(&fakeDecider{err: d1.ErrCoolingDown})
+			if want := tool + ": decision model unavailable (cooling down after an error)"; !errors.Is(err, d1.ErrCoolingDown) || errors.As(err, &inErr) || err.Error() != want {
+				t.Errorf("cooldown: err = %v, want %q", err, want)
+			}
+		})
+	}
+}

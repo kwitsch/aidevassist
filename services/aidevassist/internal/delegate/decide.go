@@ -3,7 +3,6 @@ package delegate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -25,7 +24,7 @@ func Decide(ctx context.Context, d Decider, in api.DecideInput) (*api.DecideOutp
 
 	model, answers, err := d.Ask(ctx, in.State, map[string]d1.Question{"q0": q})
 	if err != nil {
-		return nil, fmt.Errorf("decide: %w", err)
+		return nil, askError("decide", "state", err)
 	}
 
 	a, ok := answers["q0"]

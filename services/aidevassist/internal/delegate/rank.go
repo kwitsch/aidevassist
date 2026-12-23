@@ -60,8 +60,8 @@ func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, er
 }
 
 // checkRank validates a rank input and returns the levels to ask with. The built state is capped at
-// api.MaxRankState bytes: bytes are at least characters, so the claude path never cuts an item line
-// whose question still asks for an answer.
+// api.MaxRankState bytes: bytes are at least characters, so the claude path never refuses it for its
+// length.
 func checkRank(in api.RankInput) ([]string, error) {
 	if err := checkInstruction("criterion", in.Criterion); err != nil {
 		return nil, err
