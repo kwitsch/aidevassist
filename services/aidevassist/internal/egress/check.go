@@ -46,25 +46,35 @@ func (g *Gate) Check(ctx context.Context, eff *api.EffectiveConfig, p Payload) (
 	}
 
 	cleared, blocked := g.checks(ctx, eff.Home, p, &entry)
+	if blocked = g.conclude(entry, blocked); blocked != nil {
+		return nil, blocked
+	}
+
+	cleared.entry = entry
+
+	return cleared, nil
+}
+
+// conclude writes the audit line of a finished check and returns the block that applies: the given
+// one, or one of its own when the line of a cleared call cannot be written.
+func (g *Gate) conclude(entry auditEntry, blocked *Blocked) *Blocked {
 	if blocked != nil {
 		entry.Verdict, entry.Check = "blocked", blocked.Check
 		if err := g.writeAudit(entry); err != nil {
 			log.Printf("egress: audit of a blocked call: %v", err)
 		}
 
-		return nil, blocked
+		return blocked
 	}
 
 	entry.Verdict = "allowed"
 	if err := g.writeAudit(entry); err != nil {
 		log.Printf("egress: audit: %v", err)
 
-		return nil, &Blocked{Check: "audit", Reason: "the egress audit could not be written"}
+		return &Blocked{Check: "audit", Reason: "the egress audit could not be written"}
 	}
 
-	cleared.entry = entry
-
-	return cleared, nil
+	return nil
 }
 
 // Sent records the outcome of a cleared call: a second audit line like the allowed one, with the

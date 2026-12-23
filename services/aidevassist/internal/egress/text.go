@@ -2,7 +2,6 @@ package egress
 
 import (
 	"context"
-	"log"
 	"slices"
 	"sync"
 
@@ -32,20 +31,9 @@ func (g *Gate) CheckText(ctx context.Context, text string) error {
 		blocked = g.scanShared(ctx, text)
 	}
 
-	if blocked != nil {
-		entry.Verdict, entry.Check = "blocked", blocked.Check
-		if err := g.writeAudit(entry); err != nil {
-			log.Printf("egress: audit of a blocked call: %v", err)
-		}
-
+	// A nil *Blocked must not become a non-nil error.
+	if blocked = g.conclude(entry, blocked); blocked != nil {
 		return blocked
-	}
-
-	entry.Verdict = "allowed"
-	if err := g.writeAudit(entry); err != nil {
-		log.Printf("egress: audit: %v", err)
-
-		return &Blocked{Check: "audit", Reason: "the egress audit could not be written"}
 	}
 
 	return nil
