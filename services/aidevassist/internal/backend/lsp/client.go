@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"io"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -29,11 +30,16 @@ type Spec struct {
 	Root string
 	// Env is added to the minimal environment of the process (PATH, HOME).
 	Env []string
+	// Files lists the project's files the server should hear about when they change, relative to Root
+	// (see Watched). Without it the server only learns of changes to the files it is asked about.
+	Files func(ctx context.Context) ([]string, error)
+	// OpenChanged is for a server without file events: changed files are opened instead.
+	OpenChanged bool
 	// MaxOpenDocuments caps documents opened in the server; the least recently used one is closed.
 	MaxOpenDocs int
 	// InitOptions go into initializationOptions of the initialize request.
 	InitOptions any
-	// Label is shown in the pool's snapshot, for example which tsserver the server uses.
+	// Label is shown in the pool's snapshot, for example the package it comes from.
 	Label string
 	// StopGrace is the time between SIGTERM and SIGKILL when stopping. Default 5 s.
 	StopGrace time.Duration
@@ -88,6 +94,9 @@ type Client struct {
 	mu   sync.Mutex
 	docs map[string]*doc
 
+	treeMu sync.Mutex
+	tree   tree
+
 	// progress holds the tokens of work the server reports as running (project loading).
 	pmu      sync.Mutex
 	progress map[string]bool
@@ -127,6 +136,25 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 		spec.MaxOpenDocs = 64
 	}
 
+	// The first state of the files is read before the server reads any, so that no change is missed;
+	// it runs next to the locate command, which takes longer.
+	first := make(chan tree, 1)
+
+	go func() {
+		t := tree{at: time.Now()}
+
+		if spec.Files != nil {
+			files, err := spec.scan(ctx)
+			if err != nil {
+				log.Printf("language server for %s: list files: %v", spec.Root, err)
+			}
+
+			t.files = files
+		}
+
+		first <- t
+	}()
+
 	if spec.Serve != nil {
 		path, err := locate(ctx, spec)
 		if err != nil {
@@ -163,6 +191,8 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 	}()
 
 	c.conn = NewConn(pipes{Reader: stdout, Writer: stdin, closers: []io.Closer{stdin}}, c.handle)
+
+	c.tree = <-first
 
 	if err := c.initialize(ctx); err != nil {
 		c.Stop()
@@ -231,6 +261,9 @@ func (c *Client) initialize(ctx context.Context) error {
 		},
 		"general": map[string]any{"positionEncodings": []string{"utf-16"}},
 		"window":  map[string]any{"workDoneProgress": true},
+		"workspace": map[string]any{
+			"didChangeWatchedFiles": map[string]any{"dynamicRegistration": true, "relativePatternSupport": true},
+		},
 	}
 
 	params := map[string]any{
@@ -420,6 +453,8 @@ func (c *Client) at(path string, line, char int) map[string]any {
 }
 
 func (c *Client) locations(ctx context.Context, method string, pos Position, extra map[string]any) ([]Location, error) {
+	c.refresh(ctx)
+
 	if err := c.sync(pos.Path); err != nil {
 		return nil, err
 	}
@@ -436,7 +471,7 @@ func (c *Client) locations(ctx context.Context, method string, pos Position, ext
 		return nil, err
 	}
 
-	return parseLocations(raw), nil
+	return existing(parseLocations(raw)), nil
 }
 
 // Definition returns where the symbol at pos is defined.
@@ -564,6 +599,8 @@ func (c *Client) Outgoing(ctx context.Context, pos Position) ([]Call, error) {
 }
 
 func (c *Client) calls(ctx context.Context, pos Position, method, end string) ([]Call, error) {
+	c.refresh(ctx)
+
 	if err := c.sync(pos.Path); err != nil {
 		return nil, err
 	}

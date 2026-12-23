@@ -114,11 +114,10 @@ func TestRgLimitKey(t *testing.T) {
 
 func TestLanguageServerKeys(t *testing.T) {
 	cases := map[string]struct{ def, lo, hi int64 }{
-		"explore.limits.lsp_instances":                  {6, 1, 16},
-		"explore.lsp.typescript.max_tsserver_memory_mb": {4096, 256, 65536},
-		"explore.lsp.cold_start_timeout_ms":             {60000, 1000, 600000},
-		"explore.lsp.idle_shutdown_ms":                  {600000, 1000, 86400000},
-		"explore.lsp.max_open_documents":                {64, 1, 1024},
+		"explore.limits.lsp_instances":      {6, 1, 16},
+		"explore.lsp.cold_start_timeout_ms": {60000, 1000, 600000},
+		"explore.lsp.idle_shutdown_ms":      {600000, 1000, 86400000},
+		"explore.lsp.max_open_documents":    {64, 1, 1024},
 	}
 
 	for name, want := range cases {
@@ -126,13 +125,6 @@ func TestLanguageServerKeys(t *testing.T) {
 		if !ok || k.Class != Strict || k.Default != want.def || k.Min != want.lo || k.Max != want.hi {
 			t.Errorf("%s = %+v, %v; want a strict key, default %d, range %d..%d", name, k, ok, want.def, want.lo, want.hi)
 		}
-	}
-}
-
-func TestTSServerPathKeyDefaultsToAutomatic(t *testing.T) {
-	k, ok := Lookup("explore.lsp.typescript.tsserver_path")
-	if !ok || k.Class != Strict || k.Default != "" {
-		t.Errorf("key = %+v, %v; want a strict key with an empty default (automatic)", k, ok)
 	}
 }
 
@@ -227,9 +219,8 @@ func TestTokenFileKeysAreOptionalStrictPaths(t *testing.T) {
 
 func TestNPXLaunchKeys(t *testing.T) {
 	cases := map[string]string{
-		"explore.bin.npx":                           "npx",
-		"explore.lsp.typescript.package":            "typescript-language-server@6",
-		"explore.lsp.typescript.typescript_package": "typescript@5",
+		"explore.bin.npx":                "npx",
+		"explore.lsp.typescript.package": "typescript@7",
 	}
 
 	for name, def := range cases {

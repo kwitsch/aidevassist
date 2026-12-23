@@ -84,9 +84,19 @@ func (g ExecGit) Tracked(ctx context.Context, dir string, paths []string) (map[s
 	return set, nil
 }
 
+// Worktree returns the names of all files below dir that git does not ignore, tracked or not,
+// relative to it. A tracked file that was deleted is still listed.
+func (g ExecGit) Worktree(ctx context.Context, dir string) ([]string, error) {
+	return g.list(ctx, dir, "--cached", "--others", "--exclude-standard")
+}
+
 // Files returns the names git tracks below dir, relative to it, in git's order.
 func (g ExecGit) Files(ctx context.Context, dir string) ([]string, error) {
-	out, err := g.runFor(ctx, trackedTimeout, dir, "ls-files", "-z", "--cached")
+	return g.list(ctx, dir, "--cached")
+}
+
+func (g ExecGit) list(ctx context.Context, dir string, flags ...string) ([]string, error) {
+	out, err := g.runFor(ctx, trackedTimeout, dir, append([]string{"ls-files", "-z"}, flags...)...)
 	if err != nil {
 		return nil, err
 	}

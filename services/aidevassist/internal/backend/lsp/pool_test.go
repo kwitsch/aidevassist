@@ -331,7 +331,7 @@ func TestPoolKeepsOneServerPerLanguage(t *testing.T) {
 	}
 }
 
-// tsserver runs as a child of the language server: the memory of an instance is that of its group.
+// A language server may start children, `go run` for example is only the parent of gopls: the memory of an instance is that of its group.
 func TestSnapshotCountsTheMemoryOfChildren(t *testing.T) {
 	alone, dir := newPool(t, nil, nil)
 	l, _ := acquire(t, alone, dir())
