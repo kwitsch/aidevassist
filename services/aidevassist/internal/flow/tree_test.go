@@ -135,7 +135,9 @@ func TestClean(t *testing.T) {
 		{"names", "for f in 's p' \"q'\\\"q\" $'n\\nl' '*'; do echo x >> \"$f\"; echo n > \"$f.new\"; done",
 			[]string{"*", "n\nl", "q'\"q", "s p"}, []string{"*.new", "n\nl.new", "q'\"q.new", "s p.new"}},
 		{"file replaced by a directory", "rm a.txt; mkdir a.txt; echo x > a.txt/x", []string{"a.txt"}, []string{"a.txt/x"}},
+		{"file replaced by a staged directory", "rm a.txt; mkdir a.txt; echo x > a.txt/x; git add -A", []string{"a.txt"}, []string{"a.txt/x"}},
 		{"directory replaced by a file", "rm -r d; echo x > d", []string{"d/b.txt"}, []string{"d"}},
+		{"directory replaced by a staged file", "rm -r d; echo x > d; git add -A", []string{"d/b.txt"}, []string{"d"}},
 		{"nested repository", "git init -q -b main nested; cd nested; echo x > f; git add f; " + gitCommit + "-m x", nil, []string{"nested/"}},
 		{"new ignored file", "echo x > cache/new; rm cache/new", nil, nil},
 
