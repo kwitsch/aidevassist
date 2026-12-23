@@ -2,10 +2,17 @@ package lens
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -219,4 +226,225 @@ func mapRanges(ctx context.Context, ranges []projcfg.LineRange, m mapper) (found
 	}
 
 	return found, outside
+}
+
+// maxScanned is the size of the largest file that is read for its declaration lines, as for rg.
+const maxScanned = 2 << 20
+
+// plural counts things: one is the noun, with its verb where needed, for a count of one.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// leftOut counts the parts of a diff that yield no traced symbol, for the gaps.
+type leftOut struct {
+	// more are symbols and files the files behind the symbol limit.
+	more, files int
+	// unread are the files the time did not suffice for, ended says why.
+	unread int
+	ended  error
+	// plain are files without symbols, example is the first of them.
+	plain   int
+	example string
+	deleted int
+	outside int
+	// cause is the first reason why declaration lines replaced a language server.
+	cause error
+}
+
+func (o *leftOut) addPlain(rel string) {
+	if o.plain == 0 {
+		o.example = rel
+	}
+
+	o.plain++
+}
+
+func (o *leftOut) cut() bool { return o.more+o.files+o.unread > 0 }
+
+// gaps names what was left out. A deadline of the language server is half of the lens timeout.
+func (o *leftOut) gaps(p Params) []string {
+	var out []string
+
+	add := func(gap string) { out = append(out, clip(gap)) }
+
+	if o.cause != nil {
+		why := shortCause(o.cause, p.Timeout)
+		if errors.Is(o.cause, context.DeadlineExceeded) {
+			why = fmt.Sprintf("no answer within %d ms", (p.Timeout / 2).Milliseconds())
+		}
+
+		add("language server unavailable: " + why + "; symbols taken from declaration lines")
+	}
+
+	if o.more+o.files > 0 {
+		var rest string
+
+		switch {
+		case o.files == 0:
+			rest = plural(o.more, "more was left out", "more were left out")
+		case o.more == 0:
+			rest = plural(o.files, "file was left out", "files were left out")
+		default:
+			rest = fmt.Sprintf("%d more and %s were left out", o.more, plural(o.files, "file", "files"))
+		}
+
+		add("only the first " + plural(p.EvidenceLimit, "changed symbol was traced", "changed symbols were traced") + "; " + rest)
+	}
+
+	if o.unread > 0 {
+		add(plural(o.unread, "changed file was not read: ", "changed files were not read: ") + reason(o.ended, p.Timeout))
+	}
+
+	if o.plain > 0 {
+		add(plural(o.plain, "changed file", "changed files") + " without symbols to trace, such as " + o.example)
+	}
+
+	if o.deleted > 0 {
+		add(plural(o.deleted, "deleted file: what used it is not traced", "deleted files: what used them is not traced"))
+	}
+
+	if o.outside > 0 {
+		add(plural(o.outside, "changed place outside any symbol", "changed places outside any symbol"))
+	}
+
+	return out
+}
+
+// hasDeclarations reports whether a file type has symbols that a language server or the declaration
+// scan can name.
+func hasDeclarations(rel string) bool {
+	switch filepath.Ext(rel) {
+	case ".py", ".pyi", ".bats":
+		return true
+	}
+
+	_, ok := lsp.LanguageOf(rel)
+
+	return ok
+}
+
+// changedSymbols returns the symbols that a diff touches, at most p.EvidenceLimit, files in the given
+// order with tests last: nothing calls a test function. partial is true when declaration lines
+// replaced a language server or the time was up. The gaps go to res, and res.Truncated says that
+// symbols or files were left out.
+func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.ChangedFile, res *api.LensResult, st *Stats) (syms []changedSymbol, partial bool) {
+	langs := &languages{prov: e.LSP, root: p.Root}
+
+	defer func() {
+		st.LSP, st.Cold = st.LSP || langs.used(), st.Cold || langs.cold
+		langs.close()
+
+		if langs.used() {
+			res.Backends = append(res.Backends, backendLSP)
+		}
+	}()
+
+	// Half of the time stays for the graph.
+	srvCtx, cancel := context.WithTimeout(ctx, p.Timeout/2)
+	defer cancel()
+
+	files = slices.Clone(files)
+	sort.SliceStable(files, func(i, j int) bool { return !isTest(files[i].Path) && isTest(files[j].Path) })
+
+	var left leftOut
+
+	for _, f := range files {
+		switch {
+		case f.Deleted:
+			left.deleted++
+
+			continue
+		case !hasDeclarations(f.Path) || !regularFile(p.Root, f.Path):
+			left.addPlain(f.Path)
+
+			continue
+		case len(syms) >= p.EvidenceLimit:
+			left.files++
+
+			continue
+		}
+
+		m, cause, err := e.mapperOf(srvCtx, p, langs, f.Path)
+
+		if ctx.Err() != nil {
+			left.unread, left.ended = left.unread+1, ctx.Err()
+
+			continue
+		}
+
+		if err != nil {
+			left.addPlain(f.Path)
+
+			continue
+		}
+
+		if cause != nil {
+			partial = true
+
+			if left.cause == nil {
+				left.cause = cause
+			}
+		}
+
+		found, outside := mapRanges(ctx, f.Lines, m)
+		room := min(len(found), p.EvidenceLimit-len(syms))
+		syms = append(syms, found[:room]...)
+		left.more += len(found) - room
+		left.outside += outside
+	}
+
+	res.Gaps = append(res.Gaps, left.gaps(p)...)
+	res.Truncated = left.cut()
+
+	return syms, partial || left.unread > 0
+}
+
+// mapperOf prepares the lookup of lines in a file: with the outline of its language server, else
+// with its declaration lines, and then cause says why. err means the file cannot be read.
+func (e *Env) mapperOf(ctx context.Context, p Params, langs *languages, rel string) (m mapper, cause, err error) {
+	path := filepath.Join(p.Root, rel)
+	cause = noServer(rel)
+
+	if e.LSP != nil {
+		var syms []lsp.Symbol
+
+		if cause = ctx.Err(); cause == nil {
+			syms, cause = langs.DocumentSymbols(ctx, path)
+		}
+
+		if cause == nil {
+			return outlineMapper(rel, syms), nil, nil
+		}
+	}
+
+	lines, err := readLines(path)
+	if err != nil {
+		return mapper{}, cause, err
+	}
+
+	return declarationMapper(rel, lines), cause, nil
+}
+
+func readLines(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxScanned+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) > maxScanned {
+		return nil, errors.New("the file is too large to scan")
+	}
+
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), nil
 }

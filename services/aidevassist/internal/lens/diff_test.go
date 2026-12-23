@@ -2,11 +2,16 @@ package lens
 
 import (
 	"context"
+	"errors"
 	"math"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -127,5 +132,179 @@ func TestMapRanges(t *testing.T) {
 		if !reflect.DeepEqual(found, c.want) || outside != c.outside {
 			t.Errorf("%s: %+v, %d outside; want %+v, %d", c.name, found, outside, c.want, c.outside)
 		}
+	}
+}
+
+// whole is an untracked file: every line changed.
+func whole(rel string) projcfg.ChangedFile {
+	return projcfg.ChangedFile{Path: rel, Lines: []projcfg.LineRange{{First: 1, Last: math.MaxInt}}}
+}
+
+func symbolNames(syms []changedSymbol) []string {
+	names := []string{}
+	for _, s := range syms {
+		names = append(names, s.Name)
+	}
+
+	return names
+}
+
+// functions is an outline of one-line functions, one per line from the top.
+func functions(names ...string) []lsp.Symbol {
+	var out []lsp.Symbol
+	for i, name := range names {
+		out = append(out, lsp.Symbol{Name: name, Kind: kindFunction, Line: i, EndLine: i})
+	}
+
+	return out
+}
+
+func TestChangedSymbolsAsksForAbsolutePathsAndTakesTestsLast(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a_test.go": "x\n", "a.go": "x\ny\n"})
+	lang := &fakeLanguage{byPath: map[string][]lsp.Symbol{abs(root, "a.go"): functions("One", "Two"), abs(root, "a_test.go"): functions("TestOne")}}
+
+	var (
+		res api.LensResult
+		st  Stats
+	)
+
+	syms, partial := (&Env{LSP: &fakeProvider{lang: lang}}).changedSymbols(context.Background(), langParams(root), []projcfg.ChangedFile{whole("a_test.go"), whole("a.go")}, &res, &st)
+
+	want := []changedSymbol{{"a.go", "One", 1, 1}, {"a.go", "Two", 2, 2}, {"a_test.go", "TestOne", 1, 1}}
+	if !reflect.DeepEqual(syms, want) || partial || res.Truncated || len(res.Gaps) != 0 {
+		t.Errorf("symbols %+v, partial %v, result %+v; want %+v", syms, partial, res, want)
+	}
+
+	if !slices.Equal(lang.outlined, []string{abs(root, "a.go"), abs(root, "a_test.go")}) {
+		t.Errorf("asked for %q, want absolute paths", lang.outlined)
+	}
+
+	if !st.LSP || !st.Cold || lang.released != 1 || !slices.Equal(res.Backends, []string{"lsp"}) {
+		t.Errorf("stats %+v, released %d, backends %v; want one cold server, given back", st, lang.released, res.Backends)
+	}
+}
+
+func TestChangedSymbolsStopsAtTheLimit(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.go": "x\n", "b.go": "x\n", "c.go": "x\n"})
+	lang := &fakeLanguage{byPath: map[string][]lsp.Symbol{abs(root, "a.go"): functions("One", "Two", "Three")}}
+	files := []projcfg.ChangedFile{whole("a.go"), whole("b.go"), whole("c.go")}
+
+	cases := []struct {
+		limit int
+		files []projcfg.ChangedFile
+		gap   string
+	}{
+		{2, files, "only the first 2 changed symbols were traced; 1 more and 2 files were left out"},
+		{1, files[:1], "only the first 1 changed symbol was traced; 2 more were left out"},
+		{3, files[:2], "only the first 3 changed symbols were traced; 1 file was left out"},
+		{3, files[:1], ""},
+	}
+
+	for _, c := range cases {
+		var (
+			res api.LensResult
+			st  Stats
+		)
+
+		p := langParams(root)
+		p.EvidenceLimit = c.limit
+		lang.outlined = nil
+
+		syms, _ := (&Env{LSP: &fakeProvider{lang: lang}}).changedSymbols(context.Background(), p, c.files, &res, &st)
+
+		if len(syms) != c.limit || strings.Join(res.Gaps, "|") != c.gap || res.Truncated != (c.gap != "") {
+			t.Errorf("limit %d: %v, result %+v; want the gap %q", c.limit, symbolNames(syms), res, c.gap)
+		}
+
+		if len(lang.outlined) != 1 {
+			t.Errorf("limit %d: read %q, want only the first file", c.limit, lang.outlined)
+		}
+	}
+}
+
+func TestChangedSymbolsCountsWhatItCannotTrace(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.go": "x\n", "docs/a.md": "# a\n", "b.yml": "a: 1\n"})
+	if err := os.Symlink("a.go", abs(root, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	lang := &fakeLanguage{byPath: map[string][]lsp.Symbol{abs(root, "a.go"): functions("One")}}
+
+	var (
+		res api.LensResult
+		st  Stats
+	)
+
+	syms, partial := (&Env{LSP: &fakeProvider{lang: lang}}).changedSymbols(context.Background(), langParams(root), []projcfg.ChangedFile{
+		whole("docs/a.md"), whole("b.yml"), whole("link.go"),
+		{Path: "gone.go", Deleted: true}, {Path: "old.go", Deleted: true},
+		{Path: "a.go", Lines: []projcfg.LineRange{{First: 1, Last: 3}, {First: 5, Last: 6}, {First: 9, Last: 9}}},
+	}, &res, &st)
+
+	want := []string{
+		"3 changed files without symbols to trace, such as docs/a.md",
+		"2 deleted files: what used them is not traced",
+		"2 changed places outside any symbol",
+	}
+
+	if !slices.Equal(symbolNames(syms), []string{"One"}) || partial || res.Truncated || !slices.Equal(res.Gaps, want) {
+		t.Errorf("symbols %+v, partial %v, result %+v; want the gaps %q", syms, partial, res, want)
+	}
+
+	if !slices.Equal(lang.outlined, []string{abs(root, "a.go")}) {
+		t.Errorf("read %q, want only a.go: a symlink is never opened", lang.outlined)
+	}
+}
+
+func TestChangedSymbolsWithoutAServerComeFromDeclarationLines(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.go": "func One() {\n\tx()\n}\n", "b.py": "def two():\n    pass\n", "big.go": strings.Repeat("// x\n", 500_000)})
+	files := []projcfg.ChangedFile{whole("a.go"), whole("b.py"), whole("big.go")}
+
+	cases := []struct {
+		name    string
+		prov    Provider
+		timeout time.Duration
+		gap     string
+	}{
+		{"no server", nil, time.Second, "language server unavailable: no language server for .go files; symbols taken from declaration lines"},
+		{"failing server", &fakeProvider{err: errors.New("spawn failed")}, time.Second, "language server unavailable: spawn failed; symbols taken from declaration lines"},
+		{"slow server", slowProvider{}, 600 * time.Millisecond, "language server unavailable: no answer within 300 ms; symbols taken from declaration lines"},
+	}
+
+	for _, c := range cases {
+		var (
+			res api.LensResult
+			st  Stats
+		)
+
+		p := langParams(root)
+		p.Timeout = c.timeout
+
+		syms, partial := (&Env{LSP: c.prov}).changedSymbols(context.Background(), p, files, &res, &st)
+
+		if !slices.Equal(symbolNames(syms), []string{"One", "two"}) || !partial || st.LSP || len(res.Backends) != 0 {
+			t.Errorf("%s: symbols %+v, partial %v, result %+v", c.name, syms, partial, res)
+		}
+
+		if want := []string{c.gap, "1 changed file without symbols to trace, such as big.go"}; !slices.Equal(res.Gaps, want) {
+			t.Errorf("%s: gaps %q, want %q", c.name, res.Gaps, want)
+		}
+	}
+}
+
+func TestChangedSymbolsNamesFilesItHadNoTimeFor(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.go": "x\n", "b.go": "x\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var (
+		res api.LensResult
+		st  Stats
+	)
+
+	syms, partial := (&Env{}).changedSymbols(ctx, langParams(root), []projcfg.ChangedFile{whole("a.go"), whole("b.go")}, &res, &st)
+
+	if len(syms) != 0 || !partial || !res.Truncated || !slices.Equal(res.Gaps, []string{"2 changed files were not read: context canceled"}) {
+		t.Errorf("symbols %+v, partial %v, result %+v", syms, partial, res)
 	}
 }
