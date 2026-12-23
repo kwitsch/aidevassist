@@ -2,12 +2,20 @@ package flow
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
@@ -276,4 +284,447 @@ func shellQuote(path string) string {
 	}
 
 	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+const (
+	resultPass    = "pass"
+	resultFail    = "fail"
+	resultSkipped = "skipped"
+	resultPlanned = "planned"
+)
+
+var (
+	commitPattern = regexp.MustCompile(`\A([0-9a-f]{40}|[0-9a-f]{64})\z`)
+	unsafeInName  = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+	errInterrupted = errors.New("interrupted")
+)
+
+// Verify runs the toolchain on the checkout that contains dir. An error means that there is no
+// result: the out directory, git or the cleaning of the tree failed, or ctx ended.
+func Verify(ctx context.Context, dir string, in VerifyInput) (*VerifyResult, error) {
+	return verify(ctx, dir, in, limits{grace: 10 * time.Second, output: 32 << 20, command: 100_000})
+}
+
+// run is the state of one verify call.
+type run struct {
+	in           VerifyInput
+	lim          limits
+	bash         string
+	tree         *tree
+	steps        []step
+	evidencePath string
+	evidence     *os.File
+	result       *VerifyResult
+}
+
+func verify(ctx context.Context, dir string, in VerifyInput, lim limits) (*VerifyResult, error) {
+	r := &run{in: in, lim: lim, tree: &tree{restored: map[string]bool{}, stray: map[string]bool{}}}
+	r.result = &VerifyResult{
+		Mode: "baseline", Checks: []CheckResult{}, Failures: []Failure{}, Changed: []string{}, Restored: []string{}, Stray: []string{},
+	}
+
+	if in.Base != nil {
+		r.result.Mode, r.result.Base = "final", *in.Base
+	}
+
+	if _, err := exec.LookPath("git"); err != nil {
+		return r.blocked("git was not found: " + err.Error())
+	}
+
+	lookup := projcfg.ExecGit{Bin: "git"}
+
+	root, err := lookup.Toplevel(ctx, dir)
+
+	switch {
+	case ctx.Err() != nil: // a lookup that was cut off looks like a missing repository
+		return nil, errInterrupted
+	case errors.Is(err, projcfg.ErrNotRepo):
+		return r.blocked(err.Error())
+	case err != nil:
+		return nil, err
+	}
+
+	r.result.Root, r.tree.root = root, root
+
+	if !in.DryRun {
+		if problem, err := r.prepareOut(ctx, lookup); err != nil || problem != "" {
+			return r.stop(problem, err)
+		}
+	}
+
+	if problem, err := r.prepare(ctx, lookup); err != nil || problem != "" {
+		return r.stop(problem, err)
+	}
+
+	if in.DryRun {
+		return r.plan(), nil
+	}
+
+	if err := r.execute(ctx); err != nil {
+		return nil, err
+	}
+
+	r.result.Restored, r.result.Stray = sortedKeys(r.tree.restored), sortedKeys(r.tree.stray)
+	r.result.Status = "green"
+
+	if len(r.result.Failures) > 0 {
+		r.result.Status = "red"
+	}
+
+	return r.save()
+}
+
+func (r *run) stop(problem string, err error) (*VerifyResult, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	return r.blocked(problem)
+}
+
+// blocked ends a call that ran nothing.
+func (r *run) blocked(detail string) (*VerifyResult, error) {
+	r.result.Status, r.result.Detail = "blocked", detail
+
+	return r.save()
+}
+
+// save writes the result file, unless the run has none.
+func (r *run) save() (*VerifyResult, error) {
+	if r.result.Result == "" {
+		return r.result, nil
+	}
+
+	data, err := EncodeJSON(r.result)
+	if err == nil {
+		err = config.WriteFileAtomic(r.result.Result, data)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("write the result file: %w", err)
+	}
+
+	return r.result, nil
+}
+
+// prepareOut creates the out directory and removes the files of an earlier run with the same names:
+// an old result must not be taken for that of a run that died. The problem is an out directory in
+// the checkout that git does not ignore, whose files would count as strays.
+func (r *run) prepareOut(ctx context.Context, lookup projcfg.ExecGit) (problem string, err error) {
+	common, err := lookup.CommonDir(ctx, r.tree.root)
+	if err != nil {
+		return "", err
+	}
+
+	out := r.in.Out
+	if out == "" {
+		out = filepath.Join(common, "aidevassist", "out")
+	}
+
+	failed := func(err error) (string, error) {
+		return "", fmt.Errorf("prepare the out directory %s (name another one with out): %w", out, err)
+	}
+
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		return failed(err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(out)
+	if err != nil {
+		return failed(err)
+	}
+
+	name := unsafeInName.ReplaceAllString(r.in.Branch, "_") + "-" + r.in.Label
+	result := filepath.Join(resolved, "verify-"+name+".json")
+	evidence := filepath.Join(resolved, "verify-"+name+".txt")
+	stray := filepath.Join(resolved, "stray-"+name)
+
+	if inside(r.tree.root, resolved) && !inside(common, resolved) {
+		// The stray directory does not exist yet, and a rule may name directories only.
+		for _, path := range []string{result, evidence, stray + "/"} {
+			ok, err := ignored(ctx, r.tree.root, path)
+			if err != nil {
+				return failed(err)
+			}
+
+			if !ok {
+				return fmt.Sprintf("the out directory %s is in the checkout, so git must ignore it", out), nil
+			}
+		}
+	}
+
+	for _, path := range []string{result, evidence} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return failed(err)
+		}
+	}
+
+	if err := os.RemoveAll(stray); err != nil {
+		return failed(err)
+	}
+
+	r.result.Result, r.evidencePath, r.tree.strayDir = result, evidence, stray
+
+	return "", nil
+}
+
+func inside(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// prepare checks everything a run needs and plans its steps. The first problem blocks the run.
+func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem string, err error) {
+	if r.bash, err = exec.LookPath("bash"); err != nil {
+		return "bash was not found: " + err.Error(), nil
+	}
+
+	head, err := lookup.Head(ctx, r.tree.root)
+	if err != nil {
+		return "", err
+	}
+
+	if ctx.Err() != nil { // a lookup that was cut off looks like a repository without a commit
+		return "", errInterrupted
+	}
+
+	if head == "" {
+		return "the repository has no commit", nil
+	}
+
+	r.result.Head, r.tree.head = head, head
+
+	branch, err := currentBranch(ctx, r.tree.root)
+	if err != nil {
+		return "", err
+	}
+
+	if branch != r.in.Branch {
+		if branch == "" {
+			return fmt.Sprintf("no branch is checked out, want %q", r.in.Branch), nil
+		}
+
+		return fmt.Sprintf("the branch %q is checked out, not %q", branch, r.in.Branch), nil
+	}
+
+	r.tree.branch = branch
+
+	changes, err := status(ctx, r.tree.root)
+	if err != nil {
+		return "", err
+	}
+
+	if len(changes) > 0 {
+		return fmt.Sprintf("the tree is not clean: %d entries, the first is %q", len(changes), changes[0].path), nil
+	}
+
+	tc, problem := resolveToolchain(r.in)
+	if problem != "" {
+		return problem, nil
+	}
+
+	final := r.in.Base != nil
+	if final {
+		if problem, err := r.checkBase(ctx, *r.in.Base); err != nil || problem != "" {
+			return problem, err
+		}
+
+		if r.result.Changed, err = changedFiles(ctx, r.tree.root, *r.in.Base, head); err != nil {
+			return "", err
+		}
+	}
+
+	r.steps = planSteps(tc, final, r.result.Changed, r.lim.command)
+
+	return "", nil
+}
+
+func (r *run) checkBase(ctx context.Context, base string) (problem string, err error) {
+	if !commitPattern.MatchString(base) {
+		return fmt.Sprintf("base must be a full commit id, got %q", base), nil
+	}
+
+	out, err := git(ctx, r.tree.root, "", "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil && exitCode(err) < 0 {
+		return "", err
+	}
+
+	if err != nil || strings.TrimSpace(out) != base {
+		return fmt.Sprintf("base %s is no commit of this repository", base), nil
+	}
+
+	_, err = git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", base, r.tree.head)
+	if exitCode(err) == 1 {
+		return fmt.Sprintf("base %s is no ancestor of HEAD", base), nil
+	}
+
+	return "", err
+}
+
+// plan is the result of a dry run.
+func (r *run) plan() *VerifyResult {
+	r.result.Status = "dry_run"
+
+	for _, s := range r.steps {
+		check := CheckResult{Name: s.check, Command: s.command, Result: resultPlanned}
+		if s.script == "" {
+			check.Result = resultSkipped
+		}
+
+		r.result.Checks = append(r.result.Checks, check)
+	}
+
+	return r.result
+}
+
+// execute runs the steps and records them in the evidence file.
+func (r *run) execute(ctx context.Context) error {
+	file, err := os.OpenFile(r.evidencePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create the evidence file (name another directory with out): %w", err)
+	}
+	defer file.Close() // a second time after success; an error on the way has its own message
+
+	r.evidence, r.result.Evidence = file, r.evidencePath
+
+	if r.in.Base != nil {
+		r.result.Coverage = noCoverage("the coverage check did not run")
+	}
+
+	var planned strings.Builder
+
+	for _, s := range r.steps {
+		if s.script != "" {
+			fmt.Fprintf(&planned, "# %s: %s\n", s.check, strings.ReplaceAll(s.command, "\n", "\n#   "))
+		}
+	}
+
+	if _, err := fmt.Fprintln(file, planned.String()); err != nil {
+		return fmt.Errorf("write the evidence file: %w", err)
+	}
+
+	stopped := false
+
+	for _, s := range r.steps {
+		if s.script == "" || stopped {
+			r.result.Checks = append(r.result.Checks, CheckResult{Name: s.check, Command: s.command, Result: resultSkipped})
+
+			continue
+		}
+
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
+
+		if stopped, err = r.runStep(ctx, s); err != nil {
+			return err
+		}
+	}
+
+	if ctx.Err() != nil {
+		return errInterrupted
+	}
+
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("write the evidence file: %w", err)
+	}
+
+	return nil
+}
+
+// runStep runs one command, cleans the tree and records the check. It reports whether the rest of
+// the run is skipped.
+func (r *run) runStep(ctx context.Context, s step) (stopped bool, err error) {
+	var (
+		before fs.FileInfo
+		lines  map[string][]int
+	)
+
+	if s.check == checkCoverage && r.in.CoverageReport != "" {
+		if lines, err = changedLines(ctx, r.tree.root, r.result.Base, r.tree.head); err != nil {
+			return false, err
+		}
+
+		before = statReport(r.tree.root, r.in.CoverageReport)
+	}
+
+	timeout := int64(defaultTimeoutMs)
+	if r.in.TimeoutMs != nil {
+		timeout = *r.in.TimeoutMs
+	}
+
+	res, runErr := runCommand(ctx, r.bash, r.tree.root, s.script, time.Duration(timeout)*time.Millisecond, r.lim, r.evidence)
+
+	// Before the tree is cleaned: a report git does not ignore is a stray.
+	if s.check == checkCoverage {
+		r.result.Coverage = readCoverage(r.tree.root, r.in.CoverageReport, before, r.result.Changed, lines)
+	}
+
+	restored, moved, err := r.tree.clean(context.WithoutCancel(ctx))
+	if err != nil {
+		return false, errors.Join(runErr, fmt.Errorf("clean the checkout %s, whose tree may be changed: %w", r.tree.root, err))
+	}
+
+	switch {
+	case runErr != nil:
+		return false, runErr
+	case res.interrupted && moved:
+		return false, fmt.Errorf("%w; the command moved HEAD or switched the branch, so the tree of %s was left as it is", errInterrupted, r.tree.root)
+	case res.interrupted:
+		return false, errInterrupted
+	}
+
+	failures := r.judge(s, res, timeout, restored, moved)
+	check := CheckResult{Name: s.check, Command: s.command, Exit: res.exit, Result: resultPass, Ms: res.ms, TimedOut: res.timedOut}
+
+	if len(failures) > 0 {
+		check.Result = resultFail
+	}
+
+	r.result.Checks = append(r.result.Checks, check)
+	r.result.Failures = append(r.result.Failures, failures...)
+
+	return moved || (s.check == checkSetup && len(failures) > 0), nil
+}
+
+// judge returns why the check of a step failed.
+func (r *run) judge(s step, res commandResult, timeout int64, restored []string, moved bool) []Failure {
+	var failures []Failure
+
+	fail := func(file, detail, tail string) {
+		failures = append(failures, Failure{Check: s.check, File: file, Detail: detail, Tail: tail})
+	}
+
+	switch {
+	case res.err != nil:
+		fail("", res.err.Error(), res.tail)
+	case res.timedOut:
+		fail("", fmt.Sprintf("timed out after %d ms", timeout), res.tail)
+	case *res.exit != 0:
+		fail("", fmt.Sprintf("exit %d", *res.exit), res.tail)
+	}
+
+	if moved {
+		fail("", "moved HEAD or switched the branch; the tree was left as it is", "")
+	}
+
+	// A setup command may rewrite a lockfile.
+	if s.check != checkSetup {
+		for _, file := range restored {
+			fail(file, "modified a tracked file", "")
+		}
+	}
+
+	if s.check == checkCoverage {
+		minPercent := defaultMinPercent
+		if r.in.MinPercent != nil {
+			minPercent = *r.in.MinPercent
+		}
+
+		failures = append(failures, lowCoverage(r.result.Coverage, minPercent)...)
+	}
+
+	return failures
 }
