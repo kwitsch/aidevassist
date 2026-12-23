@@ -159,6 +159,34 @@ func TestScoreCachesVerdicts(t *testing.T) {
 	}
 }
 
+// The daemon gives the clients of successive configurations one Counters, so a reload keeps the
+// numbers although the verdict cache starts empty.
+func TestClientsWithOneCountersAddUp(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := server(t, nil, &calls)
+	defer srv.Close()
+
+	shared := &Counters{}
+	first := &Client{URL: srv.URL, Timeout: time.Second, Counters: shared}
+	second := &Client{URL: srv.URL, Timeout: time.Second, Counters: shared}
+
+	for _, c := range []*Client{first, first, second} {
+		if _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := Stats{Requests: 2, Hits: 1, Misses: 2}
+	if first.Stats() != want || second.Stats() != want {
+		t.Errorf("stats = %+v and %+v, want %+v from both", first.Stats(), second.Stats(), want)
+	}
+
+	if got := (&Client{URL: srv.URL}).Stats(); got != (Stats{}) {
+		t.Errorf("a client without Counters has stats %+v, want its own at zero", got)
+	}
+}
+
 func TestScoreErrorsAndBreaker(t *testing.T) {
 	var calls atomic.Int32
 
