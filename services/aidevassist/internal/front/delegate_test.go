@@ -139,6 +139,16 @@ func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 	}
 }
 
+// A daemon that answers neither a result nor an error must not take the session down.
+func TestDelegateWithoutAnAnswerIsAToolError(t *testing.T) {
+	for name, args := range validDelegateArgs {
+		res := callTool(t, connect(t, &fakeDaemon{}, api.Scope{ProjectDir: "/repo"}), name, args)
+		if !res.IsError || res.Content[0].(*mcp.TextContent).Text != name+" failed: the daemon sent no answer" {
+			t.Errorf("%s: %+v, want a tool error", name, res.Content)
+		}
+	}
+}
+
 func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 	d := delegateFake()
 	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
@@ -239,7 +249,7 @@ func TestRunTaskToolHandsTheTaskBackWithoutAChild(t *testing.T) {
 	}
 
 	if tool.Description != runTaskDescription || strings.Contains(tool.Description, "claude -p") ||
-		!strings.Contains(tool.Description, `reason "subagent"`) || !strings.Contains(tool.Description, "as a subagent") {
+		!strings.Contains(tool.Description, `reason "subagent"`) || !strings.Contains(tool.Description, "as a subagent") || !strings.Contains(tool.Description, "must not call run_task") {
 		t.Errorf("run_task description = %q", tool.Description)
 	}
 

@@ -175,7 +175,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 			return fmt.Errorf("%w at %s: %v; check `systemctl --user status aidevassist.socket`", ErrUnavailable, c.socket, opErr.Err)
 		}
 
-		return fmt.Errorf("%s %s: %w; see `journalctl --user -u aidevassist`", method, path, err)
+		return fmt.Errorf("%s %s: %w; see `journalctl --user-unit aidevassist`", method, path, err)
 	}
 	defer resp.Body.Close()
 

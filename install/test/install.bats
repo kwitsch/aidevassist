@@ -1508,14 +1508,14 @@ step() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"aidevassist did not answer on its socket: daemon unreachable"* ]]
   [[ "$output" == *"systemctl --user status aidevassist.socket"* ]]
-  [[ "$output" == *"journalctl --user -u aidevassist -n 20"* ]]
+  [[ "$output" == *"journalctl --user-unit aidevassist -n 20"* ]]
   rm "$BATS_TEST_TMPDIR/fake.health-fail"
   echo 124 >"$BATS_TEST_TMPDIR/timeout.exit.10"
   install
   [ "$status" -eq 1 ]
   [[ "$output" == *"aidevassist did not answer on its socket"* ]]
   [[ "$output" == *"systemctl --user status aidevassist.socket"* ]]
-  [[ "$output" == *"journalctl --user -u aidevassist -n 20"* ]]
+  [[ "$output" == *"journalctl --user-unit aidevassist -n 20"* ]]
 }
 
 @test "a failing doctor only warns and the installation still ends with exit 0" {

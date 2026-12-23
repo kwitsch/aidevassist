@@ -67,6 +67,10 @@ func checkRank(in api.RankInput) ([]string, error) {
 		return nil, err
 	}
 
+	if err := checkOneLine("criterion", in.Criterion); err != nil {
+		return nil, err
+	}
+
 	if len(in.Items) == 0 || len(in.Items) > api.MaxRankItems {
 		return nil, invalid("items must hold 1 to %d entries", api.MaxRankItems)
 	}
@@ -78,9 +82,8 @@ func checkRank(in api.RankInput) ([]string, error) {
 			return nil, err
 		}
 
-		// A line break would let an item forge further "i<k>:" lines of the state.
-		if strings.ContainsAny(item, "\r\n") {
-			return nil, invalid("%s must not contain line breaks", field)
+		if err := checkOneLine(field, item); err != nil {
+			return nil, err
 		}
 
 		if len(item) > api.MaxItemLength {
@@ -103,6 +106,16 @@ func checkRank(in api.RankInput) ([]string, error) {
 	}
 
 	return levels, nil
+}
+
+// checkOneLine refuses line breaks: they would let a criterion or an item forge further "i<k>:"
+// lines of the state.
+func checkOneLine(field, s string) error {
+	if strings.ContainsAny(s, "\r\n") {
+		return invalid("%s must not contain line breaks", field)
+	}
+
+	return nil
 }
 
 // rankState states the criterion once and lists every item as a line "i<k>: <item>"; every line,

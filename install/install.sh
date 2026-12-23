@@ -1034,7 +1034,7 @@ verify() {
   [ -n "$v" ] || die "$EXIT_FAILED" "the installed aidevassist does not report a version"
   log "aidevassist $v"
   err=$(timeout 10 "$bin" cli health </dev/null 2>&1 >/dev/null) ||
-    die "$EXIT_FAILED" "aidevassist did not answer on its socket: $err${nl}  systemctl --user status aidevassist.socket${nl}  journalctl --user -u aidevassist -n 20"
+    die "$EXIT_FAILED" "aidevassist did not answer on its socket: $err${nl}  systemctl --user status aidevassist.socket${nl}  journalctl --user-unit aidevassist -n 20"
   "$bin" doctor </dev/null || warn "doctor reported problems (informational, the installation is complete)"
   case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) no_path=1 ;; esac
   if [ "$no_path" = 1 ]; then log "$HOME/.local/bin is not in your PATH, so new shells will not find aidevassist"; fi

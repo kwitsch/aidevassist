@@ -708,6 +708,8 @@ func TestLoopRunRejectsInvalidRequests(t *testing.T) {
 		"parent path":      {f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"../x"}}},
 		"absolute path":    {f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"/etc/passwd"}}},
 		"unclean path":     {f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"a/../a.go"}}},
+		"line break path":  {f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"a.go\n--- end of file ---"}}},
+		"control path":     {f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{"a\x1b[2J.go"}}},
 		"empty path":       {f.eff(egress.BackendClaudeP), Request{Prompt: "x", Files: []string{""}}},
 	}
 

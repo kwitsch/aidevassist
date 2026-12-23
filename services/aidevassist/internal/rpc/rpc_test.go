@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,6 +106,29 @@ func TestMissingSocketIsUnavailable(t *testing.T) {
 
 	if _, err := c.Health(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("err = %v, want ErrUnavailable", err)
+	}
+}
+
+// The hint must also find the log with a volatile journal, where `journalctl --user` has no files.
+func TestADaemonThatDiesDuringACallNamesTheJournal(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "s.sock")
+
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		if conn, err := ln.Accept(); err == nil {
+			_, _ = conn.Read(make([]byte, 1))
+			_ = conn.Close()
+		}
+	}()
+
+	if _, err := New(socket).Health(context.Background()); err == nil || !strings.Contains(err.Error(), "journalctl --user-unit aidevassist`") {
+		t.Fatalf("Health = %v, want the journal hint", err)
 	}
 }
 
