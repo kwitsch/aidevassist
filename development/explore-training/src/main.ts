@@ -27,9 +27,11 @@ const readJson = <T>(file: string): T => JSON.parse(readFileSync(file, "utf8")) 
 export const readCases = (): Array<Case> => readJson<{ cases: Array<Case> }>(path.join(home, "cases.json")).cases;
 
 const readCandidate = (file: string): Candidate => {
-  const raw = readJson<Omit<Candidate, "template"> & { prompt: string }>(file);
+  const raw = readJson<Omit<Candidate, "template" | "followUp"> & { prompt: string; followUp?: string }>(file);
 
-  return { ...raw, template: readFileSync(path.resolve(path.dirname(file), raw.prompt), "utf8") };
+  const read = (prompt: string) => readFileSync(path.resolve(path.dirname(file), prompt), "utf8");
+
+  return { ...raw, template: read(raw.prompt), followUp: raw.followUp === undefined ? undefined : read(raw.followUp) };
 };
 
 const measure = async (arm: string, context: Context): Promise<Row> => {

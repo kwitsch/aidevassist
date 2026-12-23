@@ -27,26 +27,48 @@ Every case is checked out into a repository of its own that holds only the base 
 
 Planning happens in the harness, because `explore` itself only takes finished lenses. When it learns to plan, the two planner arms become plain calls.
 
-## Baseline
+## Results
 
-2026-12-23, `explore` with the language servers for Go, shell and TypeScript, planner model haiku or the gateway's `auto`. The rows are in `development/explore-training/results/baseline.json`.
+2026-12-23, `explore` with the language servers for Go, shell and TypeScript, planner model haiku or the gateway's `auto`, all 14 cases. The rows are in `development/explore-training/results/baseline.json`.
 
-| Arm         | Runs | Total       | Core recall | Precision | Targets | Files | Answer (tokens) | Claude tokens | USD   | Seconds |
-| ----------- | ---- | ----------- | ----------- | --------- | ------- | ----- | --------------- | ------------- | ----- | ------- |
-| `oracle`    | 1    | 0.81        | 1.00        | 1.00      | 0.36    | 4.6   | 1,300           | 0             | 0     | 2.5     |
-| `reference` | 1    | 0.75        | 1.00        | 0.29      | 0.99    | 33.7  | 13,000          | 1,690,000     | 0.121 | 101     |
-| `claude_p`  | 3    | 0.43 ± 0.02 | 0.62        | 0.35      | 0.30    | 10.3  | 1,900           | 8,700         | 0.001 | 9       |
-| `external`  | 3    | 0.33 ± 0.02 | 0.48        | 0.30      | 0.22    | 9.9   | 1,600           | 0             | 0     | 15      |
-| `frequent`  | 1    | 0.32        | 0.55        | 0.20      | 0.22    | 11.9  | 3,400           | 0             | 0     | 4       |
-| `words`     | 1    | 0.24        | 0.40        | 0.22      | 0.07    | 22.4  | 2,300           | 0             | 0     | 7       |
-| `random`    | 1    | 0.08        | 0.13        | 0.07      | 0.01    | 11.6  | 2,600           | 0             | 0     | 5       |
+| Arm                        | Runs | Total | Core recall | Precision | Targets | Files | Answer (tokens) | Claude tokens | USD   | Seconds |
+| -------------------------- | ---- | ----- | ----------- | --------- | ------- | ----- | --------------- | ------------- | ----- | ------- |
+| `oracle` (8 hits per lens) | 1    | 0.81  | 1.00        | 1.00      | 0.36    | 4.6   | 1,300           | 0             | 0     | 2.5     |
+| `reference`                | 1    | 0.75  | 1.00        | 0.29      | 0.99    | 33.7  | 13,000          | 1,690,000     | 0.121 | 101     |
+| `claude_p`                 | 3    | 0.73  | 0.90        | 0.45      | 0.79    | 12.8  | 5,700           | 12,000        | 0.002 | 12      |
+| `external`                 | 3    | 0.59  | 0.76        | 0.37      | 0.67    | 15.0  | 5,000           | 0             | 0     | 16      |
+| `frequent`                 | 1    | 0.32  | 0.55        | 0.20      | 0.22    | 11.9  | 3,400           | 0             | 0     | 4       |
+| `words`                    | 1    | 0.24  | 0.40        | 0.22      | 0.07    | 22.4  | 2,300           | 0             | 0     | 7       |
+| `random`                   | 1    | 0.08  | 0.13        | 0.07      | 0.01    | 11.6  | 2,600           | 0             | 0     | 5       |
 
-- The workflow finds every changed source file, at a high price in tokens and time.
-- `claude_p` is clearly better than the controls but misses 4 of 10 source files.
-- `external` is **not** better than always naming the same files. It needs the most work.
-- Even a perfect plan reaches only 0.36 of the targets: an outline shows the first 8 declarations of a file. That is a limit of `explore`, not of the plan.
+- `claude_p` reaches the total of the workflow with under 1 percent of its Claude tokens in an eighth of the time. It gets there differently: the workflow finds every source file among many others, `claude_p` misses one in ten and names far fewer that do not matter.
+- `external` is well above the controls and costs no Claude tokens, but misses one source file in four and varies more, because the gateway picks another model each time.
+
+### Round 1
+
+The first candidate (file names only, 8 hits per lens) had 0.43 with `claude_p` and 0.33 with `external`.
+
+| Change                                                                              | `claude_p` on train   | `external` on train |
+| ----------------------------------------------------------------------------------- | --------------------- | ------------------- |
+| 32 instead of 8 hits per lens, 1200 instead of 300 tokens                           | better, +0.09         | not measured alone  |
+| the same and a new planner prompt                                                   | undecided, +0.01 more | not measured alone  |
+| the same and a repository map: per file its first comment and the names it declares | better, +0.19 more    | not measured alone  |
+| all three against the first candidate                                               | better, +0.29         | better, +0.29       |
+| a second round that sees what the first one found                                   | undecided, -0.01      | undecided, +0.01    |
+
+| Holdout, measured once | Before | After | Reference |
+| ---------------------- | ------ | ----- | --------- |
+| `claude_p`             | 0.47   | 0.77  | 0.78      |
+| `external`             | 0.33   | 0.54  | 0.78      |
+
+- **The map is what counts.** File names do not say that `d1` is the client of the decision model. The map costs no model call and about 2,300 tokens for 200 files.
+- The second round doubles tokens and time for nothing and is off. `prompts/follow-up.md` keeps its prompt; `followUp` in a candidate turns it on.
+- The holdout has now been used once. After more rounds it needs new cases to stay a fair check.
+- `explore` itself is unchanged: its defaults are still 8 hits and 300 tokens per lens, and it does not plan. The candidate lives in `candidate.json`.
 
 ## Does the scenario tell good from bad?
+
+Measured with the first candidate.
 
 | Check                                                                          | Result                                       |
 | ------------------------------------------------------------------------------ | -------------------------------------------- |
@@ -69,7 +91,7 @@ node src/main.ts run --arm claude_p,external --runs 3 --bin /tmp/aidevassist --w
 node src/main.ts compare results/baseline.json /tmp/new.json --arm external
 ```
 
-1. Copy `candidate.json` and change one thing: the planner prompt, the effort, `maxLenses`, the budget of the call, or daemon settings under `config` (dotted keys such as `explore.evidence_per_lens`).
+1. Copy `candidate.json` and change one thing: the planner prompt, what the planner sees (`files`), the effort, `maxLenses`, the budget of the call, or daemon settings under `config` (dotted keys such as `explore.evidence_per_lens`).
 2. Run the arm you train on `train` with 3 runs and compare it with the best candidate so far. Keep the change only when the verdict is `better`.
 3. A change of `explore` itself is measured the same way: build the binary and pass it with `--bin`.
 4. At the end run both arms once on `--split holdout`. A candidate that wins on `train` and loses there has learned the cases, not the task.

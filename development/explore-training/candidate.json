@@ -1,8 +1,9 @@
 {
   "prompt": "prompts/planner.md",
+  "files": "described",
   "maxLenses": 12,
   "claude_p": { "model": "haiku", "effort": "medium" },
   "external": { "reasoningEffort": "low" },
-  "budget": {},
-  "config": {}
+  "budget": { "tokensPerLens": 1200 },
+  "config": { "explore.evidence_per_lens": 32 }
 }
