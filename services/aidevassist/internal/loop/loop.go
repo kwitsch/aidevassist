@@ -3,9 +3,9 @@
 // controlling session is told to do the work itself ({route:"claude"}). external sends exactly the
 // bytes the egress gate cleared to llm.url, has the decision backend judge the answer, audits the
 // outcome, and runs claude_p once when the request or the judge fails. Instructions that leave the
-// judge no room for an answer are neither checked nor sent: the call continues as after a judge
-// failure. An egress block sends nothing and routes to claude without trying claude_p: no backend
-// is switched silently. The same holds when the check of a remote decision endpoint blocks the
+// judge no room for an answer pass the egress checks but are not sent: the call continues as after a
+// judge failure. An egress block sends nothing and routes to claude without trying claude_p: no
+// backend is switched silently. The same holds when the check of a remote decision endpoint blocks the
 // judge: the task was sent then, but its answer stays unjudged and is not returned. With
 // Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
 // subagent. Before either backend is used, a prompt and files over 1 MiB, or a file that cannot be
@@ -66,7 +66,7 @@ var judgeQuestions = map[string]d1.Question{
 
 // Outcomes of a cleared external call: the result of its "sent" audit line, and the fallback
 // labels (llm_failed, judge_rejected, judge_failed, instructions_too_long). instructions_too_long is
-// a label only: such a call is never cleared or sent, so it has no audit line.
+// a label only: such a call is cleared but never sent, so it has no "sent" line.
 const (
 	resultAccepted        = "accepted"
 	resultRejected        = "rejected"
@@ -161,8 +161,8 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 }
 
 // external sends the cleared bytes to llm.url, judges the answer and falls back once to claude_p
-// when the request or the judge fails. Instructions that leave the judge no room for an answer take
-// that fallback before the egress checks. A judge whose own egress check blocks ends the call without
+// when the request or the judge fails. Cleared instructions that leave the judge no room for an
+// answer take that fallback without being sent. A judge whose own egress check blocks ends the call without
 // the fallback. Only an error of the gate that is not a block is returned.
 func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Request, source string) (*api.LoopOutput, error) {
 	out := &api.LoopOutput{Backend: egress.BackendExternal, Source: source}
@@ -173,15 +173,6 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 		out.Route, out.Reason = RouteClaude, reasonNoModel
 
 		return out, nil
-	}
-
-	// An answer has at least one byte. Without room for it the judge would have to fail, so nothing is sent.
-	if len(judgeState(req.Prompt, "")) >= api.MaxRankState {
-		log.Print("loop: external: not sent, the instructions leave the judge no room for an answer")
-
-		out.Fallback = fallbackTooLong
-
-		return l.fallback(ctx, eff, req, out), nil
 	}
 
 	cleared, err := l.Gate.Check(ctx, eff, egress.Payload{Text: req.Prompt, Files: req.Files})
@@ -195,6 +186,16 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 		out.Route, out.Reason, out.Check = RouteClaude, blocked.Reason, blocked.Check
 
 		return out, nil
+	}
+
+	// An answer has at least one byte. Without room for it the judge would have to fail, so nothing is
+	// sent. This comes after the gate: a blocked call must not reach claude_p.
+	if len(judgeState(req.Prompt, "")) >= api.MaxRankState {
+		log.Print("loop: external: not sent, the instructions leave the judge no room for an answer")
+
+		out.Fallback = fallbackTooLong
+
+		return l.fallback(ctx, eff, req, out), nil
 	}
 
 	out.Bytes = cleared.Bytes
