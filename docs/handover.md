@@ -48,6 +48,24 @@ Nothing here is started. Start only on the user's word.
 | Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
 | Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
 
+### Tools taken from `build-task`
+
+[build-task-tools.md](build-task-tools.md) goes through the `build-task` skill of taskflow 4.0.3 and names the steps a tool can take over. Each tool has a draft spec with its open questions; none is started. The order is the proposed order of work.
+
+| Item                          | Detail                                                                                                                                                                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Session commands, live checks | Before the first one: check in a real session that a Bash call may write to `<git common dir>/aidevassist/out/` from a linked worktree, and that an agent of a workflow script can run a Bash call in the background ([verify](specs/verify.md) questions 2 and 4) |
+| `aidevassist flow plan_load`  | Parse a plan, check its structure, return tasks, waves and toolchain; new package `internal/flow` ([spec](specs/plan_load.md))                                                                                                                                     |
+| `aidevassist flow verify`     | The verification gate without a model: run the toolchain, evidence file, changed-line coverage; decide first where the toolchain comes from ([spec](specs/verify.md), question 1)                                                                                  |
+| `size`                        | Daemon tool for task size and step complexity; the question already runs through `cli decide` ([spec](specs/size.md))                                                                                                                                              |
+| `aidevassist flow ci`         | Bounded wait for the CI of the pushed commit, logs of failed jobs, cause through the decision backend ([spec](specs/ci.md))                                                                                                                                        |
+| `aidevassist flow merge`      | Merge the task branches of a wave in order, stop at the first conflict ([spec](specs/merge.md))                                                                                                                                                                    |
+| `triage`                      | Sort review findings: in the diff, duplicates, severity. Only after the measurement its [spec](specs/triage.md) describes                                                                                                                                          |
+| Fixture of the plan format    | The plan format belongs to taskflow; a shared fixture would catch a change there ([plan_load](specs/plan_load.md) question 1)                                                                                                                                      |
+| taskflow uses the tools       | The workflow scripts call the tools instead of their loader, gate, merger, monitor and size agents. Another repository; start when the first tool is released                                                                                                      |
+| Cost of the "hands" agents    | Not measured: read the transcripts of real `build-task` runs for what the agents that only run commands or copy text spend                                                                                                                                         |
+| `explore` for the designer    | `explore` returns places, the explorers of the design step also describe patterns and pitfalls; whether a designer works as well from places is not measured ([explore-training.md](explore-training.md))                                                          |
+
 ### Accepted spec gaps (follow-ups before 1.0)
 
 Recorded in the PR texts; there is no compatibility promise below 1.0.
