@@ -60,3 +60,18 @@ func Start(cmd *exec.Cmd) error { return spawn.start(cmd) }
 func KillGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
 	killGroup(cmd, exited, grace)
 }
+
+// EndGroup ends the process group of a started cmd and gives every process of it the grace: SIGTERM,
+// then SIGKILL once the group is still not empty after grace. KillGroup waits for cmd only.
+func EndGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
+	pgid := cmd.Process.Pid
+
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+
+	for deadline := time.Now().Add(grace); syscall.Kill(-pgid, 0) == nil && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	<-exited
+}

@@ -44,6 +44,7 @@ Commands:
   cli gates                               list the catalog entries of gate, rank and judge (no daemon needed)
   cli measure [--journal <file>]          summarize the journal: error rate, warm share, latency, savings estimate
   flow plan_load                          parse and check a plan file named by the JSON input from stdin (no daemon)
+  flow verify                             run the check commands of a plan on the checked-out branch, JSON input from stdin (no daemon)
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
   lsp warm                                fetch the TypeScript language server packages into the npx cache

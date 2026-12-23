@@ -63,6 +63,12 @@ aidevassist cli measure --subagent-ms 20000 --cold-start-ms 8000   # journal rep
 echo '{"plan":"/abs/path/plan-x.md"}' | aidevassist flow plan_load
 ```
 
+`aidevassist flow verify` is the second session command. It runs the setup, test, lint, format and coverage commands of a plan on the clean, checked-out branch of the working directory, undoes what they change in the checkout, and prints `green`, `red` or `blocked` with the exit codes as JSON. The output of the commands goes to an evidence file next to the result file, by default in `<git common dir>/aidevassist/out/`. Do not edit the checkout during a run. Allowing this one Bash call allows every command the plan names; `"dry_run":true` lists them without running anything, see [specs/verify.md](specs/verify.md).
+
+```bash
+echo '{"plan":"/abs/path/plan-x.md","branch":"feature/x","label":"baseline"}' | aidevassist flow verify
+```
+
 The daemon decides what a session may look at, in this order:
 
 1. The project file of the session's repository is merged. A rejected file ends the call with `config`.
