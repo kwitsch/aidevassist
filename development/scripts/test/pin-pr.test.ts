@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterAll, test } from "vitest";
+import { release, repoFile, sandbox, setPin } from "./support/pin-scripts.test-utils.ts";
+
+const box = sandbox("pin-pr-");
+const script = repoFile(".github/scripts/pin-pr.sh");
+const real = readFileSync(repoFile("install/install.sh"), "utf8");
+const rgAt = (version: string) => setPin(real, "RG_VERSION", version);
+
+afterAll(() => rmSync(box.root, { recursive: true, force: true }));
+
+const FOREIGN = { GIT_AUTHOR_NAME: "Somebody", GIT_AUTHOR_EMAIL: "somebody@example.com", GIT_COMMITTER_NAME: "Somebody", GIT_COMMITTER_EMAIL: "somebody@example.com" };
+
+type Files = Array<[string, string]>;
+
+type Fixtures = Parameters<typeof box.prepare>[1];
+
+function project() {
+  const dir = mkdtempSync(path.join(box.root, "case-"));
+  const work = path.join(dir, "work");
+  const tmp = path.join(dir, "tmp");
+  const origin = path.join(dir, "origin.git");
+  const env = box.env(dir, { ...FOREIGN, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GITHUB_REPOSITORY: "octo/demo", GH_TOKEN: "stub", TMPDIR: tmp });
+
+  mkdirSync(path.join(work, "install"), { recursive: true });
+
+  mkdirSync(tmp);
+
+  function git(...args: Array<string>) {
+    const r = spawnSync("git", args, { cwd: work, env, encoding: "utf8" });
+
+    assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+
+    return r.stdout.trim();
+  }
+
+  function commit(message: string, files: Files) {
+    for (const [file, content] of files) {
+      writeFileSync(path.join(work, file), content);
+    }
+
+    git("add", "-A");
+
+    git("commit", "-q", "-m", message);
+  }
+
+  function pushBranch(branch: string, commits: Array<[string, Files]>) {
+    git("checkout", "-q", "-b", branch);
+
+    for (const [message, files] of commits) {
+      commit(message, files);
+    }
+
+    git("push", "-q", "origin", branch);
+
+    git("checkout", "-q", "main");
+
+    git("branch", "-q", "-D", branch);
+  }
+
+  const tip = (branch: string) => git("ls-remote", "origin", `refs/heads/${branch}`).split("\t")[0];
+  const inOrigin = (...args: Array<string>) => git("--git-dir", origin, ...args);
+
+  function run(fixtures: Fixtures) {
+    box.prepare(dir, fixtures);
+
+    const r = spawnSync("bash", [script, "rg"], { cwd: work, env, encoding: "utf8" });
+    const calls = box.calls(dir);
+
+    return {
+      status: r.status,
+      output: `${r.stdout}${r.stderr}`,
+      calls,
+      writes: calls.map((call) => call.filter((arg) => !arg.includes("\n")).join(" ")).filter((line) => !line.startsWith("pr list ") && !line.includes("/releases?")),
+      body: calls.flat().find((arg) => arg.includes("\n")) ?? "",
+      branches: inOrigin("for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n"),
+      leftovers: [...readdirSync(tmp), ...git("worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree ")).slice(1)],
+    };
+  }
+
+  git("init", "-q", "--bare", "-b", "main", origin);
+
+  git("init", "-q", "-b", "main");
+
+  git("remote", "add", "origin", origin);
+
+  commit("base", [["install/install.sh", rgAt("9.0.0")], ["README.md", "demo\n"]]);
+
+  git("push", "-q", "origin", "main");
+
+  return { run, tip, inOrigin, pushBranch };
+}
+
+const pull = (headRefName: string, state: string, isCrossRepository = false) => ({ number: 7, headRefName, isCrossRepository, state });
+
+const RELEASES = [release("10.0.0")];
+const BRANCH = "pins/rg-10.0.0";
+const OLDER = "pins/rg-9.5.0";
+const TITLE = "Installer: update the rg pin to 10.0.0";
+const createCall = (branch: string, title: string) => `pr create --base main --head ${branch} --title ${title} --body`;
+const dispatches = (branch: string) => [`workflow run pr.yml --ref ${branch}`, `workflow run pins.yml --ref ${branch}`];
+const SUBJECTS = "--format=%s";
+
+const freshProject = project();
+const fresh = freshProject.run({ releases: RELEASES });
+const freshCommits = freshProject.inOrigin("log", "--format=%an|%ae|%cn|%ce|%s", `main..${BRANCH}`);
+const freshFiles = freshProject.inOrigin("diff", "--name-only", "main", BRANCH);
+
+const olderProject = project();
+
+olderProject.pushBranch(OLDER, [["first", [["install/install.sh", rgAt("9.5.0")]]], ["note", [["notes.md", "kept\n"]]]]);
+
+const older = olderProject.run({ releases: RELEASES, prs: [pull(OLDER, "OPEN")] });
+const olderCommits = olderProject.inOrigin("log", SUBJECTS, `main..${OLDER}`);
+const olderFile = olderProject.inOrigin("show", `${OLDER}:install/install.sh`);
+
+const currentProject = project();
+
+currentProject.pushBranch(BRANCH, [["first", [["install/install.sh", rgAt("10.0.0")]]]]);
+
+const currentTip = currentProject.tip(BRANCH);
+const current = currentProject.run({ releases: RELEASES, prs: [pull(BRANCH, "OPEN")] });
+const currentTipAfter = currentProject.tip(BRANCH);
+
+const forkOpen = project().run({ releases: RELEASES, prs: [pull(BRANCH, "OPEN", true)] });
+const forkClosed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSED", true)] });
+const closed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSED")] });
+const afterClosed = project().run({ releases: [release("10.1.0"), ...RELEASES], prs: [pull(BRANCH, "CLOSED")] });
+
+const refusedProject = project();
+const refused = refusedProject.run({ releases: RELEASES, fail: ["pr create"] });
+const refusedTip = refusedProject.tip(BRANCH);
+const retried = refusedProject.run({ releases: RELEASES });
+const retriedTip = refusedProject.tip(BRANCH);
+
+const firstDispatchFails = project().run({ releases: RELEASES, fail: ["pr.yml"] });
+const bothDispatchesFail = project().run({ releases: RELEASES, fail: ["pr.yml", "pins.yml"] });
+const updateFails = project().run({ releases: RELEASES, fail: ["releases"] });
+
+const RUNS = [fresh, older, current, forkOpen, forkClosed, closed, afterClosed, refused, retried, firstDispatchFails, bothDispatchesFail, updateFails];
+
+test("no pull request -> one commit on a new branch, a pull request and both dispatches", () => {
+  assert.equal(fresh.status, 0, fresh.output);
+
+  assert.deepEqual(fresh.branches, ["main", BRANCH]);
+
+  assert.equal(freshFiles, "install/install.sh");
+
+  assert.deepEqual(fresh.writes, [createCall(BRANCH, TITLE), ...dispatches(BRANCH)]);
+});
+
+test("the commit belongs to github-actions[bot], whatever identity the environment holds", () => {
+  const bot = "github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com";
+
+  assert.equal(freshCommits, `${bot}|${bot}|${TITLE}`);
+});
+
+test("the pull request body names version, release page, hash check, review steps and the way to start missing checks", () => {
+  assert.ok(fresh.body.includes("https://github.com/BurntSushi/ripgrep/releases/tag/10.0.0"), fresh.body);
+
+  assert.match(fresh.body, /`rg`.*10\.0\.0/);
+
+  assert.match(fresh.body, /match the upstream checksum file/);
+
+  assert.match(fresh.body, /release notes/);
+
+  assert.match(fresh.body, /`codebase-memory-mcp`.*`explore`/);
+
+  assert.match(fresh.body, /no auto-merge/);
+
+  assert.match(fresh.body, /`workflow_dispatch`.*close and reopen/);
+});
+
+test("an open pull request with an older version -> commit on top of its head, title and body edited, both dispatches", () => {
+  assert.equal(older.status, 0, older.output);
+
+  assert.equal(olderCommits, `${TITLE}\nnote\nfirst`);
+
+  assert.match(olderFile, /^readonly PIN_RG_VERSION="10\.0\.0"$/m);
+
+  assert.deepEqual(older.branches, ["main", OLDER]);
+
+  assert.deepEqual(older.writes, [`api --method PATCH repos/octo/demo/pulls/7 -f title=${TITLE} -f`, ...dispatches(OLDER)]);
+
+  assert.match(older.body, /^body=/);
+});
+
+test("an open pull request that is current -> no push, edit or dispatch", () => {
+  assert.equal(current.status, 0, current.output);
+
+  assert.match(current.output, /^rg: up to date$/m);
+
+  assert.equal(currentTipAfter, currentTip);
+
+  assert.deepEqual(current.writes, []);
+});
+
+test.each([["open", forkOpen], ["closed", forkClosed]] as const)("an %s fork pull request with the same head name is ignored", (_state, run) => {
+  assert.equal(run.status, 0, run.output);
+
+  assert.deepEqual(run.writes, [createCall(BRANCH, TITLE), ...dispatches(BRANCH)]);
+});
+
+test("a closed pull request of the same version -> notice, nothing pushed or opened", () => {
+  assert.equal(closed.status, 0, closed.output);
+
+  assert.match(closed.output, /^::notice::rg 10\.0\.0: pull request was closed without a merge, not opened again$/m);
+
+  assert.deepEqual(closed.branches, ["main"]);
+
+  assert.deepEqual(closed.writes, []);
+});
+
+test("a newer version than the closed one -> a new pull request", () => {
+  assert.equal(afterClosed.status, 0, afterClosed.output);
+
+  assert.deepEqual(afterClosed.writes, [createCall("pins/rg-10.1.0", "Installer: update the rg pin to 10.1.0"), ...dispatches("pins/rg-10.1.0")]);
+});
+
+test("a refused creation -> exit 1 with the compare link, no dispatch; the next run opens it without a second push", () => {
+  assert.equal(refused.status, 1, refused.output);
+
+  assert.ok(refused.output.includes("::error::rg: cannot open the pull request; open it by hand: https://github.com/octo/demo/compare/main...pins/rg-10.0.0?expand=1 (or allow GitHub Actions to create pull requests in the repository settings)"), refused.output);
+
+  assert.deepEqual(refused.writes, [createCall(BRANCH, TITLE)]);
+
+  assert.equal(retried.status, 0, retried.output);
+
+  assert.deepEqual(retried.writes, [createCall(BRANCH, TITLE), ...dispatches(BRANCH)]);
+
+  assert.notEqual(refusedTip, "");
+
+  assert.equal(retriedTip, refusedTip);
+});
+
+test("a failed dispatch -> exit 1, the other workflow is still tried, every failed one is named", () => {
+  assert.equal(firstDispatchFails.status, 1, firstDispatchFails.output);
+
+  assert.deepEqual(firstDispatchFails.writes, [createCall(BRANCH, TITLE), ...dispatches(BRANCH)]);
+
+  assert.match(firstDispatchFails.output, /^::error::rg: cannot start pr\.yml on /m);
+
+  assert.equal(bothDispatchesFail.status, 1, bothDispatchesFail.output);
+
+  assert.match(bothDispatchesFail.output, /^::error::rg: cannot start pr\.yml pins\.yml on /m);
+});
+
+test("a failed update -> exit 1, nothing pushed or opened", () => {
+  assert.equal(updateFails.status, 1, updateFails.output);
+
+  assert.match(updateFails.output, /^::error::rg: cannot load the releases of BurntSushi\/ripgrep$/m);
+
+  assert.deepEqual(updateFails.branches, ["main"]);
+
+  assert.deepEqual(updateFails.writes, []);
+});
+
+test("every run removes its worktree and temporary files", () => {
+  assert.deepEqual(RUNS.flatMap((run) => run.leftovers), []);
+});
+
+test("no call merges a pull request or enables auto-merge, the script never forces", () => {
+  for (const call of RUNS.flatMap((run) => run.calls)) {
+    assert.notEqual(call.slice(0, 2).join(" "), "pr merge");
+
+    assert.doesNotMatch(call.filter((arg) => !arg.includes("\n")).join(" "), /--auto\b|auto.?merge/i);
+  }
+
+  assert.doesNotMatch(readFileSync(script, "utf8"), /--force|pr merge/);
+});
