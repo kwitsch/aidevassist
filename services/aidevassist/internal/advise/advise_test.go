@@ -412,17 +412,6 @@ func TestExternalConsult(t *testing.T) {
 	}
 }
 
-func TestCutMiddle(t *testing.T) {
-	got, cut := cutMiddle(strings.Repeat("a", 60)+strings.Repeat("b", 100)+strings.Repeat("c", 40), 100)
-	if !cut || !strings.HasPrefix(got, strings.Repeat("a", 60)+"\n[") || !strings.HasSuffix(got, "]\n"+strings.Repeat("c", 40)) || !strings.Contains(got, "100 bytes cut") {
-		t.Errorf("cut = %v, %q", cut, got)
-	}
-
-	if got, cut := cutMiddle("short", 100); cut || got != "short" {
-		t.Errorf("short text: %q, %v", got, cut)
-	}
-}
-
 func TestSettleWaitsForAGrowingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "t")
 	_ = os.WriteFile(path, nil, 0o600)

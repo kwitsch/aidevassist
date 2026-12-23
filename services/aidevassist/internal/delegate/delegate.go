@@ -1,4 +1,4 @@
-// Package delegate maps the decision-driven delegate tools (gate, rank, judge) and the single
+// Package delegate maps the decision-driven delegate tools (gate, rank, judge, size) and the single
 // question of /v1/decide to System One questions, and their answers back to small verdicts. Every
 // input is validated before a question is asked, so a malformed call never reaches the decision
 // backend and never opens its cooldown.

@@ -83,14 +83,3 @@ func splitVerdict(text string) (verdict, advice string) {
 
 	return "", text
 }
-
-// cutMiddle keeps 60 % of limit from the start and 40 % from the end of s.
-func cutMiddle(s string, limit int) (string, bool) {
-	if len(s) <= limit {
-		return s, false
-	}
-
-	head, tail := limit*6/10, limit*4/10
-
-	return strings.ToValidUTF8(s[:head], "") + fmt.Sprintf("\n[... %d bytes cut ...]\n", len(s)-head-tail) + strings.ToValidUTF8(s[len(s)-tail:], ""), true
-}
