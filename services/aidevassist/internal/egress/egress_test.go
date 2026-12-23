@@ -1,10 +1,14 @@
 package egress
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 )
 
 // fixedTrust answers every trust question the same way.
@@ -49,6 +53,14 @@ func TestPolicy(t *testing.T) {
 		{"default", Gate{DaemonBackend: BackendClaudeP, RequireTrust: true}, effWith("/r", api.SourceDefault, BackendClaudeP, ""), Decision{BackendClaudeP, api.SourceDefault}},
 		{"no entry", Gate{DaemonBackend: BackendExternal}, &api.EffectiveConfig{Home: "/r"}, Decision{BackendClaudeP, api.SourceDefault}},
 		{"no configuration", Gate{DaemonBackend: BackendExternal}, nil, Decision{BackendClaudeP, api.SourceDefault}},
+		{"daemon route", Gate{DaemonBackend: BackendRoute, RequireTrust: true}, effWith("/r", api.SourceDaemon, BackendRoute, ""), Decision{BackendRoute, api.SourceDaemon}},
+		{"project route over daemon external", Gate{DaemonBackend: BackendExternal, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendRoute, "abc"), Decision{BackendRoute, api.SourceProject}},
+		{"daemon route kept over an untrusted project", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: trusted}, effWith("/r", api.SourceProjectUntrusted, BackendRoute, "abc"), Decision{BackendRoute, api.SourceProjectUntrusted}},
+		{"daemon route, project external trusted", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: trusted}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendExternal, api.SourceProject}},
+		{"daemon route, project external not trusted", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendRoute, api.SourceProjectUntrusted}},
+		{"daemon route, trust store error", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: fixedTrust{ok: true, err: errors.New("unreadable")}}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendRoute, api.SourceProjectUntrusted}},
+		{"daemon route, require_trust off", Gate{DaemonBackend: BackendRoute, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendExternal, api.SourceProject}},
+		{"daemon route, project claude_p", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendClaudeP, "abc"), Decision{BackendClaudeP, api.SourceProject}},
 	}
 
 	for i := range cases {
@@ -84,5 +96,22 @@ func TestPolicyOfAFixedBackend(t *testing.T) {
 		if got := g.Policy(effWith("/r", api.SourceProject, BackendExternal, "abc")); got != (Decision{backend, api.SourceDaemon}) {
 			t.Errorf("Policy = %+v, want %s from the daemon", got, backend)
 		}
+	}
+}
+
+// The route backend sends nothing: the gate blocks it as policy and writes no audit line.
+func TestGateCheckBlocksRoute(t *testing.T) {
+	audit := filepath.Join(t.TempDir(), "egress.jsonl")
+	g := &Gate{DaemonBackend: BackendRoute, RequireTrust: true, Audit: obs.Open(audit)}
+
+	_, err := g.Check(context.Background(), effWith(t.TempDir(), api.SourceDaemon, BackendRoute, ""), Payload{Text: "x"})
+
+	var blocked *Blocked
+	if !errors.As(err, &blocked) || blocked.Check != "policy" {
+		t.Fatalf("Check error = %v, want a policy block", err)
+	}
+
+	if _, err := os.Stat(audit); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("audit: %v, want no audit file", err)
 	}
 }

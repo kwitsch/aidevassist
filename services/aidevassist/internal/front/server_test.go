@@ -257,7 +257,7 @@ func TestToolListing(t *testing.T) {
 			t.Errorf("%s annotations = %+v, want neither readOnly nor idempotent", name, tool.Annotations)
 		}
 
-		if tool.Description != want || !strings.Contains(want, ".git/aidevassist/out/") || !strings.Contains(want, `route "claude"`) {
+		if tool.Description != want || !strings.Contains(want, ".git/aidevassist/out/") || !strings.Contains(want, `route "claude"`) || !strings.Contains(want, `reason "policy"`) {
 			t.Errorf("%s description = %q", name, tool.Description)
 		}
 

@@ -143,11 +143,12 @@ type LoopJudge struct {
 }
 
 // LoopOutput is the output of the summarize, draft and run_task tools. Backend is claude_p or
-// external: the backend that answered, or the last one tried. Source is the source of the effective
+// external: the backend that answered, or the last one tried; or route, when loop.backend hands every
+// call to the controlling session and no model runs. Source is the source of the effective
 // loop.backend (default, daemon, project, project-untrusted). Route "claude" means the controlling
-// session does the work; Reason is subagent (run_task hands the call over instead of running a
-// claude_p child), timeout, canceled, failed, no_model or the egress block reason, Check the egress
-// check that blocked. Fallback (llm_failed, judge_rejected, judge_failed, instructions_too_long) says
+// session does the work; Reason is policy (backend route), subagent (run_task hands the call over
+// instead of running a claude_p child), timeout, canceled, failed, no_model or the egress block
+// reason, Check the egress check that blocked. Fallback (llm_failed, judge_rejected, judge_failed, instructions_too_long) says
 // why claude_p ran (or was due, or for run_task why the call was handed over) after external;
 // instructions_too_long means that the instructions leave the judge no room for an answer, so nothing
 // was sent and Bytes is 0. Model is the external model that answered and Judge the judge verdict on

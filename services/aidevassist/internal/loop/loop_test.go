@@ -1133,3 +1133,41 @@ func TestLoopRunCanceledWithoutRoomForAnAnswerRoutesToClaude(t *testing.T) {
 		t.Errorf("a canceled call reached llm.url (%d) or claude", hits)
 	}
 }
+
+// The route backend hands every call back: no child, nothing read or sent, no size or file check.
+func TestLoopRunRouteHandsBack(t *testing.T) {
+	for name, req := range map[string]Request{
+		"summarize":        summarizeReq,
+		"run_task":         taskReq,
+		"missing file":     {Prompt: "x", Files: []string{"gone.go"}},
+		"oversized file":   {Prompt: "x", Files: []string{"big.txt"}},
+		"oversized prompt": {Prompt: strings.Repeat("p", payloadLimit+1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, answered, egress.BackendRoute)
+			putPayloadFiles(t, f.home)
+
+			res, err := f.l.Run(context.Background(), f.eff(egress.BackendRoute), req)
+			if err != nil {
+				t.Fatalf("Run error = %v, want a route result", err)
+			}
+
+			if want := (api.LoopOutput{Backend: "route", Source: "daemon", Route: RouteClaude, Reason: "policy"}); *res != want {
+				t.Errorf("Run = %+v, want %+v", *res, want)
+			}
+
+			f.untouched(t)
+		})
+	}
+}
+
+func TestLoopRunRouteStillRejectsInvalidPaths(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendRoute)
+
+	res, err := f.l.Run(context.Background(), f.eff(egress.BackendRoute), Request{Prompt: "x", Files: []string{"../x"}})
+	if res != nil || !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("Run = %+v, %v; want ErrInvalidRequest", res, err)
+	}
+
+	f.untouched(t)
+}

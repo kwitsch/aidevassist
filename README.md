@@ -2,7 +2,7 @@
 
 Lets Claude Code hand work to cheaper local executors: a per-user Go daemon for code exploration and delegated tasks, a Claude Code plugin that connects to it, and an install script that sets everything up in the home directory without root.
 
-**Status: pre-alpha (0.x).** Exploration, delegation, the installer and the releases work; the routing hooks of the plugin follow. Versions below 1.0.0 make no compatibility promise.
+**Status: pre-alpha (0.x).** Exploration, delegation, the installer and the releases work; the hooks of the plugin work. Versions below 1.0.0 make no compatibility promise.
 
 | Part                                 | Path                    | State                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------ | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

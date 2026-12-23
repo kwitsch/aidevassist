@@ -95,6 +95,7 @@ func Run(ctx context.Context, o Options) Report {
 	add(checkGo(cctx, o.Config.String("explore.bin.go")))
 	add(checkServerCache(cctx, o.Config, lsp.TypeScript))
 	add(checkServerCache(cctx, o.Config, lsp.Shell))
+	add(checkLoop(o.Config))
 	add(checkAdvise(o.Config))
 	add(checkDecideEgress(o.Config))
 	add(checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir()))
@@ -248,6 +249,17 @@ func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language
 	}
 
 	return Check{name, OK, strings.TrimSpace(string(out))}
+}
+
+// checkLoop reports the backend the daemon configuration gives summarize, draft and run_task. A
+// project file is not read. It asks nothing.
+func checkLoop(cfg *config.Config) Check {
+	backend := cfg.String("loop.backend")
+	if backend == "route" {
+		return Check{"loop", OK, "backend route: summarize, draft and run_task hand the work back to the session"}
+	}
+
+	return Check{"loop", OK, "backend " + backend}
 }
 
 // checkAdvise reports how the tool advise is set up. It asks no model: that would cost a consult.

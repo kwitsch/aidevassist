@@ -27,7 +27,7 @@ const (
 	judgeDescription = "Score a text against an ordered rubric of 2 to 10 levels with the decision model."
 
 	// loopNote is the shared part of the generative tools' descriptions.
-	loopNote = " The daemon chooses the backend (a claude -p child, or the external LLM after the egress checks)." +
+	loopNote = " The daemon chooses the backend (a claude -p child, the external LLM after the egress checks, or route: no model runs and the work is handed back with reason \"policy\")." +
 		" The full result is written to the file at `path` under .git/aidevassist/out/ and must be read from there;" +
 		" `text` appears only when that file could not be written." +
 		` route "claude" means: do the work yourself; this also follows an egress block (see check and reason).`
@@ -36,7 +36,7 @@ const (
 	runTaskDescription   = "Carry out a task (a code change, a fix, a write-up) from repository files." +
 		" In the default mode the daemon does not run it: the answer is route \"claude\" with reason \"subagent\", and you then run the same task yourself as a subagent with the same instructions and files." +
 		" With the external backend the daemon sends the instructions and files to the external LLM after the egress checks; the result is text you apply yourself (nothing in the repository is changed), written to the file at `path` under .git/aidevassist/out/, which must be read from there; `text` appears only when that file could not be written." +
-		" Any other route \"claude\" (a failed external attempt, see fallback, or an egress block, see check and reason) also means: run it yourself as a subagent." +
+		" Any other route \"claude\" (reason \"policy\" of the route backend, a failed external attempt, see fallback, or an egress block, see check and reason) also means: run it yourself as a subagent." +
 		" That subagent does the work with its own tools and must not call run_task: the daemon refuses the same task from this session for 30 minutes."
 )
 
