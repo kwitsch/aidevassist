@@ -1,0 +1,9 @@
+name = "summary-faithfulness"
+description = "Does a summary stay with its source? text: the source under 'Source:', the summary under 'Summary:'"
+tool = "judge"
+criterion = "How faithful is the summary to the source text?"
+rubric = [
+  "the summary contradicts the source",
+  "the summary adds a claim that the source does not make",
+  "every claim of the summary is in the source",
+]

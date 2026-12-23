@@ -1,0 +1,4 @@
+name = "commit-message-matches-diff"
+description = "Does a commit message describe its diff? text: the message under 'Commit message:', the diff under 'Diff:'"
+tool = "gate"
+question = "Is the commit message about the same change as the diff?"

@@ -1,0 +1,4 @@
+name = "question-is-about-the-program"
+description = "Is a question about the program, so worth a look into the repository before asking the user? text: the question"
+tool = "gate"
+question = "Is this a technical question about a program?"
