@@ -27,6 +27,7 @@ PR #27 was a stray worker PR and was closed unmerged.
 ### How `run_task` behaves (D4b)
 
 - `loop.backend = claude_p`: returns `{route:"claude", reason:"subagent"}`. No `claude -p` child, no `loop.claude_p.max_children` slot. The controller runs the task as its own subagent.
+- `loop.backend = route`: returns `{route:"claude", reason:"policy"}`, as `summarize` and `draft` do. No child, no egress check, no audit line.
 - `loop.backend = external`: the task passes the egress gate, one `[llm]` chat call, the judge and the audit line, and the answer goes to `run_task-*.md` under `<git common dir>/aidevassist/out/`; only the path is returned. The daemon never edits the worktree.
 - A failed external attempt hands the task back (`route: "claude"`, `fallback` label set). The reason is `subagent`, or `timeout` / `canceled` when the deadline had already passed at that point.
 - Mechanism: `loop.Request.Subagent`, checked in `runClaude`, the only place that starts a claude child.
@@ -39,7 +40,6 @@ Nothing here is started. Start only on the user's word.
 
 | Item             | Detail                                                                                                                                                                                                    |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Design §9 item 6 | Third value `loop.backend = "route"` (always hand back to the controller)                                                                                                                                 |
 | Design §9 item 7 | Further policy keys (night jobs, provider profile of the LLM endpoint)                                                                                                                                    |
 | Design §9 item 9 | Data classes C0–C3 mapped by path glob in the project file; open, planned after D4                                                                                                                        |
 | Unmerged branch  | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
