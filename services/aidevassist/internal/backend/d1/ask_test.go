@@ -190,6 +190,7 @@ func TestAskRejectsBadQuestionsWithoutRequest(t *testing.T) {
 		"unknown type":           {Type: "rank", Instructions: "x"},
 		"choice without options": {Type: "choice", Instructions: "x"},
 		"score without levels":   {Type: "score", Instructions: "x"},
+		"score with one level":   {Type: "score", Instructions: "x", Levels: []string{"only"}},
 		"score with 11 levels":   {Type: "score", Instructions: "x", Levels: []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}},
 	}
 
@@ -214,5 +215,40 @@ func TestAskRejectsBadQuestionsWithoutRequest(t *testing.T) {
 	c := &Client{URL: "http://127.0.0.1:1", Timeout: time.Second}
 	if _, _, err := c.Ask(context.Background(), "s", nil); err == nil {
 		t.Error("Ask without questions: want an error")
+	}
+}
+
+// The System One endpoint answers score with the most likely level, which ties items that differ
+// clearly; the expected level keeps the order the probabilities hold.
+func TestAskTypesafeScoreIsTheExpectedLevel(t *testing.T) {
+	cases := []struct {
+		name, answer string
+		want         float64
+	}{
+		{"full distribution", `"score":1,"confidence":0.55,"probabilities":{"0":0.36,"1":0.55,"2":0.09}`, 0.73},
+		{"rounding drift is normalized", `"score":2,"confidence":0.5,"probabilities":{"0":0,"1":0.5,"2":0.49}`, 1.4949},
+		{"no probabilities", `"score":1,"confidence":0.55`, 1},
+		{"a level is missing", `"score":2,"confidence":0.5,"probabilities":{"0":0.4,"2":0.5}`, 2},
+		{"all zero", `"score":2,"confidence":0.5,"probabilities":{"0":0,"1":0,"2":0}`, 2},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var calls atomic.Int32
+
+			srv := answering(t, `{"model":"m","answers":{"q":{"type":"score",`+c.answer+`}}}`, &calls, nil)
+			defer srv.Close()
+
+			cl := &Client{URL: srv.URL, Timeout: time.Second}
+
+			_, answers, err := cl.Ask(context.Background(), "s", map[string]Question{"q": scoreQuestion()})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := *answers["q"].Score; got != c.want {
+				t.Errorf("score = %v, want %v", got, c.want)
+			}
+		})
 	}
 }

@@ -125,10 +125,10 @@ func checkInstruction(field, s string) error {
 	return nil
 }
 
-// checkLevels requires 1 to api.MaxScoreLevels levels, each a valid instruction.
+// checkLevels requires api.MinScoreLevels to api.MaxScoreLevels levels, each a valid instruction.
 func checkLevels(field string, levels []string) error {
-	if len(levels) == 0 || len(levels) > api.MaxScoreLevels {
-		return invalid("%s must hold 1 to %d levels", field, api.MaxScoreLevels)
+	if len(levels) < api.MinScoreLevels || len(levels) > api.MaxScoreLevels {
+		return invalid("%s must hold %d to %d levels", field, api.MinScoreLevels, api.MaxScoreLevels)
 	}
 
 	for i, l := range levels {
