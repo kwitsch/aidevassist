@@ -11,6 +11,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 )
 
 // startDaemon runs a foreground daemon with defaults and returns its socket path.
@@ -168,6 +169,36 @@ func TestCLIUsage(t *testing.T) {
 
 	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gate|rank|judge|decide|summarize|draft|run_task") || !strings.Contains(stdout, "serve explore, gate, rank, judge, summarize, draft and run_task") {
 		t.Errorf("help = %q, want the delegate subcommands and the seven MCP tools", stdout)
+	}
+}
+
+func TestCLIGatesListsTheCatalogWithoutADaemon(t *testing.T) {
+	t.Setenv("AIDEVASSIST_SOCKET", filepath.Join(t.TempDir(), "none.sock"))
+
+	var got []gates.Entry
+	if err := json.Unmarshal([]byte(mustRun(t, "cli", "gates")), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 5 {
+		t.Fatalf("%d entries, want 5", len(got))
+	}
+
+	for i, want := range gates.All() {
+		if e := got[i]; e.Name != want.Name || e.Description == "" || e.Tool != want.Tool || len(e.Hash) != 12 || e.Hash != want.Hash {
+			t.Errorf("entry %d = %+v, want %+v", i, e, want)
+		}
+	}
+}
+
+func TestCLIGatesUsage(t *testing.T) {
+	code, _, stderr := exec1(t, "cli", "gates", "extra")
+	if code != exitUsage || !strings.Contains(stderr, "aidevassist cli gates") {
+		t.Errorf("exit %d, stderr %q; want %d with the usage", code, stderr, exitUsage)
+	}
+
+	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "cli gates ") {
+		t.Errorf("help = %q, want the command cli gates", stdout)
 	}
 }
 
