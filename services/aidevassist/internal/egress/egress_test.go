@@ -51,7 +51,9 @@ func TestPolicy(t *testing.T) {
 		{"no configuration", Gate{DaemonBackend: BackendExternal}, nil, Decision{BackendClaudeP, api.SourceDefault}},
 	}
 
-	for _, c := range cases {
+	for i := range cases {
+		c := &cases[i]
+
 		t.Run(c.name, func(t *testing.T) {
 			if got := c.gate.Policy(c.eff); got != c.want {
 				t.Errorf("Policy = %+v, want %+v", got, c.want)

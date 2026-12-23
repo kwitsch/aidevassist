@@ -17,6 +17,8 @@ const (
 	// gitleaksLeak is the exit code gitleaks is told to use for a finding (--exit-code 3), distinct
 	// from its fatal exit 1.
 	gitleaksLeak = 3
+	// reasonSecret is the reason of a finding; every other secrets reason is a failure or the marker.
+	reasonSecret = "gitleaks found a secret in the payload"
 )
 
 // allowMarker is gitleaks' inline comment that suppresses a finding on its line. checkMarker blocks
@@ -63,7 +65,7 @@ func (g *Gate) scanSecrets(ctx context.Context, text string, files []File) *Bloc
 	case err == nil:
 		return nil
 	case ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == gitleaksLeak:
-		return &Blocked{Check: "secrets", Reason: "gitleaks found a secret in the payload"}
+		return &Blocked{Check: "secrets", Reason: reasonSecret}
 	default:
 		log.Printf("egress: gitleaks %s: %v", g.Gitleaks, err)
 
