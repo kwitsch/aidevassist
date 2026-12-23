@@ -3,7 +3,6 @@ const SUMMARY = /^\[[^\n]*?\b([0-9a-f]{7,40})\] /gm;
 const ERROR_CODE = /^aidevassist cli gate: (bad_request|config|protocol|scope|internal|upstream): /;
 const MAX_TEXT = 8000;
 const MAX_MESSAGE = 2000;
-// The header of a file with a long path takes about 250 characters; the rest is room for changed lines.
 const MIN_SHARE = 400;
 const COMBINED = /^diff --(?:cc|combined) /;
 const CUT = "\n[cut]\n";
