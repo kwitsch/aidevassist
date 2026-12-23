@@ -26,7 +26,7 @@ func generateFake(t *testing.T, body string) (bin, dir string) {
 	bin = filepath.Join(dir, "claude")
 	script := "#!/bin/sh\n" +
 		"for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > " + shQuote(filepath.Join(dir, "args")) + "\n" +
-		"{ echo \"cwd=$(pwd)\"; echo \"depth=$EXPLORE_DEPTH\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
+		"{ echo \"cwd=$(pwd)\"; echo \"depth=$EXPLORE_DEPTH\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; echo \"noadvisor=$CLAUDE_CODE_DISABLE_ADVISOR_TOOL\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
 		"cat > " + shQuote(filepath.Join(dir, "stdin")) + "\n" +
 		body + "\n"
 
@@ -37,7 +37,7 @@ func generateFake(t *testing.T, body string) (bin, dir string) {
 	return bin, dir
 }
 
-var readOnlyWant = []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
+var readOnlyWant = []string{"-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources=",
 	"--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob", "--model", "haiku", "--max-budget-usd", "0.25"}
 
 func TestGenerateRunsAReadOnlyChildInTheRoot(t *testing.T) {
@@ -84,7 +84,7 @@ func TestGenerateSharesReadOnlyArgsWithAsk(t *testing.T) {
 
 	r.Model, r.BudgetUSD = "", 0
 
-	if args := r.readOnlyArgs(); !slices.Equal(args, readOnlyWant[:9]) {
+	if args := r.readOnlyArgs(); !slices.Equal(args, readOnlyWant[:10]) {
 		t.Errorf("readOnlyArgs without model and budget = %q", args)
 	}
 }
@@ -120,5 +120,18 @@ func TestGenerateStopsAtTheDeadline(t *testing.T) {
 	_, err := runner(bin).Generate(ctx, t.TempDir(), "p")
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
 		t.Fatalf("err = %v after %v, want a deadline error", err, time.Since(start))
+	}
+}
+
+// The advisor of Claude Code would add a second, uncapped model to every child.
+func TestChildrenRunWithoutTheAdvisor(t *testing.T) {
+	bin, dir := generateFake(t, `echo '{"is_error":false,"result":"x"}'`)
+
+	if _, err := runner(bin).Generate(context.Background(), t.TempDir(), "x"); err != nil {
+		t.Fatal(err)
+	}
+
+	if log, err := os.ReadFile(filepath.Join(dir, "log")); err != nil || !strings.Contains(string(log), "noadvisor=1\n") {
+		t.Errorf("log = %q, %v", log, err)
 	}
 }
