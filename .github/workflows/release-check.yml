@@ -1,0 +1,49 @@
+name: Release check
+
+# Installs a published release on a fresh machine with a real systemd user manager; see .github/scripts/release-check.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag (vX.Y.Z) or latest
+        default: latest
+  workflow_call:
+    inputs:
+      version:
+        description: Release tag (vX.Y.Z)
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - .github/scripts/release-check.sh
+      - .github/workflows/release-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  release-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # The job runs without a login session, so its user has no manager yet
+      - name: Start the systemd user manager
+        run: |
+          sudo loginctl enable-linger "$USER"
+          dir=/run/user/$(id -u)
+          for _ in $(seq 20); do [ -S "$dir/systemd/private" ] && break; sleep 0.5; done
+          echo "XDG_RUNTIME_DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Install, use and remove the release
+        env:
+          VERSION: ${{ inputs.version || 'latest' }}
+        run: bash .github/scripts/release-check.sh "$VERSION"
