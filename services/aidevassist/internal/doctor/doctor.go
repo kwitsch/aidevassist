@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -60,6 +63,10 @@ var binaries = []string{"git", "rg", "cbm", "npx", "node", "claude", "gitleaks"}
 
 const checkTimeout = 20 * time.Second
 
+// cacheTimeout bounds all language server checks together. An answer from a warm cache takes a
+// second or two; a build that starts because Go's build cache is cold is cut off.
+const cacheTimeout = 5 * time.Second
+
 // Run executes all checks. It never starts a daemon.
 func Run(ctx context.Context, o Options) Report {
 	var r Report
@@ -93,8 +100,10 @@ func Run(ctx context.Context, o Options) Report {
 	}
 
 	add(checkGo(cctx, o.Config.String("explore.bin.go")))
-	add(checkServerCache(cctx, o.Config, lsp.TypeScript))
-	add(checkServerCache(cctx, o.Config, lsp.Shell))
+	for _, c := range checkServerCaches(cctx, o.Config) {
+		add(c)
+	}
+
 	add(checkLoop(o.Config))
 	add(checkAdvise(o.Config))
 	add(checkDecideEgress(o.Config))
@@ -222,33 +231,152 @@ func checkGo(ctx context.Context, bin string) Check {
 	return Check{"bin.go", OK, path + ": " + strings.TrimSpace(string(out))}
 }
 
-// checkServerCache asks npx, without network, for the language server the daemon would start. A cold
-// cache still works: the first explore call then waits for the download.
+// checkServerCaches runs checkServerCache for every language at once, in the order of the report.
+func checkServerCaches(ctx context.Context, cfg *config.Config) []Check {
+	ctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+
+	langs := lsp.Languages()
+	checks := make([]Check, len(langs))
+
+	var wg sync.WaitGroup
+
+	for i, lang := range langs {
+		wg.Go(func() { checks[i] = checkServerCache(ctx, cfg, lang) })
+	}
+
+	wg.Wait()
+
+	return checks
+}
+
+// checkServerCache asks for the language server the daemon would start, with downloads made impossible.
+// A cold cache still works: the first explore call then waits for the download.
 func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language) Check {
 	name := "lsp." + string(lang)
-	server := daemon.LanguageServer(cfg, lang, false)
+	// The serve command of Go would start gopls and wait for input, so the version command stands in
+	// for it; the one for npx only prints the path of the program.
+	server := daemon.LanguageServer(cfg, lang, lang == lsp.Go)
 
-	path, err := exec.LookPath(server.Bin)
-	if err != nil {
+	if _, err := exec.LookPath(server.Bin); err != nil {
 		return Check{name, Skip, "needs " + server.Bin}
 	}
 
-	dir, remove, err := lsp.NeutralDir()
-	if err != nil {
-		return Check{name, Fail, err.Error()}
-	}
-	defer remove()
+	var (
+		cache, line string
+		err         error
+	)
 
-	cmd := exec.CommandContext(ctx, path, server.Args...)
-	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), server.Env...), "npm_config_offline=true")
-
-	out, err := cmd.Output()
-	if err != nil {
-		return Check{name, Warn, "not in the npx cache, so the first explore call downloads it; run `aidevassist lsp warm`"}
+	if lang == lsp.Go {
+		cache = "Go cache"
+		line, err = goVersionOffline(ctx, server)
+	} else {
+		cache = "npx cache"
+		line, err = lsp.Output(ctx, lsp.Spec{Bin: server.Bin, Args: server.Args, Env: append(server.Env, "npm_config_offline=true")})
 	}
 
-	return Check{name, OK, strings.TrimSpace(string(out))}
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return Check{name, Warn, "no answer in time, so it may not be in the " + cache + "; run `aidevassist lsp warm`"}
+	case err != nil:
+		return Check{name, Warn, "not completely in the " + cache + ", so the first explore call downloads it; run `aidevassist lsp warm`"}
+	case lang == lsp.Go:
+		return Check{name, OK, "in the Go cache: " + line + "; go run still asks the module proxy at every start, so gopls does not start without the network"}
+	}
+
+	return Check{name, OK, "starts without the network: " + line}
+}
+
+// goVersionOffline runs the version command of the Go server with nothing but the module cache to
+// read from, and returns the last line it prints.
+func goVersionOffline(ctx context.Context, server daemon.ServerCommand) (string, error) {
+	modcache, err := lsp.Output(ctx, lsp.Spec{Bin: server.Bin, Args: []string{"env", "GOMODCACHE"}, Env: server.Env})
+	if err != nil {
+		return "", err
+	}
+
+	dir, err := os.MkdirTemp("", "aidevassist-doctor-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	proxy, tmp := filepath.Join(dir, "proxy"), filepath.Join(dir, "tmp")
+	if err := errors.Join(os.Mkdir(proxy, 0o700), os.Mkdir(tmp, 0o700)); err != nil {
+		return "", err
+	}
+
+	if err := offlineProxy(proxy, modcache); err != nil {
+		return "", err
+	}
+
+	env := append(slices.Clone(server.Env),
+		// One entry: with a list, go would ask the checksum database about a cached toolchain.
+		"GOPROXY="+(&url.URL{Scheme: "file", Path: proxy}).String(),
+		// A GOPRIVATE or GONOPROXY saved with `go env -w` would bypass the proxy.
+		"GONOPROXY=none",
+		// The modules were checked when they were downloaded.
+		"GOSUMDB=off",
+		// A go that is killed at the limit does not remove its work directory; dir is removed here.
+		"GOTMPDIR="+tmp,
+	)
+
+	return lsp.Output(ctx, lsp.Spec{Bin: server.Bin, Args: server.Args, Env: env})
+}
+
+// offlineProxy fills dir as a file:// module proxy that serves what modcache already holds: links to
+// go's download cache, and the list of the cached toolchains. go asks a proxy for that list when the
+// package needs a newer Go than the installed one, and does not keep it in the cache.
+func offlineProxy(dir, modcache string) error {
+	download := filepath.Join(modcache, "cache", "download")
+	if err := linkEntries(dir, download, "golang.org"); err != nil {
+		return err
+	}
+
+	golang := filepath.Join(dir, "golang.org")
+	versions := filepath.Join(golang, "toolchain", "@v")
+
+	if err := os.MkdirAll(versions, 0o700); err != nil {
+		return err
+	}
+
+	if err := linkEntries(golang, filepath.Join(download, "golang.org"), "toolchain"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	cached, err := filepath.Glob(filepath.Join(modcache, "golang.org", "toolchain@v0.0.1-go*."+runtime.GOOS+"-"+runtime.GOARCH))
+	if err != nil {
+		return err
+	}
+
+	var list strings.Builder
+
+	for _, path := range cached {
+		_, version, _ := strings.Cut(filepath.Base(path), "@")
+		list.WriteString(version + "\n")
+	}
+
+	return os.WriteFile(filepath.Join(versions, "list"), []byte(list.String()), 0o600)
+}
+
+// linkEntries links every entry of from, except the one named except, into dir.
+func linkEntries(dir, from, except string) error {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+
+	for _, e := range entries {
+		if e.Name() == except {
+			continue
+		}
+
+		if err := os.Symlink(filepath.Join(from, e.Name()), filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // checkLoop reports the backend the daemon configuration gives summarize, draft and run_task. A
