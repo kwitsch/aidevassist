@@ -30,6 +30,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/llm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // ErrInvalidRequest is a request the loop refuses before any child or egress check runs. It covers
@@ -155,7 +156,7 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 
 	out.Backend = egress.BackendClaudeP
 
-	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req))
+	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req), projcfg.Rules(eff).C3)
 	if err != nil {
 		out.Route, out.Reason = RouteClaude, FailureClass(err)
 		// The error text is never logged: claude's stderr or an error result can echo the payload.

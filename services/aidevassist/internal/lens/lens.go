@@ -14,6 +14,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -86,6 +87,8 @@ type Params struct {
 	// DecideChild is true when the calling session runs inside a decision child; the relevance
 	// filter then refuses to ask the decision backend.
 	DecideChild bool
+	// Classes are the data classes of the call.
+	Classes dataclass.Rules
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in

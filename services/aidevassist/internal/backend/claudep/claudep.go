@@ -47,10 +47,10 @@ type Runner struct {
 	Grace time.Duration
 }
 
-// Ask runs one question with cwd = root and returns the findings. The wait for a child slot and
-// the run share ctx.
-func (r *Runner) Ask(ctx context.Context, root, task, query string) ([]Finding, error) {
-	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), r.readOnlyArgs(), prompt(task, query))
+// Ask runs one question with cwd = root and returns the findings. deny are patterns relative to root
+// that the child must not read, see denyArgs. The wait for a child slot and the run share ctx.
+func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error) {
+	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), prompt(task, query))
 	if err != nil {
 		return nil, err
 	}
@@ -74,11 +74,28 @@ func (r *Runner) readOnlyArgs() []string {
 	return args
 }
 
+// denyArgs are the rules that keep a child's file tools away from patterns relative to its working
+// directory. The flag takes any number of values, so it goes last. A Read rule covers Grep and Glob
+// on a best-effort basis only.
+func denyArgs(patterns []string) []string {
+	if len(patterns) == 0 {
+		return nil
+	}
+
+	args := []string{"--disallowedTools"}
+	for _, pattern := range patterns {
+		args = append(args, "Read(./"+pattern+")")
+	}
+
+	return args
+}
+
 // Generate runs one generative prompt with cwd = root and read-only tools and returns the
-// envelope's result text. The child carries EXPLORE_DEPTH=1 and AIDEVASSIST_DECIDE_CHILD=1 and no
-// CLAUDECODE. Errors of the slot wait and the run keep ctx's error, so callers can classify them.
-func (r *Runner) Generate(ctx context.Context, root, input string) (string, error) {
-	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), EnvDepth+"=1"), r.readOnlyArgs(), input)
+// envelope's result text. deny is as for Ask. The child carries EXPLORE_DEPTH=1 and
+// AIDEVASSIST_DECIDE_CHILD=1 and no CLAUDECODE. Errors of the slot wait and the run keep ctx's
+// error, so callers can classify them.
+func (r *Runner) Generate(ctx context.Context, root, input string, deny []string) (string, error) {
+	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), input)
 	if err != nil {
 		return "", err
 	}
