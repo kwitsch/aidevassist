@@ -46,6 +46,7 @@ func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *
 
 		switch {
 		case err == nil:
+			d.noteTrust(ctx, req.Scope, eff, noteOf(out))
 			writeJSON(w, http.StatusOK, out)
 		case errors.As(err, &inErr):
 			writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())

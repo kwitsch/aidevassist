@@ -148,6 +148,8 @@ func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req 
 		}
 	}
 
+	d.noteTrust(ctx, scope, eff, &out.Note)
+
 	return out, nil
 }
 

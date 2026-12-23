@@ -105,7 +105,10 @@ func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
 		var root string
 		if root, err = resolveRoot(ctx, projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}, eff.Home, eff.CommonDir, scope, req.Input.Root); err == nil {
 			r = r.WithContext(egress.WithCaller(ctx, "advise", eff.Home))
-			writeJSON(w, http.StatusOK, d.advise(r, state, eff, scope, root, nested, req.Input))
+			// The note goes in after the answer was stored, so a stored answer never holds one.
+			out := d.advise(r, state, eff, scope, root, nested, req.Input)
+			d.noteTrust(ctx, scope, eff, &out.Note)
+			writeJSON(w, http.StatusOK, out)
 
 			return
 		}
