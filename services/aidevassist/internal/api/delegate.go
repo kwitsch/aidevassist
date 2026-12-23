@@ -49,6 +49,8 @@ type GateOutput struct {
 	Model       string  `json:"model"`
 	Catalog     string  `json:"catalog,omitempty"`
 	CatalogHash string  `json:"catalogHash,omitempty"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
 }
 
 // RankInput is the input of the rank tool. Catalog names an entry of the gate catalog and replaces
@@ -76,6 +78,8 @@ type RankOutput struct {
 	Model       string       `json:"model"`
 	Catalog     string       `json:"catalog,omitempty"`
 	CatalogHash string       `json:"catalogHash,omitempty"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
 }
 
 // JudgeInput is the input of the judge tool. Catalog names an entry of the gate catalog and replaces
@@ -96,6 +100,8 @@ type JudgeOutput struct {
 	Model       string  `json:"model"`
 	Catalog     string  `json:"catalog,omitempty"`
 	CatalogHash string  `json:"catalogHash,omitempty"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
 }
 
 // DecideInput is the input of POST /v1/decide: one System One question.
@@ -160,4 +166,6 @@ type LoopOutput struct {
 	Model    string     `json:"model,omitempty"`
 	Judge    *LoopJudge `json:"judge,omitempty"`
 	Bytes    int        `json:"bytes"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
 }
