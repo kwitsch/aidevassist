@@ -184,6 +184,7 @@ func TestRunWithoutDaemon(t *testing.T) {
 	find(t, r, "bin.npx")
 	find(t, r, "lsp.typescript")
 	find(t, r, "lsp.shell")
+	find(t, r, "decide.egress")
 
 	for _, c := range r.Checks {
 		if c.Name == "bin.tsls" {
@@ -280,5 +281,38 @@ func TestAdviseCheck(t *testing.T) {
 
 	if c := checkAdvise(load(full)); c.Status != OK {
 		t.Errorf("full: %+v", c)
+	}
+}
+
+func TestDecideEgressCheck(t *testing.T) {
+	cases := []struct {
+		name, toml string
+		status     Status
+		detail     string
+	}{
+		{"remote", "url = \"http://decide.example:8080\"\n", OK, "active (decide.egress = auto): requests to decide.url are scanned with gitleaks and audited"},
+		{"on", "url = \"http://127.0.0.1:8080\"\negress = \"on\"\n", OK, "active (decide.egress = on): requests to decide.url are scanned with gitleaks and audited"},
+		{"claude_p", "url = \"http://decide.example:8080\"\nbackend = \"claude_p\"\negress = \"on\"\n", Skip, "not active: decide.backend is claude_p, so nothing goes to decide.url"},
+		{"off", "url = \"http://decide.example:8080\"\negress = \"off\"\n", Skip, "not active: decide.egress is off, so requests go to decide.url unchecked"},
+		{"loopback", "url = \"http://127.0.0.1:8080\"\n", Skip, "not active: decide.egress is auto and decide.url is a loopback address"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "c.toml")
+			if err := os.WriteFile(path, []byte("[decide]\n"+c.toml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// The exact detail also shows that the endpoint host is not printed.
+			if got, want := checkDecideEgress(cfg), (Check{"decide.egress", c.status, c.detail}); got != want {
+				t.Errorf("check = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

@@ -96,6 +96,7 @@ func Run(ctx context.Context, o Options) Report {
 	add(checkServerCache(cctx, o.Config, lsp.TypeScript))
 	add(checkServerCache(cctx, o.Config, lsp.Shell))
 	add(checkAdvise(o.Config))
+	add(checkDecideEgress(o.Config))
 	add(checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir()))
 
 	return r
@@ -269,6 +270,25 @@ func checkAdvise(cfg *config.Config) Check {
 	}
 
 	return Check{"advise", OK, fmt.Sprintf("mode %s, backend %s, reviewer %s, %d calls per session", mode, cfg.String("advise.backend"), cfg.String("advise.claude_p.model"), cfg.Int("advise.max_calls"))}
+}
+
+// checkDecideEgress reports whether requests to the decision endpoint are checked, and why. It asks
+// nothing and never names the endpoint.
+func checkDecideEgress(cfg *config.Config) Check {
+	const name = "decide.egress"
+
+	mode := cfg.String("decide.egress")
+
+	switch {
+	case cfg.DecideEgress():
+		return Check{name, OK, fmt.Sprintf("active (decide.egress = %s): requests to decide.url are scanned with gitleaks and audited", mode)}
+	case cfg.String("decide.backend") == "claude_p":
+		return Check{name, Skip, "not active: decide.backend is claude_p, so nothing goes to decide.url"}
+	case mode == "off":
+		return Check{name, Skip, "not active: decide.egress is off, so requests go to decide.url unchecked"}
+	}
+
+	return Check{name, Skip, "not active: decide.egress is auto and decide.url is a loopback address"}
 }
 
 // checkCBM starts the graph binary as an MCP server and compares its tool list with what the adapter calls.
