@@ -217,6 +217,8 @@ func parseGoProfile(text string) (map[string][]span, error) {
 		number int
 	)
 
+	malformed := func() error { return fmt.Errorf("the coverage report is malformed: Go cover profile, line %d", number) }
+
 	for record := range strings.SplitSeq(text, "\n") {
 		number++
 
@@ -227,14 +229,14 @@ func parseGoProfile(text string) (map[string][]span, error) {
 
 		m := goBlock.FindStringSubmatch(record)
 		if m == nil {
-			return nil, fmt.Errorf("the coverage report is malformed: Go cover profile, line %d", number)
+			return nil, malformed()
 		}
 
 		from, fromErr := strconv.Atoi(m[2])
 		to, toErr := strconv.Atoi(m[3])
 
 		if fromErr != nil || toErr != nil || to < from {
-			return nil, fmt.Errorf("the coverage report is malformed: Go cover profile, line %d", number)
+			return nil, malformed()
 		}
 
 		if _, ok := spans[m[1]]; !ok {
@@ -349,7 +351,7 @@ func lowCoverage(c *CoverageResult, minPercent int) []Failure {
 	for _, f := range c.Files {
 		if f.Covered*100 < minPercent*f.Lines {
 			failures = append(failures, Failure{
-				Check: "coverage", File: f.File,
+				Check: checkCoverage, File: f.File,
 				Detail: fmt.Sprintf("%d %% of %d changed lines ran, %d %% are needed", f.Percent, f.Lines, minPercent),
 			})
 		}

@@ -180,8 +180,8 @@ func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err er
 	}
 
 	var (
-		found = map[string]bool{}
-		index []string
+		found   = map[string]bool{}
+		tracked bool
 	)
 
 	for _, c := range changes {
@@ -189,8 +189,7 @@ func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err er
 			continue
 		}
 
-		// The whole index: git refuses a staged path below a file of HEAD, such as a.txt/x.
-		index = []string{"."}
+		tracked = true
 
 		if c.inHead() {
 			found[c.path] = true
@@ -198,8 +197,11 @@ func (t *tree) clean(ctx context.Context) (restored []string, moved bool, err er
 	}
 
 	// Afterwards the index is that of HEAD: a file the command only added is untracked.
-	if err := t.restore(ctx, "--staged", index); err != nil {
-		return nil, false, err
+	// The whole index: git refuses a staged path below a file of HEAD, such as a.txt/x.
+	if tracked {
+		if err := t.restore(ctx, "--staged", []string{"."}); err != nil {
+			return nil, false, err
+		}
 	}
 
 	if err := t.cleanWorktree(ctx, found); err != nil {
