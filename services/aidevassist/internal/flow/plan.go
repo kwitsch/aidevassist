@@ -66,6 +66,42 @@ type Toolchain struct {
 	Coverage *string  `json:"coverage"`
 }
 
+// toolchainKeys are the keys of a toolchain object. A caller has to name all of them, so that a
+// forgotten one is an error and never a check that is silently skipped.
+var toolchainKeys = []string{"setup", "test", "lint", "format", "coverage"}
+
+// UnmarshalJSON reads a toolchain of a caller strictly: exactly the five keys, whose values may be
+// null. A decoder does not pass DisallowUnknownFields on to a custom unmarshaler.
+func (t *Toolchain) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return fmt.Errorf("toolchain: %w", err)
+	}
+
+	for _, key := range toolchainKeys {
+		if _, ok := fields[key]; !ok {
+			return fmt.Errorf("toolchain: the key %q is missing", key)
+		}
+	}
+
+	for key := range fields {
+		if !slices.Contains(toolchainKeys, key) {
+			return fmt.Errorf("toolchain: unknown key %q", key)
+		}
+	}
+
+	type plain Toolchain
+
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return fmt.Errorf("toolchain: %w", err)
+	}
+
+	*t = Toolchain(p)
+
+	return nil
+}
+
 // Task is one entry of the plan's task block with its computed wave.
 type Task struct {
 	ID         int      `json:"id"`
