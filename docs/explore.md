@@ -428,7 +428,7 @@ Routing in `internal/lens`:
 
 A graph lens needs a symbol name (`symbol`, or a `query` that is one identifier); an anchor given only as a position is not resolved through the graph. An `impact` lens with `base` is the exception: it finds the names itself, and its `query` is not evaluated.
 
-Limits of `impact` with `base`: symbols that the change removed or renamed away are not traced, because they no longer exist in the working tree; deleted files are counted in a gap. `scope` limits only the text search, not the changed files. `total` is an estimate, the largest total of a single trace or search, because the results of different symbols overlap. Unlike other lenses, this one names every cut as a gap: symbols and files left out, and evidence cut by the evidence limit, the token budget or a truncated trace or search, with the changed symbols of which nothing is shown.
+Limits of `impact` with `base`: symbols that the change removed or renamed away are not traced, because they no longer exist in the working tree; deleted files are counted in a gap, and so are files that were moved or changed without changed lines (pure renames, mode changes, empty and binary files). The graph is asked only for the symbol in the changed file (a method by its class or receiver type); a symbol it does not find there is searched as text. `scope` limits only the text search, not the changed files. `total` is an estimate, the largest total of a single trace or search, because the results of different symbols overlap. Unlike other lenses, this one names every cut as a gap: symbols and files left out, and evidence cut by the evidence limit, the token budget or a truncated trace or search, with the changed symbols of which nothing is shown.
 
 ### 8.2 LSP
 

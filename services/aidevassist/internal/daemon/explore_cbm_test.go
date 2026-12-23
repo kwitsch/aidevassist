@@ -240,7 +240,11 @@ func TestExploreReportsAnUnavailableGraphInTheIndexState(t *testing.T) {
 
 func TestExploreImpactOfADiffThroughCBM(t *testing.T) {
 	repo := tsRepoWithCommit(t)
-	bin, logPath := cbmtest.Binary(t, cbmScript(repo))
+	script := cbmScript(repo)
+	// The trace names no file: the snippet of the bare name says where the symbol lies.
+	script["get_code_snippet:run"] = map[string]any{"file_path": filepath.Join(repo, "def.ts"), "start_line": 1}
+
+	bin, logPath := cbmtest.Binary(t, script)
 	in := start(t, cbmConfig(bin, "mcp"))
 
 	writeFile(t, filepath.Join(repo, "def.ts"), "export function run() {\n  return 2;\n}\n")

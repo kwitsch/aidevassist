@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -476,5 +477,66 @@ func TestPrepareReportsOpenErrors(t *testing.T) {
 	svc := &Service{Open: func(context.Context, string) (Caller, func(), error) { return nil, nil, errors.New("no binary") }, Stamper: &stamper{}}
 	if _, err := svc.Prepare(context.Background(), root); err == nil || !strings.Contains(err.Error(), "no binary") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestStrictFileTraceRefusesSymbolsOfOtherFiles(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+	svc := newService(f, st)
+	req := Request{Name: "Run", Path: "a.go", Dir: Inbound, Depth: 1, Limit: 5, StrictFile: true}
+
+	if _, err := svc.Trace(context.Background(), root, req); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unambiguous match in another file: %v, want ErrNotFound", err)
+	}
+
+	req.Path = "internal/lens/Run.go"
+	if res, err := svc.Trace(context.Background(), root, req); err != nil || len(res.Hits) != 2 {
+		t.Errorf("match in the file: %+v, %v", res, err)
+	}
+
+	f.handlers["trace_path"] = func(map[string]any) (any, error) {
+		return map[string]any{"status": "ambiguous", "suggestions": []any{map[string]any{"qualified_name": "p.b.Run", "file_path": "b.go"}}}, nil
+	}
+
+	req.Path = "a.go"
+	if _, err := svc.Trace(context.Background(), root, req); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ambiguous elsewhere: %v, want ErrNotFound", err)
+	}
+}
+
+func TestContainerNarrowsTheCandidates(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+
+	var traced []string
+
+	f.handlers["trace_path"] = func(a map[string]any) (any, error) {
+		name, _ := a["function_name"].(string)
+		if name != "Str" {
+			traced = append(traced, name)
+
+			return trace([]any{"Run", 1})(a)
+		}
+
+		var all []any
+		for _, c := range []string{"A", "B", "C", "D"} {
+			all = append(all, map[string]any{"qualified_name": "p.a." + c + ".Str", "file_path": "a.go"})
+		}
+
+		return map[string]any{"status": "ambiguous", "suggestions": all}, nil
+	}
+
+	svc := newService(f, st)
+	req := Request{Name: "Str", Container: "D", Path: "a.go", Dir: Inbound, Depth: 1, Limit: 5, StrictFile: true}
+
+	res, err := svc.Trace(context.Background(), root, req)
+	if err != nil || len(res.Gaps) != 0 || !slices.Equal(traced, []string{"p.a.D.Str"}) {
+		t.Errorf("traced %v, gaps %v, %v", traced, res.Gaps, err)
+	}
+
+	traced, req.Container = nil, ""
+
+	res, err = svc.Trace(context.Background(), root, req)
+	if err != nil || len(traced) != maxCandidates || len(res.Gaps) != 1 {
+		t.Errorf("traced %v, gaps %v, %v", traced, res.Gaps, err)
 	}
 }

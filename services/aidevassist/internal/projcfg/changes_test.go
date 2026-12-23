@@ -27,7 +27,7 @@ func commitAll(t *testing.T, dir, tag string) {
 func wantChanges(t *testing.T, dir, base string, want []ChangedFile) {
 	t.Helper()
 
-	got, err := ExecGit{Bin: "git"}.ChangedLines(context.Background(), dir, base)
+	got, _, err := ExecGit{Bin: "git"}.ChangedLines(context.Background(), dir, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +128,11 @@ func TestChangedLinesRemovalDeletionRenameAndBinary(t *testing.T) {
 		{Path: "moved.go", Lines: []LineRange{{5, 5}}},
 		{Path: "short.go", Lines: []LineRange{{First: 3, Last: 2}}},
 	})
+
+	// The binary file has no changed lines.
+	if _, bare, err := (ExecGit{Bin: "git"}).ChangedLines(context.Background(), dir, "base"); err != nil || bare != 1 {
+		t.Errorf("files without lines = %d, %v; want 1", bare, err)
+	}
 }
 
 func TestChangedLinesReadsUnusualNamesAndIgnoresPrefixConfiguration(t *testing.T) {
@@ -162,7 +167,7 @@ func TestChangedLinesRefusesABaseThatNamesNoCommit(t *testing.T) {
 	g := ExecGit{Bin: "git"}
 	empty := repo(t, "")
 
-	if _, err := g.ChangedLines(context.Background(), empty, "HEAD"); !errors.Is(err, ErrNoCommit) {
+	if _, _, err := g.ChangedLines(context.Background(), empty, "HEAD"); !errors.Is(err, ErrNoCommit) {
 		t.Errorf("repository without commits: %v, want ErrNoCommit", err)
 	}
 
@@ -173,7 +178,7 @@ func TestChangedLinesRefusesABaseThatNamesNoCommit(t *testing.T) {
 	leak := filepath.Join(dir, "leak")
 
 	for _, base := range []string{"unknown", "--output=" + leak} {
-		if _, err := g.ChangedLines(context.Background(), dir, base); !errors.Is(err, ErrNoCommit) {
+		if _, _, err := g.ChangedLines(context.Background(), dir, base); !errors.Is(err, ErrNoCommit) {
 			t.Errorf("%s: %v, want ErrNoCommit", base, err)
 		}
 	}
@@ -192,7 +197,7 @@ func TestChangedLinesNeedsACommonHistory(t *testing.T) {
 
 	git(t, dir, "checkout", "-q", "--orphan", "other")
 
-	if _, err := g.ChangedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
+	if _, _, err := g.ChangedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
 		t.Errorf("unborn branch: %v, want ErrNoMergeBase", err)
 	}
 
@@ -200,7 +205,7 @@ func TestChangedLinesNeedsACommonHistory(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.go"), "unrelated\n")
 	commitAll(t, dir, "")
 
-	if _, err := g.ChangedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
+	if _, _, err := g.ChangedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
 		t.Errorf("unrelated history: %v, want ErrNoMergeBase", err)
 	}
 }
@@ -209,7 +214,7 @@ func TestChangedLinesReportsAnEndedContextAsSuch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := (ExecGit{Bin: "git"}).ChangedLines(ctx, t.TempDir(), "main"); !errors.Is(err, context.Canceled) {
+	if _, _, err := (ExecGit{Bin: "git"}).ChangedLines(ctx, t.TempDir(), "main"); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v, want context.Canceled", err)
 	}
 
@@ -224,7 +229,7 @@ func TestChangedLinesReportsAnEndedContextAsSuch(t *testing.T) {
 	ctx, cancel = context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	if _, err := (ExecGit{Bin: bin}).ChangedLines(ctx, t.TempDir(), "main"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := (ExecGit{Bin: bin}).ChangedLines(ctx, t.TempDir(), "main"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("timeout: %v, want context.DeadlineExceeded", err)
 	}
 }
@@ -232,11 +237,11 @@ func TestChangedLinesReportsAnEndedContextAsSuch(t *testing.T) {
 func TestParseDiff(t *testing.T) {
 	long := strings.Repeat("x", 200_000)
 
-	got, err := parseDiff(strings.NewReader("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+" + long + "\n\\ No newline at end of file\n" +
+	got, bare, err := parseDiff(strings.NewReader("diff --git a/m b/n\nsimilarity index 100%\nrename from m\nrename to n\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+" + long + "\n\\ No newline at end of file\n" +
 		"--- a/y\n+++ b/y\n@@ -1 +1 @@ func a()\n-a\n\\ No newline at end of file\n+b\n@@ -9,2 +8,0 @@\n-c\n-d\n"))
 
 	want := []ChangedFile{{Path: "x", Lines: []LineRange{{1, 1}}}, {Path: "y", Lines: []LineRange{{1, 1}, {First: 9, Last: 8}}}}
-	if err != nil || !reflect.DeepEqual(got, want) {
+	if err != nil || bare != 1 || !reflect.DeepEqual(got, want) {
 		t.Errorf("parseDiff = %+v, %v; want %+v", got, err, want)
 	}
 
@@ -247,7 +252,7 @@ func TestParseDiff(t *testing.T) {
 		"@@ -1 +1 @@\n",
 		"--- a/x\n+++ b/x\n@@ nonsense\n",
 	} {
-		if files, err := parseDiff(strings.NewReader(bad)); err == nil {
+		if files, _, err := parseDiff(strings.NewReader(bad)); err == nil {
 			t.Errorf("%q: %+v, want an error", bad, files)
 		}
 	}

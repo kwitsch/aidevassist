@@ -35,30 +35,31 @@ type ChangedFile struct {
 
 // ChangedLines returns what changed between the merge base of base and HEAD and the working tree:
 // tracked files in git's order, then untracked files that git does not ignore, as one range up to
-// math.MaxInt. dir must be the top level of a working tree.
-func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) ([]ChangedFile, error) {
+// math.MaxInt. bare counts the tracked files that differ without changed lines and are not listed:
+// pure renames, mode changes, empty and binary files. dir must be the top level of a working tree.
+func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) (files []ChangedFile, bare int, err error) {
 	commit, err := g.commitOf(ctx, dir, base)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	from, err := g.mergeBase(ctx, dir, commit)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
-	files, err := g.diffFrom(ctx, dir, from)
+	files, bare, err = g.diffFrom(ctx, dir, from)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	names, err := g.list(ctx, dir, "--others", "--exclude-standard")
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, 0, ctx.Err()
 		}
 
-		return nil, err
+		return nil, 0, err
 	}
 
 	// A file that only left the index is still there: it is listed as untracked, not as deleted.
@@ -71,7 +72,7 @@ func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) ([]ChangedF
 		}
 	}
 
-	return files, nil
+	return files, bare, nil
 }
 
 // commitOf resolves a caller's base to a commit id. The base stands behind --end-of-options, so it
@@ -127,7 +128,7 @@ func (g ExecGit) mergeBase(ctx context.Context, dir, commit string) (string, err
 // diffFrom compares a commit with the working tree. The output is parsed while git writes it: with
 // an old base it can be as large as the repository. The flags override the configuration of the
 // user and the repository.
-func (g ExecGit) diffFrom(parent context.Context, dir, commit string) ([]ChangedFile, error) {
+func (g ExecGit) diffFrom(parent context.Context, dir, commit string) ([]ChangedFile, int, error) {
 	ctx, cancel := context.WithTimeout(parent, trackedTimeout)
 	defer cancel()
 
@@ -137,18 +138,18 @@ func (g ExecGit) diffFrom(parent context.Context, dir, commit string) ([]Changed
 
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("run %s diff: %w", g.Bin, err)
+		return nil, 0, fmt.Errorf("run %s diff: %w", g.Bin, err)
 	}
 
 	if err := cmd.Start(); err != nil {
 		if parent.Err() != nil {
-			return nil, parent.Err()
+			return nil, 0, parent.Err()
 		}
 
-		return nil, fmt.Errorf("run %s diff: %w", g.Bin, err)
+		return nil, 0, fmt.Errorf("run %s diff: %w", g.Bin, err)
 	}
 
-	files, parseErr := parseDiff(out)
+	files, bare, parseErr := parseDiff(out)
 	timedOut := ctx.Err() != nil
 
 	if parseErr != nil {
@@ -161,27 +162,28 @@ func (g ExecGit) diffFrom(parent context.Context, dir, commit string) ([]Changed
 
 	switch {
 	case parent.Err() != nil:
-		return nil, parent.Err()
+		return nil, 0, parent.Err()
 	case timedOut:
-		return nil, fmt.Errorf("git diff gave up after %s", trackedTimeout)
+		return nil, 0, fmt.Errorf("git diff gave up after %s", trackedTimeout)
 	case parseErr != nil:
-		return nil, fmt.Errorf("read git diff: %w", parseErr)
+		return nil, 0, fmt.Errorf("read git diff: %w", parseErr)
 	case waitErr != nil:
-		return nil, fmt.Errorf("run %s diff: %w", g.Bin, waitErr)
+		return nil, 0, fmt.Errorf("run %s diff: %w", g.Bin, waitErr)
 	}
 
-	return files, nil
+	return files, bare, nil
 }
 
 var hunkPattern = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // parseDiff reads the changed line ranges of a diff without context lines (-U0). Binary files, mode
-// changes and pure renames have none and are left out.
-func parseDiff(r io.Reader) ([]ChangedFile, error) {
+// changes, empty files and pure renames have none: they are not listed, and bare counts them.
+func parseDiff(r io.Reader) (files []ChangedFile, bare int, err error) {
 	var (
-		files   []ChangedFile
 		old     string
 		content int
+		// pending is true for an entry that has had no hunk yet.
+		pending bool
 	)
 
 	br := bufio.NewReaderSize(r, 64<<10)
@@ -191,30 +193,40 @@ func parseDiff(r io.Reader) ([]ChangedFile, error) {
 
 		switch {
 		case errors.Is(err, io.EOF):
-			return files, nil
+			if pending {
+				bare++
+			}
+
+			return files, bare, nil
 		case err != nil:
-			return nil, err
+			return nil, 0, err
 		case strings.HasPrefix(line, `\`):
 			// "\ No newline at end of file" is not counted by the hunk header.
 		case content > 0:
 			// Content is never looked at: an added line "++ b/x" is not a header.
 			content--
+		case strings.HasPrefix(line, "diff --git "):
+			if pending {
+				bare++
+			}
+
+			pending = true
 		case strings.HasPrefix(line, "--- "):
 			old = line[len("--- "):]
 		case strings.HasPrefix(line, "+++ "):
 			f, err := diffFile(old, line[len("+++ "):])
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 
 			files = append(files, f)
 		case strings.HasPrefix(line, "@@ "):
 			lines, n, err := diffHunk(line)
 			if err != nil || len(files) == 0 {
-				return nil, errors.New("unexpected hunk header")
+				return nil, 0, errors.New("unexpected hunk header")
 			}
 
-			content = n
+			content, pending = n, false
 
 			if f := &files[len(files)-1]; !f.Deleted {
 				f.Lines = append(f.Lines, lines)

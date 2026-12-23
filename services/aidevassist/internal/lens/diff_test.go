@@ -62,11 +62,21 @@ func TestEnclosing(t *testing.T) {
 	}
 }
 
+// declared returns the declaration around a 1-based line and its line.
+func declared(lines []string, rel string, line int) (name string, at int) {
+	return newDeclarations(lines, rel).around(line)
+}
+
 func TestDeclared(t *testing.T) {
 	python := "class A:\n    x = 1\n    async def run(self):\n        y = 2\n\nprint(1)"
 	script := "export async function load() {\n  const inner = 1\n  return inner\n}\nexport const top = {\n  a: 1,\n}"
 	golang := "func (c *Client) Run(a int) error {\n\treturn nil\n}\ntype Foo struct {\n\tA int\n}"
 	shell := "main() {\n  run\n}\nfunction warm_lsp {\n  go\n}"
+
+	nested := "def foo():\n    x()\nif DEBUG:\n    y()"
+	block := "func foo() {\n}\n\nconst (\n\tX = 1\n)"
+	signature := "def f(\n    a,\n) -> int:\n# note\n    return a\n\ndef g():\n    \"\"\"\n    class of users\n    type of x\n    \"\"\"\n    pass"
+	brace := "main()\n{\n  run\n}"
 
 	cases := []struct {
 		file, text string
@@ -94,6 +104,17 @@ func TestDeclared(t *testing.T) {
 		{"a.bats", shell, 2, "main", 1},
 		{"a.sh", shell, 3, "", 0},
 		{"a.bash", shell, 5, "warm_lsp", 4},
+		{"a.py", nested, 2, "foo", 1},
+		{"a.py", nested, 4, "", 0},
+		{"a.go", block, 5, "", 0},
+		{"a.py", signature, 5, "f", 1},
+		{"a.py", signature, 10, "g", 7},
+		{"a.py", signature, 11, "g", 7},
+		{"a.go", "// type of users\nfunc (s *S) Str() {\n\tx\n}", 1, "", 0},
+		{"a.ts", "  class of users\n  function of the thing", 1, "", 0},
+		{"a.ts", "export const enum E {\n  A,\n}", 2, "E", 1},
+		{"a.ts", "function *gen<T>() {\n  yield 1\n}", 2, "gen", 1},
+		{"a.sh", brace, 3, "main", 1},
 	}
 
 	for _, c := range cases {
@@ -115,21 +136,21 @@ func TestMapRanges(t *testing.T) {
 		outside int
 	}{
 		{"a range over several symbols", outline, []projcfg.LineRange{{First: 8, Last: 12}},
-			[]changedSymbol{{"a.go", "run", 5, 8}, {"a.go", "A", 1, 10}, {"a.go", "helper", 12, 14}}, 0},
+			[]changedSymbol{{"a.go", "run", 5, 8, "A"}, {"a.go", "A", 1, 10, ""}, {"a.go", "helper", 12, 14, ""}}, 0},
 		{"the same symbol twice", outline, []projcfg.LineRange{{First: 6, Last: 6}, {First: 7, Last: 7}},
-			[]changedSymbol{{"a.go", "run", 5, 8}}, 0},
+			[]changedSymbol{{"a.go", "run", 5, 8, "A"}}, 0},
 		{"partly and fully outside", outline, []projcfg.LineRange{{First: 14, Last: 17}, {First: 16, Last: 17}},
-			[]changedSymbol{{"a.go", "helper", 12, 14}}, 1},
+			[]changedSymbol{{"a.go", "helper", 12, 14, ""}}, 1},
 		{"an untracked file", outline, []projcfg.LineRange{{First: 1, Last: math.MaxInt}},
-			[]changedSymbol{{"a.go", "A", 1, 10}, {"a.go", "run", 5, 8}, {"a.go", "helper", 12, 14}, {"a.go", "main", 21, 26}}, 0},
+			[]changedSymbol{{"a.go", "A", 1, 10, ""}, {"a.go", "run", 5, 8, "A"}, {"a.go", "helper", 12, 14, ""}, {"a.go", "main", 21, 26, ""}}, 0},
 		{"removals", outline, []projcfg.LineRange{{First: 7, Last: 6}, {First: 1, Last: 0}},
-			[]changedSymbol{{"a.go", "run", 5, 8}}, 1},
+			[]changedSymbol{{"a.go", "run", 5, 8, "A"}}, 1},
 		{"no outline", outlineMapper("a.go", nil), []projcfg.LineRange{{First: 1, Last: math.MaxInt}}, nil, 1},
 		{"no name", outlineMapper("a.go", []lsp.Symbol{{Kind: 12, EndLine: 3}}), []projcfg.LineRange{{First: 1, Last: 1}}, nil, 1},
 		{"declaration lines", scan, []projcfg.LineRange{{First: 3, Last: math.MaxInt}},
-			[]changedSymbol{{"a.py", "run", 2, 2}}, 0},
+			[]changedSymbol{{"a.py", "run", 2, 2, "A"}}, 0},
 		{"removal after an indented and after a top-level line", scan, []projcfg.LineRange{{First: 4, Last: 3}, {First: 2, Last: 1}, {First: 1, Last: 0}},
-			[]changedSymbol{{"a.py", "run", 2, 2}}, 2},
+			[]changedSymbol{{"a.py", "run", 2, 2, "A"}, {"a.py", "A", 1, 1, ""}}, 1},
 	}
 
 	for _, c := range cases {
@@ -137,6 +158,53 @@ func TestMapRanges(t *testing.T) {
 		if !reflect.DeepEqual(found, c.want) || outside != c.outside {
 			t.Errorf("%s: %+v, %d outside; want %+v, %d", c.name, found, outside, c.want, c.outside)
 		}
+	}
+}
+
+func TestMapRangesAroundRemovalsInDeclarationLines(t *testing.T) {
+	cases := []struct {
+		name, text string
+		r          projcfg.LineRange
+		want       string
+	}{
+		{"first statement", "def save(user):\n    write(user)", projcfg.LineRange{First: 2, Last: 1}, "save"},
+		{"after a blank line in a body", "def f():\n    a\n\n    b", projcfg.LineRange{First: 4, Last: 3}, "f"},
+		{"last statement before the next method", "class A:\n    def a(self):\n        x\n\n    def b(self):\n        y", projcfg.LineRange{First: 4, Last: 3}, "a"},
+		{"whole body", "function f() {\n}", projcfg.LineRange{First: 2, Last: 1}, "f"},
+		{"end of a nested function", "function outer() {\n  function inner() {\n    a\n  }\n}", projcfg.LineRange{First: 4, Last: 3}, "inner"},
+	}
+
+	for _, c := range cases {
+		rel := "a.py"
+		if strings.HasPrefix(c.text, "func") {
+			rel = "a.ts"
+		}
+
+		found, _ := mapRanges(context.Background(), []projcfg.LineRange{c.r}, declarationMapper(rel, strings.Split(c.text, "\n")))
+		if len(found) != 1 || found[0].Name != c.want {
+			t.Errorf("%s: %+v, want %s", c.name, found, c.want)
+		}
+	}
+}
+
+func TestMapRangesKeepsMethodsOfTheSameNameApart(t *testing.T) {
+	lines := strings.Split("func (a A) Str() {\n}\nfunc (b *B) Str() {\n}", "\n")
+	found, _ := mapRanges(context.Background(), []projcfg.LineRange{{First: 1, Last: 4}}, declarationMapper("a.go", lines))
+
+	want := []changedSymbol{{"a.go", "Str", 1, 1, "A"}, {"a.go", "Str", 3, 3, "B"}}
+	if !reflect.DeepEqual(found, want) {
+		t.Errorf("found %+v, want %+v", found, want)
+	}
+}
+
+func TestMapRangesIsLinearInTheLines(t *testing.T) {
+	lines := append([]string{"ROWS = ["}, slices.Repeat([]string{"    1,"}, 100_000)...)
+	start := time.Now()
+
+	mapRanges(context.Background(), []projcfg.LineRange{{First: 1, Last: math.MaxInt}}, declarationMapper("a.py", lines))
+
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("mapping took %s", took)
 	}
 }
 
@@ -175,7 +243,7 @@ func TestChangedSymbolsAsksForAbsolutePathsAndTakesTestsLast(t *testing.T) {
 
 	syms, partial := (&Env{LSP: &fakeProvider{lang: lang}}).changedSymbols(context.Background(), langParams(root), []projcfg.ChangedFile{whole("a_test.go"), whole("a.go")}, &res, &st)
 
-	want := []changedSymbol{{"a.go", "One", 1, 1}, {"a.go", "Two", 2, 2}, {"a_test.go", "TestOne", 1, 1}}
+	want := []changedSymbol{{"a.go", "One", 1, 1, ""}, {"a.go", "Two", 2, 2, ""}, {"a_test.go", "TestOne", 1, 1, ""}}
 	if !reflect.DeepEqual(syms, want) || partial || res.Truncated || len(res.Gaps) != 0 {
 		t.Errorf("symbols %+v, partial %v, result %+v; want %+v", syms, partial, res, want)
 	}
@@ -417,7 +485,7 @@ func TestImpactOfADiffTracesTheChangedSymbols(t *testing.T) {
 		t.Errorf("result = %+v, stats %+v", got, st)
 	}
 
-	req := cbm.Request{Name: "One", Path: "a.go", Dir: cbm.Inbound, Depth: 3, Limit: 8}
+	req := cbm.Request{Name: "One", Path: "a.go", Dir: cbm.Inbound, Depth: 3, Limit: 8, StrictFile: true}
 	if len(g.reqs) != 2 || g.reqs[0] != req || g.reqs[1].Name != "Two" {
 		t.Fatalf("requests = %+v, want %+v first", g.reqs, req)
 	}
@@ -462,6 +530,29 @@ func TestImpactOfADiffWithoutSymbols(t *testing.T) {
 		if got.Status != api.LensUnresolved || !slices.Equal(got.Gaps, []string{gap}) || len(g.reqs) != 0 || got.Truncated {
 			t.Errorf("result = %+v, traced %v; want unresolved with %q", got, traced(g), gap)
 		}
+	}
+}
+
+func TestImpactOfADiffNamesMovedFiles(t *testing.T) {
+	root := diffRepo(t, map[string]string{"a.go": "package a\n"}, nil)
+	gitRun(t, root, "mv", "a.go", "b.go")
+
+	got, _ := diffEnv(&fakeGraph{}, nil, &fakeSearch{}).Run(context.Background(), diffParams(root), diffLens)
+
+	want := []string{"1 file was moved or changed without changed lines: what used it is not traced"}
+	if got.Status != api.LensUnresolved || !slices.Equal(got.Gaps, want) {
+		t.Errorf("result = %+v, want the gaps %q", got, want)
+	}
+}
+
+func TestImpactOfADiffNamesTheContainerOfAMethod(t *testing.T) {
+	root := diffRepo(t, map[string]string{"a.go": "package a\n"}, map[string]string{"new.go": "package a\n\nfunc (d *D) Str() {\n}\n"})
+	g := &fakeGraph{res: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
+
+	got, _ := diffEnv(g, nil, &fakeSearch{}).Run(context.Background(), diffParams(root), diffLens)
+
+	if len(g.reqs) != 1 || g.reqs[0].Container != "D" || len(got.Evidence) == 0 || got.Evidence[0].Note != "through D.Str" {
+		t.Errorf("result = %+v, requests %+v", got, g.reqs)
 	}
 }
 

@@ -23,6 +23,16 @@ import (
 type changedSymbol struct {
 	Path, Name  string
 	First, Last int
+	// Container is the class or receiver type of a method, "" otherwise.
+	Container string
+}
+
+func (s changedSymbol) qualified() string {
+	if s.Container == "" {
+		return s.Name
+	}
+
+	return s.Container + "." + s.Name
 }
 
 // Symbol kinds of the language server protocol that enclosing tells apart.
@@ -82,73 +92,6 @@ func enclosing(syms []lsp.Symbol, first, last int) (lsp.Symbol, bool) {
 	return syms[at], true
 }
 
-// Lines that declare a name, for files without a language server.
-var (
-	codeDeclaration  = regexp.MustCompile(`^(\s*)(?:(?:export|default|declare|async|abstract)\s+)*(function\*?|class|interface|type|enum|const|let|var|func|def)\s+(?:\([^)]*\)\s*)?([\w$]+)`)
-	shellDeclaration = regexp.MustCompile(`^(\s*)(?:function\s+([\w:-]+)|([\w:-]+)\s*\(\))`)
-)
-
-// declaration returns the name that a line declares. Indented const, let and var are locals.
-func declaration(line, rel string) (string, bool) {
-	switch strings.ToLower(filepath.Ext(rel)) {
-	case ".sh", ".bash", ".bats":
-		m := shellDeclaration.FindStringSubmatch(line)
-		if m == nil {
-			return "", false
-		}
-
-		return m[2] + m[3], true
-	}
-
-	m := codeDeclaration.FindStringSubmatch(line)
-	if m == nil {
-		return "", false
-	}
-
-	switch m[2] {
-	case "const", "let", "var":
-		if m[1] != "" {
-			return "", false
-		}
-	}
-
-	return m[3], true
-}
-
-func indentation(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
-
-// declared returns the declaration around a 1-based line of a file without a language server and its
-// line: the line itself, or the nearest declaration above with less indentation. The name is empty
-// when there is none.
-func declared(lines []string, rel string, line int) (name string, at int) {
-	if line < 1 || line > len(lines) {
-		return "", 0
-	}
-
-	text := lines[line-1]
-	if name, ok := declaration(text, rel); ok {
-		return name, line
-	}
-
-	indent := indentation(text)
-	if indent == 0 || strings.TrimSpace(text) == "" {
-		return "", 0
-	}
-
-	for at := line - 1; at >= 1; at-- {
-		above := lines[at-1]
-		if indentation(above) >= indent {
-			continue
-		}
-
-		if name, ok := declaration(above, rel); ok {
-			return name, at
-		}
-	}
-
-	return "", 0
-}
-
 // mapper finds the symbol around the 1-based lines first to last of one file. first and last differ
 // only for a removal: they are then the lines before and after it. end is the last line it knows.
 type mapper struct {
@@ -186,6 +129,29 @@ func symbolName(label, rel string) string {
 	return name
 }
 
+// containerOf names the class or receiver type of a symbol of the outline: from its label, such as
+// `(*A).run`, else from the container it is nested in.
+func containerOf(syms []lsp.Symbol, s lsp.Symbol) string {
+	if i := strings.LastIndex(s.Name, "."); i >= 0 {
+		owner, _, _ := strings.Cut(s.Name[:i], "[")
+
+		return baseName(strings.Trim(owner, "(*)"))
+	}
+
+	at := slices.Index(syms, s)
+	for i := at - 1; i >= 0; i-- {
+		if syms[i].Depth < s.Depth {
+			if isContainer(syms[i].Kind) {
+				return baseName(syms[i].Name)
+			}
+
+			break
+		}
+	}
+
+	return ""
+}
+
 // outlineMapper maps lines with the outline of a language server.
 func outlineMapper(rel string, syms []lsp.Symbol) mapper {
 	end := 0
@@ -201,31 +167,14 @@ func outlineMapper(rel string, syms []lsp.Symbol) mapper {
 			return changedSymbol{}, false
 		}
 
-		return changedSymbol{Path: rel, Name: name, First: s.Line + 1, Last: s.EndLine + 1}, true
-	}}
-}
-
-// declarationMapper maps lines with the declaration lines of the file. After a removal only the
-// line before it is looked up, and only if it is indented.
-func declarationMapper(rel string, lines []string) mapper {
-	return mapper{end: len(lines), find: func(first, last int) (changedSymbol, bool) {
-		if first != last && (first < 1 || first > len(lines) || indentation(lines[first-1]) == 0) {
-			return changedSymbol{}, false
-		}
-
-		name, at := declared(lines, rel, first)
-		if name == "" {
-			return changedSymbol{}, false
-		}
-
-		return changedSymbol{Path: rel, Name: name, First: at, Last: at}, true
+		return changedSymbol{Path: rel, Name: name, First: s.Line + 1, Last: s.EndLine + 1, Container: containerOf(syms, s)}, true
 	}}
 }
 
 // mapRanges returns the distinct symbols that the changed ranges of one file touch, and the number of
 // ranges of which no line lies in a symbol.
 func mapRanges(ctx context.Context, ranges []projcfg.LineRange, m mapper) (found []changedSymbol, outside int) {
-	seen := map[string]bool{}
+	seen := map[changedSymbol]bool{}
 
 	for _, r := range ranges {
 		hit := false
@@ -238,8 +187,9 @@ func mapRanges(ctx context.Context, ranges []projcfg.LineRange, m mapper) (found
 
 			hit = true
 
-			if !seen[s.Name] {
-				seen[s.Name] = true
+			key := changedSymbol{Container: s.Container, Name: s.Name, First: s.First}
+			if !seen[key] {
+				seen[key] = true
 				found = append(found, s)
 			}
 		}
@@ -507,7 +457,7 @@ type diffHits struct {
 // runDiff answers an impact lens with a base: the callers of every symbol changed since the merge
 // base with HEAD, in one result with the budgets of one lens.
 func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) api.LensResult {
-	files, err := e.Git.ChangedLines(ctx, p.Root, l.Base)
+	files, bare, err := e.Git.ChangedLines(ctx, p.Root, l.Base)
 
 	switch {
 	case errors.Is(err, projcfg.ErrNoCommit), errors.Is(err, projcfg.ErrNoMergeBase):
@@ -521,7 +471,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 		res.Gaps = append(res.Gaps, clip("changed lines: "+reason(err, p.Timeout)))
 
 		return res
-	case len(files) == 0:
+	case len(files) == 0 && bare == 0:
 		res.Gaps = append(res.Gaps, clip("nothing changed since the merge base with "+l.Base))
 
 		return res
@@ -532,6 +482,10 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 	// Symbols left out are no cut evidence: Truncated is set again at the end.
 	symbolsCut := res.Truncated
 	res.Truncated = false
+
+	if bare > 0 {
+		res.Gaps = append(res.Gaps, clip(plural(bare, "file was moved or changed without changed lines: what used it is not traced", "files were moved or changed without changed lines: what used them is not traced")))
+	}
 
 	if len(syms) > 0 {
 		var h diffHits
@@ -567,7 +521,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 	for i, s := range syms {
 		graph, err := cbm.Result{}, ctx.Err()
 		if err == nil {
-			graph, err = e.Graph.Trace(ctx, p.Root, cbm.Request{Name: s.Name, Path: s.Path, Dir: cbm.Inbound, Depth: depth, Limit: p.EvidenceLimit})
+			graph, err = e.Graph.Trace(ctx, p.Root, cbm.Request{Name: s.Name, Container: s.Container, Path: s.Path, StrictFile: true, Dir: cbm.Inbound, Depth: depth, Limit: p.EvidenceLimit})
 		}
 
 		if errors.Is(err, cbm.ErrNotFound) {
@@ -586,9 +540,9 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 			break
 		}
 
-		found := symbolHits{Name: s.Name}
+		found := symbolHits{Name: s.qualified()}
 		for _, hit := range graph.Hits {
-			found.Hits = append(found.Hits, api.Evidence{Path: hit.Path, Line: hit.Line, EndLine: hit.EndLine, Symbol: hit.Name, Role: "impact", Via: backendCBM, Hop: hit.Hop, Note: "through " + s.Name})
+			found.Hits = append(found.Hits, api.Evidence{Path: hit.Path, Line: hit.Line, EndLine: hit.EndLine, Symbol: hit.Name, Role: "impact", Via: backendCBM, Hop: hit.Hop, Note: "through " + s.qualified()})
 		}
 
 		h.graph = append(h.graph, found)
@@ -653,9 +607,9 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out rg.Result) {
 	h.total = max(h.total, out.Total-(len(out.Hits)-len(kept)))
 	h.truncated = h.truncated || out.Truncated || len(selected) < len(kept)
 
-	found := symbolHits{Name: s.Name}
+	found := symbolHits{Name: s.qualified()}
 	for _, hit := range selected {
-		found.Hits = append(found.Hits, api.Evidence{Path: filepath.Join(p.Root, hit.Path), Line: hit.Line, Symbol: s.Name, Role: "mention", Via: backendRG, Note: "through " + s.Name})
+		found.Hits = append(found.Hits, api.Evidence{Path: filepath.Join(p.Root, hit.Path), Line: hit.Line, Symbol: s.Name, Role: "mention", Via: backendRG, Note: "through " + s.qualified()})
 	}
 
 	h.mentions = append(h.mentions, found)
