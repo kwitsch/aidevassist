@@ -328,7 +328,7 @@ func TestCheckTextGivingUpFailsNobodyElse(t *testing.T) {
 	}
 
 	for _, in := range scanRuns(t, dir) {
-		if in != "a\n" && in != "c\n" {
+		if in != gitleaksPrefix+"a\n" && in != gitleaksPrefix+"c\n" {
 			t.Errorf("gitleaks read %q, want a and c, each alone", in)
 		}
 	}
@@ -350,12 +350,46 @@ func TestCheckTextWithAnExpiredContext(t *testing.T) {
 	}
 }
 
+// A run that hangs must not hold the queue once every caller of it has given up.
+func TestCheckTextStopsARunThatNobodyWaitsFor(t *testing.T) {
+	for name, hanging := range map[string]int{"single run": 1, "shared run": 2} {
+		t.Run(name, func(t *testing.T) {
+			g, _, dir := countingGitleaks(t, "grep -q hang \"$in\" && exec sleep 30\nexit 0")
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+
+			defer cancel()
+
+			var texts []heldText
+			if hanging > 1 {
+				texts = held("a")
+			}
+
+			for range hanging {
+				texts = append(texts, heldText{ctx, "hang"})
+			}
+
+			errs := heldScans(t, g, dir, func() {}, texts...)
+			textBlocked(t, errs[len(errs)-1], "secrets", "gitleaks did not finish in time")
+
+			next, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+
+			if err := g.CheckText(next, "clean"); err != nil {
+				t.Errorf("the next text: %v", err)
+			}
+		})
+	}
+}
+
 // A run of one text reads what the scan without a queue reads; a shared run puts textGap between.
 func TestCheckTextScanInput(t *testing.T) {
 	g, _, dir := countingGitleaks(t, "exit 0")
 	heldScans(t, g, dir, func() {}, held("one", "two", "three")...)
 
-	want := map[string]bool{"one\n": true, "\ntwo" + textGap + "\nthree" + textGap + "\n": true}
+	want := map[string]bool{
+		gitleaksPrefix + "one\n": true,
+		gitleaksPrefix + "\ntwo" + textGap + "\nthree" + textGap + "\n": true,
+	}
 
 	runs := scanRuns(t, dir)
 	if len(runs) != 2 || runs[0] == runs[1] || !want[runs[0]] || !want[runs[1]] {
@@ -374,10 +408,9 @@ func scanJobs(texts ...string) []*scanJob {
 
 func TestScanQueueNext(t *testing.T) {
 	// Two texts of these lengths fill a shared run to the byte.
-	const (
-		first  = 40_000
-		second = maxSharedBytes - 1 - 2*(len(textGap)+1) - first
-	)
+	const first = 40_000
+
+	second := maxSharedBytes - len(gitleaksPrefix) - 1 - 2*(len(textGap)+1) - first
 
 	text := func(n int) string { return strings.Repeat("x", n) }
 	large := text(maxSharedBytes + 1)

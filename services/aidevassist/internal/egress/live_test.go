@@ -137,18 +137,12 @@ func TestLiveSharedScanChunk(t *testing.T) {
 		offset = 124_990
 	)
 
-	start := 1 + clean + len(textGap) + 1
+	start := len(gitleaksPrefix) + 1 + clean + len(textGap) + 1
 	jobs := scanJobs(liveText(clean, 0, ""), liveText(60_000, offset-start, token))
 
 	joined := liveInput(t, jobs)
 	if got := strings.Index(joined, token); got != offset {
 		t.Fatalf("the token starts at %d of the joined input, want %d", got, offset)
-	}
-
-	if b := g.scanSecrets(context.Background(), "", sharedFiles(jobs)); b == nil {
-		t.Log("joined in one run: clean, the token on the chunk cut is missed")
-	} else {
-		t.Logf("joined in one run: %s", b.Reason)
 	}
 
 	if b := g.scanSecrets(context.Background(), jobs[1].text, nil); b == nil || b.Reason != reasonSecret {
@@ -179,11 +173,10 @@ func TestLiveSharedScanOffsets(t *testing.T) {
 	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
 	g := &Gate{Gitleaks: bin}
 
-	const (
-		first  = 45_000
-		second = maxSharedBytes - 1 - 2*(len(textGap)+1) - first
-		start  = 1 + first + len(textGap) + 1
-	)
+	const first = 45_000
+
+	second := maxSharedBytes - len(gitleaksPrefix) - 1 - 2*(len(textGap)+1) - first
+	start := len(gitleaksPrefix) + 1 + first + len(textGap) + 1
 
 	cases := map[string][]*scanJob{
 		"at the start":  scanJobs(liveText(first, 0, token), liveText(second, 0, "")),
@@ -205,6 +198,53 @@ func TestLiveSharedScanOffsets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLiveGitleaksBinaryPrefixes checks that a text that starts like a binary file is scanned:
+// gitleaks skips an input whose type it identifies as binary.
+func TestLiveGitleaksBinaryPrefixes(t *testing.T) {
+	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
+	if bin == "" {
+		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
+	}
+
+	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
+	g := &Gate{Gitleaks: bin}
+	prefixes := []string{"MZ", "%PDF-1.4", "%!PS", "SQLi", "BZh", `{\rtf`, strings.Repeat("a", 257) + "ustar"}
+
+	for _, prefix := range prefixes {
+		if b := g.scanSecrets(context.Background(), prefix+"\ntoken = "+token, nil); b == nil || b.Reason != reasonSecret {
+			t.Errorf("text starting with %.8q: %+v, want a finding", prefix, b)
+		}
+	}
+}
+
+// TestLiveLargeTextScan checks that no token of a large single text is lost on a gitleaks chunk cut,
+// and logs what the scan of the largest request costs. Run it with every new gitleaks version.
+func TestLiveLargeTextScan(t *testing.T) {
+	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
+	if bin == "" {
+		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
+	}
+
+	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
+	g := &Gate{Gitleaks: bin}
+	cut := maxSharedBytes - len(gitleaksPrefix)
+
+	for _, at := range []int{124_980, 124_990, cut - 20, cut - windowOverlap - 20, 250_000 - len(token)} {
+		if b := g.scanSecrets(context.Background(), liveText(250_000, at, token), nil); b == nil || b.Reason != reasonSecret {
+			t.Errorf("token at %d: %+v, want a finding", at, b)
+		}
+	}
+
+	text := liveText(1<<20, 0, "")
+	begin := time.Now()
+
+	if b := g.scanSecrets(context.Background(), text, nil); b != nil {
+		t.Errorf("clean text: %+v", b)
+	}
+
+	t.Logf("scan of 1 MiB: %v", time.Since(begin).Round(10*time.Millisecond))
 }
 
 // TestLiveCheckTextTime logs what a check of the size of one explore filter request costs.

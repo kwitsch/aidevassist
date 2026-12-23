@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
@@ -42,9 +43,10 @@ func (g *Gate) CheckText(ctx context.Context, text string) error {
 const (
 	// maxShared bounds the texts of one shared run, and with it the single scans after a finding.
 	maxShared = 8
-	// maxSharedBytes bounds the gitleaks input of a shared run, separators included. gitleaks reads
-	// stdin in chunks of about 100,000 bytes and misses a secret that lies across the end of a chunk.
-	// A shared run stays inside one chunk, so that sharing never moves a secret onto such a cut.
+	// maxSharedBytes bounds the gitleaks input of one run, prefix and separators included. gitleaks
+	// reads stdin in chunks of about 100,000 bytes and misses a secret that lies across the end of a
+	// chunk. A shared run stays inside one chunk, so that sharing never moves a secret onto such a
+	// cut; a larger input is scanned in windows of this size.
 	maxSharedBytes = 90_000
 	// textGap keeps the end of one text and the start of the next from matching one rule together.
 	textGap = "\n\n\n\n\n\n\n\n"
@@ -87,26 +89,60 @@ func (g *Gate) scanShared(ctx context.Context, text string) *Blocked {
 	}
 }
 
-// runScans empties the queue. A run has no caller's context, because one caller that gives up must
-// not fail the others; scanSecrets applies its own limit.
+// runScans empties the queue. A run stops only when every caller of it has given up, because one
+// that gives up must not fail the others; scanSecrets applies its own limit.
 func (g *Gate) runScans() {
 	for jobs := g.scans.next(); jobs != nil; jobs = g.scans.next() {
-		if len(jobs) == 1 {
-			jobs[0].done <- g.scanSecrets(context.Background(), jobs[0].text, nil)
+		g.runScan(jobs)
+	}
+}
 
-			continue
+// runScan scans the texts of one run and hands every job its result.
+func (g *Gate) runScan(jobs []*scanJob) {
+	ctx, release := runContext(jobs)
+	defer release()
+
+	if len(jobs) == 1 {
+		jobs[0].done <- g.scanSecrets(ctx, jobs[0].text, nil)
+
+		return
+	}
+
+	blocked := g.scanSecrets(ctx, "", sharedFiles(jobs))
+	if blocked != nil && blocked.Reason == reasonSecret {
+		g.scanEach(jobs)
+
+		return
+	}
+
+	for _, job := range jobs {
+		job.done <- blocked
+	}
+}
+
+// runContext is canceled once the contexts of all jobs are done. The returned func releases it.
+func runContext(jobs []*scanJob) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var left atomic.Int64
+
+	left.Store(int64(len(jobs)))
+
+	stops := make([]func() bool, len(jobs))
+	for i, job := range jobs {
+		stops[i] = context.AfterFunc(job.ctx, func() {
+			if left.Add(-1) == 0 {
+				cancel()
+			}
+		})
+	}
+
+	return ctx, func() {
+		for _, stop := range stops {
+			stop()
 		}
 
-		blocked := g.scanSecrets(context.Background(), "", sharedFiles(jobs))
-		if blocked != nil && blocked.Reason == reasonSecret {
-			g.scanEach(jobs)
-
-			continue
-		}
-
-		for _, job := range jobs {
-			job.done <- blocked
-		}
+		cancel()
 	}
 }
 
@@ -147,8 +183,9 @@ func (q *scanQueue) next() []*scanJob {
 
 	q.waiting = slices.DeleteFunc(q.waiting, func(job *scanJob) bool { return job.ctx.Err() != nil })
 
-	// What gitleaksInput writes: a newline after the empty text, then each text with its gap and a newline.
-	n, size := 0, 1
+	// What gitleaksInput writes: the prefix and a newline after the empty text, then each text with
+	// its gap and a newline.
+	n, size := 0, len(gitleaksPrefix)+1
 
 	for n < len(q.waiting) && n < maxShared {
 		size += len(q.waiting[n].text) + len(textGap) + 1
