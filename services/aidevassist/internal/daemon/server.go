@@ -149,6 +149,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
+		Git:     projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
 		Judge:   judge,
 		Concept: concept,
 		Slots:   make(chan struct{}, cfg.Int("explore.limits.rg")),

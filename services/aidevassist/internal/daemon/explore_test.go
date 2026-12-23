@@ -254,3 +254,68 @@ func TestExploreInvalidLensFailsAlone(t *testing.T) {
 		}
 	}
 }
+
+// A call holds at most 12 lenses, so the lenses with a base have a test of their own beside
+// TestExploreInvalidLensFailsAlone.
+func TestExploreInvalidBaseFailsAlone(t *testing.T) {
+	in := start(t, "")
+	repo := repoWithCommit(t)
+	impact := func(id, base string) api.Lens { return api.Lens{ID: id, Kind: api.KindImpact, Base: base} }
+
+	symbol, at := impact("symbol", "HEAD"), impact("at", "HEAD")
+	symbol.Symbol = "a"
+	at.At = &api.Pos{Path: "a.ts", Line: 1}
+
+	lenses := []api.Lens{
+		{ID: "kind", Kind: api.KindText, Query: "q", Base: "HEAD"},
+		symbol,
+		at,
+		impact("option", "--output=x"),
+		impact("range", "a..b"),
+		impact("path", "HEAD:a.ts"),
+		impact("exclusion", "^main"),
+		{ID: "query", Kind: api.KindImpact},
+		{ID: "fine", Kind: api.KindText, Query: "const a"},
+	}
+
+	wants := []string{
+		"base is only for kind impact",
+		"base cannot be combined with symbol or at",
+		"base cannot be combined with symbol or at",
+		"base must be a branch, tag or commit",
+		"base must be a branch, tag or commit",
+		"base must be a branch, tag or commit",
+		"base must be a branch, tag or commit",
+		"query must have 1 to 2000 bytes",
+	}
+
+	out := exploreOK(t, in, request(repo, "", lenses...))
+
+	for i, want := range wants {
+		if res := out.Lenses[i]; res.ID != lenses[i].ID || res.Status != api.LensError || strings.Join(res.Gaps, "|") != want {
+			t.Errorf("%s = %+v, want the error %q", lenses[i].ID, res, want)
+		}
+	}
+
+	if fine := out.Lenses[len(wants)]; fine.Status != api.LensResolved {
+		t.Errorf("fine = %+v, want it untouched by the others", fine)
+	}
+
+	if _, err := os.Stat(filepath.Join(repo, "x")); !os.IsNotExist(err) {
+		t.Errorf("a base created a file (%v)", err)
+	}
+}
+
+func TestValidBase(t *testing.T) {
+	for _, base := range []string{"main", "origin/main", "v1.2.0", "HEAD~1", "HEAD^", "@{u}", "7e8c1de", "feature/größe", strings.Repeat("a", api.MaxBaseLength)} {
+		if !validBase(base) {
+			t.Errorf("%q was refused", base)
+		}
+	}
+
+	for _, base := range []string{"-x", "--output=x", "^main", "a..b", "a...b", "HEAD:a.ts", ":/text", `a\b`, "HEAD^{/text}", "a b", "a\tb", "a\nb", "a\x00b", "a\x7fb", strings.Repeat("a", api.MaxBaseLength+1)} {
+		if validBase(base) {
+			t.Errorf("%q was accepted", base)
+		}
+	}
+}
