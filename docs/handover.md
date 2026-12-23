@@ -20,7 +20,7 @@ State on 2026-12-23, after the first release `v0.1.0`. This page is for the next
 | D4a          | #37 | external backend, `summarize`, `draft`, confined reads, `gitleaks:allow` blocking, out files              |
 | D4b          | #38 | `run_task` (subagent handoff in `claude_p` mode, external worker path through the loop)                   |
 
-Since then: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), release `v0.1.0`, small input gaps of the delegate tools (#51), language servers without npx in memory and without network (#52), looked up outside the repository (#56, a security fix, released as `v0.1.1`), installation test of every release on fresh machines (#55), TypeScript 7 as language server and answers that follow file changes (#58, `v0.1.2`), children without the settings of a repository (#59, a security fix), and the tool `advise` ([advise.md](advise.md)) for `v0.2.0`.
+Since then: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), release `v0.1.0`, small input gaps of the delegate tools (#51), language servers without npx in memory and without network (#52), looked up outside the repository (#56, a security fix, released as `v0.1.1`), installation test of every release on fresh machines (#55), TypeScript 7 as language server and answers that follow file changes (#58, `v0.1.2`), children without the settings of a repository (#59, a security fix), the tool `advise` ([advise.md](advise.md)) for `v0.2.0`, and the egress check of a remote `decide.url` (`decide.egress`, [daemon.md](daemon.md#decision-requests)).
 
 PR #27 was a stray worker PR and was closed unmerged.
 
@@ -30,6 +30,8 @@ PR #27 was a stray worker PR and was closed unmerged.
 - `loop.backend = external`: the task passes the egress gate, one `[llm]` chat call, the judge and the audit line, and the answer goes to `run_task-*.md` under `<git common dir>/aidevassist/out/`; only the path is returned. The daemon never edits the worktree.
 - A failed external attempt hands the task back (`route: "claude"`, `fallback` label set). The reason is `subagent`, or `timeout` / `canceled` when the deadline had already passed at that point.
 - Mechanism: `loop.Request.Subagent`, checked in `runClaude`, the only place that starts a claude child.
+
+A blocked decision request (`decide.egress`) sends nothing, opens no cooldown and never switches to Claude: the delegate tools return `upstream`, `explore` keeps its hits with a gap, and a blocked judge ends the generative call with `route: "claude"` and `check`.
 
 ## Open
 

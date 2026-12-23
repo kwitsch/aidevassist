@@ -21,6 +21,7 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
   `gate`, `judge` and the judge of external answers accept far more text than such a model answers in time. Cut the text before you ask.
 - **A request that timed out keeps the server busy.** After the 60 kB request was given up, even one-line questions waited or timed out for a while. A cooldown after a timeout is therefore right, and retrying a timeout is not.
 - **Ask for one property per question.** Several questions about the same state in one request cost little. A question that joins several conditions with "and" gets a middling probability for good texts. "Does it have this defect?" separates more clearly than "Is it complete and correct?".
+- **The secret scan of a remote endpoint costs a fixed time per run.** With an active `decide.egress` one check of the size of an explore filter request took 0.7 s and 12 parallel checks took 1.3 s (gitleaks 8.30.1, small arm64 machine). The size of the text hardly matters.
 - **Do not ask what the state does not show.** A judge that sees the answer but not the source files cannot confirm correctness. It also recognizes a text that breaks off only sometimes; use `finish_reason` for that.
 
 ## Chat models (`llm.url`, OpenAI-compatible)
@@ -32,7 +33,7 @@ What real endpoints do that the API references do not say, measured on 2026-12-2
 - **A gateway may answer equal prompts from a cache.** The second answer comes at once and is identical, also when the first one was useless. Repeated runs then look perfectly stable. For measurements put something different into every prompt.
 - **Structured answers are often slightly broken.** Of 14 plans that should be one JSON object, 2 lacked the last brace or had one bad entry. Read the parts one by one instead of the whole.
 - **An alias hides who answers.** `model` in the answer repeats the alias (`auto`), so the audit line names the alias and not the provider.
-- **The address does not tell where data goes.** A gateway in the local network can pass prompts to cloud providers. `llm.url` is treated as external whatever its address is. `decide.url` has no egress check, so point it only at a server that answers itself.
+- **The address does not tell where data goes.** A gateway in the local network can pass prompts to cloud providers. `llm.url` is treated as external whatever its address is. Requests to `decide.url` are scanned for secrets and audited unless its host is a loopback address; set `decide.egress = "on"` when a gateway on this machine forwards them.
 - **Input limits differ by provider.** A file of 130 kB was refused with `413`.
 
 ## Embeddings (`embed.url`)
