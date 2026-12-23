@@ -15,7 +15,9 @@ var errNoAudit = errors.New("no egress audit is configured")
 // auditEntry is one line of the egress audit. It never holds payload text, file content, secrets,
 // remote URLs, answers or tool output.
 type auditEntry struct {
-	Time        string `json:"ts"`
+	Time string `json:"ts"`
+	// Tool is set for decision texts (CheckText) and names the tool that asked.
+	Tool        string `json:"tool,omitempty"`
 	Repo        string `json:"repo"`
 	Model       string `json:"model"`
 	Bytes       int    `json:"bytes"`
