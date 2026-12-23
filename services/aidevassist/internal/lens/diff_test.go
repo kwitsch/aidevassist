@@ -681,3 +681,32 @@ func TestReadLinesStaysInTheRepository(t *testing.T) {
 		t.Errorf("readLines = %q, want an error", lines)
 	}
 }
+
+func TestOutlineMapperNames(t *testing.T) {
+	cases := []struct {
+		rel, label, want string
+	}{
+		{"a.ts", "run", "run"},
+		{"a.ts", "$run_2", "$run_2"},
+		{"a.ts", "#run", "#run"},
+		{"a.go", "(*A).run", "run"},
+		{"a.go", "(A).run", "run"},
+		{"a.go", "(*List[K, V]).Push", "Push"},
+		{"a.sh", "do-it", "do-it"},
+		{"a.sh", "ns::do", "ns::do"},
+		{"a.ts", "do-it", ""},
+		{"a.ts", `describe("a.b") callback`, ""},
+		{"a.ts", `describe("x") callback`, ""},
+		{"a.ts", "default", ""},
+		{"a.ts", "<function>", ""},
+	}
+
+	for _, c := range cases {
+		m := outlineMapper(c.rel, []lsp.Symbol{{Name: c.label, Kind: kindFunction, EndLine: 3}})
+
+		s, ok := m.find(2, 2)
+		if ok != (c.want != "") || s.Name != c.want {
+			t.Errorf("%s %q: got %q, %v, want %q", c.rel, c.label, s.Name, ok, c.want)
+		}
+	}
+}

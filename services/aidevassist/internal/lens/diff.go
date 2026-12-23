@@ -156,6 +156,36 @@ type mapper struct {
 	find func(first, last int) (changedSymbol, bool)
 }
 
+// Outline labels that are a symbol name, with the receiver or namespace before it. Other labels,
+// such as `describe("a") callback` or `<function>`, can be neither traced nor searched.
+var (
+	codeLabel  = labelPattern(`#?[\p{L}\p{N}_$]+`)
+	shellLabel = labelPattern(`[\p{L}\p{N}_$:-]+`)
+)
+
+func labelPattern(name string) *regexp.Regexp {
+	owner := name + `(?:\[[^\]]*\])?`
+
+	return regexp.MustCompile(`^(?:(?:` + owner + `|\(\*?` + owner + `\))\.)*` + name + `$`)
+}
+
+// symbolName returns the name of an outline label, or "" when it has none.
+func symbolName(label, rel string) string {
+	pattern := codeLabel
+
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".sh", ".bash", ".bats":
+		pattern = shellLabel
+	}
+
+	name := baseName(label)
+	if !pattern.MatchString(label) || name == "default" {
+		return ""
+	}
+
+	return name
+}
+
 // outlineMapper maps lines with the outline of a language server.
 func outlineMapper(rel string, syms []lsp.Symbol) mapper {
 	end := 0
@@ -166,7 +196,7 @@ func outlineMapper(rel string, syms []lsp.Symbol) mapper {
 	return mapper{end: end, find: func(first, last int) (changedSymbol, bool) {
 		s, ok := enclosing(syms, first-1, last-1)
 
-		name := baseName(s.Name)
+		name := symbolName(s.Name, rel)
 		if !ok || name == "" {
 			return changedSymbol{}, false
 		}
