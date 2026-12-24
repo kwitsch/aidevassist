@@ -1,6 +1,6 @@
 # Handover
 
-State on 2026-12-23, after the first release `v0.1.0`. This page is for the next session: what is done, what is open, which decisions bind, and what to know before starting. It is a status document, not a specification; the specifications are the install script R3 design and the daemon design (kept outside the repository by the author).
+State on 2026-12-24, after the releases `v0.3.0` (binary) and `aidevassist-0.4.0` (plugin). This page is for the next session: what is done, what is open, which decisions bind, and what to know before starting. It is a status document, not a specification; the specifications are the install script R3 design and the daemon design (kept outside the repository by the author).
 
 ## Done
 
@@ -20,7 +20,14 @@ State on 2026-12-23, after the first release `v0.1.0`. This page is for the next
 | D4a          | #37 | external backend, `summarize`, `draft`, confined reads, `gitleaks:allow` blocking, out files              |
 | D4b          | #38 | `run_task` (subagent handoff in `claude_p` mode, external worker path through the loop)                   |
 
-Since then: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), release `v0.1.0`, small input gaps of the delegate tools (#51), language servers without npx in memory and without network (#52), looked up outside the repository (#56, a security fix, released as `v0.1.1`), installation test of every release on fresh machines (#55), TypeScript 7 as language server and answers that follow file changes (#58, `v0.1.2`), children without the settings of a repository (#59, a security fix), the tool `advise` ([advise.md](advise.md)) for `v0.2.0`, the egress check of a remote `decide.url` (`decide.egress`, [daemon.md](daemon.md#decision-requests)), the first session command `aidevassist flow plan_load`, which parses and checks a plan ([spec](specs/plan_load.md)), weekly pull requests that update the pinned tools of the installer (`pin-update.yml`, [.github/AGENTS.md](../.github/AGENTS.md)), the gate catalog with named questions for `gate`, `rank` and `judge` ([daemon.md](daemon.md#gate-catalog)), `aidevassist flow verify`, which runs the check commands of a plan on a clean checkout ([spec](specs/verify.md)), the daemon tool `size`, which says how large a task or how complex a plan step is ([spec](specs/size.md)), and `aidevassist flow ci`, which waits for the CI of the pushed commit and reports the logs of failed jobs ([spec](specs/ci.md)).
+Since then, by release:
+
+- `v0.1.0` to `v0.1.2`: live tests against real endpoints (#41 to #46), language servers for Go and shell (#47), training scenario and planner of `explore` (#48 to #50, [explore-training.md](explore-training.md)), language servers without npx in memory and without network (#52), looked up outside the repository (#56, a security fix), small input gaps of the delegate tools (#51), installation test of every release on fresh machines (#55), TypeScript 7 as language server and answers that follow file changes (#58).
+- `v0.2.0`: children without the settings of a repository (#59, a security fix), the tool `advise` ([advise.md](advise.md)).
+- `v0.3.0`, what leaves the machine: the egress check of a remote `decide.url` (#62, it also closes gaps of the secret scan on the `llm.url` path), one 1 MiB limit for both backends (#64), checks of decision inputs (#68), data classes C2 and C3 ([daemon.md](daemon.md#data-classes), #80), configuration errors that never quote the file (#84).
+- `v0.3.0`, tools: a repeated `run_task` is refused (#65), gate catalog (#71), a note about an untrusted project file (#72), `loop.backend = "route"` (#73), `impact` with `base` (#76), the tool `size` (#77, [spec](specs/size.md)), cache hit rates in `measure` (#79), the session commands `flow plan_load` (#69, [spec](specs/plan_load.md)), `flow verify` (#75, [spec](specs/verify.md)) and `flow ci` (#81, [spec](specs/ci.md)).
+- `v0.3.0`, installation: attested release files (#66), repair of the configuration (#67), weekly pull requests for the pinned tools (#70), `lsp warm` with the environment of the daemon (#78), the page [local-stack.md](local-stack.md) with a complete public stack (#82, #83).
+- Plugin `0.3.0` and `0.4.0`: the routing hint and the optional commit check (#74), the skills `setup` and `explore`, the subagent `scout` (#84).
 
 PR #27 was a stray worker PR and was closed unmerged.
 
@@ -38,10 +45,12 @@ A blocked decision request (`decide.egress`) sends nothing, opens no cooldown an
 
 Nothing here is started. Start only on the user's word.
 
-| Item            | Detail                                                                                                                                                                                                    |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unmerged branch | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
-| Stale branches  | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+| Item                               | Detail                                                                                                                                                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
+| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+| Miss rate of the `explore` planner | On the training set `claude_p` misses one source file in ten, the path with the external model one in four ([explore-training.md](explore-training.md))                                                   |
+| Evaluation of `advise`             | No measurement yet whether a second opinion improves results; the evaluation of its design is not started                                                                                                 |
 
 ### Outstanding owner action
 
@@ -90,6 +99,8 @@ Recorded in the PR texts; there is no compatibility promise below 1.0.
 - **Local tools:** `shellcheck` 0.10.x is required (0.12 flags SC2337 in existing code), `golangci-lint` 2.16.0 and a real `gitleaks` 8.30.1 binary. They are installed per user outside the repository, not by the repository. Real gitleaks tests run with `AIDEVASSIST_LIVE_GITLEAKS` set.
 - **Live-test recipe (no private endpoints):** build the binary, write a scratch `config.toml` under a temporary `XDG_CONFIG_HOME` with `explore.bin.claude` and `explore.bin.gitleaks` pointing at stub scripts, run `aidevassist daemon --foreground --socket <path>`, call `aidevassist cli <tool> --project <repo> --socket <path>`, and use a local HTTP mock for `[llm]`. A stub `claude` answering the decision schema returns `{"is_error":false,"result":"","structured_output":{"answers":{"q0":{"type":"noul","noul":0.95}}}}`; see `delegateScript` in `services/aidevassist/cmd/aidevassist/cli_delegate_test.go`.
 - **Real systemd user manager:** verified on 2026-12-23 with renamed runtime copies of the units in `$XDG_RUNTIME_DIR/systemd/user`, which needs no installation. The installer itself still only ran against a `systemctl` stub.
-- **Real Claude Code session:** verified on 2026-12-23 with the published plugin (`claude -p --plugin-dir`), including a subagent in its own worktree.
+- **Real Claude Code session:** verified on 2026-12-24 with the published binary `v0.3.0` and the published plugin `0.4.0` (`claude -p --plugin-dir`, Claude Code 2.1.357): `scout` called `explore` and answered from the places it returned. All release files passed `gh attestation verify`. An interactive terminal was not tested.
 - **Real endpoints:** the decision, chat and embedding endpoints were tested live on 2026-12-23; the findings are in [llm-endpoints.md](llm-endpoints.md). The `claude_p` fallback was not part of that test.
+- **Agents of the pipeline can publish:** an implementer read "finish with a PR" in its plan and opened and merged #82 before the review. Plans must say that only the caller pushes and opens pull requests.
+- **A squash merge hides its commits:** a plan that names a feature commit as its precondition makes the reviewer fail the task; name the pull request.
 - **Taskflow files** of the pipeline live in the session scratchpad, are not committed and do not survive a session.
