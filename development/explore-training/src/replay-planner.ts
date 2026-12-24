@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,8 +16,8 @@ export const planOf = (lenses: ReadonlyArray<Lens>) => ({
 });
 
 /**
- * The stored plan for a planner prompt: of the case whose task the prompt holds, and of the next run of
- * that case. `state` is a folder that counts the calls per case, so that run n gets the plan of run n.
+ * The stored plan for a planner prompt: of the case whose task the prompt holds, and of the run of that
+ * case that is being measured. The harness writes that run into the folder `state` before the call.
  */
 export const nextPlan = (prompt: string, cases: ReadonlyArray<Case>, folder: string, state: string) => {
   const task = cases.filter((candidate) => prompt.includes(candidate.task)).toSorted((a, b) => b.task.length - a.task.length)[0];
@@ -26,12 +26,13 @@ export const nextPlan = (prompt: string, cases: ReadonlyArray<Case>, folder: str
     throw new Error("the prompt holds the task of no case");
   }
 
-  const counter = path.join(state, task.id);
-  const run = (existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0) + 1;
+  const marker = path.join(state, task.id);
 
-  mkdirSync(state, { recursive: true });
+  if (!existsSync(marker)) {
+    throw new Error(`no run of ${task.id} is marked in ${state}`);
+  }
 
-  writeFileSync(counter, String(run));
+  const run = Number(readFileSync(marker, "utf8"));
 
   return planOf(replayed(folder, task.id, run));
 };

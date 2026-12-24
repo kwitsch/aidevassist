@@ -32,7 +32,30 @@ func (f *fakeSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) 
 		return rg.Result{}, ctx.Err()
 	}
 
-	return f.res, f.err
+	return skipped(f.res, q), f.err
+}
+
+// skipped applies Query.Skip and then the limit of a query with one, as the rg backend does.
+func skipped(res rg.Result, q rg.Query) rg.Result {
+	if q.Skip == nil {
+		return res
+	}
+
+	hits := res.Hits
+	res.Hits = nil
+
+	for _, h := range hits {
+		switch {
+		case q.Skip(h.Path):
+			res.Skipped++
+		case len(res.Hits) < q.Limit:
+			res.Hits = append(res.Hits, h)
+		default:
+			res.Truncated = true
+		}
+	}
+
+	return res
 }
 
 func newEnv(f *fakeSearch, slots int) *Env {
@@ -288,5 +311,32 @@ func TestAPanicFailsOnlyTheLens(t *testing.T) {
 
 	if len(env.Slots) != 0 {
 		t.Error("the slot was not released after the panic")
+	}
+}
+
+// Tests outside the focus take no place of the hit limit, and a scope that names tests keeps them.
+func TestPlannedSearchReachesSourceBehindManyTests(t *testing.T) {
+	res := rg.Result{}
+	for i := range 3 * spreadFactor {
+		res.Hits = append(res.Hits, rg.Hit{Path: "a_test.go", Line: i + 1})
+	}
+
+	res.Hits = append(res.Hits, rg.Hit{Path: "z.go", Line: 1})
+	res.Total = len(res.Hits)
+
+	p := params
+	p.Root, p.EvidenceLimit, p.Planned, p.Focus = t.TempDir(), 2, true, map[string]bool{"b.go": true}
+
+	got, _ := newEnv(&fakeSearch{res: res}, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+
+	if !reflect.DeepEqual(paths(got.Evidence), []string{"z.go"}) || got.Total != 1 {
+		t.Errorf("evidence %v total %d gaps %v", paths(got.Evidence), got.Total, got.Gaps)
+	}
+
+	f := &fakeSearch{res: res}
+	got, _ = newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q", Scope: []string{"**/*_test.go"}})
+
+	if f.calls[0].Skip != nil || len(got.Evidence) == 0 || got.Evidence[0].Path != "a_test.go" {
+		t.Errorf("with a test scope: evidence %v gaps %v", paths(got.Evidence), got.Gaps)
 	}
 }

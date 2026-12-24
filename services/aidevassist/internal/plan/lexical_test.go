@@ -9,12 +9,12 @@ func TestTerms(t *testing.T) {
 	for text, want := range map[string][]string{
 		"maxTokens":            {"maxtoken", "max", "token"},
 		"HTTPServer":           {"httpserver", "http", "server"},
-		"MAX_TOKENS snake_row": {"max", "token", "snake", "row"},
+		"MAX_TOKENS snake_row": {"max", "token", "snak", "row"},
 		"utf8 7 42nd a.go":     {"utf8"},
 		"toID isOk":            {"toid", "isok"},
 		"parsing Parsed boxes": {"pars", "pars", "box"},
-		"tokens files uses":    {"token", "fil", "uses"}, // the first ending that fits, only of longer words
-		"größe, x":             nil,                      // the pieces around the umlaut are too short
+		"tokens files uses":    {"token", "file", "use"},
+		"größe, x":             nil, // the pieces around the umlaut are too short
 		"":                     nil,
 	} {
 		if got := terms(text); !slices.Equal(got, want) {
@@ -63,5 +63,20 @@ func TestLexicalIgnoresCommonWordsAndEmptyInputs(t *testing.T) {
 
 	if got := lexical([]File{{}, {}}, "quokka"); !slices.Equal(got, []float64{0, 0}) {
 		t.Errorf("files without text: %v", got)
+	}
+}
+
+func TestStemMatchesTheFormsOfAWord(t *testing.T) {
+	for one, other := range map[string]string{
+		"files": "file", "types": "type", "modules": "module", "caches": "cache", "parsed": "parse",
+		"parsing": "parse", "classes": "class", "boxes": "box", "hashes": "hash", "cases": "case", "sizes": "size",
+	} {
+		if stem(one) != stem(other) {
+			t.Errorf("stem(%q) = %q, stem(%q) = %q", one, stem(one), other, stem(other))
+		}
+	}
+
+	if stem("note") == stem("not") {
+		t.Error("note is taken for a common word")
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -240,14 +242,19 @@ func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *
 	var found []api.Evidence
 
 	ranks := map[string]int{}
+	lines := scriptLines(p, l, rel)
 
 	for _, s := range syms {
 		ev := api.Evidence{Path: filepath.Join(p.Root, rel), Line: s.Line + 1, EndLine: endLine(lsp.Location{Line: s.Line, EndLine: s.EndLine}), Symbol: s.Name, Role: "symbol", Via: backendLSP}
 		found = append(found, ev)
 
 		if _, known := ranks[entry(ev)]; !known {
-			ranks[entry(ev)] = symbolRank(s)
+			ranks[entry(ev)] = symbolRank(s, lines)
 		}
+	}
+
+	if p.cuts != nil {
+		maps.Copy(p.cuts.rank, ranks)
 	}
 
 	return finishEvidence(res, p, found, "no symbols in "+rel, func(ev api.Evidence) int { return ranks[entry(ev)] })
@@ -260,9 +267,15 @@ const (
 	rankMember             // whatever lies inside of another symbol
 )
 
-func symbolRank(s lsp.Symbol) int {
+// symbolRank ranks a symbol. lines are the lines of a TypeScript or JavaScript file, nil otherwise.
+func symbolRank(s lsp.Symbol, lines []string) int {
 	if s.Depth > 0 {
 		return rankMember
+	}
+
+	// The language server calls a function that is assigned to a name a variable or a constant.
+	if (s.Kind == kindVariable || s.Kind == kindConstant) && s.Line >= 0 && s.Line < len(lines) && assignedFunction.MatchString(lines[s.Line]) {
+		return rankDeclaration
 	}
 
 	switch s.Kind {
@@ -272,6 +285,34 @@ func symbolRank(s lsp.Symbol) int {
 	}
 
 	return rankDeclaration
+}
+
+// assignedFunction matches a declaration line that assigns a function: an arrow function, also one
+// whose parameters go on in the next lines, or a function expression.
+var assignedFunction = regexp.MustCompile(`=\s*(?:async\s+)?(?:function\b|(?:<.*>\s*)?\((?:.*=>|\s*\{?\s*$)|[\p{L}\p{N}_$]+\s*=>)`)
+
+// scriptLines reads the lines of a TypeScript or JavaScript file, nil for another file or when it
+// cannot be read.
+func scriptLines(p Params, l api.Lens, rel string) []string {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
+	default:
+		return nil
+	}
+
+	// The file may have become a link to a C3 file since the lens was accepted.
+	if namedSecret(p, l) != "" {
+		return nil
+	}
+
+	lines, err := readLines(p.Root, rel)
+	if err != nil {
+		log.Printf("lens %s: ranks of the outline: %v", l.ID, err)
+
+		return nil
+	}
+
+	return lines
 }
 
 // entry is a declaration in LensResult.More.
@@ -489,7 +530,8 @@ func outlinePattern(rel string) string {
 const outlineScan = 5000
 
 // scanDeclarations answers an outline lens with the declaration lines (headings of a Markdown file) of the file. The
-// evidence holds locations without names, More names the declarations after the evidence limit; the answer is partial.
+// evidence holds locations without names, More names the declarations after the evidence limit and those the token
+// budget cuts; the answer is partial.
 func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res api.LensResult, why string) api.LensResult {
 	rel, ok := anchor.OutlineFile(l)
 	if !ok || !filepath.IsLocal(rel) {
@@ -513,9 +555,18 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 	res.Gaps = append(res.Gaps, clip(why+"; showing declaration lines"))
 	res.Total, res.Truncated = out.Total, out.Truncated
 
-	if len(out.Hits) > p.EvidenceLimit {
-		res.More = entries(scannedNames(p, l, rel, out.Hits[p.EvidenceLimit:]))
-		out.Hits, res.Truncated = out.Hits[:p.EvidenceLimit], true
+	shown := min(len(out.Hits), p.EvidenceLimit)
+
+	// The token budget may cut what the evidence shows, so it needs the names of those lines too.
+	if p.cuts != nil {
+		for _, d := range scannedNames(p, l, rel, out.Hits[:shown]) {
+			p.cuts.name[linePlace{d.Path, d.Line}] = d.Symbol
+		}
+	}
+
+	if len(out.Hits) > shown {
+		res.More = entries(scannedNames(p, l, rel, out.Hits[shown:]))
+		out.Hits, res.Truncated = out.Hits[:shown], true
 	}
 
 	for _, h := range out.Hits {
@@ -565,7 +616,7 @@ func scannedNames(p Params, l api.Lens, rel string, hits []rg.Hit) []api.Evidenc
 		}
 
 		if d, ok := declaration(lines[h.Line-1], patterns); ok {
-			out = append(out, api.Evidence{Line: h.Line, Symbol: d.name})
+			out = append(out, api.Evidence{Path: h.Path, Line: h.Line, Symbol: d.name})
 		}
 	}
 

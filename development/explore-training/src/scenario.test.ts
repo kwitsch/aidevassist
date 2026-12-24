@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 import { afterAll, expect, test } from "vitest";
 
 import { ARMS, dumpName, dumpOf, pickRandom, planned, replayed, wordLenses } from "./arms.ts";
-import { frequentFiles, readCases } from "./main.ts";
+import { frequentFiles, inTurn, readCases } from "./main.ts";
 import { baseUrl } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
 import { nextPlan, planOf } from "./replay-planner.ts";
 import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
 import type { Case, Lens, Truth } from "./types.ts";
-import { gitIn, replayStub, toml } from "./workspace.ts";
+import { gitIn, markRun, replayStub, toml } from "./workspace.ts";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-training-"));
 
@@ -164,8 +164,14 @@ test("a stored plan is given to the daemon as the answer of its planner, run by 
 
   const prompt = "Task:\nFix the retry of the client\n\nThe repository";
 
-  expect(nextPlan(prompt, cases, folder, state)).toEqual(planOf(plans[0] ?? []));
+  expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no run of pr-2 is marked");
+
+  markRun(state, "pr-2", 2);
   expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
+  expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
+  markRun(state, "pr-2", 1);
+  expect(nextPlan(prompt, cases, folder, state)).toEqual(planOf(plans[0] ?? []));
+  markRun(state, "pr-2", 3);
   expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no dump of pr-2 run 3");
   expect(() => nextPlan("Task:\nsomething else", cases, folder, state)).toThrow("no case");
 });
@@ -223,4 +229,29 @@ test("both splits hold cases and every id is unique", () => {
   expect(new Set(cases.map(({ id }) => id)).size).toBe(cases.length);
   expect(cases.filter(({ split }) => split === "train").length).toBeGreaterThanOrEqual(8);
   expect(cases.filter(({ split }) => split === "holdout").length).toBeGreaterThanOrEqual(5);
+});
+
+test("a replay does not pick between the dumps of two arms", () => {
+  const folder = mkdtempSync(path.join(tmp, "two-arms-"));
+
+  for (const arm of ["claude_p", "tool"]) {
+    writeFileSync(path.join(folder, dumpName(arm, "c", 1)), "{}");
+  }
+
+  expect(() => replayed(folder, "c", 1)).toThrow("claude_p-c-1.json, tool-c-1.json");
+});
+
+test("jobs with the same key run one after the other", async () => {
+  const log: Array<string> = [];
+
+  const jobs = inTurn(["a1", "b1", "a2"], (item) => item.charAt(0), async (item) => {
+    log.push(`start ${item}`);
+    await Promise.resolve();
+    log.push(`end ${item}`);
+  });
+
+  await Promise.all(jobs.map(async (job) => await job()));
+
+  expect(jobs).toHaveLength(2);
+  expect(log.indexOf("end a1")).toBeLessThan(log.indexOf("start a2"));
 });

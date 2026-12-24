@@ -36,7 +36,7 @@ export const fromReport = (tracked: ReadonlyArray<string>, text: string): Found 
     }
   }
 
-  return { files: [...files], locations, text };
+  return { files: [...files], locations, text, prose: true };
 };
 
 interface ExploreOutput {
@@ -77,3 +77,27 @@ export const fromExplore = (json: string): Found => {
     names: namesOf(output),
   };
 };
+
+const mergeNames = (a: Found["names"], b: Found["names"]): Found["names"] => {
+  if (a === undefined && b === undefined) {
+    return undefined;
+  }
+
+  const names = { ...a };
+
+  for (const [path, text] of Object.entries(b ?? {})) {
+    names[path] = names[path] === undefined ? text : `${names[path]} ${text}`;
+  }
+
+  return names;
+};
+
+/** What two rounds of explore found together; a name still counts only for its own file. */
+export const merge = (a: Found, b: Found): Found => ({
+  files: [...new Set([...a.files, ...b.files])],
+  locations: [...a.locations, ...b.locations],
+  evidence: [...a.evidence ?? [], ...b.evidence ?? []],
+  text: `${a.text}\n${b.text}`,
+  names: mergeNames(a.names, b.names),
+  answers: [...a.answers ?? [a.text], ...b.answers ?? [b.text]],
+});

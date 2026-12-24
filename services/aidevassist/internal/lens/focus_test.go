@@ -39,7 +39,15 @@ func TestOnlyTestsOfOtherFilesAreOutsideTheFocus(t *testing.T) {
 		"docs/x.md":         false,
 		"test_helpers.go":   false,
 		"openapi.spec.yaml": false,
+		// The test of an outlined file, with another extension or in a test directory.
+		"src/Button.test.ts":        false,
+		"src/__tests__/x.test.ts":   false,
+		"c/tests/test_run.py":       false,
+		"src/__tests__/y.test.ts":   true,
+		"test/a/other.test.mjs":     true,
+		"src/Button/other.spec.tsx": true,
 	}
+	focus["src/Button.tsx"], focus["c/run.py"] = true, true
 
 	for file, want := range outside {
 		if got := testOutside(focus, file); got != want {
@@ -49,5 +57,24 @@ func TestOnlyTestsOfOtherFilesAreOutsideTheFocus(t *testing.T) {
 
 	if testOutside(nil, "a/other_test.go") || testOutside(map[string]bool{}, "a/other_test.go") {
 		t.Error("without a focus no test is outside")
+	}
+}
+
+func TestScopesThatNameTests(t *testing.T) {
+	for glob, want := range map[string]bool{
+		"**/*_test.go":     true,
+		"*.test.ts":        true,
+		"*.{spec,test}.ts": true,
+		"test_*.py":        true,
+		"src/__tests__/**": true,
+		"tests/**":         true,
+		"services/**":      false,
+		"latest/*.go":      false,
+		"contest.go":       false,
+		"!**/*_test.go":    false,
+	} {
+		if got := scopeNamesTests([]string{glob}); got != want {
+			t.Errorf("scopeNamesTests(%q) = %v, want %v", glob, got, want)
+		}
 	}
 }

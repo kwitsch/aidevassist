@@ -51,6 +51,10 @@ export interface Found {
   text: string;
   /** Per file the names the answer gives for it. Without it a name counts anywhere in `text`, as in a prose report. */
   names?: Record<string, string>;
+  /** True for a prose report. */
+  prose?: boolean;
+  /** The answers of explore one by one, when a planner asked in more than one round. */
+  answers?: Array<string>;
 }
 
 export interface Usage {

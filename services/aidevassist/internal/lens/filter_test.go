@@ -277,7 +277,7 @@ func TestTokenBudgetMovesTheNamesOfAnOutlineToMore(t *testing.T) {
 		{"exactly at the bound", api.LensResult{Kind: api.KindOutline, More: "abcdefg:1 hijklm:22"}, 5, 0, "abcdefg:1 hijklm:22"},
 		{"a name with a space", api.LensResult{Kind: api.KindOutline, More: "abc:1 it(\"a b c d\") callback:2"}, 5, 0, "abc:1 …"},
 	} {
-		got := fit(c.res, c.budget)
+		got := fit(c.res, c.budget, nil)
 
 		if len(got.Evidence) != c.kept || got.More != c.more || got.Truncated != (c.kept < len(c.res.Evidence)) {
 			t.Errorf("%s: %d items, more = %q, truncated %v; want %d, %q", c.name, len(got.Evidence), got.More, got.Truncated, c.kept, c.more)
@@ -399,5 +399,22 @@ func TestOnlyConfidentialHitsAskNothing(t *testing.T) {
 
 	if len(j.asked) != 0 || got.Filtered || got.Status != api.LensResolved || len(got.Evidence) != 2 || !hasGap(got.Gaps, "2 hits not filtered: C2 files are not sent to a remote decide.url") {
 		t.Errorf("asked %q, result %+v", j.asked, got)
+	}
+}
+
+// The token budget drops the highest rank first and keeps the order of what it shows.
+func TestTokenBudgetCutsByRankAndKeepsTheOrder(t *testing.T) {
+	res := api.LensResult{Kind: api.KindOutline}
+	for i, name := range []string{"v1", "f1", "v2", "f2"} {
+		res.Evidence = append(res.Evidence, api.Evidence{Path: "a.go", Line: i + 1, Symbol: name, Role: "symbol", Via: "lsp"})
+	}
+
+	c := newCuts()
+	c.rank["v1:1"], c.rank["v2:3"] = rankValue, rankValue
+
+	got := fit(res, 2*evidenceTokens(res.Evidence[:1]), c)
+
+	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"f1", "f2"}) || got.More != "v1:1 v2:3" || !got.Truncated {
+		t.Errorf("evidence %q more %q truncated %v", names, got.More, got.Truncated)
 	}
 }

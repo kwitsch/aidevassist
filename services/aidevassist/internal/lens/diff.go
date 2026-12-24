@@ -662,7 +662,7 @@ func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, 
 		res.Gaps = append(res.Gaps, lowerBoundGap)
 	}
 
-	res = fit(res, p.TokensPerLens)
+	res = fit(res, p.TokensPerLens, p.cuts)
 
 	if res.Truncated || h.truncated {
 		res.Truncated, res.Next = true, "refine"

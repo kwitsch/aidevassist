@@ -40,6 +40,9 @@ type Query struct {
 	Regex bool
 	// Limit is the number of hits to return; further hits are only counted.
 	Limit int
+	// Skip names the files whose matches are no hits and take no place of the limit; they are
+	// counted in Result.Skipped. Nil keeps every match.
+	Skip func(rel string) bool
 }
 
 // Hit is one matching line.
@@ -54,6 +57,8 @@ type Result struct {
 	// Total counts all matches seen; it is a lower bound when Truncated and the scan limit was reached.
 	Total     int
 	Truncated bool
+	// Skipped counts the matches of Total that Query.Skip left out.
+	Skipped int
 }
 
 type event struct {
@@ -110,7 +115,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 		return Result{}, fmt.Errorf("rg: start %s: %w", s.Bin, err)
 	}
 
-	res, readErr := read(stdout, q.Limit, stopScan)
+	res, readErr := read(stdout, q, stopScan)
 
 	waitErr := cmd.Wait()
 
@@ -137,7 +142,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 	return res, nil
 }
 
-func read(r io.Reader, limit int, stop context.CancelFunc) (Result, error) {
+func read(r io.Reader, q Query, stop context.CancelFunc) (Result, error) {
 	var res Result
 
 	dec := json.NewDecoder(r)
@@ -163,14 +168,18 @@ func read(r io.Reader, limit int, stop context.CancelFunc) (Result, error) {
 
 		res.Total++
 
-		if len(res.Hits) < limit {
-			res.Hits = append(res.Hits, Hit{Path: filepath.Clean(ev.Data.Path.Text), Line: ev.Data.LineNumber})
-		} else {
+		switch rel := filepath.Clean(ev.Data.Path.Text); {
+		case q.Skip != nil && q.Skip(rel):
+			res.Skipped++
+		case len(res.Hits) < q.Limit:
+			res.Hits = append(res.Hits, Hit{Path: rel, Line: ev.Data.LineNumber})
+		default:
 			res.Truncated = true
 		}
 
 		if res.Total >= maxScan {
-			res.Truncated = res.Truncated || res.Total > limit
+			// Behind skipped matches there may be hits that were never read.
+			res.Truncated = res.Truncated || res.Total > q.Limit || res.Skipped > 0
 			stop()
 
 			// Drain what rg already wrote so Wait does not block.

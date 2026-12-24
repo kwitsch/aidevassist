@@ -85,6 +85,10 @@ const verdictOf = (difference: number, low: number, high: number, least: number)
  * `least` is the smallest difference that counts; replays of the same plans have no planner noise and can use less.
  */
 export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, least = MIN_DIFFERENCE): Comparison => {
+  if ([...before, ...after].some((row) => (row.score.targetRange as number | undefined) === undefined)) {
+    throw new Error("a result holds rows without targetRange: they were scored by an older rule and cannot be compared");
+  }
+
   const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...groups(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
   const old = perCase(before);
 

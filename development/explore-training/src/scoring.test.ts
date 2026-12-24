@@ -5,7 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
-import { fromExplore, fromReport, resolvePath } from "./extract.ts";
+import { dumpOf } from "./arms.ts";
+import { fromExplore, fromReport, merge, resolvePath } from "./extract.ts";
 import { readCases, rescored } from "./main.ts";
 import { compare, guards, summary } from "./report.ts";
 import { score } from "./score.ts";
@@ -182,4 +183,33 @@ test("compare prints the verdict for the given smallest difference and arm, with
 test("rescore writes the rows of a dump directory in order and prints their summary", () => {
   expect(printed.rescore).toContain("| tool | 2 |");
   expect(JSON.parse(readFileSync(rescoredFile, "utf8"))).toMatchObject([{ arm: "tool", caseId, run: 1 }, { arm: "tool", caseId, run: 2 }]);
+});
+
+const answerWith = (file: string, symbol: string): string => JSON.stringify({ lenses: [{ evidence: [{ path: file, line: 1, symbol }] }] });
+
+test("after a merge a name still counts only for its own file", () => {
+  const found = merge(fromExplore(answerWith("a.go", "Stop")), fromExplore(answerWith("b.go", "Run")));
+  const truth: Truth = { tracked: [], core: ["a.go"], companion: [], targets: [{ path: "a.go", symbol: "Run", start: 5, end: 9 }] };
+
+  expect(found.names?.["a.go"]).not.toContain("Run");
+  expect(found.evidence).toHaveLength(2);
+  expect(score(truth, { found, usage: NO_USAGE, ms: 0 }).targetRecall).toBe(0);
+});
+
+test("prose and two-round dumps are scored again", () => {
+  const cases = [{ id: "pr-7", split: "train" as const, base: "a", change: "b", task: "t" }];
+  const truth: Truth = { tracked: ["a/run.go"], core: ["a/run.go"], companion: [], targets: [{ path: "a/run.go", symbol: "Run", start: 1, end: 3 }] };
+  const prose = dumpOf(truth, { found: fromReport(truth.tracked, "See a/run.go:2 for Run."), usage: NO_USAGE });
+  const two = dumpOf(truth, { found: merge(fromExplore(answerWith("b.go", "x")), fromExplore(answerWith("a/run.go", "Run"))), usage: NO_USAGE });
+
+  for (const dump of [prose, two]) {
+    expect(rescored("tool-pr-7-1.json", dump, cases)).toMatchObject({ score: { coreRecall: 1, targetRecall: 1 } });
+  }
+});
+
+test("rows of the older scorer are not compared", () => {
+  const row: Row = { arm: "tool", caseId: "pr-1", split: "train", run: 1, score: { coreRecall: 1, recall: 1, precision: 1, targetRecall: 1, targetRange: 1, files: 1, outputTokens: 1, total: 1 }, usage: NO_USAGE, ms: 0, files: [] };
+  const old = Object.assign(structuredClone(row.score), { targetRange: undefined });
+
+  expect(() => compare([{ ...row, score: old }], [row])).toThrow("targetRange");
 });

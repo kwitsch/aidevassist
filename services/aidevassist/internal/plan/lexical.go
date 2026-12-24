@@ -60,19 +60,45 @@ func terms(text string) []string {
 	return out
 }
 
-// stem cuts one common ending off a lower-case word.
+// stem cuts one common ending off a lower-case word and then a final e, so that the forms of a word
+// match: files and file, caches and cache, parsed and parse. Words of up to 4 letters keep their e,
+// so that note does not become the common word not.
 func stem(w string) string {
-	if len(w) <= 4 {
-		return w
-	}
-
-	for _, ending := range []string{"ing", "ed", "es", "s"} {
-		if short, ok := strings.CutSuffix(w, ending); ok {
-			return short
-		}
+	w = cutEnding(w)
+	if len(w) > 4 {
+		return strings.TrimSuffix(w, "e")
 	}
 
 	return w
+}
+
+// cutEnding cuts ing or ed off a longer word, else the ending of a plural.
+func cutEnding(w string) string {
+	if len(w) <= 3 {
+		return w
+	}
+
+	if len(w) > 4 {
+		for _, ending := range []string{"ing", "ed"} {
+			if short, ok := strings.CutSuffix(w, ending); ok {
+				return short
+			}
+		}
+	}
+
+	if short, ok := strings.CutSuffix(w, "es"); ok {
+		for _, sibilant := range []string{"ss", "x", "zz", "ch", "sh"} {
+			if strings.HasSuffix(short, sibilant) {
+				return short
+			}
+		}
+	}
+
+	if strings.HasSuffix(w, "ss") {
+		return w
+	}
+
+	return strings.TrimSuffix(w, "s")
 }
 
 // lexical scores every file by how well its text matches the words of the task (BM25). A file

@@ -142,12 +142,14 @@ export AIDEVASSIST_TRAIN_EMBED_URL=http://127.0.0.1:8081/v1   # for explore.plan
 export AIDEVASSIST_TRAIN_LLM_URL=http://127.0.0.1:3001 AIDEVASSIST_TRAIN_LLM_MODEL=auto   # for external
 cd development/explore-training
 node src/main.ts run --arm claude_p,external --runs 3 --bin /tmp/aidevassist --work /tmp/training --out /tmp/new.json --candidate /tmp/candidate.json
-node src/main.ts compare results/baseline.json /tmp/new.json --arm external
+node src/main.ts compare /tmp/best.json /tmp/new.json --arm external
 node src/main.ts run --arm tool --runs 3 --bin /tmp/old --work /tmp/training --out /tmp/old.json --dump /tmp/old-answers
 node src/main.ts run --arm replay --runs 3 --bin /tmp/new --work /tmp/training --out /tmp/new.json --dump /tmp/new-answers --candidate /tmp/replay.json
 node src/main.ts compare /tmp/old.json /tmp/new.json --min 0.02
 node src/main.ts rescore /tmp/old-answers --out /tmp/old-again.json
 ```
+
+`/tmp/best.json` holds the rows of the best candidate so far, recorded by the current scorer. `compare` refuses rows without `targetRange`: they were scored before round 2, which counts a name more strictly, and are not comparable. That includes `results/baseline.json`.
 
 `/tmp/replay.json` is a candidate with `"replay": "/tmp/old-answers"`: the daemon then plans with the stored plan of each case and run, so both binaries answer the same plans. `rescore` applies a changed scorer to stored answers.
 

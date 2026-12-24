@@ -12,6 +12,13 @@ import type { Case, Found, Lens } from "./types.ts";
 const EXPLORE_TIMEOUT_MS = 120_000;
 const START_TRIES = 50;
 
+/** Writes the run of a case that is being measured into the state folder of a replay. */
+export const markRun = (state: string, id: string, run: number): void => {
+  mkdirSync(state, { recursive: true });
+
+  writeFileSync(path.join(state, id), String(run));
+};
+
 export const gitIn = (dir: string): Git => (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 /**
@@ -53,11 +60,18 @@ export class Daemon {
   readonly #bin: string;
   readonly #socket: string;
   readonly #child: ChildProcess;
+  readonly #state: string;
 
-  private constructor(bin: string, socket: string, child: ChildProcess) {
+  private constructor(bin: string, socket: string, child: ChildProcess, state: string) {
     this.#bin = bin;
     this.#socket = socket;
     this.#child = child;
+    this.#state = state;
+  }
+
+  /** Says which run of a case the next call measures, for the stored planner of a replay. Runs of one case must not overlap. */
+  markRun(id: string, run: number): void {
+    markRun(this.#state, id, run);
   }
 
   /** With `replay`, the folder of a dump, the daemon plans with the stored plans of that dump in place of claude. */
@@ -91,7 +105,7 @@ export class Daemon {
       }
 
       if (existsSync(socket)) {
-        return new Daemon(bin, socket, child);
+        return new Daemon(bin, socket, child, state);
       }
     }
 

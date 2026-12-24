@@ -562,3 +562,50 @@ func TestOutlinePatterns(t *testing.T) {
 		}
 	}
 }
+
+// With a small budget the declarations that a scan shows but the budget cuts are named in more.
+func TestOutlineFallbackNamesWhatTheTokenBudgetCuts(t *testing.T) {
+	var (
+		source strings.Builder
+		hits   []rg.Hit
+	)
+
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&source, "export function run%d(a: number) {}\n", i)
+
+		hits = append(hits, rg.Hit{Path: "a.ts", Line: i})
+	}
+
+	root := tsRepo(t, map[string]string{"a.ts": source.String()})
+	p := langParams(root)
+	p.TokensPerLens = 2 * evidenceTokens([]api.Evidence{{Path: "a.ts", Line: 1, Role: "declaration", Via: "rg"}})
+
+	got, _ := langEnv(&fakeSearch{res: rg.Result{Hits: hits, Total: 10}}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if len(got.Evidence) != 2 || got.Evidence[0].Symbol != "" || !strings.HasPrefix(got.More, "run3:3 run4:4 ") {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+// Constants in front of functions that are assigned to a name give way to them.
+func TestOutlineRanksAssignedFunctionsAsDeclarations(t *testing.T) {
+	source := []string{
+		"export const A = 1", "export const B = 2", "const c: (a: number) => void = noop",
+		"export const run = () => 1", "export const load = async <T>(", "const one = x => x", "const old = function () {}",
+	}
+	root := tsRepo(t, map[string]string{"a.ts": strings.Join(source, "\n") + "\n"})
+
+	var syms []lsp.Symbol
+	for i, name := range []string{"A", "B", "c", "run", "load", "one", "old"} {
+		syms = append(syms, lsp.Symbol{Name: name, Kind: kindVariable, Line: i, EndLine: i})
+	}
+
+	p := langParams(root)
+	p.EvidenceLimit = 4
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{syms: syms}}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"run", "load", "one", "old"}) || got.More != "A:1 B:2 c:3" {
+		t.Errorf("evidence = %q, more %q", names, got.More)
+	}
+}

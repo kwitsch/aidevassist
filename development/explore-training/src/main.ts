@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { ARMS, dumpName, dumpOf } from "./arms.ts";
-import type { Candidate, Context } from "./arms.ts";
-import { fromExplore } from "./extract.ts";
+import type { Candidate, Context, Dump } from "./arms.ts";
+import { fromExplore, merge } from "./extract.ts";
 import { compare, guards, summary } from "./report.ts";
 import { score } from "./score.ts";
 import { readTruth } from "./truth.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Case, Exploration, Row, Truth } from "./types.ts";
+import type { Case, Exploration, Found, Row, Truth } from "./types.ts";
 import { checkout, Daemon, gitIn } from "./workspace.ts";
 
 const home = fileURLToPath(new URL("..", import.meta.url));
@@ -74,11 +74,17 @@ const measure = async (arm: string, context: Context, dump?: string): Promise<Ro
   return row;
 };
 
-interface Dump {
-  truth: Pick<Truth, "core" | "companion" | "targets">;
-  error?: string;
-  answer: string;
-}
+const foundIn = ({ answer, answers, report }: Dump): Found => {
+  if (report !== undefined) {
+    return { ...report, text: answer, prose: true };
+  }
+
+  if (answers !== undefined) {
+    return answers.map((one) => fromExplore(one)).reduce(merge);
+  }
+
+  return answer === "" ? NOTHING : fromExplore(answer);
+};
 
 /** Scores the dump of one run again, as `run` would have: the way to apply a changed scorer to stored answers. */
 export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>): Row => {
@@ -90,8 +96,9 @@ export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>)
   }
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a dump this package wrote
-  const { truth, error, answer } = JSON.parse(dump) as Dump;
-  const found = answer === "" ? NOTHING : fromExplore(answer);
+  const stored = JSON.parse(dump) as Dump;
+  const { truth, error } = stored;
+  const found = foundIn(stored);
 
   return {
     arm,
@@ -119,6 +126,21 @@ export const frequentFiles = (task: Case, truths: ReadonlyMap<Case, Truth>): Arr
   }
 
   return [...counts].toSorted(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([file]) => file);
+};
+
+/** Makes one job of the jobs with the same key, which runs them one after the other. */
+export const inTurn = <T>(items: ReadonlyArray<T>, key: (item: T) => string, job: (item: T) => Promise<void>): Array<() => Promise<void>> => {
+  const queues = new Map<string, Array<T>>();
+
+  for (const item of items) {
+    queues.set(key(item), [...queues.get(key(item)) ?? [], item]);
+  }
+
+  return [...queues.values()].map((queue) => async () => {
+    for (const item of queue) {
+      await job(item);
+    }
+  });
 };
 
 const pool = async (jobs: Array<() => Promise<void>>, size: number): Promise<void> => {
@@ -186,7 +208,10 @@ const runArms = async (flags: Flags): Promise<void> => {
   const daemon = await Daemon.start(path.resolve(required("bin", flags.bin)), work, candidate.config, arms.includes("replay") ? candidate.replay : undefined);
 
   try {
-    const jobs = arms.flatMap((arm) => Array.from({ length: Number(flags.runs) }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => async () => save(await measure(arm, { task, truth, run, daemon, candidate, cwd: checkout(home, work, task), frequent: frequentFiles(task, truths) }, dump)))));
+    const planned = arms.flatMap((arm) => Array.from({ length: Number(flags.runs) }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => ({ arm, run, task, truth }))));
+    let started = 0;
+
+    const jobs = inTurn(planned, ({ task }) => (arms.includes("replay") ? task.id : String(started += 1)), async ({ arm, run, task, truth }) => save(await measure(arm, { task, truth, run, daemon, candidate, cwd: checkout(home, work, task), frequent: frequentFiles(task, truths) }, dump)));
 
     await pool(jobs, Number(flags.jobs));
 

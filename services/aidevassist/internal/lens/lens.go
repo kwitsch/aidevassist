@@ -101,6 +101,8 @@ type Params struct {
 	secrets *[]api.Evidence
 	// verdicts caches resultClass for one lens.
 	verdicts map[string]verdict
+	// cuts collects what the token budget has to know about the evidence of one lens.
+	cuts *cuts
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
@@ -113,6 +115,7 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, St
 
 	e = e.withoutSecrets(p.Classes.C3)
 	p.verdicts = map[string]verdict{}
+	p.cuts = newCuts()
 
 	res, stats := e.run(ctx, p, l)
 	start := time.Now()
@@ -206,6 +209,12 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		q.Pattern, q.Word, role = symbolOf(l), true, "mention"
 	}
 
+	// The rule of planned calls applies while the hits are read, so that the tests it leaves out
+	// take no place of the hit limit. A scope that names tests asks for them.
+	if len(p.Focus) > 0 && !scopeNamesTests(l.Scope) {
+		q.Skip = func(rel string) bool { return filepath.IsLocal(rel) && testOutside(p.Focus, rel) }
+	}
+
 	out, err := e.Search.Search(ctx, q)
 	if err != nil {
 		res.Status = api.LensError
@@ -216,7 +225,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 
 	res.Backends = append(res.Backends, backendRG)
 
-	dropped, unfocused := 0, 0
+	dropped := 0
 
 	var secret hidden
 
@@ -234,19 +243,12 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 			continue
 		}
 
-		if testOutside(p.Focus, h.Path) {
-			unfocused++
-
-			continue
-		}
-
 		hits = append(hits, h)
 	}
 
 	selected := spread(hits, p.EvidenceLimit)
 
 	for _, h := range selected {
-
 		ev := api.Evidence{Path: h.Path, Line: h.Line, Role: role, Via: backendRG}
 		if kind == api.KindSymbol {
 			ev.Symbol = q.Pattern
@@ -255,7 +257,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		res.Evidence = append(res.Evidence, ev)
 	}
 
-	res.Total = out.Total - dropped - secret.n - unfocused
+	res.Total = out.Total - dropped - secret.n - out.Skipped
 	res.Truncated = out.Truncated || len(selected) < len(hits)
 
 	if dropped > 0 {
@@ -266,14 +268,14 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		res.Gaps = append(res.Gaps, clip(gap))
 	}
 
-	if gap := unfocusedGap(unfocused); gap != "" {
+	if gap := unfocusedGap(out.Skipped); gap != "" {
 		res.Gaps = append(res.Gaps, clip(gap))
 	}
 
 	switch {
 	case len(res.Evidence) > 0:
 		res.Status = api.LensResolved
-	case dropped == 0 && secret.n == 0 && unfocused == 0:
+	case dropped == 0 && secret.n == 0 && out.Skipped == 0:
 		res.Gaps = append(res.Gaps, "no match")
 	}
 

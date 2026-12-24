@@ -63,7 +63,8 @@ func (f File) row(remote bool) string {
 }
 
 // companion matches the tests, documents and manifests the map leaves out. Of these, explore adds
-// only the test next to a hit; a lens has to ask for the others.
+// only the test next to a file that a text search hits, in a plan with outlines only next to an
+// outlined one; a lens has to ask for the others.
 var companion = regexp.MustCompile(`(^|/)(AGENTS|CLAUDE|README|LICENSE)(\.md)?$|\.(md|markdown|txt|lock|sum|svg|png|ico|snap)$|_test\.go$|\.(test|spec)\.\w+$|\.bats$|(^|/)(test|tests|testdata|__tests__)/|(^|/)(package\.json|package-lock\.json|go\.mod|pnpm-lock\.yaml|pnpm-workspace\.yaml)$`)
 
 // declarations find the top-level names of Go, TypeScript, JavaScript, Python, Rust and shell.

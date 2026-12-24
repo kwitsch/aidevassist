@@ -19,7 +19,7 @@ Searches (at most {{MAX_LENSES}}):
 - `symbol`: every use of a function, type or constant. `target` is a name from the list. Use it when you cannot tell who uses it.
 - `text`: a literal string, not a regular expression, such as the name of a setting. Never a common word.
 
-`symbol` and `text` may carry `scope`, a list of path globs. The test next to a file that such a search hits is added for you.
+`symbol` and `text` may carry `scope`, a list of path globs. When you outline no file, the test next to a file that a `symbol` or `text` search hits is added for you. When you outline files, only an outlined file that such a search hits brings its test, and hits in tests of other files are left out, unless `scope` names tests (such as `**/*_test.go`).
 
 Answer with one JSON object and nothing else:
 {"lenses":[{"kind":"outline","target":"path/from/the/list"},{"kind":"symbol","target":"Name"},{"kind":"text","target":"literal","scope":["dir/**"]}]}
