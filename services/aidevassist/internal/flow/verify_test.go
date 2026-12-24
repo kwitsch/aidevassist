@@ -168,6 +168,35 @@ func TestFormatScripts(t *testing.T) {
 	}
 }
 
+func TestPlaceholderQuoted(t *testing.T) {
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{"f <files>", false},
+		{"f --check <files> && g <files>", false},
+		{"f 'a b' <files>", false},
+		{`f "a b" <files> 'c'`, false},
+		{`f \"<files>\"`, false},
+		{`f \'<files>`, false},
+		{`f "a \" b" <files>`, false},
+		{"f '<files>'", true},
+		{`f "<files>"`, true},
+		{`sh -c 'f <files>'`, true},
+		{`sh -c "f \"x\" <files>"`, true},
+		{`f <files> && g "<files>"`, true},
+		{`f 'it'\''s' <files>`, false},
+		{"f 'no placeholder'", false},
+		{"f 'unclosed <files>", true},
+	}
+
+	for _, c := range cases {
+		if got := placeholderQuoted(c.command); got != c.want {
+			t.Errorf("placeholderQuoted(%q) = %v, want %v", c.command, got, c.want)
+		}
+	}
+}
+
 func TestResolveToolchain(t *testing.T) {
 	dir := t.TempDir()
 
@@ -204,6 +233,12 @@ func TestResolveToolchain(t *testing.T) {
 
 	if _, problem := resolveToolchain(VerifyInput{Toolchain: tools([]string{"a"}, "b", "", "", "")}); problem != "" {
 		t.Errorf("toolchain of the caller: problem = %q", problem)
+	}
+
+	for _, format := range []string{"f '<files>'", `sh -c "f <files>"`, `sh -c 'printf "[%s]" <files>'`} {
+		if _, problem := resolveToolchain(VerifyInput{Toolchain: &Toolchain{Format: ptr(format)}}); !strings.Contains(problem, "inside quotes") {
+			t.Errorf("format command %q: problem = %q, want one about quotes", format, problem)
+		}
 	}
 
 	for _, tc := range []*Toolchain{tools([]string{"a", " "}, "b", "", "", ""), tools(nil, "\t\n", "", "", ""), {Coverage: ptr("")}} {

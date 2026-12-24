@@ -195,7 +195,42 @@ func resolveToolchain(in VerifyInput) (tc Toolchain, problem string) {
 		}
 	}
 
+	if problem == "" && tc.Format != nil && placeholderQuoted(*tc.Format) {
+		problem = "the format command has " + filesPlaceholder + " inside quotes, where a file name would not stay one argument; put it outside the quotes"
+	}
+
 	return tc, problem
+}
+
+// placeholderQuoted reports whether a placeholder of command stands inside single or double quotes.
+// formatScripts puts each name there in single quotes of its own, which end the quotes around it:
+// a name would be split, or its text would run as a command. It reads quotes as bash does, without
+// command substitutions: a placeholder in one that stands inside double quotes counts as quoted.
+func placeholderQuoted(command string) bool {
+	var quote byte // 0 outside quotes, else the quote character
+
+	for i := 0; i < len(command); i++ {
+		if quote != 0 && strings.HasPrefix(command[i:], filesPlaceholder) {
+			return true
+		}
+
+		switch c := command[i]; {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '\\':
+			i++ // the next byte is literal
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		}
+	}
+
+	return false
 }
 
 // planSteps lists what a run does. A check without a command has one skipped step.

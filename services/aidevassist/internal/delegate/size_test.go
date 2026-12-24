@@ -232,3 +232,59 @@ func TestCutMiddle(t *testing.T) {
 		t.Errorf("short text: %q, %v", got, cut)
 	}
 }
+
+// clearingDecider is a decider with an egress check: it records what it was asked to clear.
+type clearingDecider struct {
+	fakeDecider
+
+	cleared []string
+	block   error
+}
+
+func (c *clearingDecider) Clear(_ context.Context, text string) error {
+	c.cleared = append(c.cleared, text)
+
+	return c.block
+}
+
+func TestSizeClearsTheUncutTaskBeforeItIsCut(t *testing.T) {
+	long := "Rename one constant. " + strings.Repeat("background ", 1000) + "the end"
+	answers := map[string]d1.Answer{"q0": {Type: "choice", Choice: ptr("S"), Probabilities: map[string]float64{"S": 0.9, "M": 0.05, "L": 0.03, "XL": 0.02}}}
+
+	d := &clearingDecider{fakeDecider: fakeDecider{model: "m", answers: answers}}
+
+	out, err := Size(context.Background(), d, api.SizeInput{Task: long})
+	if err != nil || !out.Truncated {
+		t.Fatalf("Size = %+v, %v, want a truncated answer", out, err)
+	}
+
+	if len(d.cleared) != 1 || !strings.Contains(d.cleared[0], long) {
+		t.Errorf("cleared = %d texts, want the uncut task once", len(d.cleared))
+	}
+
+	if len(d.state) >= len(long) {
+		t.Errorf("asked with %d bytes, want the cut state", len(d.state))
+	}
+
+	// A blocked text ends the call before any question.
+	blocked := &clearingDecider{fakeDecider: fakeDecider{model: "m", answers: answers}, block: errors.New("egress blocked by secrets")}
+
+	if _, err := Size(context.Background(), blocked, api.SizeInput{Task: long}); err == nil || !strings.Contains(err.Error(), "egress blocked") {
+		t.Errorf("blocked: err = %v, want the block", err)
+	}
+
+	if blocked.calls != 0 {
+		t.Errorf("blocked: %d questions were asked, want none", blocked.calls)
+	}
+
+	// A task that is not cut is checked by the decider itself when it asks: no second check.
+	short := &clearingDecider{fakeDecider: fakeDecider{model: "m", answers: answers}}
+
+	if _, err := Size(context.Background(), short, api.SizeInput{Task: "Rename one constant."}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(short.cleared) != 0 {
+		t.Errorf("short task: cleared %d texts, want none", len(short.cleared))
+	}
+}

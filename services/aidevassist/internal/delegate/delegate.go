@@ -26,6 +26,12 @@ type Decider interface {
 	Ask(ctx context.Context, state string, qs map[string]d1.Question) (string, map[string]d1.Answer, error)
 }
 
+// Clearer is a decider with an egress check. A tool that cuts a text before it asks has the whole
+// text cleared first: the check of the question sees only what is left.
+type Clearer interface {
+	Clear(ctx context.Context, text string) error
+}
+
 // InputError is an invalid tool input; the daemon answers it with 400 bad_request.
 type InputError struct{ Msg string }
 

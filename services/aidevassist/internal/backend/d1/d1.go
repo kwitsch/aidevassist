@@ -378,6 +378,23 @@ func (c *Client) closed(stepIn bool) bool {
 // clear runs Check within a Timeout of its own, so that a slow check neither uses up the time of the
 // request nor opens the cooldown. A caller that gave up gets its own error instead of a block.
 func (c *Client) clear(ctx context.Context, body wireRequest) error {
+	return c.clearText(ctx, payload(body))
+}
+
+// Clear runs the egress check on a text that the caller cuts before it asks. What is cut away must
+// not hide a secret that reaches across the cut, so the caller has the whole text checked first. It
+// does nothing when requests leave unchecked: without Check, and with claude_p as backend.
+func (c *Client) Clear(ctx context.Context, text string) error {
+	c.init()
+
+	if c.Backend == BackendClaudeP || c.Check == nil {
+		return nil
+	}
+
+	return c.clearText(ctx, text)
+}
+
+func (c *Client) clearText(ctx context.Context, text string) error {
 	limited := ctx
 
 	if c.Timeout > 0 {
@@ -387,7 +404,7 @@ func (c *Client) clear(ctx context.Context, body wireRequest) error {
 		defer cancel()
 	}
 
-	err := c.Check(limited, payload(body))
+	err := c.Check(limited, text)
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}

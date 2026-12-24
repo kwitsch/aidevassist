@@ -10,6 +10,9 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 )
 
+// The decision client clears a text on request, see Size.
+var _ Clearer = (*d1.Client)(nil)
+
 // confidentFrom is the probability from which size calls its answer confident.
 const confidentFrom = 0.5
 
@@ -53,7 +56,16 @@ func Size(ctx context.Context, d Decider, in api.SizeInput) (*api.SizeOutput, er
 	}
 
 	scale := sizeScales[in.Scale]
-	state, truncated := CutMiddle(sizeState(in.Task, in.Subsystems), api.MaxSizeState)
+	whole := sizeState(in.Task, in.Subsystems)
+	state, truncated := CutMiddle(whole, api.MaxSizeState)
+
+	// The egress check of the question sees only the cut state. A secret that reaches across a cut
+	// could pass it in part, so the whole text is cleared before anything is sent.
+	if c, ok := d.(Clearer); ok && truncated {
+		if err := c.Clear(ctx, whole); err != nil {
+			return nil, askError("size", "task", err)
+		}
+	}
 
 	model, answers, err := d.Ask(ctx, state, map[string]d1.Question{"q0": {Type: typeChoice, Instructions: scale.instructions, Options: scale.options}})
 	if err != nil {

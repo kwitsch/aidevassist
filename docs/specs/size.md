@@ -33,7 +33,7 @@ The body follows the rules of the other delegate tools: `{scope, input}`, at mos
 
 ## Question
 
-One `choice` question. The state is the task, followed by a line `Subsystems:` and the entries when there are any. Of a state above 8000 bytes the first 4800 and the last 3200 bytes are kept, with a line `[... <n> bytes cut ...]` between them that comes on top, and the output says `truncated`. The subsystem lines always fit into the kept end, so only the task loses text. The reason for the cut: the local decision model needs 2 s for 8 kB and 16 s for 30 kB ([llm-endpoints.md](../llm-endpoints.md)).
+One `choice` question. The state is the task, followed by a line `Subsystems:` and the entries when there are any. Of a state above 8000 bytes the first 4800 and the last 3200 bytes are kept, with a line `[... <n> bytes cut ...]` between them that comes on top, and the output says `truncated`. The subsystem lines always fit into the kept end, so only the task loses text. With an active egress check the whole state is scanned for secrets before it is cut, and a finding blocks the call: the check of the question itself sees only the cut state, and a secret that reaches across a cut could pass it in part. The reason for the cut: the local decision model needs 2 s for 8 kB and 16 s for 30 kB ([llm-endpoints.md](../llm-endpoints.md)).
 
 | Scale  | Instructions                                                                                                                            |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------- |

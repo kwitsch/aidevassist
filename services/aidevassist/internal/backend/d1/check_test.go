@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -218,5 +219,47 @@ func TestCanceledCallerGetsItsOwnError(t *testing.T) {
 
 	if _, _, err := c.Ask(ctx, "s", yesNo); !errors.Is(err, context.Canceled) || errors.Is(err, errBlocked) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestClearChecksATextWithoutARequest(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer srv.Close()
+
+	var seen []string
+
+	block := errors.New("blocked")
+	c := &Client{URL: srv.URL, Timeout: time.Second, Check: func(_ context.Context, s string) error {
+		seen = append(seen, s)
+
+		if strings.Contains(s, "secret") {
+			return block
+		}
+
+		return nil
+	}}
+
+	if err := c.Clear(context.Background(), "plain text"); err != nil {
+		t.Errorf("Clear = %v, want nil", err)
+	}
+
+	if err := c.Clear(context.Background(), "a secret"); !errors.Is(err, block) {
+		t.Errorf("Clear = %v, want the block", err)
+	}
+
+	if len(seen) != 2 || seen[0] != "plain text" || calls.Load() != 0 {
+		t.Errorf("seen = %q, requests = %d, want both texts and no request", seen, calls.Load())
+	}
+
+	// Without a check, and with claude_p as backend, nothing leaves for the endpoint: nothing to clear.
+	if err := (&Client{URL: srv.URL}).Clear(context.Background(), "a secret"); err != nil {
+		t.Errorf("no check: Clear = %v", err)
+	}
+
+	local := &Client{Backend: BackendClaudeP, Check: func(context.Context, string) error { return block }}
+	if err := local.Clear(context.Background(), "a secret"); err != nil {
+		t.Errorf("claude_p: Clear = %v", err)
 	}
 }
