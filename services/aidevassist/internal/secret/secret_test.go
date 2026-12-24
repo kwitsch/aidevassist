@@ -1,6 +1,8 @@
 package secret
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,22 +42,29 @@ func TestReadTrims(t *testing.T) {
 
 func TestReadRefusals(t *testing.T) {
 	cases := map[string]struct{ path, want string }{
-		"missing":        {filepath.Join(t.TempDir(), "none"), "read the token"},
-		"empty":          {write(t, "\n", 0o600), "empty"},
-		"group readable": {write(t, token, 0o640), "0640"},
-		"world readable": {write(t, token, 0o644), "0644"},
+		"missing":        {filepath.Join(t.TempDir(), "none"), "read the token file: no such file or directory"},
+		"empty":          {write(t, "\n", 0o600), "the token file is empty"},
+		"group readable": {write(t, token, 0o640), "the token file has mode 0640; it must not be accessible to group or others (chmod 600)"},
+		"world readable": {write(t, token, 0o644), "the token file has mode 0644; it must not be accessible to group or others (chmod 600)"},
 	}
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := Read(c.path)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
+			if err == nil || err.Error() != c.want {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
 
-			if strings.Contains(err.Error(), token) {
-				t.Errorf("error leaks the token: %v", err)
+			// A token that starts with "/" passes as an absolute path, so the path stays out as well.
+			if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), c.path) {
+				t.Errorf("error leaks the token or the path: %v", err)
 			}
 		})
+	}
+}
+
+func TestReadKeepsTheCause(t *testing.T) {
+	if _, err := Read(filepath.Join(t.TempDir(), "none")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want fs.ErrNotExist", err)
 	}
 }
