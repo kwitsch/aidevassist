@@ -242,6 +242,8 @@ The decision keys are all `strict`. `decide.backend` selects the decision backen
 
 `gates.accept` (default 0.85) and `gates.reject` (default 0.35) are `strict`: explore drops hits at or below `gates.reject`, and the gate tool accepts at or above `gates.accept` and rejects at or below `gates.reject`. An entry of the [gate catalog](#gate-catalog) can only tighten them for its own call.
 
+`build.docs_dir` (`policy`, default empty) names a directory relative to the repository root, below which the skill `build` of the plugin commits copies of `design.md`, `spec.md` and `plan.md`; empty means off. A value that is not empty has at most 128 bytes and consists of elements joined by single `/`; each element has only `A-Z a-z 0-9 . _ -`, does not start with `-` and is not `.`, `..` or `.git` (in any case). The skill reads the key with `config show`, the daemon does not, so a change needs no restart.
+
 ## Project file and trust
 
 A repository can carry `.aidevassist.toml` in its root. The daemon reads the file of the working tree a session runs in.
@@ -252,10 +254,14 @@ backend = "external"
 
 [explore]
 tokens_per_lens = 400
+
+[build]
+docs_dir = "docs/build"
 ```
 
 - A strict or unknown key, a value outside its enum, a key defined twice (quoted and nested form), a TOML error, a file that resolves to a path outside the repository or a link whose target does not exist rejects the file as a whole (error code `config`). Only a file that is not there at all counts as no project file.
-- A project chooses a mode only. Endpoints, models and keys always come from the daemon configuration.
+- A project chooses modes, budgets within the daemon's bounds, additional data classes and the directory `build.docs_dir`. Endpoints, models and tokens always come from the daemon configuration.
+- A binary without the key `build.docs_dir` rejects a project file that sets it, as it does with every unknown key, so that every daemon tool answers `config` in that repository.
 - `loop.backend = "external"` sends data to a recipient other than this machine and Claude. Unless the daemon configuration already uses that backend, the value applies only after approval. Until then the daemon's value stays in force and the key's source is `project-untrusted`.
 - `explore.plan.mode = "local"` needs the same approval: it sends the task and the file map to `embed.url`. `aidevassist trust` names the endpoint of each key it lists.
 - Tightening (`external` to `claude_p`) applies at once.
