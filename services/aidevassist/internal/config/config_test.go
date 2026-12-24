@@ -733,3 +733,69 @@ func TestRemoteEndpoints(t *testing.T) {
 		}
 	}
 }
+
+const marker = "FAKE-MARKER"
+
+// requireQuiet checks the end of an error and that no part of the marker is in it. The TOML parser quotes only the
+// letters up to the hyphen, so one half counts as a leak too.
+func requireQuiet(t *testing.T, what string, err error, want string) {
+	t.Helper()
+
+	if err == nil {
+		t.Errorf("%s succeeded, want an error ending with %q", what, want)
+
+		return
+	}
+
+	if !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("%s = %v, want it to end with %q", what, err, want)
+	}
+
+	if strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), "MARKER") {
+		t.Errorf("%s quotes the file: %v", what, err)
+	}
+}
+
+func TestSyntaxErrorsNameLineAndKnownKeyOnly(t *testing.T) {
+	cases := map[string]struct{ file, want string }{
+		"value without quotes":       {"[llm]\ntoken_file = " + marker + "\n", "invalid TOML syntax at line 2 (key llm.token_file)"},
+		"token on a line of its own": {"[llm]\n" + marker + "==\n", "invalid TOML syntax at line 2"},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := write(t, c.file)
+
+			_, err := Load(path)
+			requireQuiet(t, "Load", err, c.want)
+
+			_, _, err = LoadLenient(path)
+			requireQuiet(t, "LoadLenient", err, c.want)
+
+			requireQuiet(t, "Set", Set(path, "decide.backend", "claude_p"), c.want)
+			requireQuiet(t, "Unset", Unset(path, "decide.model"), c.want)
+
+			if got := fileText(t, path); got != c.file {
+				t.Errorf("the file changed:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestRelativeTokenPathIsNotQuoted(t *testing.T) {
+	for _, section := range []string{"decide", "llm"} {
+		t.Run(section, func(t *testing.T) {
+			want := section + ".token_file: not an absolute path"
+
+			_, err := Load(write(t, "["+section+"]\ntoken_file = \""+marker+"\"\n"))
+			requireQuiet(t, "Load", err, want)
+
+			path := filepath.Join(t.TempDir(), "config.toml")
+			requireQuiet(t, "Set", Set(path, section+".token_file", marker), want)
+
+			if _, err := os.Stat(path); err == nil {
+				t.Error("a rejected value created the file")
+			}
+		})
+	}
+}

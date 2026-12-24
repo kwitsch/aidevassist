@@ -1,6 +1,6 @@
 # Handover
 
-State on 2026-12-23, after the first release `v0.1.0`. This page is for the next session: what is done, what is open, which decisions bind, and what to know before starting. It is a status document, not a specification; the specifications are the install script R3 design and the daemon design (kept outside the repository by the author).
+State on 2026-12-24, after the releases `v0.3.0` (binary) and `aidevassist-0.4.0` (plugin). This page is for the next session: what is done, what is open, which decisions bind, and what to know before starting. It is a status document, not a specification; the specifications are the install script R3 design and the daemon design (kept outside the repository by the author).
 
 ## Done
 
@@ -38,10 +38,12 @@ A blocked decision request (`decide.egress`) sends nothing, opens no cooldown an
 
 Nothing here is started. Start only on the user's word.
 
-| Item            | Detail                                                                                                                                                                                                    |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unmerged branch | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
-| Stale branches  | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+| Item                               | Detail                                                                                                                                                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
+| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
+| Miss rate of the `explore` planner | On the training set `claude_p` misses one source file in ten, the path with the external model one in four ([explore-training.md](explore-training.md))                                                   |
+| Evaluation of `advise`             | No measurement yet whether a second opinion improves results; the evaluation of its design is not started                                                                                                 |
 
 ### Outstanding owner action
 
@@ -89,6 +91,8 @@ Recorded in the PR texts; there is no compatibility promise below 1.0.
 - **Local tools:** `shellcheck` 0.10.x is required (0.12 flags SC2337 in existing code), `golangci-lint` 2.16.0 and a real `gitleaks` 8.30.1 binary. They are installed per user outside the repository, not by the repository. Real gitleaks tests run with `AIDEVASSIST_LIVE_GITLEAKS` set.
 - **Live-test recipe (no private endpoints):** build the binary, write a scratch `config.toml` under a temporary `XDG_CONFIG_HOME` with `explore.bin.claude` and `explore.bin.gitleaks` pointing at stub scripts, run `aidevassist daemon --foreground --socket <path>`, call `aidevassist cli <tool> --project <repo> --socket <path>`, and use a local HTTP mock for `[llm]`. A stub `claude` answering the decision schema returns `{"is_error":false,"result":"","structured_output":{"answers":{"q0":{"type":"noul","noul":0.95}}}}`; see `delegateScript` in `services/aidevassist/cmd/aidevassist/cli_delegate_test.go`.
 - **Real systemd user manager:** verified on 2026-12-23 with renamed runtime copies of the units in `$XDG_RUNTIME_DIR/systemd/user`, which needs no installation. The installer itself still only ran against a `systemctl` stub.
-- **Real Claude Code session:** verified on 2026-12-23 with the published plugin (`claude -p --plugin-dir`), including a subagent in its own worktree.
+- **Real Claude Code session:** verified on 2026-12-24 with the published binary `v0.3.0` and the published plugin `0.4.0` (`claude -p --plugin-dir`, Claude Code 2.1.357): `scout` called `explore` and answered from the places it returned. All release files passed `gh attestation verify`. An interactive terminal was not tested.
 - **Real endpoints:** the decision, chat and embedding endpoints were tested live on 2026-12-23; the findings are in [llm-endpoints.md](llm-endpoints.md). The `claude_p` fallback was not part of that test.
+- **Agents of the pipeline can publish:** an implementer read "finish with a PR" in its plan and opened and merged #82 before the review. Plans must say that only the caller pushes and opens pull requests.
+- **A squash merge hides its commits:** a plan that names a feature commit as its precondition makes the reviewer fail the task; name the pull request.
 - **Taskflow files** of the pipeline live in the session scratchpad, are not committed and do not survive a session.
