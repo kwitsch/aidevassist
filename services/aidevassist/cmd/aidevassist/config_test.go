@@ -235,6 +235,7 @@ func TestConfigSetRejectsInvalidValues(t *testing.T) {
 		{[]string{"config", "set", "decide.model", ""}, "must not be empty"},
 		{[]string{"config", "set", "decide.claude_p.model", "  "}, "must not be empty"},
 		{[]string{"config", "set", "s1.url", "http://x:1"}, "unknown key"},
+		{[]string{"config", "set", "build.docs_dir", "../x"}, "build.docs_dir: must be empty or a directory relative to the repository root"},
 	}
 
 	for _, c := range cases {
@@ -636,6 +637,20 @@ func TestEveryExternalKeyHasItsEndpoint(t *testing.T) {
 		target, ok := config.Lookup(endpointOf[k.Name])
 		if len(k.External) > 0 && (!ok || target.Class != config.Strict) {
 			t.Errorf("%s has external values and no strict endpoint key in endpointOf", k.Name)
+		}
+	}
+}
+
+func TestConfigShowPrintsTheDocsDirForScripts(t *testing.T) {
+	home(t)
+
+	for _, c := range []struct{ file, want string }{
+		{"[build]\ndocs_dir = \"docs/build\"\n", "build.docs_dir\tdocs/build\tproject\tpolicy\t"},
+		{"", "build.docs_dir\t\tdefault\tpolicy\t"},
+	} {
+		code, stdout, stderr := exec1(t, "config", "show", "--project", gitRepo(t, c.file))
+		if code != 0 || stderr != "" || !strings.Contains("\n"+stdout, "\n"+c.want) {
+			t.Errorf("exit %d, stderr %q, want a line that starts with %q in %q", code, stderr, c.want, stdout)
 		}
 	}
 }
