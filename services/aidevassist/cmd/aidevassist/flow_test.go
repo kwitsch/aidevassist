@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -158,7 +159,7 @@ func TestFlowReportsBrokenStreams(t *testing.T) {
 func TestHelpNamesFlow(t *testing.T) {
 	_, stdout, _ := exec1(t, "help")
 
-	for _, name := range []string{"flow plan_load", "flow verify"} {
+	for _, name := range []string{"flow plan_load", "flow verify", "flow ci"} {
 		if !strings.Contains(stdout, name) {
 			t.Errorf("help = %q, want it to name %q", stdout, name)
 		}
@@ -345,5 +346,247 @@ func TestInterruptSignals(t *testing.T) {
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: signals = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// putOnPath puts an executable script in front of PATH.
+func putOnPath(t *testing.T, name, script string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// ciCheckout makes the working directory a checkout whose branch main is pushed to a remote with a
+// GitHub URL, and puts a gh on PATH that knows one failed job. ssh is a script that serves a local
+// bare repository: neither git nor gh talks to a host, whatever the developer has configured.
+func ciCheckout(t *testing.T) string {
+	t.Helper()
+
+	root := verifyRepo(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	for _, v := range os.Environ() {
+		name, _, _ := strings.Cut(v, "=")
+		if !strings.HasPrefix(name, "GIT_") {
+			continue
+		}
+
+		t.Setenv(name, "") // restores the old value after the test
+
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := t.TempDir()
+	bare, ssh := filepath.Join(dir, "remote.git"), filepath.Join(dir, "ssh")
+
+	if err := os.WriteFile(ssh, []byte("#!/bin/sh\nexec git upload-pack '"+bare+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	head := ""
+
+	for _, args := range [][]string{
+		{"init", "-q", "--bare", bare},
+		{"push", "-q", bare, "main"},
+		{"branch", "local"},
+		{"remote", "add", "origin", "git@github.com:owner/repo.git"},
+		{"config", "ssh.variant", "simple"},
+		{"config", "core.sshCommand", ssh},
+		{"rev-parse", "HEAD"},
+	} {
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+
+		head = strings.TrimSpace(string(out))
+	}
+
+	putOnPath(t, "gh", fmt.Sprintf(`#!/bin/sh
+for last in "$@"; do :; done
+case "$last" in
+*/actions/runs?*) echo '{"workflow_runs":[]}' ;;
+*/check-runs?*) echo '{"check_runs":[{"id":41,"name":"test","head_sha":"%s","status":"completed","conclusion":"failure","details_url":"https://github.com/owner/repo/actions/runs/7/job/41","app":{"slug":"github-actions"}}]}' ;;
+*/status?*) echo '{"statuses":[]}' ;;
+*/pulls?*) echo '[]' ;;
+*/logs) printf 'a && b\n##[error]exit code 1\n' ;;
+*) echo "unexpected path $last" >&2; exit 1 ;;
+esac
+`, head))
+
+	return root
+}
+
+type ciOutput struct {
+	Status, Detail string
+	Jobs           []struct {
+		Name, State, RerunID, Reason, Log, Cause string
+		P                                        *float64
+	}
+}
+
+func TestFlowCI(t *testing.T) {
+	ciCheckout(t)
+
+	const valid = `{"branch":"main","wait_ms":0,"classify":false}`
+
+	cases := []struct {
+		name, input string
+		code        int
+		want        string // status for exit 0, else a part of stderr
+	}{
+		{"failed", valid, 0, "failed"},
+		{"not pushed", `{"branch":"local"}`, 0, "blocked"},
+
+		{"empty object", `{}`, exitUsage, "aidevassist flow ci: branch is required\n"},
+		{"null", `null`, exitUsage, "branch is required"},
+		{"no JSON", ``, exitUsage, "not valid JSON"},
+		{"unknown field", `{"branch":"main","mode":"fast"}`, exitUsage, "mode"},
+		{"trailing data", valid + `{}`, exitUsage, "after the JSON object"},
+		{"too much input", valid + strings.Repeat(" ", maxCLIInput), exitUsage, "larger than 1 MiB"},
+		{"wait too long", `{"branch":"main","wait_ms":570001}`, exitUsage, "wait_ms"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withStdin(t, c.input)
+
+			code, stdout, stderr := exec1(t, "flow", "ci")
+			if code != c.code {
+				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
+			}
+
+			if c.code != 0 {
+				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow ci: ") || !strings.Contains(stderr, c.want) {
+					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.want)
+				}
+
+				return
+			}
+
+			var out ciOutput
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want || stderr != "" {
+				t.Fatalf("stdout = %s, stderr = %q, err = %v, want status %q", stdout, stderr, err, c.want)
+			}
+
+			if c.want == "blocked" && !strings.HasPrefix(out.Detail, "not pushed") {
+				t.Errorf("detail = %q", out.Detail)
+			}
+
+			if c.want == "failed" && !strings.Contains(stdout, `a && b`) {
+				t.Errorf("stdout = %s, want the log unescaped", stdout)
+			}
+		})
+	}
+}
+
+func TestFlowCICause(t *testing.T) {
+	root := ciCheckout(t)
+
+	const input = `{"branch":"main","wait_ms":0}`
+
+	run := func(t *testing.T) ciOutput {
+		t.Helper()
+		withStdin(t, input)
+
+		var out ciOutput
+		if err := json.Unmarshal([]byte(mustRun(t, "flow", "ci")), &out); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(out.Jobs) != 1 || out.Status != "failed" || out.Jobs[0].RerunID != "7" || out.Jobs[0].Reason != "exit code 1" || out.Jobs[0].Log == "" {
+			t.Fatalf("output = %+v, want one failed job of %s with its log", out, root)
+		}
+
+		return out
+	}
+
+	// verifyRepo names a socket that does not exist.
+	if out := run(t); out.Jobs[0].Cause != "" || out.Jobs[0].P != nil || !strings.Contains(out.Detail, "1 questions about a cause failed") {
+		t.Errorf("without a daemon: output = %+v", out)
+	}
+
+	bin := filepath.Join(t.TempDir(), "claude")
+	script := `#!/bin/sh
+cat > /dev/null
+echo '{"is_error":false,"result":"","structured_output":{"answers":{"q0":{"type":"choice","choice":"code-caused","confidence":0.7,"probabilities":{"code-caused":0.8,"flaky-infra":0.2}}}}}'
+`
+
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AIDEVASSIST_SOCKET", startDaemonWith(t, fmt.Sprintf("[decide]\nbackend = \"claude_p\"\ntimeout_ms = 30000\n[explore.bin]\nclaude = %q\n", bin)))
+	// The question is about the checkout that ci works on, not about the project of the session.
+	t.Setenv("CLAUDE_PROJECT_DIR", t.TempDir())
+
+	if out := run(t); out.Jobs[0].Cause != "code-caused" || out.Jobs[0].P == nil || *out.Jobs[0].P != 0.8 || out.Detail != "" {
+		t.Errorf("with a daemon: output = %+v", out)
+	}
+}
+
+func TestFlowCIWithoutAResult(t *testing.T) {
+	ciCheckout(t)
+
+	var stdout, stderr bytes.Buffer
+
+	input := `{"branch":"local"}`
+	if code := runFlow([]string{"ci"}, strings.NewReader(input), brokenWriter{}, &stderr); code != exitFailure || !strings.Contains(stderr.String(), "pipe closed") {
+		t.Errorf("broken stdout: exit code = %d, stderr = %q", code, stderr.String())
+	}
+
+	stderr.Reset()
+
+	broken := iotest.ErrReader(errors.New("stdin was read"))
+	if code := runFlow([]string{"ci", "extra"}, broken, &stdout, &stderr); code != exitUsage || strings.Contains(stderr.String(), "stdin was read") {
+		t.Errorf("a usage error must not read stdin: exit code = %d, stderr = %q", code, stderr.String())
+	}
+
+	// git stops at this file instead of finding a repository above the temp directory.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(dir)
+	withStdin(t, input)
+
+	if code, stdout, stderr := exec1(t, "flow", "ci"); code != exitFailure || stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow ci: not a git repository") {
+		t.Errorf("no checkout: exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestFlowCISignal(t *testing.T) {
+	ciCheckout(t)
+
+	marker := filepath.Join(t.TempDir(), "marker")
+	putOnPath(t, "gh", "#!/bin/sh\necho > '"+marker+"'\nexec sleep 60\n")
+
+	// The marker exists only while gh runs, when the signal is already handled.
+	go func() {
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(marker); err == nil {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // the exit code below shows a failure
+
+				return
+			}
+		}
+	}()
+
+	withStdin(t, `{"branch":"main"}`)
+
+	code, stdout, stderr := exec1(t, "flow", "ci")
+	if code != exitFailure || stdout != "" || stderr != "aidevassist flow ci: interrupted\n" {
+		t.Errorf("exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }

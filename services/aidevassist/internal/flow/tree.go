@@ -55,6 +55,13 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 		}
 	}
 
+	switch args[0] {
+	case "ls-remote": // the only subcommand that logs in
+		env = slices.Concat(env, loginEnv(), configEnv(), networkEnv())
+	case "config", "remote": // they read the remote, which the session's configuration can rewrite
+		env = append(env, configEnv()...)
+	}
+
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
@@ -90,6 +97,49 @@ func gitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 
 	return append(env, "LC_ALL=C")
+}
+
+// loginEnv puts back how the session logs in to a remote. git itself does not prompt; ssh still can,
+// and such a call ends at gitTimeout.
+func loginEnv() []string {
+	env := []string{"GIT_TERMINAL_PROMPT=0"}
+
+	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
+		}
+	}
+
+	return env
+}
+
+// configEnv puts back where the session takes git configuration from, credential helpers and
+// insteadOf included.
+func configEnv() []string {
+	return sessionEnv(func(name string) bool {
+		switch name {
+		case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
+			return true
+		}
+
+		return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
+	})
+}
+
+// networkEnv puts back how the session reaches a remote.
+func networkEnv() []string {
+	return sessionEnv(func(name string) bool {
+		return strings.HasPrefix(name, "GIT_SSL_") || strings.HasPrefix(name, "GIT_PROXY_")
+	})
+}
+
+// sessionEnv returns the variables of the session whose names keep accepts.
+func sessionEnv(keep func(name string) bool) []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+
+		return !keep(name)
+	})
 }
 
 // exitCode returns the exit code err carries, or -1 when the program did not end by itself.

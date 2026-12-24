@@ -12,14 +12,16 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/flow"
 )
 
-const flowUsage = "usage: aidevassist flow plan_load|verify   (input: JSON from stdin)"
+const flowUsage = "usage: aidevassist flow plan_load|verify|ci   (input: JSON from stdin)"
 
-// runFlow runs a session command: a step of a build-task run with the rights of the session and
-// without the daemon. Bad input is a usage error, so that a caller can tell it from a command that
-// has no result. A plan with blocking findings or a red run is a result, not a failure.
+// runFlow runs a session command: a step of a build-task run with the rights of the session. None
+// needs the daemon; ci asks it for the cause of failed jobs when it is there. Bad input is a usage
+// error, so that a caller can tell it from a command that has no result. A plan with blocking
+// findings, a red run or a failed CI is a result, not a failure.
 func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 1 {
 		switch args[0] {
@@ -27,6 +29,8 @@ func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runPlanLoad(stdin, stdout, stderr)
 		case "verify":
 			return runVerify(stdin, stdout, stderr)
+		case "ci":
+			return runCI(stdin, stdout, stderr)
 		}
 	}
 
@@ -93,17 +97,80 @@ func verifyHere(in flow.VerifyInput) (*flow.VerifyResult, error) {
 		return nil, err
 	}
 
-	ctx := context.Background()
-
-	// Without signals NotifyContext would catch all of them.
-	if signals := interruptSignals(signal.Ignored); len(signals) > 0 {
-		var stop context.CancelFunc
-
-		ctx, stop = signal.NotifyContext(ctx, signals...)
-		defer stop()
-	}
+	ctx, stop := interruptContext()
+	defer stop()
 
 	return flow.Verify(ctx, dir, in)
+}
+
+func runCI(stdin io.Reader, stdout, stderr io.Writer) int {
+	var in flow.CIInput
+
+	err := decodeFlowInput(stdin, &in)
+	if err == nil {
+		err = in.Check()
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "aidevassist flow ci: %v\n", err)
+
+		return exitUsage
+	}
+
+	result, err := ciHere(in)
+	if err == nil {
+		err = writeFlowOutput(stdout, result)
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "aidevassist flow ci: %v\n", err)
+
+		return exitFailure
+	}
+
+	return 0
+}
+
+// ciHere waits for the CI of a branch of the checkout of the working directory.
+func ciHere(in flow.CIInput) (*flow.CIResult, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, stop := interruptContext()
+	defer stop()
+
+	return flow.CI(ctx, dir, in, decideIn(dir))
+}
+
+// decideIn asks the daemon one question about the project in dir, as `aidevassist cli decide
+// --project` does.
+func decideIn(dir string) flow.Decide {
+	return func(ctx context.Context, in api.DecideInput) (*api.DecideOutput, error) {
+		scope, err := cliScope(dir)
+		if err != nil {
+			return nil, err
+		}
+
+		c, err := client("")
+		if err != nil {
+			return nil, err
+		}
+		defer c.Close()
+
+		return c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: in})
+	}
+}
+
+// interruptContext ends with the first signal that interrupts a run.
+func interruptContext() (context.Context, context.CancelFunc) {
+	// Without signals NotifyContext would catch all of them.
+	if signals := interruptSignals(signal.Ignored); len(signals) > 0 {
+		return signal.NotifyContext(context.Background(), signals...)
+	}
+
+	return context.WithCancel(context.Background())
 }
 
 // interruptSignals lists the signals that interrupt a run. One that the caller ignores, as nohup

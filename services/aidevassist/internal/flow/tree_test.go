@@ -431,6 +431,87 @@ func TestGitErrorsNameTheCommand(t *testing.T) {
 	}
 }
 
+// unsetenv really removes a variable; the test restores the old value.
+func unsetenv(t *testing.T, name string) {
+	t.Helper()
+	t.Setenv(name, "")
+
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitEnvironment(t *testing.T) {
+	bin := t.TempDir()
+	writeFile(t, bin, "git", "#!/bin/sh\nenv | grep '^GIT_' | sort\n")
+
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
+			unsetenv(t, name)
+		}
+	}
+
+	t.Setenv("GIT_DIR", "/missing")
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	t.Setenv("GIT_SSH_COMMAND", "ssh -x")
+
+	for sub, want := range map[string]string{
+		"ls-remote": "GIT_SSH_COMMAND=ssh -x\nGIT_TERMINAL_PROMPT=0\n",
+		"status":    "",
+	} {
+		if got, err := git(context.Background(), bin, "", sub); err != nil || got != want {
+			t.Errorf("%s: environment = %q, err = %v, want %q", sub, got, err, want)
+		}
+	}
+
+	t.Setenv("GIT_ASKPASS", "/ask")
+	t.Setenv("GIT_SSH", "/ssh")
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+
+	want := "GIT_ASKPASS=/ask\nGIT_SSH=/ssh\nGIT_SSH_COMMAND=ssh -x\nGIT_SSH_VARIANT=simple\nGIT_TERMINAL_PROMPT=0\n"
+	if got, err := git(context.Background(), bin, "", "ls-remote"); err != nil || got != want {
+		t.Errorf("environment = %q, err = %v, want %q", got, err, want)
+	}
+
+	for _, name := range []string{"GIT_ASKPASS", "GIT_SSH", "GIT_SSH_VARIANT", "GIT_SSH_COMMAND"} {
+		unsetenv(t, name)
+	}
+
+	config := []string{
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_GLOBAL=/global", "GIT_CONFIG_KEY_0=credential.helper",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_PARAMETERS='a.b=c'", "GIT_CONFIG_SYSTEM=/system", "GIT_CONFIG_VALUE_0=store",
+	}
+	network := []string{"GIT_PROXY_COMMAND=/proxy", "GIT_SSL_CAINFO=/ca"}
+
+	for _, v := range slices.Concat(config, network, []string{"GIT_CONFIG=/file"}) {
+		name, value, _ := strings.Cut(v, "=")
+		t.Setenv(name, value)
+	}
+
+	lines := func(vars ...string) string {
+		slices.Sort(vars)
+
+		return strings.Join(vars, "\n") + "\n"
+	}
+
+	for sub, want := range map[string]string{
+		"ls-remote": lines(slices.Concat(config, network, []string{"GIT_TERMINAL_PROMPT=0"})...),
+		"config":    lines(slices.Clone(config)...),
+		"remote":    lines(slices.Clone(config)...),
+		"status":    "",
+	} {
+		if got, err := git(context.Background(), bin, "", sub); err != nil || got != want {
+			t.Errorf("%s: environment = %q, err = %v, want %q", sub, got, err, want)
+		}
+	}
+}
+
 func TestMoveAcross(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "-from/f", "x\n")

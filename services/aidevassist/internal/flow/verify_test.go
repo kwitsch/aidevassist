@@ -349,22 +349,25 @@ func TestVerifyTimeout(t *testing.T) {
 	}
 }
 
-func TestVerifyBlocked(t *testing.T) {
-	onlyGit := func(t *testing.T) string {
-		bin := t.TempDir()
+// onlyGit returns a directory for PATH that holds git and nothing else.
+func onlyGit(t *testing.T) string {
+	t.Helper()
 
-		git, err := exec.LookPath("git")
-		if err != nil {
-			t.Fatal(err)
-		}
+	bin := t.TempDir()
 
-		if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
-			t.Fatal(err)
-		}
-
-		return bin
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
 	}
 
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+
+	return bin
+}
+
+func TestVerifyBlocked(t *testing.T) {
 	planned := func(t *testing.T, in *VerifyInput, plan string) {
 		dir := t.TempDir()
 		writeFile(t, dir, "plan.md", plan)

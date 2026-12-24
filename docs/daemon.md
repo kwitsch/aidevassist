@@ -71,6 +71,12 @@ echo '{"plan":"/abs/path/plan-x.md"}' | aidevassist flow plan_load
 echo '{"plan":"/abs/path/plan-x.md","branch":"feature/x","label":"baseline"}' | aidevassist flow verify
 ```
 
+`aidevassist flow ci` is the third session command. It waits up to `wait_ms` for the CI of exactly the pushed head commit of a branch on GitHub or GitLab, with the session's `gh` or `glab`, and prints `passed`, `failed`, `running`, `none`, `error` or `blocked` with every check, and for failed jobs the reason, the id for a rerun and the end of the log. It only reads. With `classify` (the default) it asks the daemon for the likely cause of each failed job: the job name and the log excerpt go to `decide.url`, after the egress check when that is on another machine (see [Decision requests](#decision-requests)); `"classify":false` keeps them on this machine. Without a daemon the result is the same without causes, see [specs/ci.md](specs/ci.md).
+
+```bash
+echo '{"branch":"feature/x"}' | aidevassist flow ci
+```
+
 The daemon decides what a session may look at, in this order:
 
 1. The project file of the session's repository is merged. A rejected file ends the call with `config`.
