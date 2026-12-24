@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // fakeD1 speaks the System One wire format and scores a hit 0.05 when its text names a path that
@@ -82,7 +83,7 @@ func d1Repo(t *testing.T) string {
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "keep.txt"), "needle\n")
 	writeFile(t, filepath.Join(repo, "noise.txt"), "needle\n")
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	return repo
 }
@@ -193,7 +194,7 @@ func TestExploreTokenBudgetFromTheCall(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "many.txt"), strings.Repeat("needle\n", 20))
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	req := request(repo, "", textLensOf("n", "needle"))
 	req.Input.Budget = &api.Budget{TokensPerLens: 60}

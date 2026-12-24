@@ -14,14 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-const (
-	gitIdentity = "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false"
-	// gitCommit starts a commit in a script of a test.
-	gitCommit = "git " + gitIdentity + " commit -q "
-)
+// gitCommit starts a commit in a script of a test.
+const gitCommit = "git " + gittest.Identity + " commit -q "
 
 func writeFile(t *testing.T, root, name, content string) {
 	t.Helper()
@@ -47,37 +45,17 @@ func readFile(t *testing.T, root, name string) string {
 	return string(data)
 }
 
-func runGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-
-	cmd := exec.Command("git", slices.Concat([]string{"-C", dir}, strings.Fields(gitIdentity), args)...)
-	cmd.Env = gitEnv()
-
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %v: %v", args, err)
-	}
-
-	return strings.TrimSpace(string(out))
-}
-
 // newRepo returns a repository on the branch main with one commit that holds files.
 func newRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
 
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	runGit(t, root, "init", "-q", "-b", "main")
+	root := gittest.Repo(t)
 
 	for name, content := range files {
 		writeFile(t, root, name, content)
 	}
 
-	runGit(t, root, "add", "-A")
-	runGit(t, root, "commit", "-q", "-m", "start")
+	gittest.CommitAll(t, root, "start")
 
 	return root
 }
@@ -98,7 +76,7 @@ func startTree(t *testing.T, root string) *tree {
 	t.Helper()
 
 	tr := &tree{
-		root: root, head: runGit(t, root, "rev-parse", "HEAD"), branch: "main",
+		root: root, head: gittest.Run(t, root, "rev-parse", "HEAD"), branch: "main",
 		strayDir: filepath.Join(t.TempDir(), "stray"),
 		restored: map[string]bool{}, stray: map[string]bool{},
 	}
@@ -112,7 +90,7 @@ func startTree(t *testing.T, root string) *tree {
 func checkClean(t *testing.T, root string) {
 	t.Helper()
 
-	if out := runGit(t, root, "status", "--porcelain"); out != "" {
+	if out := gittest.Run(t, root, "status", "--porcelain"); out != "" {
 		t.Errorf("status = %q, want a clean tree", out)
 	}
 }
@@ -373,7 +351,7 @@ func TestCleanLeavesAMovedHeadAlone(t *testing.T) {
 		"branch switch": "git switch -q -c other; echo y >> a",
 		"detached":      "git switch -q --detach; echo y >> a",
 		"merge without a commit": "git branch other; git switch -q other; echo o > o; git add o; " + gitCommit + "-m o; " +
-			"git switch -q main; git " + gitIdentity + " merge -q --no-commit --no-ff other; echo y >> a",
+			"git switch -q main; git " + gittest.Identity + " merge -q --no-commit --no-ff other; echo y >> a",
 		"cherry-pick left open": "git rev-parse HEAD > \"$(git rev-parse --git-path CHERRY_PICK_HEAD)\"; echo y >> a",
 		"revert left open":      "git rev-parse HEAD > \"$(git rev-parse --git-path REVERT_HEAD)\"; echo y >> a",
 	} {
@@ -449,7 +427,7 @@ func TestIgnored(t *testing.T) {
 
 func TestGitSays(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n"})
-	first := runGit(t, root, "rev-parse", "HEAD")
+	first := gittest.Run(t, root, "rev-parse", "HEAD")
 	shell(t, root, gitCommit+"--allow-empty -m second")
 
 	for name, c := range map[string]struct {
@@ -517,7 +495,7 @@ func TestTreeStart(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := newRepo(t, map[string]string{"a": "a\n"})
-			head := runGit(t, root, "rev-parse", "HEAD")
+			head := gittest.Run(t, root, "rev-parse", "HEAD")
 			shell(t, root, c.script)
 
 			tr := &tree{root: root}
@@ -557,29 +535,16 @@ func unsetenv(t *testing.T, name string) {
 	}
 }
 
-// isolateGit keeps the settings and the git variables of the developer out of a test.
-func isolateGit(t *testing.T) {
-	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	for _, v := range os.Environ() {
-		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
-			unsetenv(t, name)
-		}
-	}
-}
-
 // mergeRepo is newRepo with an identity in the configuration of the repository: the options of
-// runGit do not reach the command under test.
+// gittest.Run do not reach the command under test.
 func mergeRepo(t *testing.T, files map[string]string) string {
 	t.Helper()
-	isolateGit(t)
+	gittest.Isolate(t)
 
 	root := newRepo(t, files)
-	runGit(t, root, "config", "user.name", "m")
-	runGit(t, root, "config", "user.email", "m@example.com")
-	runGit(t, root, "config", "commit.gpgsign", "false")
+	gittest.Run(t, root, "config", "user.name", "m")
+	gittest.Run(t, root, "config", "user.email", "m@example.com")
+	gittest.Run(t, root, "config", "commit.gpgsign", "false")
 
 	return root
 }
@@ -624,9 +589,9 @@ func TestGitRunsHooksOnlyForAMerge(t *testing.T) {
 
 func TestLocalBranches(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n"})
-	runGit(t, root, "branch", "x/plain")
-	runGit(t, root, "branch", "tagged")
-	runGit(t, root, "tag", "tagged")
+	gittest.Run(t, root, "branch", "x/plain")
+	gittest.Run(t, root, "branch", "tagged")
+	gittest.Run(t, root, "tag", "tagged")
 
 	got, err := localBranches(context.Background(), root)
 	if err != nil {
@@ -647,8 +612,8 @@ func TestWorktrees(t *testing.T) {
 	dir := resolvePath(t.TempDir())
 	odd, detached := filepath.Join(dir, "a b\nc"), filepath.Join(dir, "detached")
 
-	runGit(t, root, "worktree", "add", "-q", "-b", "x/odd", odd)
-	runGit(t, root, "worktree", "add", "-q", "--detach", detached)
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", "x/odd", odd)
+	gittest.Run(t, root, "worktree", "add", "-q", "--detach", detached)
 
 	got, err := worktrees(context.Background(), root)
 	if err != nil {
@@ -688,7 +653,7 @@ func TestGitEnvironment(t *testing.T) {
 	bin := t.TempDir()
 	writeScript(t, bin, "git", "#!/bin/sh\nenv | grep '^GIT_' | sort\n")
 	prependPath(t, bin)
-	isolateGit(t)
+	gittest.Isolate(t)
 
 	t.Setenv("GIT_DIR", "/missing")
 	t.Setenv("GIT_TERMINAL_PROMPT", "1")
@@ -771,16 +736,16 @@ func TestChangedFilesAndLines(t *testing.T) {
 	const ten = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
 
 	root := newRepo(t, map[string]string{"a b": "1\n2\n3\n", "gone": "g\n", "old": ten, "same": "s\n", "last": "x"})
-	base := runGit(t, root, "rev-parse", "HEAD")
+	base := gittest.Run(t, root, "rev-parse", "HEAD")
 
 	// A line that starts with "++ " looks like a file header in the diff.
 	shell(t, root, `printf '1\n++ new\n3\n4\n' > 'a b'; rm gone; git mv old new; sed -i 's/^5$/five/' new
 printf 'x\n' > "q\"é"; printf 'y' > last; printf 'n\n' > $'n\nl'; git add -A; `+gitCommit+`-m change`)
-	head := runGit(t, root, "rev-parse", "HEAD")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
 
 	// Settings of the user must not change what is parsed.
-	runGit(t, root, "config", "diff.noprefix", "true")
-	runGit(t, root, "config", "color.ui", "always")
+	gittest.Run(t, root, "config", "diff.noprefix", "true")
+	gittest.Run(t, root, "config", "color.ui", "always")
 
 	files, err := changedFiles(context.Background(), root, base, head)
 	if err != nil {

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // addTask creates a linked worktree with a new branch and one commit that writes files. It returns
@@ -17,14 +19,13 @@ func addTask(t *testing.T, root, branch string, files map[string]string) string 
 	t.Helper()
 
 	path := filepath.Join(resolvePath(t.TempDir()), "wt")
-	runGit(t, root, "worktree", "add", "-q", "-b", branch, path)
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", branch, path)
 
 	for name, content := range files {
 		writeFile(t, path, name, content)
 	}
 
-	runGit(t, path, "add", "-A")
-	runGit(t, path, "commit", "-q", "-m", branch)
+	gittest.CommitAll(t, path, branch)
 
 	return path
 }
@@ -174,17 +175,17 @@ func TestMergeInOrder(t *testing.T) {
 	res := mustMerge(context.Background(), t, filepath.Join(root, "sub"), mergeInput(mergeEntry(7, "x/two", two), mergeEntry(3, "x/one", one)))
 	checkMerge(t, res, "merged: 7=merged 3=merged")
 
-	if res.Root != root || res.Detail != "" || res.Head != runGit(t, root, "rev-parse", "main") || res.Head != res.Results[1].Commit {
+	if res.Root != root || res.Detail != "" || res.Head != gittest.Run(t, root, "rev-parse", "main") || res.Head != res.Results[1].Commit {
 		t.Errorf("result = %+v, want root %s and the last merge as head", res, root)
 	}
 
-	subjects := strings.Split(runGit(t, root, "log", "--first-parent", "--format=%s"), "\n")
+	subjects := strings.Split(gittest.Run(t, root, "log", "--first-parent", "--format=%s"), "\n")
 	if len(subjects) != 3 || !strings.HasPrefix(subjects[0], "Merge branch 'x/one'") || !strings.HasPrefix(subjects[1], "Merge branch 'x/two'") {
 		t.Errorf("subjects = %q, want the merges in the given order", subjects)
 	}
 
 	for _, e := range res.Results {
-		if got := strings.Fields(runGit(t, root, "rev-list", "--parents", "-n", "1", e.Commit)); len(got) != 3 {
+		if got := strings.Fields(gittest.Run(t, root, "rev-list", "--parents", "-n", "1", e.Commit)); len(got) != 3 {
 			t.Errorf("task %d: commit and parents = %q, want two parents", e.ID, got)
 		}
 
@@ -225,9 +226,9 @@ func TestMergeConflict(t *testing.T) {
 			shell(t, root, "echo main > a; "+gitCommit+"-a -m main")
 
 			if recorded {
-				runGit(t, root, "config", "rerere.enabled", "true")
-				runGit(t, root, "config", "rerere.autoUpdate", "true")
-				shell(t, root, "git "+gitIdentity+" merge -q --no-ff --no-edit two || true; echo both > a; git add a; "+
+				gittest.Run(t, root, "config", "rerere.enabled", "true")
+				gittest.Run(t, root, "config", "rerere.autoUpdate", "true")
+				shell(t, root, "git "+gittest.Identity+" merge -q --no-ff --no-edit two || true; echo both > a; git add a; "+
 					gitCommit+"-m resolved; git reset -q --hard HEAD~1")
 			}
 
@@ -236,7 +237,7 @@ func TestMergeConflict(t *testing.T) {
 			checkMerge(t, res, "conflict: 1=merged 2=conflict 3=pending")
 			checkList(t, "paths", res.Results[1].Paths, []string{"a"})
 
-			if res.Detail != "" || res.Head != res.Results[0].Commit || res.Head != runGit(t, root, "rev-parse", "HEAD") {
+			if res.Detail != "" || res.Head != res.Results[0].Commit || res.Head != gittest.Run(t, root, "rev-parse", "HEAD") {
 				t.Errorf("result = %+v, want the first merge as head and no detail", res)
 			}
 
@@ -259,8 +260,8 @@ func TestMergeConflict(t *testing.T) {
 func TestMergeOfAMergedBranch(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{"one": "1\n"})
-	runGit(t, root, "merge", "-q", "--no-ff", "--no-edit", "one")
-	head := runGit(t, root, "rev-parse", "HEAD")
+	gittest.Run(t, root, "merge", "-q", "--no-ff", "--no-edit", "one")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 	checkMerge(t, res, "merged: 1=merged")
@@ -282,29 +283,29 @@ func TestMergeBlocked(t *testing.T) {
 		{"another branch", `the branch "main" is checked out, not "other"`, func(_ *testing.T, _ string, in *MergeInput) { in.Target = "other" }},
 		{"detached HEAD", "no branch is checked out", func(t *testing.T, root string, _ *MergeInput) {
 			t.Helper()
-			runGit(t, root, "switch", "-q", "--detach")
+			gittest.Run(t, root, "switch", "-q", "--detach")
 		}},
 		{"no commit", "the repository has no commit", func(t *testing.T, root string, _ *MergeInput) {
 			t.Helper()
-			runGit(t, root, "update-ref", "-d", "HEAD")
+			gittest.Run(t, root, "update-ref", "-d", "HEAD")
 		}},
 		{"modified file", `1 entries, the first is "a"`, func(t *testing.T, root string, _ *MergeInput) { t.Helper(); writeFile(t, root, "a", "x\n") }},
 		{"untracked file", `1 entries, the first is "n"`, func(t *testing.T, root string, _ *MergeInput) { t.Helper(); writeFile(t, root, "n", "x\n") }},
 		{"open merge with an empty status", "is open", func(t *testing.T, root string, _ *MergeInput) {
 			t.Helper()
 
-			shell(t, root, "git "+gitIdentity+" merge -q -s ours --no-ff --no-commit two")
+			shell(t, root, "git "+gittest.Identity+" merge -q -s ours --no-ff --no-commit two")
 			checkClean(t, root)
 		}},
 		{"unknown branch", `the branch "nope" does not exist here`, func(_ *testing.T, _ string, in *MergeInput) { in.Entries[1].Branch = "nope" }},
 		{"revision syntax", `the branch "two~0" does not exist here`, func(_ *testing.T, _ string, in *MergeInput) { in.Entries[1].Branch = "two~0" }},
 		{"the target itself", "is the target", func(_ *testing.T, _ string, in *MergeInput) { in.Entries[1].Branch = "main" }},
 		{"named twice", "is named twice", func(_ *testing.T, _ string, in *MergeInput) { in.Entries[1].Branch = "one" }},
-		{"a tag of the same name", `the name of the branch "two" is ambiguous`, func(t *testing.T, root string, _ *MergeInput) { t.Helper(); runGit(t, root, "tag", "two") }},
+		{"a tag of the same name", `the name of the branch "two" is ambiguous`, func(t *testing.T, root string, _ *MergeInput) { t.Helper(); gittest.Run(t, root, "tag", "two") }},
 		{"the name of a commit", "is ambiguous", func(t *testing.T, root string, in *MergeInput) {
 			t.Helper()
 
-			runGit(t, root, "update-ref", "refs/heads/"+hex, "HEAD")
+			gittest.Run(t, root, "update-ref", "refs/heads/"+hex, "HEAD")
 			in.Entries[1] = mergeEntry(2, hex, "")
 		}},
 		{"worktree of another branch", `has the branch "one" checked out, not "two"`, func(_ *testing.T, _ string, in *MergeInput) {
@@ -320,8 +321,8 @@ func TestMergeBlocked(t *testing.T) {
 			c.prepare(t, root, &in)
 
 			state := func() string {
-				return fmt.Sprintln(runGit(t, root, "for-each-ref"), readFile(t, root, ".git/HEAD"),
-					runGit(t, root, "status", "--porcelain"), exists(filepath.Join(root, ".git", "MERGE_HEAD")))
+				return fmt.Sprintln(gittest.Run(t, root, "for-each-ref"), readFile(t, root, ".git/HEAD"),
+					gittest.Run(t, root, "status", "--porcelain"), exists(filepath.Join(root, ".git", "MERGE_HEAD")))
 			}
 			before := state()
 
@@ -351,7 +352,7 @@ func TestMergeKeepsADirtyWorktree(t *testing.T) {
 			two := addTask(t, root, "two", map[string]string{"two": "2\n"})
 
 			// git itself would not see the untracked file and delete it.
-			runGit(t, root, "config", "status.showUntrackedFiles", "no")
+			gittest.Run(t, root, "config", "status.showUntrackedFiles", "no")
 			writeFile(t, one, file, content)
 
 			res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one), mergeEntry(2, "two", two)))
@@ -372,17 +373,16 @@ func TestMergeKeepsADirtyWorktree(t *testing.T) {
 // contains it: a task branch that was created from a remote branch would stay for ever.
 func TestMergeDeletesABranchWithAnUpstream(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
-	runGit(t, root, "config", "remote.origin.url", filepath.Join(t.TempDir(), "missing"))
-	runGit(t, root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-	runGit(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gittest.Run(t, root, "config", "remote.origin.url", filepath.Join(t.TempDir(), "missing"))
+	gittest.Run(t, root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	gittest.Run(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
 
 	path := filepath.Join(resolvePath(t.TempDir()), "wt")
-	runGit(t, root, "worktree", "add", "-q", "-b", "x/one", path, "origin/main")
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", "x/one", path, "origin/main")
 	writeFile(t, path, "one", "1\n")
-	runGit(t, path, "add", "-A")
-	runGit(t, path, "commit", "-q", "-m", "one")
+	gittest.CommitAll(t, path, "one")
 
-	if got := runGit(t, root, "config", "branch.x/one.merge"); got != "refs/heads/main" {
+	if got := gittest.Run(t, root, "config", "branch.x/one.merge"); got != "refs/heads/main" {
 		t.Fatalf("upstream of the task branch = %q, want one", got)
 	}
 
@@ -391,11 +391,11 @@ func TestMergeDeletesABranchWithAnUpstream(t *testing.T) {
 	checkCleanup(t, res.Results[0], "")
 	checkTask(t, root, "x/one", path, false)
 
-	if got := runGit(t, root, "config", "--local", "--list"); strings.Contains(got, "branch.x/one.") {
+	if got := gittest.Run(t, root, "config", "--local", "--list"); strings.Contains(got, "branch.x/one.") {
 		t.Errorf("configuration = %q, want none of the deleted branch", got)
 	}
 
-	if got := runGit(t, root, "rev-parse", "refs/remotes/origin/main"); got == res.Head {
+	if got := gittest.Run(t, root, "rev-parse", "refs/remotes/origin/main"); got == res.Head {
 		t.Error("the upstream must stay where it was")
 	}
 }
@@ -404,15 +404,15 @@ func TestMergeDeletesABranchWithAnUpstream(t *testing.T) {
 func TestMergeKeepsTheConfigurationOfOtherBranches(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{"one": "1\n"})
-	runGit(t, root, "branch", "one.more")
-	runGit(t, root, "config", "branch.one.more.remote", "origin")
+	gittest.Run(t, root, "branch", "one.more")
+	gittest.Run(t, root, "config", "branch.one.more.remote", "origin")
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 	checkMerge(t, res, "merged: 1=merged")
 	checkCleanup(t, res.Results[0], "")
 	checkTask(t, root, "one", one, false)
 
-	if got := runGit(t, root, "config", "branch.one.more.remote"); got != "origin" {
+	if got := gittest.Run(t, root, "config", "branch.one.more.remote"); got != "origin" {
 		t.Errorf("configuration of the other branch = %q, want it kept", got)
 	}
 }
@@ -429,7 +429,7 @@ func TestMergeReportsABranchThatStays(t *testing.T) {
 		checkMerge(t, res, "merged: 1=merged")
 		checkCleanup(t, res.Results[0], "the branch stays: it has commits that the target does not contain")
 
-		if exists(one) || runGit(t, root, "log", "-1", "--format=%s", "refs/heads/one") != "late" {
+		if exists(one) || gittest.Run(t, root, "log", "-1", "--format=%s", "refs/heads/one") != "late" {
 			t.Error("want the worktree gone and the branch kept with its last commit")
 		}
 	})
@@ -439,13 +439,13 @@ func TestMergeReportsABranchThatStays(t *testing.T) {
 		one := addTask(t, root, "one", map[string]string{"one": "1\n"})
 
 		second := filepath.Join(resolvePath(t.TempDir()), "second")
-		runGit(t, root, "worktree", "add", "-q", "--force", second, "one")
+		gittest.Run(t, root, "worktree", "add", "-q", "--force", second, "one")
 
 		res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 		checkMerge(t, res, "merged: 1=merged")
 		checkCleanup(t, res.Results[0], fmt.Sprintf("the branch stays: the worktree %q has it checked out", second))
 
-		if exists(one) || runGit(t, second, "rev-parse", "HEAD") != runGit(t, root, "rev-parse", "one") {
+		if exists(one) || gittest.Run(t, second, "rev-parse", "HEAD") != gittest.Run(t, root, "rev-parse", "one") {
 			t.Error("want the named worktree gone and the branch kept for the other one")
 		}
 	})
@@ -496,16 +496,16 @@ func TestMergeFailed(t *testing.T) {
 		{"no identity", func(t *testing.T, root string) {
 			t.Helper()
 
-			runGit(t, root, "config", "--unset", "user.name")
-			runGit(t, root, "config", "--unset", "user.email")
-			runGit(t, root, "config", "user.useConfigOnly", "true")
+			gittest.Run(t, root, "config", "--unset", "user.name")
+			gittest.Run(t, root, "config", "--unset", "user.email")
+			gittest.Run(t, root, "config", "user.useConfigOnly", "true")
 		}, []string{"git merge: "}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := mergeRepo(t, map[string]string{"a": "a\n"})
 			one := addTask(t, root, "one", map[string]string{"one": "1\n"})
 			two := addTask(t, root, "two", map[string]string{"two": "2\n"})
-			head := runGit(t, root, "rev-parse", "HEAD")
+			head := gittest.Run(t, root, "rev-parse", "HEAD")
 			c.prepare(t, root)
 
 			res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one), mergeEntry(2, "two", two)))
@@ -517,7 +517,7 @@ func TestMergeFailed(t *testing.T) {
 				}
 			}
 
-			if got := runGit(t, root, "status", "--porcelain"); got != c.left {
+			if got := gittest.Run(t, root, "status", "--porcelain"); got != c.left {
 				t.Errorf("status = %q, want %q", got, c.left)
 			}
 
@@ -534,12 +534,12 @@ func TestMergeFailed(t *testing.T) {
 func TestMergeCommitsDespiteTheBranchOptions(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	addTask(t, root, "one", map[string]string{"one": "1\n"})
-	runGit(t, root, "config", "branch.main.mergeOptions", "--squash")
+	gittest.Run(t, root, "config", "branch.main.mergeOptions", "--squash")
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", "")))
 	checkMerge(t, res, "merged: 1=merged")
 
-	if got := strings.Fields(runGit(t, root, "rev-list", "--parents", "-n", "1", "HEAD")); len(got) != 3 || got[0] != res.Results[0].Commit {
+	if got := strings.Fields(gittest.Run(t, root, "rev-list", "--parents", "-n", "1", "HEAD")); len(got) != 3 || got[0] != res.Results[0].Commit {
 		t.Errorf("commit and parents = %q, want a merge commit", got)
 	}
 }
@@ -553,13 +553,13 @@ func TestMergeClearsTheOptionsOfTheTarget(t *testing.T) {
 			for _, parameters := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s, parameters %v", target, option, parameters), func(t *testing.T) {
 					root := mergeRepo(t, map[string]string{"a": "a\n"})
-					runGit(t, root, "branch", "-M", target)
+					gittest.Run(t, root, "branch", "-M", target)
 					one := addTask(t, root, "one", map[string]string{"a": "one\n"})
 					writeFile(t, root, "a", "target\n")
-					runGit(t, root, "commit", "-q", "-a", "-m", "target")
+					gittest.Run(t, root, "commit", "-q", "-a", "-m", "target")
 
 					key := "branch." + target + ".mergeOptions"
-					runGit(t, root, "config", key, option)
+					gittest.Run(t, root, "config", key, option)
 					t.Setenv("GIT_CONFIG_COUNT", "1")
 					t.Setenv("GIT_CONFIG_KEY_0", key)
 					t.Setenv("GIT_CONFIG_VALUE_0", option)
@@ -618,7 +618,7 @@ func TestMergeInterrupted(t *testing.T) {
 				root := mergeRepo(t, map[string]string{"a": "a\n"})
 				one := addTask(t, root, "one", map[string]string{"one": "1\n"})
 				two := addTask(t, root, "two", map[string]string{"a": "two\n", "n": "n\n"})
-				start := runGit(t, root, "rev-parse", "HEAD")
+				start := gittest.Run(t, root, "rev-parse", "HEAD")
 				marker := filepath.Join(t.TempDir(), "marker")
 				script := "echo > '" + marker + "'; sleep 60"
 				in := mergeInput(mergeEntry(2, "two", two))
@@ -669,7 +669,7 @@ func TestMergeInterrupted(t *testing.T) {
 					t.Errorf("err = %v, want only the interruption and the moved files: %q", err, moves)
 				}
 
-				if got := runGit(t, root, "rev-parse", base); got != start {
+				if got := gittest.Run(t, root, "rev-parse", base); got != start {
 					t.Errorf("%s = %s, want the start %s", base, got, start)
 				}
 			})
@@ -710,7 +710,7 @@ func TestMergeInterruptedAfterTheCommit(t *testing.T) {
 func TestMergeThatCannotBeTakenBack(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	two := addTask(t, root, "two", map[string]string{"a": "two\n", "n": "n\n"})
-	runGit(t, root, "branch", "other")
+	gittest.Run(t, root, "branch", "other")
 
 	marker := filepath.Join(t.TempDir(), "marker")
 	addHook(t, root, "pre-merge-commit", "git symbolic-ref HEAD refs/heads/other; echo > '"+marker+"'; sleep 60")
@@ -756,7 +756,7 @@ func TestMergeWhenHeadCannotBeRead(t *testing.T) {
 }
 
 func TestMergeNoCheckout(t *testing.T) {
-	isolateGit(t)
+	gittest.Isolate(t)
 
 	// git stops at this file instead of finding a repository above the temp directory.
 	dir := t.TempDir()

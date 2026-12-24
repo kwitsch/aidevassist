@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 type instance struct {
@@ -266,8 +267,7 @@ func TestNewRejectsAnInvalidConfiguration(t *testing.T) {
 func TestConfigEndpointMergesTheProjectFile(t *testing.T) {
 	in := start(t, "")
 
-	repo := t.TempDir()
-	git(t, repo, "init", "-q")
+	repo := gittest.Repo(t)
 
 	query := "/v1/config?projectDir=" + url.QueryEscape(repo)
 

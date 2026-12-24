@@ -22,6 +22,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
@@ -766,24 +767,12 @@ func TestLoopCheck(t *testing.T) {
 	}
 }
 
-// git runs the real git for a test, with nothing of the caller's environment but PATH.
-func git(t *testing.T, args ...string) (string, error) {
-	t.Helper()
-
-	cmd := exec.Command("git", args...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1"}
-
-	out, err := cmd.CombinedOutput()
-
-	return strings.TrimSpace(string(out)), err
-}
-
 // wantFixtureCommit fails unless dir is a repository of its own whose only commit is the fixture.
 func wantFixtureCommit(t *testing.T, dir string) {
 	t.Helper()
 
-	if out, err := git(t, "--git-dir", filepath.Join(dir, ".git"), "log", "--format=%s"); err != nil || out != "fixture" {
-		t.Errorf("commits of the fixture = %q, %v; want the one named fixture", out, err)
+	if out := gittest.Run(t, dir, "--git-dir", ".git", "log", "--format=%s"); out != "fixture" {
+		t.Errorf("commits of the fixture = %q, want the one named fixture", out)
 	}
 }
 
@@ -800,11 +789,7 @@ func fixtureDir(t *testing.T) string {
 // With GIT_DIR exported, a git that inherits the environment would commit the fixture into the
 // repository of the caller.
 func TestFixtureDoesNotFollowGitDirOfTheCaller(t *testing.T) {
-	dir, own := fixtureDir(t), t.TempDir()
-
-	if out, err := git(t, "init", "-q", own); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
+	dir, own := fixtureDir(t), gittest.Repo(t)
 
 	t.Setenv("GIT_DIR", filepath.Join(own, ".git"))
 
@@ -812,12 +797,12 @@ func TestFixtureDoesNotFollowGitDirOfTheCaller(t *testing.T) {
 		t.Errorf("prepareFixture: %v", err)
 	}
 
-	if out, err := git(t, "--git-dir", filepath.Join(own, ".git"), "log", "--format=%s", "--all"); out != "" {
-		t.Errorf("the repository of the caller got commits: %q, %v", out, err)
+	if out := gittest.Run(t, own, "log", "--format=%s", "--all"); out != "" {
+		t.Errorf("the repository of the caller got commits: %q", out)
 	}
 
-	if out, err := git(t, "--git-dir", filepath.Join(own, ".git"), "ls-files", "--cached"); out != "" || err != nil {
-		t.Errorf("the index of the caller holds %q, %v", out, err)
+	if out := gittest.Run(t, own, "ls-files", "--cached"); out != "" {
+		t.Errorf("the index of the caller holds %q", out)
 	}
 
 	wantFixtureCommit(t, dir)

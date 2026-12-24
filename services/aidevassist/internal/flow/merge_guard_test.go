@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // preparedRun is a merge call that has passed the checks and has merged nothing yet.
@@ -35,7 +37,7 @@ func TestDiffNames(t *testing.T) {
 	shell(t, root, "echo x >> a; git mv old new; echo n > 'n l'; git add -A")
 
 	// A renamed file has both names, and a setting of the user does not bring the rename back.
-	runGit(t, root, "config", "diff.renames", "true")
+	gittest.Run(t, root, "config", "diff.renames", "true")
 
 	names, err := diffNames(context.Background(), root, "--cached", "HEAD")
 	if err != nil {
@@ -123,7 +125,7 @@ func TestMergeKeepsAWorktreeWithANestedOne(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{".gitignore": "nested/\n"})
 	nested := filepath.Join(one, "nested", "sub")
-	runGit(t, root, "worktree", "add", "-q", "-b", "sub", nested)
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", "sub", nested)
 	writeFile(t, nested, "precious", "p\n")
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
@@ -140,7 +142,7 @@ func TestMergeFromInsideATaskWorktree(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{".gitignore": "nested/\n"})
 	nested := filepath.Join(one, "nested")
-	runGit(t, root, "worktree", "add", "-q", "-b", "work", nested)
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", "work", nested)
 
 	in := mergeInput(mergeEntry(1, "one", one))
 	in.Target = "work"
@@ -154,7 +156,7 @@ func TestMergeStopsWhenTheBranchIsSwitched(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{"one": "1\n"})
 	two := addTask(t, root, "two", map[string]string{"two": "2\n"})
-	runGit(t, root, "branch", "other")
+	gittest.Run(t, root, "branch", "other")
 	addHook(t, root, "post-merge", "git symbolic-ref HEAD refs/heads/other")
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one), mergeEntry(2, "two", two)))
@@ -164,7 +166,7 @@ func TestMergeStopsWhenTheBranchIsSwitched(t *testing.T) {
 	checkTask(t, root, "one", one, true)
 	checkTask(t, root, "two", two, true)
 
-	if res.Results[0].Commit != "" || res.Head != runGit(t, root, "rev-parse", "main") {
+	if res.Results[0].Commit != "" || res.Head != gittest.Run(t, root, "rev-parse", "main") {
 		t.Errorf("result = %+v, want no commit and the head of the target", res)
 	}
 }
@@ -173,7 +175,7 @@ func TestMergeEntryAfterASwitch(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{"one": "1\n"})
 	r := preparedRun(t, root, mergeInput(mergeEntry(1, "one", one)))
-	runGit(t, root, "switch", "-q", "-c", "other")
+	gittest.Run(t, root, "switch", "-q", "-c", "other")
 
 	if err := r.entry(context.Background(), r.in.Entries[0], &r.result.Results[0]); err != nil {
 		t.Fatal(err)
@@ -196,7 +198,7 @@ func TestMergeLeavesAForeignMerge(t *testing.T) {
 		one := addTask(t, root, "one", map[string]string{"one": "1\n"})
 		addTask(t, root, "foreign", map[string]string{"f": "f\n"})
 		r := preparedRun(t, root, mergeInput(mergeEntry(1, "one", one)))
-		runGit(t, root, "merge", "-q", "--no-ff", "--no-commit", "foreign")
+		gittest.Run(t, root, "merge", "-q", "--no-ff", "--no-commit", "foreign")
 
 		return root, r
 	}
@@ -221,7 +223,7 @@ func TestMergeLeavesAForeignMerge(t *testing.T) {
 
 	t.Run("started during the merge", func(t *testing.T) {
 		root, r := setup(t)
-		tip := runGit(t, root, "rev-parse", "one")
+		tip := gittest.Run(t, root, "rev-parse", "one")
 
 		if _, err := r.takeBack(context.Background(), r.in.Entries[0], &r.result.Results[0], errors.New("refused"), tip); err != nil {
 			t.Fatal(err)
@@ -246,7 +248,7 @@ func TestMergeTakesBackAMergeWithChangedFiles(t *testing.T) {
 		t.Error("the merge is still open")
 	}
 
-	if got := runGit(t, root, "status", "--porcelain"); got != "M b" {
+	if got := gittest.Run(t, root, "status", "--porcelain"); got != "M b" {
 		t.Errorf("status = %q, want only the file outside the merge", got)
 	}
 }

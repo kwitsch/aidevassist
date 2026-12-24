@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // fakeGit writes a git stand-in that logs its arguments and answers `log` with the lines of the
@@ -69,16 +71,19 @@ func TestGitStampReadsTheCommitBehindSignatureOutput(t *testing.T) {
 	}
 }
 
-func commitOne(t *testing.T, dir string) {
+// commitOne returns a new repository with one commit.
+func commitOne(t *testing.T) string {
 	t.Helper()
-	git(t, dir, "init", "-q")
+
+	dir := gittest.Repo(t)
 
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	git(t, dir, "add", ".")
-	git(t, dir, "commit", "-q", "-m", "one")
+	gittest.CommitAll(t, dir, "one")
+
+	return dir
 }
 
 func stampOf(t *testing.T, dir string) Stamp {
@@ -94,8 +99,7 @@ func stampOf(t *testing.T, dir string) Stamp {
 
 // git reports a new directory as one entry, whose mtime does not change with the files inside.
 func TestGitStampTracksFilesOfAnUntrackedDirectory(t *testing.T) {
-	dir := t.TempDir()
-	commitOne(t, dir)
+	dir := commitOne(t)
 
 	file := filepath.Join(dir, "new", "b.go")
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -120,8 +124,7 @@ func TestGitStampTracksFilesOfAnUntrackedDirectory(t *testing.T) {
 }
 
 func TestGitStampOfARepositoryWithoutCommitsTracksItsFiles(t *testing.T) {
-	dir := t.TempDir()
-	git(t, dir, "init", "-q")
+	dir := gittest.Repo(t)
 
 	empty := stampOf(t, dir)
 
@@ -136,8 +139,7 @@ func TestGitStampOfARepositoryWithoutCommitsTracksItsFiles(t *testing.T) {
 
 // A stamp that could not be read must not pass for the constant stamp of a root without git.
 func TestGitStampReportsWhenGitDidNotRun(t *testing.T) {
-	dir := t.TempDir()
-	commitOne(t, dir)
+	dir := commitOne(t)
 
 	if st, err := (GitStamper{Bin: filepath.Join(dir, "no-git")}).Stamp(context.Background(), dir); err == nil {
 		t.Errorf("missing binary: stamp %+v, want an error", st)
@@ -153,9 +155,7 @@ func TestGitStampReportsWhenGitDidNotRun(t *testing.T) {
 
 // The daemon's environment must not redirect git to another repository.
 func TestGitStampIgnoresGitVariablesOfTheEnvironment(t *testing.T) {
-	dir, other := t.TempDir(), t.TempDir()
-	commitOne(t, dir)
-	git(t, other, "init", "-q")
+	dir, other := commitOne(t), gittest.Repo(t)
 
 	want := stampOf(t, dir)
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 func TestExecGitTrackedReturnsExactNames(t *testing.T) {
@@ -25,12 +26,11 @@ func TestExecGitTrackedReturnsExactNames(t *testing.T) {
 
 	writeFile(t, filepath.Join(dir, "committed.go"), "package a\n")
 	writeFile(t, filepath.Join(dir, "sub", "x.go"), "package sub\n")
-	git(t, dir, "add", ".")
-	git(t, dir, "commit", "-q", "-m", "init")
+	gittest.CommitAll(t, dir, "init")
 
 	writeFile(t, filepath.Join(dir, "staged.go"), "package a\n")
 	writeFile(t, filepath.Join(dir, "with space ü.txt"), "x\n")
-	git(t, dir, "add", "staged.go", "with space ü.txt")
+	gittest.Run(t, dir, "add", "staged.go", "with space ü.txt")
 	writeFile(t, filepath.Join(dir, "untracked.go"), "package a\n")
 
 	got, err := ExecGit{Bin: "git"}.Tracked(context.Background(), dir,
@@ -68,7 +68,7 @@ func TestExecGitRemotes(t *testing.T) {
 		t.Fatalf("Remotes without a remote = %q, %v", names, err)
 	}
 
-	git(t, dir, "remote", "add", "origin", "https://example.com/x.git")
+	gittest.Run(t, dir, "remote", "add", "origin", "https://example.com/x.git")
 
 	names, err = g.Remotes(context.Background(), dir)
 	if err != nil || !slices.Equal(names, []string{"origin"}) {
@@ -82,7 +82,7 @@ func TestExecGitRepoReturnsTheToplevelAndTheCommonDir(t *testing.T) {
 	commitAll(t, dir, "")
 
 	worktree := filepath.Join(t.TempDir(), "wt")
-	git(t, dir, "worktree", "add", "-q", worktree)
+	gittest.Run(t, dir, "worktree", "add", "-q", worktree)
 
 	worktree, err := filepath.EvalSymlinks(worktree)
 	if err != nil {
@@ -282,7 +282,7 @@ func TestExecGitWorktreeListsUntrackedButNotIgnoredFiles(t *testing.T) {
 	dir := repo(t, "")
 	writeAll(t, dir, "", []string{"a.go", "ignored.go", "new file.go"})
 	writeAll(t, dir, "ignored.go\n", []string{".gitignore"})
-	git(t, dir, "add", "a.go")
+	gittest.Run(t, dir, "add", "a.go")
 
 	got, err := ExecGit{Bin: "git"}.Worktree(context.Background(), dir)
 	slices.Sort(got)
@@ -364,11 +364,11 @@ func TestChangesNeverInlinesASubmodule(t *testing.T) {
 	dir := repo(t, "")
 	sub := filepath.Join(dir, "sub")
 
-	git(t, dir, "init", "-q", sub)
+	gittest.Run(t, dir, "init", "-q", sub)
 	writeAll(t, sub, "old-secret\n", []string{".env"})
 	commitAll(t, sub, "")
 	commitAll(t, dir, "")
-	git(t, dir, "config", "diff.submodule", "diff")
+	gittest.Run(t, dir, "config", "diff.submodule", "diff")
 
 	// Once as a change in the submodule's working tree, once as a new commit of it.
 	for _, commit := range []bool{false, true} {
@@ -479,7 +479,7 @@ func TestTreeState(t *testing.T) {
 		dir := repo(t, "")
 		writeAll(t, dir, "ignored.go\n", []string{".gitignore", "a.go"})
 		commitAll(t, dir, "")
-		git(t, dir, "checkout", "-q", "-b", "work")
+		gittest.Run(t, dir, "checkout", "-q", "-b", "work")
 
 		return dir
 	}
@@ -503,13 +503,13 @@ func TestTreeState(t *testing.T) {
 		writeAll(t, dir, "new\n", []string{"new/b.go"})
 		wantTree(t, dir, false, "work")
 
-		git(t, dir, "config", "status.showUntrackedFiles", "no")
+		gittest.Run(t, dir, "config", "status.showUntrackedFiles", "no")
 		wantTree(t, dir, false, "work")
 	})
 
 	t.Run("detached HEAD", func(t *testing.T) {
 		dir := tree(t)
-		git(t, dir, "checkout", "-q", "--detach")
+		gittest.Run(t, dir, "checkout", "-q", "--detach")
 		wantTree(t, dir, true, "")
 	})
 
@@ -517,11 +517,11 @@ func TestTreeState(t *testing.T) {
 		dir := tree(t)
 		sub := filepath.Join(dir, "sub")
 
-		git(t, dir, "init", "-q", sub)
+		gittest.Run(t, dir, "init", "-q", sub)
 		writeAll(t, sub, "old\n", []string{"x.go"})
 		commitAll(t, sub, "")
 		commitAll(t, dir, "")
-		git(t, dir, "config", "diff.ignoreSubmodules", "all")
+		gittest.Run(t, dir, "config", "diff.ignoreSubmodules", "all")
 		wantTree(t, dir, true, "work")
 
 		writeAll(t, sub, "new\n", []string{"x.go"})

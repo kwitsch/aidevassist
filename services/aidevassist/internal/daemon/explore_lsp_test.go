@@ -14,6 +14,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp/lsptest"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // fakeServer writes a wrapper script that starts the scripted language server and returns its path. It stands in for npx and go:
@@ -34,8 +35,7 @@ func tsRepoWithCommit(t *testing.T) string {
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "package.json"), "{}")
 	writeFile(t, filepath.Join(repo, "def.ts"), "export function run() {}\n")
-	git(t, repo, "add", ".")
-	git(t, repo, "commit", "-q", "-m", "ts")
+	gittest.CommitAll(t, repo, "ts")
 
 	return repo
 }

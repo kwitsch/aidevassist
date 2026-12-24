@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // The test binary doubles as a fake CBM: with CBM_FAKE set it serves MCP on stdio.
@@ -599,27 +600,14 @@ func TestFrontendWhoseSessionEndedIsStoppedAndReplaced(t *testing.T) {
 	}
 }
 
-func git(t *testing.T, dir string, args ...string) {
-	t.Helper()
-
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
 func TestGitStampTracksHeadAndDirtyFiles(t *testing.T) {
-	dir := t.TempDir()
-	git(t, dir, "init", "-q")
+	dir := gittest.Repo(t)
 
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	git(t, dir, "add", ".")
-	git(t, dir, "commit", "-q", "-m", "one")
+	gittest.CommitAll(t, dir, "one")
 
 	g := GitStamper{Bin: "git"}
 

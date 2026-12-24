@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +17,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // planInput returns the JSON input that names path.
@@ -272,9 +273,8 @@ func verifyRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	gitHere(t, "init", "-q", "-b", "main")
-	gitHere(t, "add", "-A")
-	gitHere(t, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
+	gittest.Run(t, ".", "init", "-q", "-b", "main")
+	gittest.CommitAll(t, root, "start")
 
 	return root
 }
@@ -356,7 +356,7 @@ func TestFlowVerify(t *testing.T) {
 		})
 	}
 
-	if got := gitHere(t, "status", "--porcelain"); got != "" {
+	if got := gittest.Run(t, ".", "status", "--porcelain"); got != "" {
 		t.Errorf("status = %q, want a clean tree", got)
 	}
 }
@@ -443,26 +443,6 @@ func putOnPath(t *testing.T, name, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// isolateGit keeps the settings and the git variables of the developer out of a test.
-func isolateGit(t *testing.T) {
-	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	for _, v := range os.Environ() {
-		name, _, _ := strings.Cut(v, "=")
-		if !strings.HasPrefix(name, "GIT_") {
-			continue
-		}
-
-		t.Setenv(name, "") // restores the old value after the test
-
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // ciCheckout makes the working directory a checkout whose branch main is pushed to a remote with a
 // GitHub URL, and puts a gh on PATH that knows one failed job. ssh is a script that serves a local
 // bare repository: neither git nor gh talks to a host, whatever the developer has configured.
@@ -472,7 +452,7 @@ func ciCheckout(t *testing.T) string {
 	root := verifyRepo(t)
 	t.Setenv("CLAUDE_PROJECT_DIR", root)
 	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
-	isolateGit(t)
+	gittest.Isolate(t)
 
 	dir := t.TempDir()
 	bare, ssh := filepath.Join(dir, "remote.git"), filepath.Join(dir, "ssh")
@@ -489,7 +469,7 @@ func ciCheckout(t *testing.T) string {
 		{"config", "ssh.variant", "simple"},
 		{"config", "core.sshCommand", ssh},
 	} {
-		gitHere(t, args...)
+		gittest.Run(t, ".", args...)
 	}
 
 	putOnPath(t, "gh", fmt.Sprintf(`#!/bin/sh
@@ -502,7 +482,7 @@ case "$last" in
 */logs) printf 'a && b\n##[error]exit code 1\n' ;;
 *) echo "unexpected path $last" >&2; exit 1 ;;
 esac
-`, gitHere(t, "rev-parse", "HEAD")))
+`, gittest.Run(t, ".", "rev-parse", "HEAD")))
 
 	return root
 }
@@ -660,39 +640,26 @@ func TestFlowCISignal(t *testing.T) {
 	}
 }
 
-// gitHere runs git in the working directory.
-func gitHere(t *testing.T, args ...string) string {
-	t.Helper()
-
-	out, err := exec.Command("git", args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-
-	return strings.TrimSpace(string(out))
-}
-
 // mergeCheckout makes the working directory a checkout of main with two task branches in worktrees of
 // their own: clean merges, clash conflicts in a.txt.
 func mergeCheckout(t *testing.T) (root, clean, clash string) {
 	t.Helper()
-	isolateGit(t)
+	gittest.Isolate(t)
 
 	root = verifyRepo(t)
-	gitHere(t, "config", "user.name", "t")
-	gitHere(t, "config", "user.email", "t@example.com")
-	gitHere(t, "config", "commit.gpgsign", "false")
+	gittest.Run(t, ".", "config", "user.name", "t")
+	gittest.Run(t, ".", "config", "user.email", "t@example.com")
+	gittest.Run(t, ".", "config", "commit.gpgsign", "false")
 
 	add := func(branch, file string) string {
 		path := filepath.Join(t.TempDir(), "wt")
-		gitHere(t, "worktree", "add", "-q", "-b", branch, path)
+		gittest.Run(t, ".", "worktree", "add", "-q", "-b", branch, path)
 
 		if err := os.WriteFile(filepath.Join(path, file), []byte(branch+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
-		gitHere(t, "-C", path, "add", "-A")
-		gitHere(t, "-C", path, "commit", "-q", "-m", branch)
+		gittest.CommitAll(t, path, branch)
 
 		return path
 	}
@@ -703,7 +670,7 @@ func mergeCheckout(t *testing.T) (root, clean, clash string) {
 		t.Fatal(err)
 	}
 
-	gitHere(t, "commit", "-q", "-a", "-m", "main")
+	gittest.Run(t, ".", "commit", "-q", "-a", "-m", "main")
 
 	return root, clean, clash
 }
@@ -752,17 +719,17 @@ func TestFlowMerge(t *testing.T) {
 				t.Errorf("stdout = %q, want one line", stdout)
 			}
 
-			if got := gitHere(t, "status", "--porcelain"); got != "" {
+			if got := gittest.Run(t, ".", "status", "--porcelain"); got != "" {
 				t.Errorf("status = %q, want a clean tree", got)
 			}
 		})
 	}
 
-	if got := gitHere(t, "branch", "--format=%(refname:short)"); got != "clash\nmain" {
+	if got := gittest.Run(t, ".", "branch", "--format=%(refname:short)"); got != "clash\nmain" {
 		t.Errorf("branches = %q, want the merged one gone", got)
 	}
 
-	if got := gitHere(t, "worktree", "list"); strings.Contains(got, clean) || !strings.Contains(got, clash) {
+	if got := gittest.Run(t, ".", "worktree", "list"); strings.Contains(got, clean) || !strings.Contains(got, clash) {
 		t.Errorf("worktrees = %q, want only the merged one gone", got)
 	}
 }
@@ -784,7 +751,7 @@ func TestFlowMergeWithoutAResult(t *testing.T) {
 		t.Errorf("broken stdout: exit code = %d, stderr = %q", code, stderr.String())
 	}
 
-	if got := gitHere(t, "log", "-1", "--format=%s"); !strings.HasPrefix(got, "Merge branch 'clean'") {
+	if got := gittest.Run(t, ".", "log", "-1", "--format=%s"); !strings.HasPrefix(got, "Merge branch 'clean'") {
 		t.Errorf("last commit = %q, want the merge to stay", got)
 	}
 
@@ -828,11 +795,11 @@ func TestFlowMergeSignal(t *testing.T) {
 		t.Errorf("stray directory = %v, err = %v, want the one file of the branch", entries, err)
 	}
 
-	if got := gitHere(t, "status", "--porcelain"); got != "" {
+	if got := gittest.Run(t, ".", "status", "--porcelain"); got != "" {
 		t.Errorf("status = %q, want a clean tree", got)
 	}
 
-	if got := gitHere(t, "log", "-1", "--format=%s"); got != "main" {
+	if got := gittest.Run(t, ".", "log", "-1", "--format=%s"); got != "main" {
 		t.Errorf("last commit = %q, want no merge", got)
 	}
 }
