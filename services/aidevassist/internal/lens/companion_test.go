@@ -170,3 +170,37 @@ func TestEvidenceSpreadsOverFiles(t *testing.T) {
 		t.Errorf("truncated %v, query limit %d", got.Truncated, f.calls[0].Limit)
 	}
 }
+
+// What makes a file a test depends on its language.
+func TestIsTestFollowsTheLanguage(t *testing.T) {
+	cases := map[string]bool{
+		"p/x_test.go":         true,
+		"p/x.test.ts":         true,
+		"p/x.spec.tsx":        true,
+		"p/x.test.js":         true,
+		"p/x.spec.jsx":        true,
+		"p/x.test.mjs":        true,
+		"p/x.spec.cjs":        true,
+		"p/x.test.mts":        true,
+		"p/x.spec.cts":        true,
+		"p/test_x.py":         true,
+		"p/x.go":              false,
+		"p/test_helpers.go":   false,
+		"p/x.test.go":         false,
+		"p/test_x.ts":         false,
+		"p/x.test.helpers.ts": false,
+		"p/x.spec.py":         false,
+		"p/openapi.spec.yaml": false,
+		"p/openapi.spec.json": false,
+		"p/config.test.toml":  false,
+		"p/api.spec.md":       false,
+		"p/test_plan.md":      false,
+		"test_dir/x.py":       false,
+	}
+
+	for file, want := range cases {
+		if got := isTest(file); got != want {
+			t.Errorf("isTest(%q) = %v, want %v", file, got, want)
+		}
+	}
+}

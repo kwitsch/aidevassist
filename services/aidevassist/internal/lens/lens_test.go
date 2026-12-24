@@ -174,6 +174,7 @@ func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
 	)
 
 	mixed := []string{"a.go", "a_test.go", "b.go", "b_test.go", "docs/x.md"}
+	testLike := []string{"config.test.toml", "openapi.spec.json", "openapi.spec.yaml", "test_helpers.go", "test_server.go"}
 
 	cases := []struct {
 		name   string
@@ -192,6 +193,7 @@ func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
 		{"the focus names a test", []string{"b_test.go", "c_test.go"}, []string{"b_test.go"}, 8, []string{"b_test.go"}, 1, api.LensResolved, []string{one}},
 		{"rule before limit", []string{"x_test.go", "y.go", "z.go"}, []string{"a.go"}, 2, []string{"y.go", "z.go"}, 2, api.LensResolved, []string{one}},
 		{"documents are no tests", []string{"api.spec.md", "test_plan.md"}, []string{"a.go"}, 8, []string{"api.spec.md", "test_plan.md"}, 2, api.LensResolved, []string{}},
+		{"source files with a test-like name are no tests", testLike, []string{"a.go"}, 8, testLike, 5, api.LensResolved, []string{}},
 	}
 
 	for _, kind := range []api.Kind{api.KindSymbol, api.KindText} {
