@@ -16,12 +16,12 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/flow"
 )
 
-const flowUsage = "usage: aidevassist flow plan_load|verify|ci   (input: JSON from stdin)"
+const flowUsage = "usage: aidevassist flow plan_load|verify|ci|merge   (input: JSON from stdin)"
 
 // runFlow runs a session command: a step of a build-task run with the rights of the session. None
 // needs the daemon; ci asks it for the cause of failed jobs when it is there. Bad input is a usage
 // error, so that a caller can tell it from a command that has no result. A plan with blocking
-// findings, a red run or a failed CI is a result, not a failure.
+// findings, a red run, a failed CI or a merge conflict is a result, not a failure.
 func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 1 {
 		switch args[0] {
@@ -31,6 +31,8 @@ func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runVerify(stdin, stdout, stderr)
 		case "ci":
 			return runCI(stdin, stdout, stderr)
+		case "merge":
+			return runMerge(stdin, stdout, stderr)
 		}
 	}
 
@@ -161,6 +163,48 @@ func decideIn(dir string) flow.Decide {
 
 		return c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: in})
 	}
+}
+
+func runMerge(stdin io.Reader, stdout, stderr io.Writer) int {
+	var in flow.MergeInput
+
+	err := decodeFlowInput(stdin, &in)
+	if err == nil {
+		err = in.Check()
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "aidevassist flow merge: %v\n", err)
+
+		return exitUsage
+	}
+
+	result, err := mergeHere(in)
+	if err == nil {
+		err = writeFlowOutput(stdout, result)
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "aidevassist flow merge: %v\n", err)
+
+		return exitFailure
+	}
+
+	return 0
+}
+
+// mergeHere merges into the checkout of the working directory. A signal ends the running merge, which
+// is taken back before the call returns.
+func mergeHere(in flow.MergeInput) (*flow.MergeResult, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, stop := interruptContext()
+	defer stop()
+
+	return flow.Merge(ctx, dir, in)
 }
 
 // interruptContext ends with the first signal that interrupts a run.
