@@ -21,7 +21,11 @@ func delegateFake() *fakeDaemon {
 		rank:  &api.RankOutput{Items: []api.RankedItem{{Index: 1, Score: 2, Confidence: 0.5}}, Levels: 5, Model: "m"},
 		judge: &api.JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m"},
 		size:  &api.SizeOutput{Size: "M", P: 0.75, Confident: true, Probabilities: map[string]float64{"S": 0, "M": 0.75, "L": 0.25, "XL": 0}, Scale: api.ScaleTask, Model: "m"},
-		loop:  &api.LoopOutput{Backend: "claude_p", Source: "default", Path: "/repo/.git/aidevassist/out/summarize-x.md"},
+		triage: &api.TriageOutput{
+			Git:      api.TriageGit{Clean: true, Branch: "feature", Head: "abc"},
+			Findings: []api.TriagedFinding{{Index: 0, Where: api.WhereHunk}},
+		},
+		loop: &api.LoopOutput{Backend: "claude_p", Source: "default", Path: "/repo/.git/aidevassist/out/summarize-x.md"},
 	}
 }
 
@@ -30,6 +34,7 @@ var validDelegateArgs = map[string]map[string]any{
 	RankTool:      {"criterion": "c", "items": []any{"a", "b"}},
 	JudgeTool:     {"text": "t", "criterion": "c", "rubric": []any{"lo", "mid"}},
 	SizeTool:      {"task": "add a flag", "subsystems": []any{"cli: flags"}, "scale": "task"},
+	TriageTool:    {"base": "main", "findings": []any{map[string]any{"source": "code-review", "file": "a.go", "line": 3, "title": "a title"}}},
 	SummarizeTool: {"instructions": "the parser", "files": []any{"a.go"}},
 	DraftTool:     {"instructions": "a note"},
 	RunTaskTool:   {"instructions": "add a test", "files": []any{"a.go"}},
@@ -129,6 +134,43 @@ func TestDelegateCallsForwardScopeAndInput(t *testing.T) {
 	}
 }
 
+// The tool works on a root like explore, so the client's roots count.
+func TestTriageForwardsTheClientsRoots(t *testing.T) {
+	d := delegateFake()
+	s := connect(t, d, api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7}, "file:///work/a")
+
+	args := map[string]any{"root": "/work/a/r"}
+	for k, v := range validDelegateArgs[TriageTool] {
+		args[k] = v
+	}
+
+	res := callTool(t, s, TriageTool, args)
+	if res.IsError {
+		t.Fatalf("tool error %+v", res.Content)
+	}
+
+	var out api.TriageOutput
+
+	structured(t, res, &out)
+
+	if !reflect.DeepEqual(out, *d.triage) {
+		t.Errorf("structured content = %+v, want %+v", out, *d.triage)
+	}
+
+	reqs := d.delegateRequests()
+	if len(reqs) != 1 {
+		t.Fatalf("daemon got %d requests, want 1", len(reqs))
+	}
+
+	want := api.DelegateRequest[api.TriageInput]{
+		Scope: api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, ExtraDirs: []string{"/work/a"}},
+		Input: api.TriageInput{Root: "/work/a/r", Base: "main", Findings: []api.TriageFinding{{Source: "code-review", File: "a.go", Line: 3, Title: "a title"}}},
+	}
+	if !reflect.DeepEqual(reqs[0], want) {
+		t.Errorf("request = %+v\nwant %+v", reqs[0], want)
+	}
+}
+
 func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 	cases := []struct {
 		err  error
@@ -139,7 +181,7 @@ func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		for _, name := range []string{GateTool, RankTool, JudgeTool, SizeTool, SummarizeTool, DraftTool, RunTaskTool} {
+		for _, name := range []string{GateTool, RankTool, JudgeTool, SizeTool, TriageTool, SummarizeTool, DraftTool, RunTaskTool} {
 			d := delegateFake()
 			d.err = tc.err
 
@@ -178,6 +220,8 @@ func TestDelegateInvalidInputNeverReachesTheDaemon(t *testing.T) {
 		"rank items not a list":          {RankTool, map[string]any{"criterion": "c", "items": "a"}},
 		"judge unknown field":            {JudgeTool, map[string]any{"text": "t", "criterion": "c", "rubric": []any{"a"}, "extra": 1}},
 		"size without task":              {SizeTool, map[string]any{"scale": "step"}},
+		"triage without base":            {TriageTool, map[string]any{"findings": []any{map[string]any{"source": "s", "file": "a.go", "title": "t"}}}},
+		"triage finding with a fix":      {TriageTool, map[string]any{"base": "main", "findings": []any{map[string]any{"source": "s", "file": "a.go", "title": "t", "fix": "x"}}}},
 		"summarize without instructions": {SummarizeTool, map[string]any{"files": []any{"a.go"}}},
 	}
 
@@ -380,7 +424,7 @@ func TestEveryToolOffersAndPassesOnTheNote(t *testing.T) {
 	d := delegateFake()
 	d.out = sampleOutput()
 	d.advise = &api.AdviseOutput{Status: api.AdviseOK, CallsLeft: 1}
-	d.out.Note, d.gate.Note, d.rank.Note, d.judge.Note, d.size.Note, d.loop.Note, d.advise.Note = note, note, note, note, note, note, note
+	d.out.Note, d.gate.Note, d.rank.Note, d.judge.Note, d.size.Note, d.triage.Note, d.loop.Note, d.advise.Note = note, note, note, note, note, note, note, note
 
 	args := map[string]any{ToolName: validArgs, AdviseTool: map[string]any{"stage": "plan", "question": "q"}}
 	for name, a := range validDelegateArgs {
@@ -394,8 +438,8 @@ func TestEveryToolOffersAndPassesOnTheNote(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(list.Tools) != 9 || len(args) != 9 {
-		t.Fatalf("%d tools listed, %d with arguments; want 9", len(list.Tools), len(args))
+	if len(list.Tools) != 10 || len(args) != 10 {
+		t.Fatalf("%d tools listed, %d with arguments; want 10", len(list.Tools), len(args))
 	}
 
 	for _, tool := range list.Tools {

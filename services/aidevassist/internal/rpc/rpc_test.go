@@ -216,6 +216,8 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 			_, _ = w.Write([]byte(`{"score":1,"confidence":0.5,"level":"mid","model":"m"}`))
 		case "/v1/delegate/size":
 			_, _ = w.Write([]byte(`{"size":"M","p":0.75,"confident":true,"probabilities":{"S":0,"M":0.75,"L":0.25,"XL":0},"scale":"task","model":"m","truncated":false}`))
+		case "/v1/delegate/triage":
+			_, _ = w.Write([]byte(`{"git":{"clean":true,"branch":"b","head":"abc"},"findings":[{"index":0,"where":"near"}]}`))
 		case "/v1/decide":
 			_, _ = w.Write([]byte(`{"model":"m","type":"noul","noul":0.7}`))
 		default:
@@ -246,6 +248,12 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 		t.Errorf("Size = %+v, %v", size, err)
 	}
 
+	triage, err := c.Triage(ctx, api.DelegateRequest[api.TriageInput]{Scope: scope, Input: api.TriageInput{Base: "main", Findings: []api.TriageFinding{{Source: "s", File: "a.go", Line: 3, Title: "t"}}}})
+	if err != nil || triage.Git != (api.TriageGit{Clean: true, Branch: "b", Head: "abc"}) ||
+		!slices.Equal(triage.Findings, []api.TriagedFinding{{Index: 0, Where: api.WhereNear}}) {
+		t.Errorf("Triage = %+v, %v", triage, err)
+	}
+
 	decide, err := c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: api.DecideInput{State: "s", Type: "noul", Instructions: "i"}})
 	if err != nil || decide.Noul == nil || *decide.Noul != 0.7 {
 		t.Errorf("Decide = %+v, %v", decide, err)
@@ -254,7 +262,7 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	wantPaths := []string{"POST /v1/delegate/gate", "POST /v1/delegate/rank", "POST /v1/delegate/judge", "POST /v1/delegate/size", "POST /v1/decide"}
+	wantPaths := []string{"POST /v1/delegate/gate", "POST /v1/delegate/rank", "POST /v1/delegate/judge", "POST /v1/delegate/size", "POST /v1/delegate/triage", "POST /v1/decide"}
 	if !slices.Equal(paths, wantPaths) {
 		t.Errorf("paths = %v, want %v", paths, wantPaths)
 	}
@@ -264,6 +272,7 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 		`{"scope":{"projectDir":"/r"},"input":{"criterion":"c","items":["x"]}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"text":"t","criterion":"c","rubric":["lo"]}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"task":"t","subsystems":["cli: flags"],"scale":"task"}}`,
+		`{"scope":{"projectDir":"/r"},"input":{"base":"main","findings":[{"source":"s","file":"a.go","line":3,"title":"t"}]}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"state":"s","type":"noul","instructions":"i"}}`,
 	}
 	if !slices.Equal(bodies, wantBodies) {

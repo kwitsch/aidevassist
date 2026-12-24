@@ -118,6 +118,13 @@ func (c *Client) Size(ctx context.Context, req api.DelegateRequest[api.SizeInput
 	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/size", req, &out)
 }
 
+// Triage runs the triage tool: POST /v1/delegate/triage.
+func (c *Client) Triage(ctx context.Context, req api.DelegateRequest[api.TriageInput]) (*api.TriageOutput, error) {
+	var out api.TriageOutput
+
+	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/triage", req, &out)
+}
+
 // Decide asks one System One question: POST /v1/decide.
 func (c *Client) Decide(ctx context.Context, req api.DelegateRequest[api.DecideInput]) (*api.DecideOutput, error) {
 	var out api.DecideOutput
