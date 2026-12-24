@@ -117,9 +117,10 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, l
 
 /** The measures a gain in `total` must not pay for: found source files and found files of any kind. */
 export const guards = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): string => {
-  const ids = new Set(before.map((row) => row.caseId));
-  const shared = (rows: ReadonlyArray<Row>): Array<Row> => rows.filter((row) => ids.has(row.caseId) && after.some((other) => other.caseId === row.caseId));
-  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number): string => mean([...groups(shared(rows), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
+  const old = new Set(before.map((row) => row.caseId));
+  const shared = new Set(after.flatMap(({ caseId }) => (old.has(caseId) ? [caseId] : [])));
+  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number): string => mean([...groups(rows.filter((row) => shared.has(row.caseId)), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
+  const change = (name: string, pick: (row: Row) => number): string => `${name} ${of(before, pick)} to ${of(after, pick)}`;
 
-  return [["core recall", (row: Row) => row.score.coreRecall] as const, ["all files recall", (row: Row) => row.score.recall] as const].map(([name, pick]) => `${name} ${of(before, pick)} to ${of(after, pick)}`).join(", ");
+  return `${change("core recall", (row) => row.score.coreRecall)}, ${change("all files recall", (row) => row.score.recall)}`;
 };

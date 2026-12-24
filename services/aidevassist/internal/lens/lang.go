@@ -260,22 +260,6 @@ const (
 	rankMember             // whatever lies inside of another symbol
 )
 
-// LSP symbol kinds of values.
-const (
-	kindProperty   = 7
-	kindField      = 8
-	kindVariable   = 13
-	kindConstant   = 14
-	kindString     = 15
-	kindNumber     = 16
-	kindBoolean    = 17
-	kindArray      = 18
-	kindObject     = 19
-	kindKey        = 20
-	kindNull       = 21
-	kindEnumMember = 22
-)
-
 func symbolRank(s lsp.Symbol) int {
 	if s.Depth > 0 {
 		return rankMember

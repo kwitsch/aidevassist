@@ -157,17 +157,19 @@ export const replayed = (folder: string, id: string, run: number): Array<Lens> =
   return lenses;
 };
 
+const tool: Arm = async ({ daemon, cwd, task }) => ({ found: await daemon.explore(cwd, task.task, [], {}), usage: NO_USAGE });
+
 export const ARMS: Record<string, Arm> = {
   reference: async ({ task, truth, cwd }) => await reference(task, truth, cwd),
   claude_p: planned(async ({ cwd, candidate }, prompt) => await askClaude({ cwd, prompt, ...candidate.claude_p, timeoutMs: PLAN_TIMEOUT_MS })),
   external: planned(async ({ candidate }, prompt) => await askExternal({ prompt, ...candidate.external, timeoutMs: PLAN_TIMEOUT_MS })),
-  tool: async ({ daemon, cwd, task }) => ({ found: await daemon.explore(cwd, task.task, [], {}), usage: NO_USAGE }),
+  tool,
   replay: async (context) => {
     if (context.candidate.replay === undefined) {
       throw new Error("the arm replay needs `replay` in the candidate: the folder of an earlier --dump");
     }
 
-    return { found: await context.daemon.explore(context.cwd, context.task.task, [], {}), usage: NO_USAGE };
+    return await tool(context);
   },
   oracle: async (context) => await explore(context, context.truth.core.slice(0, context.candidate.maxLenses).map((path, index) => outline(path, index))),
   words: async (context) => await explore(context, wordLenses(context.task.task, context.candidate.maxLenses)),
