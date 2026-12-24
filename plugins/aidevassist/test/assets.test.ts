@@ -56,3 +56,9 @@ test.each(["setup", "explore"])("the skill %s is well-formed", (skill) => {
   expect(body).toContain("$ARGUMENTS");
   expect(body).not.toMatch(/\$\d/);
 });
+
+test.each(["README.md", "skills/setup/SKILL.md"])("%s names the oldest binary the plugin works with", (file) => {
+  const [, version = "no version"] = /MIN_VERSION = "([^"]+)"/.exec(read("src/mod/version.ts")) ?? [];
+
+  expect(read(`assets/${file}`)).toContain(version);
+});
