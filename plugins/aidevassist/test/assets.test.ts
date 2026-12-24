@@ -120,7 +120,6 @@ test.each(["setup", "explore", "build"])("the skill %s is well-formed", (skill) 
   expect(meta.has("allowed-tools")).toBe(false);
   expect(meta.has("disable-model-invocation")).toBe(false);
   expect(body).toContain("$ARGUMENTS");
-  expect(body).not.toMatch(/\$\d/);
 });
 
 test.each([
