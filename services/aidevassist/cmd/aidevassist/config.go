@@ -8,19 +8,36 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/configui"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
-const configUsage = "usage: aidevassist config check [--format tsv] | set <key> <value> | unset <key> | show [--project <dir>] [--json]"
+const configUsage = "usage: aidevassist config show [--project <dir>] [--format table|tsv|json] | edit | set <key> <value> | unset <key> | check [--format tsv]"
+
+const configHelp = `Usage: aidevassist config <subcommand>
+
+Subcommands:
+  show [--project <dir>] [--format table|tsv|json]  print the effective configuration with the source of each key
+                                                    (default: table in a terminal, else tsv)
+  edit                                              change the daemon configuration in an interactive view
+  set <key> <value>                                 validate a value and write it; lists are comma-separated
+  unset <key>                                       remove a key from the file
+  check [--format tsv]                              list invalid, unknown and missing keys (exit 3 if any)
+
+The file is ~/.config/aidevassist/config.toml, or below $XDG_CONFIG_HOME when that is set.
+Every write drops the comments in the file.
+Apply a change with: systemctl --user try-restart aidevassist.service
+`
 
 func runConfig(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, configUsage)
+		fmt.Fprint(stderr, configHelp)
 
 		return exitUsage
 	}
@@ -34,6 +51,12 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		return runConfigUnset(args[1:], stderr)
 	case "show":
 		return runConfigShow(args[1:], stdout, stderr)
+	case "edit":
+		return runConfigEdit(args[1:], stdout, stderr)
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, configHelp)
+
+		return 0
 	default:
 		fmt.Fprintf(stderr, "aidevassist config: unknown subcommand %q\n%s\n", args[0], configUsage)
 
@@ -127,10 +150,17 @@ func runConfigShow(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("config show", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 
-	project := flags.String("project", "", "merge the project file of the repository that contains this directory")
-	asJSON := flags.Bool("json", false, "print JSON instead of tab-separated lines")
+	state := terminal()
 
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+	format := "tsv"
+	if state.stdout {
+		format = "table"
+	}
+
+	project := flags.String("project", "", "merge the project file of the repository that contains this directory")
+	flags.StringVar(&format, "format", format, "output format: table, tsv or json")
+
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || !slices.Contains([]string{"table", "tsv", "json"}, format) {
 		fmt.Fprintln(stderr, configUsage)
 
 		return exitUsage
@@ -138,19 +168,28 @@ func runConfigShow(args []string, stdout, stderr io.Writer) int {
 
 	eff, err := resolve(*project)
 	if err != nil {
-		return fail(stderr, "config show", err)
-	}
+		code := fail(stderr, "config show", err)
 
-	if *asJSON {
-		if err := json.NewEncoder(stdout).Encode(eff); err != nil {
-			return fail(stderr, "config show", err)
+		if _, ok := errors.AsType[config.Problem](err); ok {
+			fmt.Fprintln(stderr, "Fix the rejected keys with `aidevassist config edit`; `aidevassist config check` lists them.")
 		}
 
-		return 0
+		return code
 	}
 
-	for _, e := range eff.Entries {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", e.Key, config.Format(e.Value), e.Source, e.Class, e.Note)
+	switch format {
+	case "table":
+		err = configui.Table(stdout, eff, state.width)
+	case "json":
+		err = json.NewEncoder(stdout).Encode(eff)
+	default:
+		for _, e := range eff.Entries {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", e.Key, config.Format(e.Value), e.Source, e.Class, e.Note)
+		}
+	}
+
+	if err != nil {
+		return fail(stderr, "config show", err)
 	}
 
 	return 0

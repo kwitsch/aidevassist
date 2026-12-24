@@ -278,8 +278,8 @@ func TestConfigShowNamesTheSourceOfEachKey(t *testing.T) {
 	}
 
 	var eff api.EffectiveConfig
-	if err := json.Unmarshal([]byte(mustRun(t, "config", "show", "--json", "--project", repo)), &eff); err != nil || eff.FileSHA256 == "" {
-		t.Errorf("show --json: %v, %+v", err, eff)
+	if err := json.Unmarshal([]byte(mustRun(t, "config", "show", "--format", "json", "--project", repo)), &eff); err != nil || eff.FileSHA256 == "" {
+		t.Errorf("show --format json: %v, %+v", err, eff)
 	}
 
 	strict := gitRepo(t, "[llm]\nurl = \"http://evil:1\"\n")
