@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -400,4 +401,282 @@ func TestLog(t *testing.T) {
 			t.Errorf("log has %d bytes, err = %v", len(got), err)
 		}
 	})
+}
+
+const (
+	testHead  = "1111111111111111111111111111111111111111"
+	otherHead = "2222222222222222222222222222222222222222"
+)
+
+// ghPoll holds the entries of the three lists one poll reads. HEAD stands for the head commit. fail
+// replaces the last of the three answers, so that all lists count the same number of polls.
+type ghPoll struct {
+	runs, checks, statuses string
+	fail                   *fakeAnswer
+}
+
+// github sets the answers of a sequence of polls and an empty list of pull requests.
+func (f *fakeCLI) github(head string, polls ...ghPoll) {
+	f.t.Helper()
+
+	var runs, checks, statuses []fakeAnswer
+
+	list := func(key, entries string) fakeAnswer {
+		return fakeAnswer{stdout: strings.ReplaceAll(`{"`+key+`":[`+entries+`]}`, "HEAD", head)}
+	}
+
+	for _, p := range polls {
+		runs = append(runs, list("workflow_runs", p.runs))
+		checks = append(checks, list("check_runs", p.checks))
+
+		last := list("statuses", p.statuses)
+		if p.fail != nil {
+			last = *p.fail
+		}
+
+		statuses = append(statuses, last)
+	}
+
+	f.answer("repos/owner/repo/actions/runs?head_sha="+head+"&per_page=100", runs...)
+	f.answer("repos/owner/repo/commits/"+head+"/check-runs?per_page=100", checks...)
+	f.answer("repos/owner/repo/commits/"+head+"/status?per_page=100", statuses...)
+	f.answer("repos/owner/repo/commits/"+head+"/pulls?per_page=100", fakeAnswer{stdout: "[]"})
+}
+
+func workflow(id int, status, conclusion string) string {
+	return fmt.Sprintf(`{"id":%d,"name":"CI","head_sha":"HEAD","status":%q,"conclusion":%q}`, id, status, conclusion)
+}
+
+// action is a check run that is a job of the workflow run.
+func action(id, run int, name, status, conclusion string) string {
+	return fmt.Sprintf(`{"id":%d,"name":%q,"head_sha":"HEAD","status":%q,"conclusion":%q,"details_url":"https://github.com/owner/repo/actions/runs/%d/job/%d","app":{"slug":"github-actions"},"output":{"title":null}}`,
+		id, name, status, conclusion, run, id)
+}
+
+// external is a check run of another app.
+func external(name, status, conclusion string) string {
+	return fmt.Sprintf(`{"id":5,"name":%q,"head_sha":"HEAD","status":%q,"conclusion":%q,"details_url":"https://ci.example.com/actions/runs/3","app":{"slug":"other"},"output":{"title":null}}`,
+		name, status, conclusion)
+}
+
+func commitStatus(name, state string) string {
+	return fmt.Sprintf(`{"context":%q,"state":%q,"description":null}`, name, state)
+}
+
+func jobList(jobs []CIJob) string {
+	parts := make([]string, 0, len(jobs))
+	for _, j := range jobs {
+		parts = append(parts, j.Name+"="+j.State)
+	}
+
+	return strings.Join(parts, " ")
+}
+
+func TestStates(t *testing.T) {
+	for conclusion, want := range map[string]string{
+		"success": "passed", "neutral": "passed", "skipped": "skipped",
+		"failure": "failed", "timed_out": "failed", "cancelled": "failed", "action_required": "failed",
+		"startup_failure": "failed", "stale": "failed", "new_one": "failed", "": "failed",
+	} {
+		if got := githubState("completed", conclusion); got != want {
+			t.Errorf("conclusion %q: %s, want %s", conclusion, got, want)
+		}
+	}
+
+	for _, status := range []string{"queued", "in_progress", "waiting", "requested", "pending", "new_one"} {
+		if got := githubState(status, ""); got != "running" {
+			t.Errorf("status %q: %s, want running", status, got)
+		}
+	}
+
+	for state, want := range map[string]string{"success": "passed", "pending": "running", "failure": "failed", "error": "failed"} {
+		if got := commitState(state); got != want {
+			t.Errorf("commit status %q: %s, want %s", state, got, want)
+		}
+	}
+
+	for _, c := range []struct {
+		status string
+		allow  bool
+		want   string
+	}{
+		{"success", false, "passed"}, {"success", true, "passed"}, {"skipped", false, "skipped"},
+		{"failed", true, "skipped"}, {"canceled", true, "skipped"}, {"manual", true, "skipped"},
+		{"failed", false, "failed"}, {"canceled", false, "failed"}, {"canceling", false, "failed"}, {"canceling", true, "failed"},
+		{"manual", false, "running"}, {"created", false, "running"}, {"pending", false, "running"}, {"running", true, "running"}, {"new_one", false, "running"},
+	} {
+		if got := gitlabState(c.status, c.allow); got != c.want {
+			t.Errorf("job %q, allow_failure %v: %s, want %s", c.status, c.allow, got, c.want)
+		}
+	}
+}
+
+func TestGitHubChecks(t *testing.T) {
+	cases := []struct {
+		name string
+		poll ghPoll
+		want string
+	}{
+		{"nothing", ghPoll{}, ""},
+		{"finished run", ghPoll{runs: workflow(7, "completed", "success"), checks: action(41, 7, "test", "completed", "success")}, "test=passed"},
+		{"run goes on after its jobs", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=running"},
+		{"run goes on with a job", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, 7, "test", "queued", "")}, "test=running"},
+		{"failed run without jobs", ghPoll{runs: workflow(7, "completed", "startup_failure")}, "CI=failed"},
+		{"failed run with passed jobs", ghPoll{runs: workflow(7, "completed", "failure"), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=failed"},
+		{"skipped run without jobs", ghPoll{runs: workflow(7, "completed", "skipped")}, "CI=skipped"},
+		{"jobs of another run do not count", ghPoll{runs: workflow(8, "completed", "success"), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=passed"},
+		{"external check and commit status", ghPoll{checks: external("ext", "completed", "failure"), statuses: commitStatus("old", "pending")}, "ext=failed old=running"},
+		{"older commit", ghPoll{
+			runs:   strings.ReplaceAll(workflow(7, "completed", "failure"), "HEAD", otherHead),
+			checks: strings.ReplaceAll(external("ext", "completed", "failure"), "HEAD", otherHead),
+		}, ""},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeCLI(t, "gh")
+			f.github(testHead, c.poll)
+
+			jobs, err := testRepo(t, platformGitHub).checks(context.Background(), testHead)
+			if err != nil || jobs == nil || jobList(jobs) != c.want {
+				t.Errorf("jobs = %q (nil: %v), err = %v, want %q", jobList(jobs), jobs == nil, err, c.want)
+			}
+
+			if calls := f.calls(); len(calls) != 3 || !strings.Contains(calls[0], "/actions/runs?") {
+				t.Errorf("calls = %q, want the runs first", calls)
+			}
+		})
+	}
+}
+
+func TestGitHubFailedJobs(t *testing.T) {
+	f := newFakeCLI(t, "gh")
+	f.github(testHead, ghPoll{
+		runs: workflow(7, "completed", "failure") + "," + workflow(8, "completed", "startup_failure"),
+		checks: action(41, 7, "test", "completed", "failure") + "," +
+			strings.Replace(external("ext", "completed", "timed_out"), `"title":null`, `"title":"two\nlines"`, 1),
+		statuses: commitStatus("a", "error") + "," + strings.Replace(commitStatus("b", "failure"), "null", `"it broke"`, 1),
+	})
+
+	jobs, err := testRepo(t, platformGitHub).checks(context.Background(), testHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []CIJob{
+		{Name: "test", State: "failed", RerunID: "7", Reason: "failure", run: "7", logPath: "repos/owner/repo/actions/jobs/41/logs"},
+		{Name: "ext", State: "failed", Reason: "two lines"},
+		{Name: "CI", State: "failed", RerunID: "8", Reason: "startup_failure", run: "8"},
+		{Name: "a", State: "failed", Reason: "error"},
+		{Name: "b", State: "failed", Reason: "it broke"},
+	}
+	if !reflect.DeepEqual(jobs, want) {
+		t.Errorf("jobs = %+v, want %+v", jobs, want)
+	}
+}
+
+func TestGitHubReadsEveryPage(t *testing.T) {
+	f := newFakeCLI(t, "gh")
+	f.github(testHead, ghPoll{})
+
+	page := func(entry string) string {
+		return strings.ReplaceAll(`{"check_runs":[`+entry+`]}`, "HEAD", testHead)
+	}
+	f.answer("repos/owner/repo/commits/"+testHead+"/check-runs?per_page=100",
+		fakeAnswer{stdout: page(external("a", "completed", "success")) + page(external("b", "completed", "failure"))})
+
+	if jobs, err := testRepo(t, platformGitHub).checks(context.Background(), testHead); err != nil || jobList(jobs) != "a=passed b=failed" {
+		t.Errorf("jobs = %q, err = %v", jobList(jobs), err)
+	}
+}
+
+func TestGitLabChecks(t *testing.T) {
+	const base = "projects/owner%2Frepo/"
+
+	pipeline := func(id int, sha, ref, status string) string {
+		return fmt.Sprintf(`{"id":%d,"sha":%q,"ref":%q,"status":%q}`, id, sha, ref, status)
+	}
+
+	cases := []struct {
+		name, pipelines string
+		jobs            map[int]string // per pipeline; asking for another one fails
+		want            []CIJob
+	}{
+		{"no pipeline", `[]`, nil, []CIJob{}},
+		{"older commit", `[` + pipeline(1, otherHead, "x", "failed") + `]`, nil, []CIJob{}},
+		{"failed job", `[` + pipeline(1, testHead, "x", "running") + `]`, map[int]string{
+			1: `[{"id":11,"name":"test","status":"failed","allow_failure":false,"failure_reason":"script_failure"},
+{"id":12,"name":"lint","status":"failed","allow_failure":true,"failure_reason":"script_failure"},
+{"id":13,"name":"old","status":"canceled","allow_failure":false,"failure_reason":null}]`,
+		}, []CIJob{
+			{Name: "test", State: "failed", RerunID: "11", Reason: "script_failure", run: "1", logPath: base + "jobs/11/trace"},
+			{Name: "lint", State: "skipped", run: "1"},
+			{Name: "old", State: "failed", RerunID: "13", Reason: "canceled", run: "1", logPath: base + "jobs/13/trace"},
+			{Name: "pipeline 1", State: "running", run: "1"},
+		}},
+		{"failed pipeline without jobs", `[` + pipeline(1, testHead, "x", "failed") + `]`, map[int]string{1: `[]`},
+			[]CIJob{{Name: "pipeline 1", State: "failed", Reason: "failed", run: "1"}}},
+		{"newest pipeline of a ref, on two pages", `[` + pipeline(3, testHead, "x", "success") + `,` + pipeline(2, testHead, "refs/merge-requests/1/head", "skipped") + `]
+[` + pipeline(1, testHead, "x", "failed") + `]`, map[int]string{
+			3: `[{"id":31,"name":"a","status":"success"}][{"id":32,"name":"b","status":"success"}]`, 2: `[]`,
+		}, []CIJob{{Name: "a", State: "passed", run: "3"}, {Name: "b", State: "passed", run: "3"}, {Name: "pipeline 2", State: "skipped", run: "2"}}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeCLI(t, "glab")
+			f.answer(base+"pipelines?sha="+testHead+"&per_page=100", fakeAnswer{stdout: c.pipelines})
+
+			for id, body := range c.jobs {
+				f.answer(fmt.Sprintf("%spipelines/%d/jobs?per_page=100", base, id), fakeAnswer{stdout: body})
+			}
+
+			jobs, err := testRepo(t, platformGitLab).checks(context.Background(), testHead)
+			if err != nil || !reflect.DeepEqual(jobs, c.want) {
+				t.Errorf("jobs = %+v, err = %v, want %+v", jobs, err, c.want)
+			}
+		})
+	}
+}
+
+func TestChecksReportFailures(t *testing.T) {
+	newFakeCLI(t, "gh")
+	newFakeCLI(t, "glab")
+
+	for _, platform := range []string{platformGitHub, platformGitLab} {
+		if jobs, err := testRepo(t, platform).checks(context.Background(), testHead); err == nil || jobs != nil {
+			t.Errorf("%s: jobs = %+v, err = %v, want an error", platform, jobs, err)
+		}
+	}
+}
+
+func TestRequest(t *testing.T) {
+	pull := func(n int, state, sha, ref string) string {
+		return fmt.Sprintf(`{"html_url":"u%d","state":%q,"head":{"sha":%q,"ref":%q}}`, n, state, sha, ref)
+	}
+	merge := func(n int, state, sha, ref string) string {
+		return fmt.Sprintf(`{"web_url":"u%d","state":%q,"sha":%q,"source_branch":%q}`, n, state, sha, ref)
+	}
+
+	cases := []struct{ name, platform, body, want string }{
+		{"none", platformGitHub, `[]`, ""},
+		{"another head or branch", platformGitHub, `[` + pull(1, "open", otherHead, "x") + `,` + pull(2, "open", testHead, "y") + `]`, ""},
+		{"open one first", platformGitHub, `[` + pull(1, "closed", testHead, "x") + `][` + pull(2, "open", testHead, "x") + `]`, "u2"},
+		{"closed one", platformGitHub, `[` + pull(1, "closed", testHead, "x") + `]`, "u1"},
+		{"gitlab, another head or branch", platformGitLab, `[` + merge(1, "opened", otherHead, "x") + `,` + merge(2, "opened", testHead, "y") + `]`, ""},
+		{"gitlab, open one first", platformGitLab, `[` + merge(1, "merged", testHead, "x") + `,` + merge(2, "opened", testHead, "x") + `]`, "u2"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := testRepo(t, c.platform)
+			f := newFakeCLI(t, r.bin)
+			f.answer("repos/owner/repo/commits/"+testHead+"/pulls?per_page=100", fakeAnswer{stdout: c.body})
+			f.answer("projects/owner%2Frepo/repository/commits/"+testHead+"/merge_requests?per_page=100", fakeAnswer{stdout: c.body})
+
+			if got, err := r.request(context.Background(), testHead, "x"); err != nil || got != c.want {
+				t.Errorf("url = %q, err = %v, want %q", got, err, c.want)
+			}
+		})
+	}
 }
