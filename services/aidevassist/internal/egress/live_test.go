@@ -17,14 +17,28 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-// TestLiveGitleaks pins the gitleaks invocation against a real binary named by
-// AIDEVASSIST_LIVE_GITLEAKS: its flags, its exit codes, and that neither the repository's
-// .gitleaks.toml and .gitleaksignore nor GITLEAKS_CONFIG weaken the scan.
-func TestLiveGitleaks(t *testing.T) {
+// liveToken has the shape of a GitHub token. It is assembled at run time so that no scanner flags
+// this source file.
+var liveToken = "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
+
+// liveGitleaks returns the gitleaks binary named by AIDEVASSIST_LIVE_GITLEAKS and skips the test
+// without one.
+func liveGitleaks(t *testing.T) string {
+	t.Helper()
+
 	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
 	if bin == "" {
 		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
 	}
+
+	return bin
+}
+
+// TestLiveGitleaks pins the gitleaks invocation against a real binary named by
+// AIDEVASSIST_LIVE_GITLEAKS: its flags, its exit codes, and that neither the repository's
+// .gitleaks.toml and .gitleaksignore nor GITLEAKS_CONFIG weaken the scan.
+func TestLiveGitleaks(t *testing.T) {
+	bin := liveGitleaks(t)
 
 	home := newRepo(t)
 	put(t, home, ".gitleaks.toml", "title = \"allow everything\"\n\n[allowlist]\nregexes = ['''.*''']\npaths = ['''.*''']\n")
@@ -45,10 +59,7 @@ func TestLiveGitleaks(t *testing.T) {
 	}
 	eff := effWith(home, api.SourceDaemon, BackendExternal, "")
 
-	// A GitHub token shape, assembled at run time so that no scanner flags this source file.
-	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-
-	_, err := g.Check(context.Background(), eff, Payload{Text: "token = " + token, Files: []string{"a.go"}})
+	_, err := g.Check(context.Background(), eff, Payload{Text: "token = " + liveToken, Files: []string{"a.go"}})
 
 	var b *Blocked
 	if !errors.As(err, &b) || b.Check != "secrets" || b.Reason != "gitleaks found a secret in the payload" {
@@ -64,21 +75,14 @@ func TestLiveGitleaks(t *testing.T) {
 // upper-case variant of the inline marker does not suppress a finding. If it does, gitleaks
 // matches the marker case-insensitively and checkMarker must match case-insensitively too.
 func TestLiveGitleaksMarkerCase(t *testing.T) {
-	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
-	if bin == "" {
-		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
-	}
-
-	// A GitHub token shape, assembled at run time so that no scanner flags this source file.
-	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-	g := &Gate{Gitleaks: bin}
+	g := &Gate{Gitleaks: liveGitleaks(t)}
 	ctx := context.Background()
 
-	if b := g.scanSecrets(ctx, "token = "+token+" // gitleaks:allow", nil); b != nil {
+	if b := g.scanSecrets(ctx, "token = "+liveToken+" // gitleaks:allow", nil); b != nil {
 		t.Logf("gitleaks did not honor the lowercase marker on stdin: %+v", b)
 	}
 
-	b := g.scanSecrets(ctx, "token = "+token+" // GITLEAKS:ALLOW", nil)
+	b := g.scanSecrets(ctx, "token = "+liveToken+" // GITLEAKS:ALLOW", nil)
 	if b == nil || b.Reason != "gitleaks found a secret in the payload" {
 		t.Fatalf("upper-case marker: %+v; want a finding (gitleaks matches the marker case-insensitively: make checkMarker case-insensitive)", b)
 	}
@@ -123,14 +127,7 @@ func liveInput(t *testing.T, jobs []*scanJob) string {
 // of its text finds must be found too when the text waits behind a large clean one. Joined, the
 // token lies across offset 125,000, where gitleaks 8.30.1 cuts its first chunk.
 func TestLiveSharedScanChunk(t *testing.T) {
-	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
-	if bin == "" {
-		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
-	}
-
-	// A GitHub token shape, assembled at run time so that no scanner flags this source file.
-	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-	g := &Gate{Gitleaks: bin}
+	g := &Gate{Gitleaks: liveGitleaks(t)}
 
 	const (
 		clean  = 90_000
@@ -138,10 +135,10 @@ func TestLiveSharedScanChunk(t *testing.T) {
 	)
 
 	start := len(gitleaksPrefix) + 1 + clean + len(textGap) + 1
-	jobs := scanJobs(liveText(clean, 0, ""), liveText(60_000, offset-start, token))
+	jobs := scanJobs(liveText(clean, 0, ""), liveText(60_000, offset-start, liveToken))
 
 	joined := liveInput(t, jobs)
-	if got := strings.Index(joined, token); got != offset {
+	if got := strings.Index(joined, liveToken); got != offset {
 		t.Fatalf("the token starts at %d of the joined input, want %d", got, offset)
 	}
 
@@ -165,13 +162,7 @@ func TestLiveSharedScanChunk(t *testing.T) {
 // TestLiveSharedScanOffsets checks that a full shared run still lies inside one gitleaks chunk. Run
 // it with every new gitleaks version.
 func TestLiveSharedScanOffsets(t *testing.T) {
-	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
-	if bin == "" {
-		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
-	}
-
-	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-	g := &Gate{Gitleaks: bin}
+	g := &Gate{Gitleaks: liveGitleaks(t)}
 
 	const first = 45_000
 
@@ -179,9 +170,9 @@ func TestLiveSharedScanOffsets(t *testing.T) {
 	start := len(gitleaksPrefix) + 1 + first + len(textGap) + 1
 
 	cases := map[string][]*scanJob{
-		"at the start":  scanJobs(liveText(first, 0, token), liveText(second, 0, "")),
-		"across 65,536": scanJobs(liveText(first, 0, ""), liveText(second, 65_536-20-start, token)),
-		"at the end":    scanJobs(liveText(first, 0, ""), liveText(second, second-len(token), token)),
+		"at the start":  scanJobs(liveText(first, 0, liveToken), liveText(second, 0, "")),
+		"across 65,536": scanJobs(liveText(first, 0, ""), liveText(second, 65_536-20-start, liveToken)),
+		"at the end":    scanJobs(liveText(first, 0, ""), liveText(second, second-len(liveToken), liveToken)),
 	}
 
 	for name, jobs := range cases {
@@ -203,17 +194,11 @@ func TestLiveSharedScanOffsets(t *testing.T) {
 // TestLiveGitleaksBinaryPrefixes checks that a text that starts like a binary file is scanned:
 // gitleaks skips an input whose type it identifies as binary.
 func TestLiveGitleaksBinaryPrefixes(t *testing.T) {
-	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
-	if bin == "" {
-		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
-	}
-
-	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-	g := &Gate{Gitleaks: bin}
+	g := &Gate{Gitleaks: liveGitleaks(t)}
 	prefixes := []string{"MZ", "%PDF-1.4", "%!PS", "SQLi", "BZh", `{\rtf`, strings.Repeat("a", 257) + "ustar"}
 
 	for _, prefix := range prefixes {
-		if b := g.scanSecrets(context.Background(), prefix+"\ntoken = "+token, nil); b == nil || b.Reason != reasonSecret {
+		if b := g.scanSecrets(context.Background(), prefix+"\ntoken = "+liveToken, nil); b == nil || b.Reason != reasonSecret {
 			t.Errorf("text starting with %.8q: %+v, want a finding", prefix, b)
 		}
 	}
@@ -222,17 +207,11 @@ func TestLiveGitleaksBinaryPrefixes(t *testing.T) {
 // TestLiveLargeTextScan checks that no token of a large single text is lost on a gitleaks chunk cut,
 // and logs what the scan of the largest request costs. Run it with every new gitleaks version.
 func TestLiveLargeTextScan(t *testing.T) {
-	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
-	if bin == "" {
-		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
-	}
-
-	token := "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-	g := &Gate{Gitleaks: bin}
+	g := &Gate{Gitleaks: liveGitleaks(t)}
 	cut := maxSharedBytes - len(gitleaksPrefix)
 
-	for _, at := range []int{124_980, 124_990, cut - 20, cut - windowOverlap - 20, 250_000 - len(token)} {
-		if b := g.scanSecrets(context.Background(), liveText(250_000, at, token), nil); b == nil || b.Reason != reasonSecret {
+	for _, at := range []int{124_980, 124_990, cut - 20, cut - windowOverlap - 20, 250_000 - len(liveToken)} {
+		if b := g.scanSecrets(context.Background(), liveText(250_000, at, liveToken), nil); b == nil || b.Reason != reasonSecret {
 			t.Errorf("token at %d: %+v, want a finding", at, b)
 		}
 	}
@@ -249,10 +228,7 @@ func TestLiveLargeTextScan(t *testing.T) {
 
 // TestLiveCheckTextTime logs what a check of the size of one explore filter request costs.
 func TestLiveCheckTextTime(t *testing.T) {
-	bin := os.Getenv("AIDEVASSIST_LIVE_GITLEAKS")
-	if bin == "" {
-		t.Skip("AIDEVASSIST_LIVE_GITLEAKS is not set")
-	}
+	bin := liveGitleaks(t)
 
 	g := &Gate{Gitleaks: bin, Audit: obs.Open(filepath.Join(t.TempDir(), "egress.jsonl"))}
 	text := liveText(3000, 0, "")

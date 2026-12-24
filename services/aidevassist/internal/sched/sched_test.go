@@ -53,6 +53,22 @@ func TestFairRoundRobin(t *testing.T) {
 	}
 }
 
+// queuedFor is the number of requests of key that wait for a slot.
+func (s *Sched) queuedFor(key any) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return len(s.waiters[key])
+}
+
+// keys is the number of keys with a holder or a waiter.
+func (k *Keyed) keys() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	return len(k.sems)
+}
+
 func waitQueued(t *testing.T, s *Sched, key string) {
 	t.Helper()
 
@@ -137,7 +153,7 @@ func TestKeyedLimit(t *testing.T) {
 	r1()
 	r2()
 
-	if k.Len() != 0 {
-		t.Fatalf("idle keys kept: %d", k.Len())
+	if k.keys() != 0 {
+		t.Fatalf("idle keys kept: %d", k.keys())
 	}
 }

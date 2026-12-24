@@ -6,22 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // preparedRun is a merge call that has passed the checks and has merged nothing yet.
 func preparedRun(t *testing.T, root string, in MergeInput) *mergeRun {
 	t.Helper()
 
-	r := &mergeRun{
-		in: in, lookup: projcfg.ExecGit{Bin: "git"},
-		tree:   &tree{root: root, restored: map[string]bool{}, stray: map[string]bool{}},
-		result: &MergeResult{Status: statusMerged, Root: root, Results: []MergedEntry{}},
-	}
-	for _, e := range in.Entries {
-		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
-	}
+	r := newMergeRun(in)
+	r.result.Root, r.tree.root = root, root
 
 	if problem := r.prepare(context.Background()); problem != "" {
 		t.Fatal(problem)
@@ -35,6 +27,32 @@ func checkDetail(t *testing.T, res *MergeResult, want string) {
 
 	if !strings.Contains(res.Detail, want) {
 		t.Errorf("detail = %q, want it to contain %q", res.Detail, want)
+	}
+}
+
+func TestDiffNames(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n", "old": "o\n", "same": "s\n"})
+	shell(t, root, "echo x >> a; git mv old new; echo n > 'n l'; git add -A")
+
+	// A renamed file has both names, and a setting of the user does not bring the rename back.
+	runGit(t, root, "config", "diff.renames", "true")
+
+	names, err := diffNames(context.Background(), root, "--cached", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "names", names, []string{"a", "n l", "new", "old"})
+
+	names, err = diffNames(context.Background(), root, "--diff-filter=A", "--cached", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "added names", names, []string{"n l", "new"})
+
+	if names, err := diffNames(context.Background(), root, "missing"); err == nil || names != nil {
+		t.Errorf("an unknown commit: names = %q, err = %v, want an error", names, err)
 	}
 }
 

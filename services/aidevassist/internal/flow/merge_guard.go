@@ -32,8 +32,9 @@ func (r *mergeRun) onTarget(ctx context.Context) error {
 func (r *mergeRun) leftTarget(ctx context.Context, e MergeEntry, res *MergedEntry, problem error) {
 	res.Commit, res.Cleanup = "", nil
 
-	_, err := git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", "refs/heads/"+e.Branch, "refs/heads/"+r.tree.branch)
-	if err != nil {
+	// An answer that cannot be read counts as a no.
+	merged, _ := gitSays(ctx, r.tree.root, "merge-base", "--is-ancestor", "refs/heads/"+e.Branch, "refs/heads/"+r.tree.branch)
+	if !merged {
 		r.fail(res, problem)
 
 		return
@@ -68,9 +69,7 @@ func (r *mergeRun) ready(ctx context.Context, branch string) (string, error) {
 		return "", err
 	}
 
-	out, err := git(ctx, r.tree.root, "", "rev-parse", "--verify", "refs/heads/"+branch)
-
-	return strings.TrimSpace(out), err
+	return r.headCommit(ctx, "refs/heads/"+branch)
 }
 
 // checkIgnored fails when a file that the branch adds would replace an ignored one: git overwrites
@@ -98,15 +97,12 @@ func (r *mergeRun) checkIgnored(ctx context.Context, branch string) error {
 // addedBy returns the files that merging branch would add to HEAD: those that HEAD lacks and that the
 // branch changed since the merge base. A file that only HEAD has stopped tracking stays deleted.
 func (r *mergeRun) addedBy(ctx context.Context, branch string) ([]string, error) {
-	diff := []string{"diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all"}
 	ref := "refs/heads/" + branch
 
-	out, err := git(ctx, r.tree.root, "", append(diff, "--diff-filter=A", "HEAD", ref)...)
+	added, err := diffNames(ctx, r.tree.root, "--diff-filter=A", "HEAD", ref)
 	if err != nil {
 		return nil, err
 	}
-
-	added := splitNul(out)
 
 	_, err = git(ctx, r.tree.root, "", "merge-base", "HEAD", ref)
 
@@ -117,14 +113,23 @@ func (r *mergeRun) addedBy(ctx context.Context, branch string) ([]string, error)
 		return nil, err
 	}
 
-	out, err = git(ctx, r.tree.root, "", append(diff, "--diff-filter=d", "HEAD..."+ref)...)
+	changed, err := diffNames(ctx, r.tree.root, "--diff-filter=d", "HEAD..."+ref)
 	if err != nil {
 		return nil, err
 	}
 
-	changed := splitNul(out)
-
 	return slices.DeleteFunc(added, func(name string) bool { return !slices.Contains(changed, name) }), nil
+}
+
+// diffNames lists the files a diff names, a renamed one under both of its names. args are the
+// filter of the diff and what it compares.
+func diffNames(ctx context.Context, root string, args ...string) ([]string, error) {
+	out, err := git(ctx, root, "", append([]string{"diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+
+	return splitNul(out), nil
 }
 
 // untrackedAt returns a file of the checkout that git does not track and that writing name would
@@ -168,21 +173,17 @@ func (r *mergeRun) abort(ctx context.Context) error {
 	}
 
 	// The lower case filter leaves out unmerged paths.
-	diff := []string{"diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all", "--diff-filter=u"}
-
-	merged, err := git(ctx, r.tree.root, "", append(diff, "--cached", "HEAD")...)
+	touched, err := diffNames(ctx, r.tree.root, "--diff-filter=u", "--cached", "HEAD")
 	if err != nil {
 		return errors.Join(abortErr, err)
 	}
 
-	unstaged, err := git(ctx, r.tree.root, "", diff...)
+	unstaged, err := diffNames(ctx, r.tree.root, "--diff-filter=u")
 	if err != nil {
 		return errors.Join(abortErr, err)
 	}
 
-	touched := splitNul(merged)
-	changed := slices.DeleteFunc(splitNul(unstaged), func(path string) bool { return !slices.Contains(touched, path) })
-
+	changed := slices.DeleteFunc(unstaged, func(path string) bool { return !slices.Contains(touched, path) })
 	if len(changed) == 0 {
 		return abortErr
 	}

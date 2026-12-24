@@ -84,8 +84,6 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		out = gates.All()
 	case "measure":
 		out, err = cliMeasure(*journal, obs.Baseline{SubagentMs: *subagentMs, ColdStartMs: *coldMs})
-	case "explore":
-		out, err = cliExplore(ctx, *socket, *project, *input)
 	default:
 		out, err = cliDelegate(ctx, args[0], *socket, *project, *input)
 	}
@@ -99,9 +97,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist cli %s: %v\n", args[0], err)
-
-		return exitFailure
+		return fail(stderr, "cli "+args[0], err)
 	}
 
 	return 0
@@ -114,7 +110,7 @@ func cliMeasure(path string, base obs.Baseline) (any, error) {
 			return nil, err
 		}
 
-		path = filepath.Join(dir, "explore.jsonl")
+		path = filepath.Join(dir, journalFile)
 	}
 
 	f, err := os.Open(path) //nolint:gosec // the path is the journal the user named on the command line, or the one in the state directory
@@ -126,12 +122,19 @@ func cliMeasure(path string, base obs.Baseline) (any, error) {
 	return obs.Summarize(f, base)
 }
 
+// socketPath returns socket, or the daemon's default socket when none is given.
+func socketPath(socket string) (string, error) {
+	if socket != "" {
+		return socket, nil
+	}
+
+	return rpc.DefaultSocket()
+}
+
 func client(socket string) (*rpc.Client, error) {
-	if socket == "" {
-		var err error
-		if socket, err = rpc.DefaultSocket(); err != nil {
-			return nil, err
-		}
+	socket, err := socketPath(socket)
+	if err != nil {
+		return nil, err
 	}
 
 	return rpc.New(socket), nil
@@ -147,28 +150,8 @@ func cliHealth(ctx context.Context, socket string) (any, error) {
 	return c.Health(ctx)
 }
 
-func cliExplore(ctx context.Context, socket, project, inputPath string) (any, error) {
-	scope, err := cliScope(project)
-	if err != nil {
-		return nil, err
-	}
-
-	in, err := readInput[api.ExploreInput](inputPath)
-	if err != nil {
-		return nil, err
-	}
-
-	c, err := client(socket)
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
-
-	return c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
-}
-
-// cliDelegate runs one of gate, rank, judge, size, triage, decide, summarize, draft, run_task and advise
-// with the typed input of that tool. summarize, draft and run_task print the out file's path, not the text; a
+// cliDelegate runs one of explore, gate, rank, judge, size, triage, decide, summarize, draft, run_task and
+// advise with the typed input of that tool. summarize, draft and run_task print the out file's path, not the text; a
 // run_task the controlling session has to carry out itself prints the route to claude.
 func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (any, error) {
 	scope, err := cliScope(project)
@@ -183,6 +166,8 @@ func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (
 	defer c.Close()
 
 	switch tool {
+	case "explore":
+		return delegateCall(ctx, scope, inputPath, c.Explore)
 	case "gate":
 		return delegateCall(ctx, scope, inputPath, c.Gate)
 	case "rank":

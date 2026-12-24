@@ -1076,15 +1076,8 @@ func TestCIInterrupted(t *testing.T) {
 	f := newFakeCLI(t, "gh")
 	f.mode("hang")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	pid := filepath.Join(f.dir, "pid")
-
-	go func() {
-		waitForFile(pid)
-		cancel()
-	}()
+	ctx := endAt(t, pid)
 
 	if res, err := callCI(ctx, root, ciInput(), testCI()); !errors.Is(err, errInterrupted) || res != nil {
 		t.Errorf("result = %+v, err = %v", res, err)

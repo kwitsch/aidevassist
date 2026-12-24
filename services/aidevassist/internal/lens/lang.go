@@ -343,9 +343,18 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 		return res
 	}
 
+	q := rg.Query{Root: p.Root, Pattern: name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit}
+
+	return e.textAnswer(ctx, p, res, q, why, "text matches", "mention", name)
+}
+
+// textAnswer answers a lens with the hits of a text search, because no language server could:
+// why says so. showing names what the hits are, role and symbol go into their evidence. The answer
+// is partial at best.
+func (e *Env) textAnswer(ctx context.Context, p Params, res api.LensResult, q rg.Query, why, showing, role, symbol string) api.LensResult {
 	helper := &searchSlot{e: e}
 
-	out, err := helper.Search(ctx, rg.Query{Root: p.Root, Pattern: name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit})
+	out, err := helper.Search(ctx, q)
 	if err != nil {
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(why), clip(reason(err, p.Timeout)))
@@ -354,11 +363,11 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	}
 
 	res.Backends = append(res.Backends, backendRG)
-	res.Gaps = append(res.Gaps, clip(why+"; showing text matches"))
+	res.Gaps = append(res.Gaps, clip(why+"; showing "+showing))
 
 	for _, h := range out.Hits {
 		if filepath.IsLocal(h.Path) {
-			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Symbol: name, Role: "mention", Via: backendRG})
+			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Symbol: symbol, Role: role, Via: backendRG})
 		}
 	}
 
@@ -392,11 +401,13 @@ const (
 
 // outlinePattern is the pattern that lists the declarations of a file by its extension.
 func outlinePattern(rel string) string {
+	if shellFile(rel) {
+		return shellPattern
+	}
+
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".md", ".markdown":
 		return headingPattern
-	case ".sh", ".bash", ".bats":
-		return shellPattern
 	case ".yml", ".yaml":
 		return yamlPattern
 	case ".toml":
@@ -417,36 +428,9 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 		return res
 	}
 
-	helper := &searchSlot{e: e}
+	q := rg.Query{Root: p.Root, Pattern: outlinePattern(rel), Regex: true, Globs: []string{rel}, Limit: p.EvidenceLimit}
 
-	out, err := helper.Search(ctx, rg.Query{Root: p.Root, Pattern: outlinePattern(rel), Regex: true, Globs: []string{rel}, Limit: p.EvidenceLimit})
-	if err != nil {
-		res.Status = api.LensError
-		res.Gaps = append(res.Gaps, clip(why), clip(reason(err, p.Timeout)))
-
-		return res
-	}
-
-	res.Backends = append(res.Backends, backendRG)
-	res.Gaps = append(res.Gaps, clip(why+"; showing declaration lines"))
-
-	for _, h := range out.Hits {
-		if filepath.IsLocal(h.Path) {
-			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Role: "declaration", Via: backendRG})
-		}
-	}
-
-	res.Total, res.Truncated = out.Total, out.Truncated
-
-	if res.Truncated {
-		res.Next = "refine"
-	}
-
-	if len(res.Evidence) > 0 {
-		res.Status = api.LensPartial
-	}
-
-	return res
+	return e.textAnswer(ctx, p, res, q, why, "declaration lines", "declaration", "")
 }
 
 func shortCause(err error, timeout time.Duration) string {

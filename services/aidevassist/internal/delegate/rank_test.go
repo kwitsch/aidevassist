@@ -113,14 +113,7 @@ func TestRankStateCap(t *testing.T) {
 }
 
 func TestRankRejectsInvalidInput(t *testing.T) {
-	many := func(n int) []string {
-		out := make([]string, n)
-		for k := range out {
-			out[k] = "x"
-		}
-
-		return out
-	}
+	many := func(n int) []string { return slices.Repeat([]string{"x"}, n) }
 
 	cases := []struct {
 		name string

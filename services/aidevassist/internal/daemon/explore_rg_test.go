@@ -82,14 +82,14 @@ func TestExploreEvidenceLimitFromProjectFileAndConfig(t *testing.T) {
 	writeFile(t, filepath.Join(repo, "many.txt"), strings.Repeat("needle\n", 20))
 	git(t, repo, "add", ".")
 
-	if l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]; len(l.Evidence) != 8 || l.Total != 20 || !l.Truncated || l.Next != "refine" {
+	if l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]; len(l.Evidence) != 8 || l.Total != 20 || !l.Truncated || l.Next != "refine" {
 		t.Errorf("default limit: evidence %d total %d truncated %v next %q; want 8, 20, true, refine", len(l.Evidence), l.Total, l.Truncated, l.Next)
 	}
 
 	// Tuning keys may be set by the project file, clamped to the key's bounds.
 	writeFile(t, filepath.Join(repo, ".aidevassist.toml"), "[explore]\nevidence_per_lens = 2\n")
 
-	if l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]; len(l.Evidence) != 2 || l.Total != 20 {
+	if l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]; len(l.Evidence) != 2 || l.Total != 20 {
 		t.Errorf("project limit: evidence %d total %d; want 2 and 20", len(l.Evidence), l.Total)
 	}
 }
@@ -209,7 +209,7 @@ func TestExploreRefusedCallsAreJournaledAsRefused(t *testing.T) {
 	in := start(t, "")
 	repo, foreign := repoWithCommit(t), repoWithCommit(t)
 
-	in.refused(t, request(repo, foreign))
+	in.failed(t, "/v1/explore", request(repo, foreign))
 
 	data, err := os.ReadFile(in.logPath)
 	if err != nil {
@@ -224,18 +224,17 @@ func TestExploreRefusedCallsAreJournaledAsRefused(t *testing.T) {
 func TestExploreBudgetTimeoutIsClamped(t *testing.T) {
 	cases := []struct {
 		name string
-		in   *api.Budget
+		call int
 		want int
 	}{
-		{"none", nil, 20000},
-		{"unset", &api.Budget{}, 20000},
-		{"below min", &api.Budget{TimeoutMs: 5}, 1000},
-		{"above max", &api.Budget{TimeoutMs: 10_000_000}, 120000},
-		{"inside", &api.Budget{TimeoutMs: 3000}, 3000},
+		{"unset", 0, 20000},
+		{"below min", 5, 1000},
+		{"above max", 10_000_000, 120000},
+		{"inside", 3000, 3000},
 	}
 
 	for _, c := range cases {
-		if got := budgetTimeoutMs(c.in, 20000, 1000, 120000); got != c.want {
+		if got := budgetValue(c.call, 20000, 1000, 120000); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}

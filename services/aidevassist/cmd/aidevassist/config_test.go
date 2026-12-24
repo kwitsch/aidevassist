@@ -122,6 +122,23 @@ func writeConfig(t *testing.T, dir, content string) {
 	}
 }
 
+func TestLoadConfigPointsToConfigCheck(t *testing.T) {
+	dir := home(t)
+	writeConfig(t, dir, "[decide]\nmodel = \"m\"\n")
+
+	if cfg, err := loadConfig(); err != nil || cfg.String("decide.model") != "m" {
+		t.Fatalf("a valid file: %v", err)
+	}
+
+	writeConfig(t, dir, "[decide]\ntimeout_ms = 1\n")
+
+	_, err := loadConfig()
+	if err == nil || !strings.HasPrefix(err.Error(), "configuration: ") || !strings.Contains(err.Error(), "decide.timeout_ms: 1 is outside 100..60000") ||
+		!strings.HasSuffix(err.Error(), " (run `aidevassist config check`)") {
+		t.Errorf("a broken file: %v", err)
+	}
+}
+
 func TestConfigCheckReportsBrokenFiles(t *testing.T) {
 	const missingURL = "missing\tdecide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)\n"
 

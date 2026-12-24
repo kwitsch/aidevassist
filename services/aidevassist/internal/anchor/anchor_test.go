@@ -209,3 +209,32 @@ func TestOutlineFileFromAtOrScope(t *testing.T) {
 		t.Error("a glob is not a file")
 	}
 }
+
+// A symbol with many hits in one file must not read that file once per hit.
+func TestSourceReadsEachFileOnce(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "one\r\ntwo\n"})
+	src := source{root: root}
+
+	if got := src.line("a.ts", 1); got != "one" {
+		t.Errorf("line 1 = %q, want it without the line end", got)
+	}
+
+	if err := os.Remove(filepath.Join(root, "a.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := src.line("a.ts", 2); got != "two" {
+		t.Errorf("line 2 = %q, want it from the first read", got)
+	}
+
+	for name, got := range map[string]string{
+		"line 0":         src.line("a.ts", 0),
+		"line past end":  src.line("a.ts", 9),
+		"missing file":   src.line("gone.ts", 1),
+		"missing, again": src.line("gone.ts", 1),
+	} {
+		if got != "" {
+			t.Errorf("%s = %q, want nothing", name, got)
+		}
+	}
+}

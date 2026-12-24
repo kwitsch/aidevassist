@@ -2,7 +2,6 @@
 package doctor
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -211,11 +210,8 @@ func checkBinary(ctx context.Context, name, bin string) Check {
 	}
 
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	if sc := bufio.NewScanner(strings.NewReader(line)); sc.Scan() {
-		line = sc.Text()
-	}
 
-	return Check{name, OK, path + ": " + line}
+	return Check{name, OK, path + ": " + strings.TrimSuffix(line, "\r")}
 }
 
 // checkGo reports the optional Go toolchain: gopls needs it, everything else works without.

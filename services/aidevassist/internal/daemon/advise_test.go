@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,15 +14,8 @@ import (
 func adviseDaemon(t *testing.T, toml string) (in *instance, repo, log string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	log = filepath.Join(dir, "log")
-	bin := filepath.Join(dir, "claude")
-	body := "#!/bin/sh\n{ echo \"cwd=$(pwd)\"; echo \"$@\"; cat; } >>'" + log + "'\n" +
-		`echo '{"is_error":false,"structured_output":{"verdict":"adjust","advice":"look at main.go"},"modelUsage":{"claude-opus-5-6":{"costUSD":0.4}}}'` + "\n"
-
-	if err := os.WriteFile(bin, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	bin, log := scriptedClaude(t, "#!/bin/sh\n{ echo \"cwd=$(pwd)\"; echo \"$@\"; cat; } >>'LOG'\n"+
+		`echo '{"is_error":false,"structured_output":{"verdict":"adjust","advice":"look at main.go"},"modelUsage":{"claude-opus-5-6":{"costUSD":0.4}}}'`+"\n")
 
 	return start(t, toml+fmt.Sprintf("\n[explore.bin]\nclaude = %q\n", bin)), repoWithCommit(t), log
 }
@@ -66,7 +58,7 @@ func TestAdviseAnswersWritesTheFileAndTheJournal(t *testing.T) {
 		t.Error("the repeated call started a child")
 	}
 
-	journal, _ := os.ReadFile(filepath.Join(filepath.Dir(in.logPath), "advise.jsonl"))
+	journal, _ := os.ReadFile(in.advisePath())
 	if s := string(journal); strings.Count(s, "\n") != 1 || !strings.Contains(s, `"costUsd":0.4`) || !strings.Contains(s, `"session":"s1"`) || strings.Contains(s, "secret") || strings.Contains(s, "main.go") {
 		t.Errorf("journal = %s", s)
 	}

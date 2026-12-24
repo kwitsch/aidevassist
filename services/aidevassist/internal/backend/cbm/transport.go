@@ -262,7 +262,7 @@ func (f *Frontends) Close() {
 			fe.timer.Stop()
 		}
 
-		wg.Go(func() { ; f.stop(fe) })
+		wg.Go(func() { f.stop(fe) })
 	}
 
 	wg.Wait()
@@ -303,10 +303,7 @@ var RequiredTools = []string{"index_status", "index_repository", "trace_path", "
 
 // Tools starts a frontend in root, lists the tools it offers and closes it again.
 func (f *Frontends) Tools(ctx context.Context, root string) ([]string, error) {
-	f.mu.Lock()
 	fe, err := f.start(ctx, root)
-	f.mu.Unlock()
-
 	if err != nil {
 		return nil, err
 	}

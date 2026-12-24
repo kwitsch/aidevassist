@@ -182,6 +182,22 @@ func resolve(projectDir string) (*api.EffectiveConfig, error) {
 	return projcfg.Resolve(context.Background(), cfg, store, projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}, projectDir)
 }
 
+// loadConfig reads the daemon configuration for a command that needs a valid one; its error names
+// the command that lists what is wrong.
+func loadConfig() (*config.Config, error) {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, fmt.Errorf("configuration: %w (run `aidevassist config check`)", err)
+	}
+
+	return cfg, nil
+}
+
 func trustStore() (*trust.Store, error) {
 	path, err := trust.DefaultPath()
 	if err != nil {

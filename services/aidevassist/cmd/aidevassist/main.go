@@ -112,9 +112,7 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 
 	if *asJSON {
 		if err := json.NewEncoder(stdout).Encode(build); err != nil {
-			fmt.Fprintf(stderr, "aidevassist version: %v\n", err)
-
-			return exitFailure
+			return fail(stderr, "version", err)
 		}
 
 		return 0
@@ -164,6 +162,10 @@ func runDaemon(args []string, stderr io.Writer) int {
 	return 0
 }
 
+// journalFile is the name of the explore journal in the state directory: the daemon writes it and
+// `cli measure` reads it.
+const journalFile = "explore.jsonl"
+
 func daemonOptions() (daemon.Options, error) {
 	configPath, err := config.DefaultPath()
 	if err != nil {
@@ -183,7 +185,7 @@ func daemonOptions() (daemon.Options, error) {
 	return daemon.Options{
 		ConfigPath: configPath,
 		TrustPath:  trustPath,
-		LogPath:    filepath.Join(stateDir, "explore.jsonl"),
+		LogPath:    filepath.Join(stateDir, journalFile),
 		AuditPath:  filepath.Join(stateDir, "egress.jsonl"),
 		AdvisePath: filepath.Join(stateDir, "advise.jsonl"),
 	}, nil

@@ -65,14 +65,33 @@ func TestLensStatusAndKindWireNames(t *testing.T) {
 	}
 }
 
+// wireCase is a value and its JSON.
+type wireCase struct {
+	v    any
+	want string
+}
+
+// checkWire checks that every value marshals to exactly its JSON.
+func checkWire(t *testing.T, cases map[string]wireCase) {
+	t.Helper()
+
+	for name, c := range cases {
+		data, err := json.Marshal(c.v)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if string(data) != c.want {
+			t.Errorf("%s JSON = %s\nwant %s", name, data, c.want)
+		}
+	}
+}
+
 func TestDelegateWireNames(t *testing.T) {
 	half := 0.5
 	choice := "a"
 
-	cases := map[string]struct {
-		v    any
-		want string
-	}{
+	cases := map[string]wireCase{
 		"request": {
 			DelegateRequest[GateInput]{Scope: Scope{ProjectDir: "/p"}, Input: GateInput{Question: "q", Text: "t"}},
 			`{"scope":{"projectDir":"/p"},"input":{"question":"q","text":"t"}}`,
@@ -126,23 +145,11 @@ func TestDelegateWireNames(t *testing.T) {
 		},
 	}
 
-	for name, c := range cases {
-		data, err := json.Marshal(c.v)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-
-		if string(data) != c.want {
-			t.Errorf("%s JSON = %s\nwant %s", name, data, c.want)
-		}
-	}
+	checkWire(t, cases)
 }
 
 func TestCatalogWireNames(t *testing.T) {
-	cases := map[string]struct {
-		v    any
-		want string
-	}{
+	cases := map[string]wireCase{
 		"gate input":   {GateInput{Text: "t", Catalog: "c"}, `{"text":"t","catalog":"c"}`},
 		"rank input":   {RankInput{Items: []string{"x"}, Catalog: "c", Context: "a task"}, `{"items":["x"],"catalog":"c","context":"a task"}`},
 		"judge input":  {JudgeInput{Text: "t", Catalog: "c"}, `{"text":"t","catalog":"c"}`},
@@ -151,16 +158,7 @@ func TestCatalogWireNames(t *testing.T) {
 		"judge output": {JudgeOutput{Score: 1, Confidence: 0.5, Level: "mid", Model: "m", Catalog: "c", CatalogHash: "h"}, `{"score":1,"confidence":0.5,"level":"mid","model":"m","catalog":"c","catalogHash":"h"}`},
 	}
 
-	for name, c := range cases {
-		data, err := json.Marshal(c.v)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-
-		if string(data) != c.want {
-			t.Errorf("%s JSON = %s\nwant %s", name, data, c.want)
-		}
-	}
+	checkWire(t, cases)
 }
 
 func TestDelegateConstants(t *testing.T) {

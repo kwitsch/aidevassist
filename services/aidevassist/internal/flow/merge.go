@@ -107,25 +107,12 @@ type mergeRun struct {
 // first conflict or failure. An error means that there is no result: no checkout, no git, or ctx ended
 // before every entry was merged; the message then names the tasks that are.
 func Merge(ctx context.Context, dir string, in MergeInput) (*MergeResult, error) {
-	r := &mergeRun{
-		in: in, lookup: projcfg.ExecGit{Bin: "git"},
-		tree:   &tree{restored: map[string]bool{}, stray: map[string]bool{}},
-		result: &MergeResult{Status: statusMerged, Results: []MergedEntry{}},
-	}
-
-	for _, e := range in.Entries {
-		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
-	}
-
-	root, err := r.lookup.Toplevel(ctx, dir)
-
-	switch {
-	case ctx.Err() != nil: // a lookup that was cut off looks like a missing repository
-		return nil, errInterrupted
-	case err != nil:
+	root, err := toplevel(ctx, dir)
+	if err != nil {
 		return nil, err
 	}
 
+	r := newMergeRun(in)
 	r.result.Root, r.tree.root = root, root
 
 	if problem := r.prepare(ctx); problem != "" {
@@ -157,37 +144,31 @@ func Merge(ctx context.Context, dir string, in MergeInput) (*MergeResult, error)
 	return r.result, nil
 }
 
+// newMergeRun is a call that has merged nothing yet: every entry is pending.
+func newMergeRun(in MergeInput) *mergeRun {
+	r := &mergeRun{
+		in: in, lookup: projcfg.ExecGit{Bin: "git"},
+		tree:   &tree{restored: map[string]bool{}, stray: map[string]bool{}},
+		result: &MergeResult{Status: statusMerged, Results: []MergedEntry{}},
+	}
+
+	for _, e := range in.Entries {
+		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
+	}
+
+	return r
+}
+
 // prepare checks everything before the first merge. The first problem blocks the call.
 func (r *mergeRun) prepare(ctx context.Context) (problem string) {
-	head, err := r.lookup.Head(ctx, r.tree.root)
+	problem, err := r.tree.start(ctx, r.lookup, r.in.Target)
+	r.result.Head = r.tree.head
 
 	switch {
 	case err != nil:
 		return gitMessage(err)
-	case head == "":
-		return "the repository has no commit"
-	}
-
-	r.result.Head, r.tree.head = head, head
-
-	branch, err := currentBranch(ctx, r.tree.root)
-
-	switch {
-	case err != nil:
-		return gitMessage(err)
-	case branch != r.in.Target:
-		return wrongBranch(branch, r.in.Target)
-	}
-
-	r.tree.branch = branch
-
-	changes, err := status(ctx, r.tree.root)
-
-	switch {
-	case err != nil:
-		return gitMessage(err)
-	case len(changes) > 0:
-		return notClean(changes)
+	case problem != "":
+		return problem
 	}
 
 	// An open merge can have an empty status; taking a failed merge back would destroy it.
@@ -208,7 +189,7 @@ func (r *mergeRun) prepare(ctx context.Context) (problem string) {
 		return gitMessage(err)
 	}
 
-	r.tree.strayDir = filepath.Join(common, "aidevassist", "out", "merge-stray-"+unsafeInName.ReplaceAllString(r.in.Target, "_"))
+	r.tree.strayDir = filepath.Join(outDir(common), "merge-stray-"+unsafeInName.ReplaceAllString(r.in.Target, "_"))
 
 	return ""
 }
@@ -316,16 +297,7 @@ func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) er
 
 // contains reports whether the branch is merged into HEAD.
 func (r *mergeRun) contains(ctx context.Context, branch string) (bool, error) {
-	_, err := git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", "refs/heads/"+branch, "HEAD")
-
-	switch {
-	case err == nil:
-		return true, nil
-	case exitCode(err) == 1:
-		return false, nil
-	default:
-		return false, err
-	}
+	return gitSays(ctx, r.tree.root, "merge-base", "--is-ancestor", "refs/heads/"+branch, "HEAD")
 }
 
 // takeBack brings the checkout back after a merge that ended with an error and records why it did.

@@ -63,13 +63,25 @@ func writeExec(t *testing.T, path, script string) {
 	}
 }
 
+// scriptedClaude writes script as a claude stand-in and returns its path and the path of its log:
+// every LOG in the script stands for that path.
+func scriptedClaude(t *testing.T, script string) (bin, log string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	bin, log = filepath.Join(dir, "claude"), filepath.Join(dir, "log")
+	writeExec(t, bin, strings.ReplaceAll(script, "LOG", log))
+
+	return bin, log
+}
+
 // newLoopEnv builds the environment; with audit false the daemon has no egress audit.
 func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 	t.Helper()
 
 	dir := t.TempDir()
 	e := &loopEnv{repo: repoWithCommit(t), claudeLog: filepath.Join(dir, "claude.log"), claudeIn: filepath.Join(dir, "claude.in"),
-		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, decisions: &atomic.Int32{}, llmFail: &atomic.Bool{}, llmBody: &atomic.Value{}, llmHook: &atomic.Value{}}
+		trustPath: filepath.Join(dir, "trust.json"), hits: &atomic.Int32{}, llmFail: &atomic.Bool{}, llmBody: &atomic.Value{}, llmHook: &atomic.Value{}}
 
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.hits.Add(1)
@@ -91,8 +103,9 @@ func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 	}))
 	t.Cleanup(llm.Close)
 
-	decide := typedD1(t, e.decisions)
-	t.Cleanup(decide.Close)
+	var decideURL string
+
+	decideURL, e.decisions = typedD1(t)
 
 	claude := filepath.Join(dir, "claude")
 	writeExec(t, claude, "#!/bin/sh\necho ran >> "+shQuote(e.claudeLog)+"\ncat > "+shQuote(e.claudeIn)+"\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n")
@@ -103,7 +116,7 @@ func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 
 	configPath := filepath.Join(dir, "config.toml")
 	writeFile(t, configPath, fmt.Sprintf("[llm]\nurl = %q\nmodels = [\"m1\"]\n\n[decide]\nurl = %q\n\n[explore.bin]\nclaude = %q\ngitleaks = %q\ngit = \"git\"\ncbm = \"/nonexistent/cbm\"\nnpx = \"/nonexistent/npx\"\n\n[loop.claude_p]\nmax_children = 1\n",
-		llm.URL, decide.URL, claude, gitleaks))
+		llm.URL, decideURL, claude, gitleaks))
 
 	opts := Options{ConfigPath: configPath, TrustPath: e.trustPath}
 	if audit {
@@ -151,22 +164,14 @@ func (e *loopEnv) run(t *testing.T, tool string, scope api.Scope, req loop.Reque
 func (e *loopEnv) post(t *testing.T, path string, body any) (int, []byte) {
 	t.Helper()
 
-	data, ok := body.([]byte)
-	if !ok {
-		var err error
-		if data, err = json.Marshal(body); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	rec := httptest.NewRecorder()
-	e.d.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data)))
+	e.d.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(bodyBytes(t, body))))
 
 	return rec.Code, rec.Body.Bytes()
 }
 
 func loopBody(project, instructions string, files ...string) api.DelegateRequest[api.LoopInput] {
-	return api.DelegateRequest[api.LoopInput]{Scope: api.Scope{ProjectDir: project, Client: api.ClientCLI, PID: 7}, Input: api.LoopInput{Instructions: instructions, Files: files}}
+	return delegateReq(project, api.LoopInput{Instructions: instructions, Files: files})
 }
 
 func decodeOut(t *testing.T, raw []byte) *api.LoopOutput {
@@ -896,9 +901,7 @@ func TestServeLoopRefusesSecretFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(filepath.Join(e.repo, "keys", "a.pem"), []byte("x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(e.repo, "keys", "a.pem"), "x\n")
 
 	for _, tool := range []string{"summarize", "draft", "run_task", "run_task"} {
 		code, raw := e.post(t, "/v1/delegate/"+tool, loopBody(e.repo, "explain it", "keys/a.pem"))

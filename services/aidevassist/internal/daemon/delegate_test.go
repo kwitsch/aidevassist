@@ -42,28 +42,16 @@ esac
 printf '{"is_error":false,"result":"","structured_output":{"answers":%s}}' "$a"
 `
 
-func fakeDelegateClaude(t *testing.T) (bin, log string) {
-	t.Helper()
-
-	dir := t.TempDir()
-	bin, log = filepath.Join(dir, "claude"), filepath.Join(dir, "log")
-
-	if err := os.WriteFile(bin, []byte(strings.ReplaceAll(delegateScript, "LOG", log)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	return bin, log
-}
-
 // typedD1 answers System One requests by question type: noul 0.9 (0.1 when the state names BAD,
 // 0.5 when it names MAYBE), choice the first option by name with confidence and probability 0.7
 // and 0.1 for each other option, score 2 for a rank item line that names BEST and 0 for the other
 // items, 1 for any other score question, each with confidence 0.8. Scores come without
-// probabilities and legend.
-func typedD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
+// probabilities and legend. It returns the endpoint's URL and the number of requests it got.
+func typedD1(t *testing.T) (url string, calls *atomic.Int32) {
 	t.Helper()
 
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	calls = &atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 
 		var req struct {
@@ -123,6 +111,30 @@ func typedD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "answers": answers})
 	}))
+	t.Cleanup(srv.Close)
+
+	return srv.URL, calls
+}
+
+// d1Config is the daemon configuration that asks the decision endpoint at url.
+func d1Config(url string) string {
+	return fmt.Sprintf("[decide]\nurl = %q\n", url)
+}
+
+// captureLog collects the process log. The returned function ends that and returns what was logged.
+func captureLog(t *testing.T) (logged func() string) {
+	t.Helper()
+
+	var buf bytes.Buffer
+
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	return func() string {
+		log.SetOutput(os.Stderr)
+
+		return buf.String()
+	}
 }
 
 // stateLine returns the first line of state that starts with prefix, or "".
@@ -176,12 +188,9 @@ func gateWith(text string) api.GateInput {
 }
 
 func TestDelegateTypesafe(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := repoWithCommit(t)
 
 	var gate api.GateOutput
@@ -240,13 +249,10 @@ func TestDelegateTypesafe(t *testing.T) {
 }
 
 func TestDelegateClaudeP(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	bin, logf := fakeDelegateClaude(t)
-	in := start(t, decideConfig(srv.URL, bin))
+	bin, logf := scriptedClaude(t, delegateScript)
+	in := start(t, decideConfig(url, bin))
 	repo := repoWithCommit(t)
 
 	for text, want := range map[string]api.GateOutput{
@@ -294,15 +300,12 @@ func TestDelegateClaudeP(t *testing.T) {
 }
 
 func TestDelegateRefusesDecisionChild(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	bin, logf := fakeDelegateClaude(t)
+	bin, logf := scriptedClaude(t, delegateScript)
 	repo := repoWithCommit(t)
 
-	for _, cfg := range []string{decideConfig(srv.URL, bin), fmt.Sprintf("[decide]\nurl = %q\n", srv.URL)} {
+	for _, cfg := range []string{decideConfig(url, bin), d1Config(url)} {
 		in := start(t, cfg)
 
 		for path, body := range map[string]any{
@@ -330,12 +333,9 @@ func TestDelegateRefusesDecisionChild(t *testing.T) {
 }
 
 func TestDelegateRejectsBadRequests(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := repoWithCommit(t)
 
 	cases := map[string]struct {
@@ -373,12 +373,9 @@ func TestDelegateRejectsBadRequests(t *testing.T) {
 }
 
 func TestDelegateRejectedProjectFile(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, ".aidevassist.toml"), "[decide]\nurl = \"http://evil:1\"\n")
 
@@ -392,12 +389,9 @@ func TestDelegateRejectedProjectFile(t *testing.T) {
 }
 
 func TestDelegateCatalog(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := repoWithCommit(t)
 
 	hashes := map[string]string{}
@@ -430,12 +424,9 @@ func TestDelegateCatalog(t *testing.T) {
 }
 
 func TestDelegateCatalogErrorsListTheEntries(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := repoWithCommit(t)
 
 	const (
@@ -471,12 +462,9 @@ func TestDelegateCatalogErrorsListTheEntries(t *testing.T) {
 
 // The catalog ships with the binary: a project file can neither add nor change an entry.
 func TestDelegateProjectFileCannotTouchTheCatalog(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 
 	for _, content := range []string{"[gates]\naccept = 0.1\n", "[gates.answer-complete]\nquestion = \"ok?\"\n"} {
 		repo := repoWithCommit(t)
@@ -493,13 +481,10 @@ func TestDelegateProjectFileCannotTouchTheCatalog(t *testing.T) {
 }
 
 func TestDelegateInvalidAnswerIsUpstream(t *testing.T) {
-	var calls atomic.Int32
+	url, _ := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	bin, _ := fakeDelegateClaude(t)
-	in := start(t, decideConfig(srv.URL, bin))
+	bin, _ := scriptedClaude(t, delegateScript)
+	in := start(t, decideConfig(url, bin))
 	repo := repoWithCommit(t)
 
 	code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repo, gateWith("INVALID")))
@@ -516,7 +501,7 @@ func TestDelegateInvalidAnswerIsUpstream(t *testing.T) {
 
 // The claude stand-in answers every choice with the option a, which size does not offer.
 func TestDelegateSizeWithAnOptionThatWasNotOfferedIsUpstream(t *testing.T) {
-	bin, _ := fakeDelegateClaude(t)
+	bin, _ := scriptedClaude(t, delegateScript)
 	in := start(t, decideConfig("http://127.0.0.1:1", bin))
 
 	code, e := in.failed(t, "/v1/delegate/size", delegateReq(repoWithCommit(t), sampleSize))
@@ -536,7 +521,7 @@ func TestDelegateSizeWithoutProbabilitiesIsUpstream(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(srv.URL))
 	repo := repoWithCommit(t)
 
 	for range 2 {
@@ -552,14 +537,11 @@ func TestDelegateSizeWithoutProbabilitiesIsUpstream(t *testing.T) {
 }
 
 func TestDelegateGateThresholdsFromConfig(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := typedD1(t, &calls)
-	defer srv.Close()
+	url, _ := typedD1(t)
 
 	repo := repoWithCommit(t)
-	tight := start(t, fmt.Sprintf("[decide]\nurl = %q\n[gates]\naccept = 0.5\nreject = 0.1\n", srv.URL))
-	usual := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	tight := start(t, fmt.Sprintf("[decide]\nurl = %q\n[gates]\naccept = 0.5\nreject = 0.1\n", url))
+	usual := start(t, d1Config(url))
 
 	cases := []struct {
 		in   *instance
@@ -588,27 +570,21 @@ func TestDelegateEndpointReasonGoesToTheCallerOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	var logged bytes.Buffer
-
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	logged := captureLog(t)
+	in := start(t, d1Config(srv.URL))
 
 	code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repoWithCommit(t), sampleGate))
 	if code != http.StatusBadGateway || e.Message != "gate: decision model: status 400: cannot parse: private text" {
 		t.Errorf("%d %+v, want 502 with the endpoint's reason", code, e)
 	}
 
-	log.SetOutput(os.Stderr)
-
-	if got := logged.String(); !strings.Contains(got, "gate: decision model: status 400") || strings.Contains(got, "private text") {
+	if got := logged(); !strings.Contains(got, "gate: decision model: status 400") || strings.Contains(got, "private text") {
 		t.Errorf("log = %q, want the status without the endpoint's text", got)
 	}
 }
 
 func TestDelegateRefusesATextTooLongForClaude(t *testing.T) {
-	bin, logf := fakeDelegateClaude(t)
+	bin, logf := scriptedClaude(t, delegateScript)
 	in := start(t, decideConfig("http://127.0.0.1:1", bin))
 	repo := repoWithCommit(t)
 	long := strings.Repeat("ä", 150_001)
@@ -656,11 +632,7 @@ func TestDelegateClaudeErrorTextGoesToTheCallerOnly(t *testing.T) {
 			bin := filepath.Join(t.TempDir(), "claude")
 			writeExec(t, bin, "#!/bin/sh\ncat > /dev/null\n"+body+"\n")
 
-			var logged bytes.Buffer
-
-			log.SetOutput(&logged)
-			defer log.SetOutput(os.Stderr)
-
+			logged := captureLog(t)
 			in := start(t, decideConfig("http://127.0.0.1:1", bin))
 
 			code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repoWithCommit(t), sampleGate))
@@ -668,9 +640,7 @@ func TestDelegateClaudeErrorTextGoesToTheCallerOnly(t *testing.T) {
 				t.Errorf("%d %+v, want 502 with claude's error text", code, e)
 			}
 
-			log.SetOutput(os.Stderr)
-
-			if got := logged.String(); !strings.Contains(got, "gate: failed\n") || strings.Contains(got, marker) {
+			if got := logged(); !strings.Contains(got, "gate: failed\n") || strings.Contains(got, marker) {
 				t.Errorf("log = %q, want only the class", got)
 			}
 		})

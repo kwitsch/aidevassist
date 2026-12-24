@@ -18,7 +18,7 @@ var DefaultRankLevels = []string{"does not meet the criterion", "meets it barely
 // Rank scores every item against in.Criterion with one score question per item over one shared
 // state, in one request, and returns the items by score, best first; ties keep the input order.
 func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, error) {
-	levels, err := checkRank(in)
+	levels, state, err := checkRank(in)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +32,7 @@ func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, er
 		}
 	}
 
-	model, answers, err := d.Ask(ctx, rankState(in.Criterion, in.Items), qs)
+	model, answers, err := d.Ask(ctx, state, qs)
 	if err != nil {
 		return nil, fmt.Errorf("rank: %w", err)
 	}
@@ -59,35 +59,25 @@ func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, er
 	return &api.RankOutput{Items: items, Levels: len(levels), Model: model}, nil
 }
 
-// checkRank validates a rank input and returns the levels to ask with. The built state is capped at
-// api.MaxRankState bytes: bytes are at least characters, so the claude path never refuses it for its
-// length.
-func checkRank(in api.RankInput) ([]string, error) {
+// checkRank validates a rank input and returns the levels to ask with and the state to ask about.
+// The state is capped at api.MaxRankState bytes: bytes are at least characters, so the claude path
+// never refuses it for its length.
+func checkRank(in api.RankInput) ([]string, string, error) {
 	if err := checkInstruction("criterion", in.Criterion); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	if err := checkOneLine("criterion", in.Criterion); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	if len(in.Items) == 0 || len(in.Items) > api.MaxRankItems {
-		return nil, Invalid("items must hold 1 to %d entries", api.MaxRankItems)
+		return nil, "", Invalid("items must hold 1 to %d entries", api.MaxRankItems)
 	}
 
 	for k, item := range in.Items {
-		field := fmt.Sprintf("items[%d]", k)
-
-		if err := checkText(field, item); err != nil {
-			return nil, err
-		}
-
-		if err := checkOneLine(field, item); err != nil {
-			return nil, err
-		}
-
-		if len(item) > api.MaxItemLength {
-			return nil, Invalid("%s is longer than %d bytes", field, api.MaxItemLength)
+		if err := checkLine(fmt.Sprintf("items[%d]", k), item, api.MaxItemLength); err != nil {
+			return nil, "", err
 		}
 	}
 
@@ -95,17 +85,35 @@ func checkRank(in api.RankInput) ([]string, error) {
 
 	if len(in.Levels) > 0 {
 		if err := checkLevels("levels", in.Levels); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		levels = in.Levels
 	}
 
-	if n := len(rankState(in.Criterion, in.Items)); n > api.MaxRankState {
-		return nil, Invalid("criterion and items take %d bytes, at most %d are allowed", n, api.MaxRankState)
+	state := rankState(in.Criterion, in.Items)
+	if len(state) > api.MaxRankState {
+		return nil, "", Invalid("criterion and items take %d bytes, at most %d are allowed", len(state), api.MaxRankState)
 	}
 
-	return levels, nil
+	return levels, state, nil
+}
+
+// checkLine requires one entry of a list: not blank, on one line and of at most limit bytes.
+func checkLine(field, s string, limit int) error {
+	if err := checkText(field, s); err != nil {
+		return err
+	}
+
+	if err := checkOneLine(field, s); err != nil {
+		return err
+	}
+
+	if len(s) > limit {
+		return Invalid("%s is longer than %d bytes", field, limit)
+	}
+
+	return nil
 }
 
 // checkOneLine refuses line breaks: they would let a criterion or an item forge further "i<k>:"

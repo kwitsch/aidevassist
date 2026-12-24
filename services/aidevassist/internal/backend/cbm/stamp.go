@@ -20,17 +20,17 @@ type GitStamper struct{ Bin string }
 
 // Stamp implements Stamper.
 func (g GitStamper) Stamp(ctx context.Context, root string) (Stamp, error) {
-	head, err := g.run(ctx, root, "rev-parse", "HEAD")
+	commit, err := g.run(ctx, root, "log", "-1", "--format=%H %ct")
 	if err != nil {
 		return Stamp{Key: "nogit"}, nil //nolint:nilerr // not a repository, or no commit yet
 	}
 
+	head, ct, _ := strings.Cut(strings.TrimSpace(commit), " ")
+
 	st := Stamp{}
 
-	if ct, err := g.run(ctx, root, "log", "-1", "--format=%ct"); err == nil {
-		if sec, perr := strconv.ParseInt(strings.TrimSpace(ct), 10, 64); perr == nil {
-			st.Newest = time.Unix(sec, 0)
-		}
+	if sec, perr := strconv.ParseInt(ct, 10, 64); perr == nil {
+		st.Newest = time.Unix(sec, 0)
 	}
 
 	status, err := g.run(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
@@ -39,7 +39,7 @@ func (g GitStamper) Stamp(ctx context.Context, root string) (Stamp, error) {
 	}
 
 	h := sha256.New()
-	h.Write([]byte(strings.TrimSpace(head)))
+	h.Write([]byte(head))
 
 	parts := strings.Split(status, "\x00")
 	for i := 0; i < len(parts); i++ {

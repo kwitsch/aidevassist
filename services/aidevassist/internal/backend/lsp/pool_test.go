@@ -19,12 +19,11 @@ import (
 func newPool(t *testing.T, script map[string]any, mutate func(*lsp.PoolConfig)) (*lsp.Pool, func() string) {
 	t.Helper()
 
-	bin := lsptest.Binary(t)
 	env, _ := lsptest.Script(t, script)
 
 	cfg := lsp.PoolConfig{
 		Spec: func(_ lsp.Language, root string) lsp.Spec {
-			return lsp.Spec{Bin: bin, Root: root, Env: env, StopGrace: time.Second, Label: "label of " + root}
+			return lsp.Spec{Bin: fakeServer, Root: root, Env: env, StopGrace: time.Second, Label: "label of " + root}
 		},
 		Max:              3,
 		IdleShutdown:     time.Hour,
@@ -297,6 +296,21 @@ func TestSnapshotDescribesInstances(t *testing.T) {
 	snap := p.Snapshot()
 	if len(snap) != 1 || snap[0].Root != root || snap[0].PID != l.PID() || snap[0].State != "ready" || snap[0].Leases != 1 || snap[0].RSSKB <= 0 || snap[0].LastUse.IsZero() || snap[0].Detail != "label of "+root {
 		t.Errorf("snapshot = %+v", snap)
+	}
+}
+
+// One pass over the processes of the machine measures every instance.
+func TestSnapshotMeasuresEveryInstance(t *testing.T) {
+	p, dir := newPool(t, nil, nil)
+
+	for range 2 {
+		l, _ := acquire(t, p, dir())
+		defer l.Release()
+	}
+
+	snap := p.Snapshot()
+	if len(snap) != 2 || snap[0].RSSKB <= 0 || snap[1].RSSKB <= 0 || snap[0].PID == snap[1].PID {
+		t.Errorf("snapshot = %+v, want the memory of two servers", snap)
 	}
 }
 

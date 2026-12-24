@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -129,13 +130,7 @@ func (c *Client) report(events map[string]int) {
 		return
 	}
 
-	paths := make([]string, 0, len(events))
-	for path := range events {
-		paths = append(paths, path)
-	}
-
-	slices.Sort(paths)
-
+	paths := slices.Sorted(maps.Keys(events))
 	changes := make([]any, 0, len(paths))
 
 	for _, path := range paths {

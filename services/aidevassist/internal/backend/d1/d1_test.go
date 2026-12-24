@@ -19,7 +19,12 @@ import (
 func server(t *testing.T, scores map[string]float64, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(scoring(scores, calls))
+}
+
+// scoring is the handler of server.
+func scoring(scores map[string]float64, calls *atomic.Int32) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/systemone" || r.Method != http.MethodPost {
 			http.Error(w, "bad route", http.StatusNotFound)
 
@@ -47,7 +52,7 @@ func server(t *testing.T, scores map[string]float64, calls *atomic.Int32) *httpt
 		}
 
 		_ = json.NewEncoder(w).Encode(resp)
-	}))
+	}
 }
 
 // hitText returns the text of the hit that question id (q<i>) asks about: the state lists each hit
@@ -171,8 +176,7 @@ func TestScoreReturnsItsHitsWithAnError(t *testing.T) {
 		fail  atomic.Bool
 	)
 
-	good := server(t, nil, &calls)
-	defer good.Close()
+	good := scoring(nil, &calls)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if fail.Load() {
@@ -181,7 +185,7 @@ func TestScoreReturnsItsHitsWithAnError(t *testing.T) {
 			return
 		}
 
-		good.Config.Handler.ServeHTTP(w, r)
+		good(w, r)
 	}))
 	defer srv.Close()
 
@@ -299,7 +303,9 @@ func TestScoreTimeout(t *testing.T) {
 }
 
 func TestLimitBoundsConcurrency(t *testing.T) {
-	var cur, peak atomic.Int32
+	var cur, peak, calls atomic.Int32
+
+	half := scoring(nil, &calls)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := cur.Add(1)
@@ -313,18 +319,7 @@ func TestLimitBoundsConcurrency(t *testing.T) {
 		}
 
 		time.Sleep(30 * time.Millisecond)
-
-		var req wireRequest
-
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		resp := wireResponse{Model: "m", Answers: map[string]Answer{}}
-
-		for id := range req.Questions {
-			half := 0.5
-			resp.Answers[id] = Answer{Type: "noul", Noul: &half}
-		}
-
-		_ = json.NewEncoder(w).Encode(resp)
+		half(w, r)
 	}))
 	defer srv.Close()
 
@@ -349,22 +344,17 @@ func TestLimitBoundsConcurrency(t *testing.T) {
 }
 
 func TestBearerTokenOnlyWhenConfigured(t *testing.T) {
-	var auth []string
+	var (
+		auth  []string
+		calls atomic.Int32
+	)
+
+	half := scoring(nil, &calls)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth = append(auth, r.Header.Get("Authorization")+"|"+strings.Join(r.Header.Values("Authorization"), ","))
 
-		var req wireRequest
-
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		resp := wireResponse{Model: "m", Answers: map[string]Answer{}}
-
-		for id := range req.Questions {
-			half := 0.5
-			resp.Answers[id] = Answer{Type: "noul", Noul: &half}
-		}
-
-		_ = json.NewEncoder(w).Encode(resp)
+		half(w, r)
 	}))
 	defer srv.Close()
 

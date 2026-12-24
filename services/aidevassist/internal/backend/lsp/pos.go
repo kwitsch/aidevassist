@@ -14,25 +14,8 @@ func UTF16Col(line string, byteCol int) int {
 			break
 		}
 
-		n += len(utf16.Encode([]rune{r}))
+		n += utf16.RuneLen(r)
 	}
 
 	return n
-}
-
-// ByteCol converts UTF-16 code units within line to a byte offset. A column inside a surrogate pair
-// rounds down to the start of the character; one past the end clamps to the line length.
-func ByteCol(line string, utf16Col int) int {
-	n := 0
-
-	for i, r := range line {
-		w := len(utf16.Encode([]rune{r}))
-		if n+w > utf16Col {
-			return i
-		}
-
-		n += w
-	}
-
-	return len(line)
 }

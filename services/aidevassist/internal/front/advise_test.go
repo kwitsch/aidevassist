@@ -1,7 +1,6 @@
 package front
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -13,48 +12,18 @@ import (
 func adviseSession(t *testing.T, d Daemon, on bool) *mcp.ClientSession {
 	t.Helper()
 
-	serverSide, clientSide := mcp.NewInMemoryTransports()
-
-	go func() {
-		_ = NewServer(d, api.Scope{ProjectDir: "/repo", SessionID: "env"}, on, nil).Run(context.Background(), serverSide)
-	}()
-
-	s, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(context.Background(), clientSide, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = s.Close() })
-
-	return s
-}
-
-func adviseTool(t *testing.T, s *mcp.ClientSession) *mcp.Tool {
-	t.Helper()
-
-	list, err := s.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, tool := range list.Tools {
-		if tool.Name == AdviseTool {
-			return tool
-		}
-	}
-
-	return nil
+	return openSession(t, d, sessionOptions{scope: api.Scope{ProjectDir: "/repo", SessionID: "env"}, advise: on})
 }
 
 func TestAdviseIsOfferedOnlyWhenItIsOn(t *testing.T) {
 	off := adviseSession(t, &fakeDaemon{}, false)
-	if adviseTool(t, off) != nil || off.InitializeResult().Instructions != "" {
+	if findTool(t, off, AdviseTool) != nil || off.InitializeResult().Instructions != "" {
 		t.Error("advise is offered although it is off")
 	}
 
 	on := adviseSession(t, &fakeDaemon{}, true)
 
-	tool := adviseTool(t, on)
+	tool := findTool(t, on, AdviseTool)
 	if tool == nil || tool.Meta["anthropic/alwaysLoad"] != true || !tool.Annotations.ReadOnlyHint {
 		t.Fatalf("tool = %+v", tool)
 	}

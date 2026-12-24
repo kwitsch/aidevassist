@@ -2,7 +2,6 @@ package front
 
 import (
 	"context"
-	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -34,7 +33,7 @@ Weigh the advice seriously, but it is not an order: the reviewer can be wrong or
 
 // addAdvise registers the advise tool. Always loaded: Claude Code would otherwise hide it behind its
 // tool search, and the caller has to think of it by itself.
-func addAdvise(server *mcp.Server, scope api.Scope, call func(context.Context, api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)) {
+func addAdvise(server *mcp.Server, scope scopeFunc, call func(context.Context, api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)) {
 	input := schemaFor[api.AdviseInput]("advise input")
 	if stage := property(input, "stage"); stage != nil {
 		stage.Enum = []any{api.StagePlan, api.StageStuck, api.StageVerify}
@@ -47,16 +46,5 @@ func addAdvise(server *mcp.Server, scope api.Scope, call func(context.Context, a
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: false},
 		InputSchema:  input,
 		OutputSchema: schemaFor[api.AdviseOutput]("advise output"),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in api.AdviseInput) (*mcp.CallToolResult, api.AdviseOutput, error) {
-		out, err := call(ctx, api.DelegateRequest[api.AdviseInput]{Scope: scope, Input: in})
-		if err != nil {
-			return nil, api.AdviseOutput{}, errors.New(describe(AdviseTool, err))
-		}
-
-		if out == nil {
-			return nil, api.AdviseOutput{}, errors.New("advise failed: the daemon sent no answer")
-		}
-
-		return nil, *out, nil
-	})
+	}, handler(AdviseTool, scope, call))
 }

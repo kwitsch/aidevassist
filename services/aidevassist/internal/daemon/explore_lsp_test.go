@@ -23,11 +23,7 @@ func fakeServer(t *testing.T, script map[string]any) string {
 
 	env, _ := lsptest.Script(t, script)
 	path := filepath.Join(t.TempDir(), "npx")
-	body := "#!/bin/sh\ncase \"$*\" in *\" -c \"*) echo \"$0\"; exit ;; esac\nexport " + strings.Join(env, " ") + "\nexec " + lsptest.Binary(t) + ` "$@"` + "\n"
-
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeExec(t, path, "#!/bin/sh\ncase \"$*\" in *\" -c \"*) echo \"$0\"; exit ;; esac\nexport "+strings.Join(env, " ")+"\nexec "+lsptest.Binary(t)+` "$@"`+"\n")
 
 	return path
 }
@@ -161,25 +157,9 @@ func TestDaemonStaysWhileALanguageServerLivesAndStopsItOnExit(t *testing.T) {
 		t.Fatal("the server's child is not running")
 	}
 
-	in.stop()
+	in.stopAndWait(t)
 
-	select {
-	case err := <-in.done:
-		if err != nil {
-			t.Errorf("Serve: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the daemon did not stop")
-	}
-
-	in.done <- nil // the cleanup of start reads it again
-
-	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	if syscall.Kill(pid, 0) == nil {
+	if !gone(pid) {
 		t.Error("a child of the language server survived the daemon")
 	}
 }

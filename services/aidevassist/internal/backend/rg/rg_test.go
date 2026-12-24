@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,33 +45,10 @@ var s = Searcher{Bin: "rg"}
 func paths(hits []Hit) []string {
 	out := make([]string, len(hits))
 	for i, h := range hits {
-		out[i] = h.Path + ":" + itoa(h.Line)
+		out[i] = h.Path + ":" + strconv.Itoa(h.Line)
 	}
 
 	return out
-}
-
-func itoa(n int) string {
-	const digits = "0123456789"
-	if n < 10 {
-		return string(digits[n])
-	}
-
-	return itoa(n/10) + string(digits[n%10])
-}
-
-func equal(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-
-	return true
 }
 
 func TestLiteralSearchReturnsSortedRelativeHits(t *testing.T) {
@@ -85,7 +64,7 @@ func TestLiteralSearchReturnsSortedRelativeHits(t *testing.T) {
 	}
 
 	want := []string{"a.go:3", "a.go:4", "b.go:2", "sub/c.go:1"}
-	if got := paths(res.Hits); !equal(got, want) || res.Total != 4 || res.Truncated {
+	if got := paths(res.Hits); !slices.Equal(got, want) || res.Total != 4 || res.Truncated {
 		t.Errorf("hits %v total %d truncated %v; want %v, 4, false", got, res.Total, res.Truncated, want)
 	}
 }
@@ -98,7 +77,7 @@ func TestPatternIsLiteralNotRegex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := paths(res.Hits); !equal(got, []string{"a.txt:1"}) {
+	if got := paths(res.Hits); !slices.Equal(got, []string{"a.txt:1"}) {
 		t.Errorf("hits = %v, want only the literal line", got)
 	}
 }
@@ -111,7 +90,7 @@ func TestWordMatchSkipsSubstrings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := paths(res.Hits); !equal(got, []string{"a.go:1", "a.go:3"}) {
+	if got := paths(res.Hits); !slices.Equal(got, []string{"a.go:1", "a.go:3"}) {
 		t.Errorf("hits = %v", got)
 	}
 }
@@ -138,12 +117,12 @@ func TestGlobsNarrowTheSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := paths(res.Hits); !equal(got, []string{"a.go:1", "pkg/b.go:1"}) {
+	if got := paths(res.Hits); !slices.Equal(got, []string{"a.go:1", "pkg/b.go:1"}) {
 		t.Errorf("hits = %v", got)
 	}
 
 	res, _ = s.Search(context.Background(), Query{Root: root, Pattern: "x", Globs: []string{"pkg/**"}, Limit: 10})
-	if got := paths(res.Hits); !equal(got, []string{"pkg/b.go:1"}) {
+	if got := paths(res.Hits); !slices.Equal(got, []string{"pkg/b.go:1"}) {
 		t.Errorf("directory glob: hits = %v", got)
 	}
 }
@@ -187,7 +166,7 @@ func TestGitignoreAndSymlinksStayInside(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := paths(res.Hits); !equal(got, []string{"kept.txt:1"}) {
+	if got := paths(res.Hits); !slices.Equal(got, []string{"kept.txt:1"}) {
 		t.Errorf("hits = %v, want only kept.txt:1 (no ignored file, nothing behind the symlink)", got)
 	}
 }
@@ -263,7 +242,7 @@ func TestRegexQueryMatchesAsRegex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := paths(res.Hits); !equal(got, []string{"a.txt:1", "a.txt:2"}) {
+	if got := paths(res.Hits); !slices.Equal(got, []string{"a.txt:1", "a.txt:2"}) {
 		t.Errorf("hits = %v", got)
 	}
 }

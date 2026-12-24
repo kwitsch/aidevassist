@@ -57,11 +57,7 @@ func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) (files []Ch
 
 	names, err := g.list(ctx, dir, "--others", "--exclude-standard")
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
-		}
-
-		return nil, 0, err
+		return nil, 0, ended(ctx, err)
 	}
 
 	// A file that only left the index is still there: it is listed as untracked, not as deleted.
@@ -107,19 +103,13 @@ func (g ExecGit) CommittedLines(ctx context.Context, dir, base string) (head str
 	// file is listed too: that path did change.
 	names, err := g.runFor(ctx, trackedTimeout, dir, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", from, head, "--")
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
-		}
-
-		return "", nil, err
+		return "", nil, ended(ctx, err)
 	}
 
 	changes = map[string][]LineRange{}
 
-	for name := range strings.SplitSeq(names, "\x00") {
-		if name != "" {
-			changes[name] = nil
-		}
+	for _, name := range splitNUL(names) {
+		changes[name] = nil
 	}
 
 	// This one detects renames, so that a moved file has only its edited lines as ranges.
@@ -133,6 +123,16 @@ func (g ExecGit) CommittedLines(ctx context.Context, dir, base string) (head str
 	}
 
 	return head, changes, nil
+}
+
+// ended returns the error of ctx when it is done, err otherwise: a git that the context stopped
+// fails with an error of its own.
+func ended(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	return err
 }
 
 // commitOf resolves a caller's base to a commit id. The base stands behind --end-of-options, so it

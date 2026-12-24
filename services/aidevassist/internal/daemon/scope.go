@@ -94,3 +94,19 @@ func within(dir, path string) bool {
 
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
+
+// root returns the working tree a call works on (see resolveRoot) and adds the data classes of that
+// tree to eff: another tree brings its own marks. A broken project file there ends the call like one
+// in the session's tree.
+func (s *loadedConfig) root(ctx context.Context, eff *api.EffectiveConfig, scope api.Scope, root string) (string, error) {
+	resolved, err := resolveRoot(ctx, s.git, eff.Home, eff.CommonDir, scope, root)
+	if err != nil {
+		return "", err
+	}
+
+	if err := projcfg.AddRoot(eff, s.cfg, resolved); err != nil {
+		return "", err
+	}
+
+	return resolved, nil
+}

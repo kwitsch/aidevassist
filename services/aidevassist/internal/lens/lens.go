@@ -98,12 +98,15 @@ type Params struct {
 	verdicts map[string]verdict
 }
 
-// Run answers one valid lens. It returns the result and the time spent waiting for a slot in
-// milliseconds. A lens never fails the call: every problem becomes a status and a gap. A lens that
-// names a C3 file is refused, and no search looks into one.
+// Run answers one valid lens. It returns the result and how the run went. A lens never fails the
+// call: every problem becomes a status and a gap. A lens that names a C3 file is refused, and no
+// search looks into one.
 func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
 	if reason := namedSecret(p, l); reason != "" {
-		return api.LensResult{ID: l.ID, Kind: Resolve(l), Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(reason)}}, Stats{}
+		res := emptyResult(l.ID, Resolve(l))
+		res.Gaps = append(res.Gaps, clip(reason))
+
+		return res, Stats{}
 	}
 
 	e = e.withoutSecrets(p.Classes.C3)
@@ -125,13 +128,14 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		if r := recover(); r != nil {
 			log.Printf("lens %s: panic: %v\n%s", l.ID, r, debug.Stack())
 
-			result = api.LensResult{ID: l.ID, Kind: Resolve(l), Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{"internal error"}}
+			result = emptyResult(l.ID, Resolve(l))
+			result.Status, result.Gaps = api.LensError, append(result.Gaps, "internal error")
 		}
 	}()
 
 	start := time.Now()
 	kind := Resolve(l)
-	res := api.LensResult{ID: l.ID, Kind: kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
+	res := emptyResult(l.ID, kind)
 
 	finish := func(queueMs int64) (api.LensResult, Stats) {
 		res.Ms = time.Since(start).Milliseconds()
@@ -175,7 +179,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 			res = e.graphAfterLanguageServer(ctx, p, l, kind, res, &stats)
 		}
 
-		return finish(stats.QueueMs)
+		return finish(0)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
@@ -268,6 +272,12 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	return finish(queueMs)
 }
 
+// emptyResult is the result of a lens before any backend answered. Its lists are empty, not nil:
+// they are arrays in the JSON output.
+func emptyResult(id string, kind api.Kind) api.LensResult {
+	return api.LensResult{ID: id, Kind: kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
+}
+
 // spreadFactor is how many times the evidence limit the search reads, so that the evidence can
 // cover more files than the first noisy one.
 const spreadFactor = 4
@@ -337,10 +347,5 @@ func reason(err error, timeout time.Duration) string {
 	return err.Error()
 }
 
-func clip(s string) string {
-	if len(s) > api.MaxGapLength {
-		return s[:api.MaxGapLength]
-	}
-
-	return s
-}
+// clip cuts a gap to the length the output allows.
+func clip(s string) string { return clipTo(s, api.MaxGapLength) }

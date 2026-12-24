@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -55,11 +54,7 @@ func Resolve(ctx context.Context, cfg *config.Config, trust Trust, git ExecGit, 
 
 	var err error
 
-	if eff.Home, err = git.Toplevel(ctx, projectDir); err != nil {
-		return nil, err
-	}
-
-	if eff.CommonDir, err = git.CommonDir(ctx, projectDir); err != nil {
+	if eff.Home, eff.CommonDir, err = git.Repo(ctx, projectDir); err != nil {
 		return nil, err
 	}
 
@@ -199,14 +194,7 @@ type merger struct {
 }
 
 func (m *merger) apply(flat map[string]any) {
-	names := make([]string, 0, len(flat))
-	for name := range flat {
-		names = append(names, name)
-	}
-
-	sort.Strings(names)
-
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(flat)) {
 		k, ok := config.Lookup(name)
 
 		switch {
@@ -251,7 +239,7 @@ func (m *merger) merge(k config.Key, raw any) {
 		}
 	case config.Policy:
 		// A value that is no string is in no list: it is refused like a backend that is not allowed.
-		if backend, _ := v.(string); k.Name == "loop.backend" && !contains(m.cfg.Strings("loop.project_may_set"), backend) {
+		if backend, _ := v.(string); k.Name == "loop.backend" && !slices.Contains(m.cfg.Strings("loop.project_may_set"), backend) {
 			m.reject(k.Name, fmt.Sprintf("%q is not allowed by loop.project_may_set", v))
 
 			return
@@ -302,8 +290,4 @@ func (m *merger) isTrusted() bool {
 	}
 
 	return m.trusted
-}
-
-func contains(list []string, s string) bool {
-	return slices.Contains(list, s)
 }

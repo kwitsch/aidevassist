@@ -66,11 +66,16 @@ func (r *Runner) readOnlyArgs() []string {
 		args = append(args, "--model", r.Model)
 	}
 
-	if r.BudgetUSD > 0 {
-		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
+	return append(args, r.budgetArgs()...)
+}
+
+// budgetArgs caps the spend of a child, if the runner has a budget.
+func (r *Runner) budgetArgs() []string {
+	if r.BudgetUSD <= 0 {
+		return nil
 	}
 
-	return args
+	return []string{"--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64)}
 }
 
 // denyArgs are the rules that keep a child's file tools away from patterns relative to its working
@@ -104,13 +109,9 @@ func (r *Runner) Generate(ctx context.Context, root, input string, deny []string
 
 // generated reads the result text of a claude JSON envelope.
 func generated(raw []byte) (string, error) {
-	var env envelope
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
-		return "", errors.New("claude answered something other than JSON")
-	}
-
-	if env.IsError {
-		return "", errors.New("claude reported an error" + tail(env.Result))
+	env, err := open(raw)
+	if err != nil {
+		return "", err
 	}
 
 	if strings.TrimSpace(env.Result) == "" {
@@ -162,19 +163,43 @@ func prompt(task, query string) string {
 		"task: " + task + "\nquestion: " + query + "\n"
 }
 
+// envelope is the answer of `claude -p --output-format json`.
 type envelope struct {
-	IsError bool   `json:"is_error"`
-	Result  string `json:"result"`
+	IsError    bool            `json:"is_error"`
+	Result     string          `json:"result"`
+	Structured json.RawMessage `json:"structured_output"`
+	ModelUsage map[string]struct {
+		CostUSD float64 `json:"costUSD"`
+	} `json:"modelUsage"`
 }
 
-func parse(raw []byte) ([]Finding, error) {
+// open reads the envelope a child printed. One that reports an error is an error.
+func open(raw []byte) (envelope, error) {
 	var env envelope
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
-		return nil, errors.New("claude answered something other than JSON")
+		return env, errors.New("claude answered something other than JSON")
 	}
 
 	if env.IsError {
-		return nil, errors.New("claude reported an error:" + tail(env.Result))
+		return env, errors.New("claude reported an error" + tail(env.Result))
+	}
+
+	return env, nil
+}
+
+// structured is the structured_output of the envelope, nil when it holds none.
+func (e envelope) structured() json.RawMessage {
+	if len(e.Structured) == 0 || string(e.Structured) == "null" {
+		return nil
+	}
+
+	return e.Structured
+}
+
+func parse(raw []byte) ([]Finding, error) {
+	env, err := open(raw)
+	if err != nil {
+		return nil, err
 	}
 
 	start, end := strings.Index(env.Result, "{"), strings.LastIndex(env.Result, "}")

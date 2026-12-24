@@ -5,8 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,14 +69,7 @@ func trustList(store *trust.Store, stdout, stderr io.Writer) int {
 		return fail(stderr, "trust", err)
 	}
 
-	dirs := make([]string, 0, len(entries))
-	for dir := range entries {
-		dirs = append(dirs, dir)
-	}
-
-	sort.Strings(dirs)
-
-	for _, dir := range dirs {
+	for _, dir := range slices.Sorted(maps.Keys(entries)) {
 		e := entries[dir]
 		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", dir, e.SHA256, e.Time.UTC().Format(time.RFC3339), strings.Join(e.Keys, ","))
 	}

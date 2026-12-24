@@ -14,16 +14,9 @@ import (
 func fakeClaude(t *testing.T) (bin, log string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	bin, log = filepath.Join(dir, "claude"), filepath.Join(dir, "log")
 	answer := `{"result":"{\"findings\":[{\"path\":\"keep.txt\",\"line\":1,\"role\":\"entry\"}]}"}`
-	script := "#!/bin/sh\necho \"depth=$EXPLORE_DEPTH cwd=$(pwd)\" >> " + log + "\ncat >/dev/null\nprintf '%s' '" + answer + "'\n"
 
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	return bin, log
+	return scriptedClaude(t, "#!/bin/sh\necho \"depth=$EXPLORE_DEPTH cwd=$(pwd)\" >> LOG\ncat >/dev/null\nprintf '%s' '"+answer+"'\n")
 }
 
 func conceptConfig(bin, mode string) string {

@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -108,7 +109,7 @@ func LoadLenient(path string) (*Config, []Problem, error) {
 
 	var problems []Problem
 
-	for _, name := range sortedKeys(flat) {
+	for _, name := range slices.Sorted(maps.Keys(flat)) {
 		k, ok := Lookup(name)
 		if !ok {
 			problems = append(problems, Problem{Key: displayKey(name), Err: errors.New("unknown key")})
@@ -200,17 +201,6 @@ func flatten(prefix string, tree, flat map[string]any) {
 
 		flat[prefix+name] = v
 	}
-}
-
-func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
-
-	return keys
 }
 
 // Path returns the file this configuration was loaded from.

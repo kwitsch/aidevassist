@@ -75,7 +75,7 @@ func TestExploreUsesTheMarksOfASecondRoot(t *testing.T) {
 
 	writeFile(t, filepath.Join(other, ".aidevassist.toml"), "[data_classes]\nc9 = [\"vault\"]\n")
 
-	if code, e := in.refused(t, req); code != http.StatusUnprocessableEntity || e.Code != api.CodeConfig {
+	if code, e := in.failed(t, "/v1/explore", req); code != http.StatusUnprocessableEntity || e.Code != api.CodeConfig {
 		t.Errorf("unknown class: %d %+v, want 422 config", code, e)
 	}
 }
@@ -105,22 +105,12 @@ func remoteEndpoint(t *testing.T) (url string, bodies func() string) {
 		_ = json.Unmarshal(raw, &body)
 
 		if r.URL.Path == "/v1/embeddings" {
-			data := []any{}
-			for i := range body.Input {
-				data = append(data, map[string]any{"index": i, "embedding": []float64{1}})
-			}
-
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+			answerEmbeddings(w, body.Input)
 
 			return
 		}
 
-		answers := map[string]any{}
-		for id := range body.Questions {
-			answers[id] = map[string]any{"type": "noul", "noul": 0.9}
-		}
-
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "answers": answers})
+		answerNoul(w, "m", body.Questions, 0.9)
 	}))
 	t.Cleanup(srv.Close)
 

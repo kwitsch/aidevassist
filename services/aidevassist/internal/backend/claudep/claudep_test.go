@@ -93,6 +93,16 @@ func TestAskErrors(t *testing.T) {
 	}
 }
 
+// Ask words an error that claude reported like Generate, Structured and Consult do.
+func TestAskNamesTheErrorClaudeReported(t *testing.T) {
+	bin, _ := fake(t, `echo '{"is_error":true,"result":"rate limited"}'`)
+
+	_, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", nil)
+	if err == nil || err.Error() != "claude reported an error: rate limited" {
+		t.Fatalf("err = %v, want the reported error after one colon", err)
+	}
+}
+
 func TestAskMissingBinary(t *testing.T) {
 	if _, err := runner("/nonexistent/claude").Ask(context.Background(), t.TempDir(), "t", "q", nil); err == nil {
 		t.Fatal("want an error")

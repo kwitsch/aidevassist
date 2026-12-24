@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,33 @@ func planFixture(t *testing.T, name string) string {
 	}
 
 	return path
+}
+
+// flowCall runs a session command with input and checks its exit code. For a code other than 0 it
+// checks that the command printed nothing but a message with want, and reports false; for 0 it
+// returns the output.
+func flowCall(t *testing.T, command, input string, code int, want string) (stdout string, ok bool) {
+	t.Helper()
+	withStdin(t, input)
+
+	got, stdout, stderr := exec1(t, "flow", command)
+	if got != code {
+		t.Fatalf("exit code = %d, want %d, stderr = %q", got, code, stderr)
+	}
+
+	if code != 0 {
+		if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow "+command+": ") || !strings.Contains(stderr, want) {
+			t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, want)
+		}
+
+		return "", false
+	}
+
+	if stderr != "" {
+		t.Errorf("stderr = %q, want none", stderr)
+	}
+
+	return stdout, true
 }
 
 func TestFlowPlanLoad(t *testing.T) {
@@ -88,24 +116,14 @@ func TestFlowPlanLoad(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			withStdin(t, c.input)
-
-			code, stdout, stderr := exec1(t, "flow", "plan_load")
-			if code != c.code {
-				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
-			}
-
-			if c.code != 0 {
-				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow plan_load: ") || !strings.Contains(stderr, c.stderr) {
-					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.stderr)
-				}
-
+			stdout, ok := flowCall(t, "plan_load", c.input, c.code, c.stderr)
+			if !ok {
 				return
 			}
 
 			var out struct{ Status string }
-			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.status || stderr != "" {
-				t.Errorf("status = %q, want %q, err = %v, stderr = %q", out.Status, c.status, err, stderr)
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.status {
+				t.Errorf("status = %q, want %q, err = %v", out.Status, c.status, err)
 			}
 		})
 	}
@@ -157,6 +175,77 @@ func TestFlowReportsBrokenStreams(t *testing.T) {
 	}
 }
 
+// flowStub is the input of a session command that is valid when it names something.
+type flowStub struct {
+	Name string `json:"name"`
+}
+
+func (in flowStub) Check() error {
+	if in.Name == "" {
+		return errors.New("name is required")
+	}
+
+	return nil
+}
+
+func TestRunFlowCommand(t *testing.T) {
+	calls := 0
+	call := func(in flowStub) (map[string]string, error) {
+		calls++
+
+		if in.Name == "fail" {
+			return nil, errors.New("no result")
+		}
+
+		return map[string]string{"got": in.Name + " <&>"}, nil
+	}
+
+	cases := []struct {
+		name, input    string
+		code, calls    int
+		stdout, stderr string
+	}{
+		{"a result", `{"name":"x"}`, 0, 1, `{"got":"x <&>"}` + "\n", ""},
+		{"input of another command", `{"name":"x","more":1}`, exitUsage, 0, "",
+			"aidevassist flow stub: the input is not valid JSON for this command: json: unknown field \"more\"\n"},
+		{"input that Check refuses", `{}`, exitUsage, 0, "", "aidevassist flow stub: name is required\n"},
+		{"no result", `{"name":"fail"}`, exitFailure, 1, "", "aidevassist flow stub: no result\n"},
+	}
+
+	for _, c := range cases {
+		var stdout, stderr bytes.Buffer
+
+		calls = 0
+
+		code := runFlowCommand("stub", strings.NewReader(c.input), &stdout, &stderr, call)
+		if code != c.code || calls != c.calls || stdout.String() != c.stdout || stderr.String() != c.stderr {
+			t.Errorf("%s: exit code = %d, calls = %d, stdout = %q, stderr = %q, want %d, %d, %q, %q",
+				c.name, code, calls, stdout.String(), stderr.String(), c.code, c.calls, c.stdout, c.stderr)
+		}
+	}
+
+	var stderr bytes.Buffer
+
+	code := runFlowCommand("stub", strings.NewReader(`{"name":"x"}`), brokenWriter{}, &stderr, call)
+	if code != exitFailure || stderr.String() != "aidevassist flow stub: pipe closed\n" {
+		t.Errorf("broken stdout: exit code = %d, stderr = %q", code, stderr.String())
+	}
+}
+
+func TestHerePassesTheWorkingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	call := here(func(ctx context.Context, dir, in string) (string, error) { return dir + ": " + in, ctx.Err() })
+	if got, err := call("x"); err != nil || got != dir+": x" {
+		t.Errorf("result = %q, err = %v, want %q from an open context", got, err, dir+": x")
+	}
+}
+
 func TestHelpNamesFlow(t *testing.T) {
 	_, stdout, _ := exec1(t, "help")
 
@@ -181,15 +270,9 @@ func verifyRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	for _, args := range [][]string{
-		{"init", "-q", "-b", "main"},
-		{"add", "-A"},
-		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start"},
-	} {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	gitHere(t, "init", "-q", "-b", "main")
+	gitHere(t, "add", "-A")
+	gitHere(t, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
 
 	return root
 }
@@ -213,7 +296,8 @@ func verifyInput(t *testing.T, test string, more map[string]any) string {
 }
 
 func TestFlowVerify(t *testing.T) {
-	root := verifyRepo(t)
+	verifyRepo(t)
+
 	file := filepath.Join(t.TempDir(), "file")
 
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -246,24 +330,14 @@ func TestFlowVerify(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			withStdin(t, c.input)
-
-			code, stdout, stderr := exec1(t, "flow", "verify")
-			if code != c.code {
-				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
-			}
-
-			if c.code != 0 {
-				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow verify: ") || !strings.Contains(stderr, c.want) {
-					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.want)
-				}
-
+			stdout, ok := flowCall(t, "verify", c.input, c.code, c.want)
+			if !ok {
 				return
 			}
 
 			var out struct{ Status, Result string }
-			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want || stderr != "" {
-				t.Fatalf("stdout = %s, stderr = %q, err = %v, want status %q", stdout, stderr, err, c.want)
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want {
+				t.Fatalf("stdout = %s, err = %v, want status %q", stdout, err, c.want)
 			}
 
 			if !strings.Contains(stdout, "fmt <files> && true") && c.want != "blocked" {
@@ -280,8 +354,8 @@ func TestFlowVerify(t *testing.T) {
 		})
 	}
 
-	if out, err := exec.Command("git", "-C", root, "status", "--porcelain").Output(); err != nil || len(out) != 0 {
-		t.Errorf("status = %q, err = %v, want a clean tree", out, err)
+	if got := gitHere(t, "status", "--porcelain"); got != "" {
+		t.Errorf("status = %q, want a clean tree", got)
 	}
 }
 
@@ -306,20 +380,26 @@ func TestFlowVerifyBrokenStreams(t *testing.T) {
 	}
 }
 
-func TestFlowVerifySignal(t *testing.T) {
-	root := verifyRepo(t)
-	marker := filepath.Join(t.TempDir(), "marker")
-
-	// The marker exists only while the command runs, when the signal is already handled.
+// signalAt sends SIGTERM to the test process once marker exists. The exit code of the command that
+// runs then shows whether the signal arrived.
+func signalAt(marker string) {
 	go func() {
 		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			if _, err := os.Stat(marker); err == nil {
-				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // the exit code below shows a failure
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 
 				return
 			}
 		}
 	}()
+}
+
+func TestFlowVerifySignal(t *testing.T) {
+	root := verifyRepo(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+
+	// The marker exists only while the command runs, when the signal is already handled.
+	signalAt(marker)
 
 	withStdin(t, verifyInput(t, "echo x >> a.txt; echo > "+marker+"; sleep 60", map[string]any{"timeout_ms": 30_000}))
 
@@ -398,8 +478,6 @@ func ciCheckout(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	head := ""
-
 	for _, args := range [][]string{
 		{"init", "-q", "--bare", bare},
 		{"push", "-q", bare, "main"},
@@ -407,14 +485,8 @@ func ciCheckout(t *testing.T) string {
 		{"remote", "add", "origin", "git@github.com:owner/repo.git"},
 		{"config", "ssh.variant", "simple"},
 		{"config", "core.sshCommand", ssh},
-		{"rev-parse", "HEAD"},
 	} {
-		out, err := exec.Command("git", args...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-
-		head = strings.TrimSpace(string(out))
+		gitHere(t, args...)
 	}
 
 	putOnPath(t, "gh", fmt.Sprintf(`#!/bin/sh
@@ -427,7 +499,7 @@ case "$last" in
 */logs) printf 'a && b\n##[error]exit code 1\n' ;;
 *) echo "unexpected path $last" >&2; exit 1 ;;
 esac
-`, head))
+`, gitHere(t, "rev-parse", "HEAD")))
 
 	return root
 }
@@ -464,24 +536,14 @@ func TestFlowCI(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			withStdin(t, c.input)
-
-			code, stdout, stderr := exec1(t, "flow", "ci")
-			if code != c.code {
-				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
-			}
-
-			if c.code != 0 {
-				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow ci: ") || !strings.Contains(stderr, c.want) {
-					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.want)
-				}
-
+			stdout, ok := flowCall(t, "ci", c.input, c.code, c.want)
+			if !ok {
 				return
 			}
 
 			var out ciOutput
-			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want || stderr != "" {
-				t.Fatalf("stdout = %s, stderr = %q, err = %v, want status %q", stdout, stderr, err, c.want)
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want {
+				t.Fatalf("stdout = %s, err = %v, want status %q", stdout, err, c.want)
 			}
 
 			if c.want == "blocked" && !strings.HasPrefix(out.Detail, "not pushed") {
@@ -540,6 +602,19 @@ echo '{"is_error":false,"result":"","structured_output":{"answers":{"q0":{"type"
 	}
 }
 
+// noCheckout returns a directory that is no checkout: git stops at its .git file instead of finding
+// a repository above the temp directory.
+func noCheckout(t *testing.T) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
+}
+
 func TestFlowCIWithoutAResult(t *testing.T) {
 	ciCheckout(t)
 
@@ -557,13 +632,7 @@ func TestFlowCIWithoutAResult(t *testing.T) {
 		t.Errorf("a usage error must not read stdin: exit code = %d, stderr = %q", code, stderr.String())
 	}
 
-	// git stops at this file instead of finding a repository above the temp directory.
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /missing\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Chdir(dir)
+	t.Chdir(noCheckout(t))
 	withStdin(t, input)
 
 	if code, stdout, stderr := exec1(t, "flow", "ci"); code != exitFailure || stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow ci: not a git repository") {
@@ -578,15 +647,7 @@ func TestFlowCISignal(t *testing.T) {
 	putOnPath(t, "gh", "#!/bin/sh\necho > '"+marker+"'\nexec sleep 60\n")
 
 	// The marker exists only while gh runs, when the signal is already handled.
-	go func() {
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if _, err := os.Stat(marker); err == nil {
-				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // the exit code below shows a failure
-
-				return
-			}
-		}
-	}()
+	signalAt(marker)
 
 	withStdin(t, `{"branch":"main"}`)
 
@@ -674,24 +735,14 @@ func TestFlowMerge(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			withStdin(t, c.input)
-
-			code, stdout, stderr := exec1(t, "flow", "merge")
-			if code != c.code {
-				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
-			}
-
-			if c.code != 0 {
-				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow merge: ") || !strings.Contains(stderr, c.want) {
-					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.want)
-				}
-
+			stdout, ok := flowCall(t, "merge", c.input, c.code, c.want)
+			if !ok {
 				return
 			}
 
 			var out struct{ Status string }
-			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want || stderr != "" {
-				t.Errorf("stdout = %s, stderr = %q, err = %v, want status %q", stdout, stderr, err, c.want)
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want {
+				t.Errorf("stdout = %s, err = %v, want status %q", stdout, err, c.want)
 			}
 
 			if strings.Count(stdout, "\n") != 1 {
@@ -734,13 +785,7 @@ func TestFlowMergeWithoutAResult(t *testing.T) {
 		t.Errorf("last commit = %q, want the merge to stay", got)
 	}
 
-	// git stops at this file instead of finding a repository above the temp directory.
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /missing\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Chdir(dir)
+	t.Chdir(noCheckout(t))
 	withStdin(t, input)
 
 	if code, stdout, stderr := exec1(t, "flow", "merge"); code != exitFailure || stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow merge: not a git repository") {
@@ -762,15 +807,7 @@ func TestFlowMergeSignal(t *testing.T) {
 	}
 
 	// The marker exists only while the hook runs, when the signal is already handled.
-	go func() {
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if _, err := os.Stat(marker); err == nil {
-				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // the exit code below shows a failure
-
-				return
-			}
-		}
-	}()
+	signalAt(marker)
 
 	withStdin(t, mergeInput("main", "clean", clean))
 

@@ -88,6 +88,14 @@ func TestBinaryChecks(t *testing.T) {
 		t.Errorf("missing: %+v", c)
 	}
 
+	// Only the first line counts, without the carriage return of a CRLF line end.
+	crlf := filepath.Join(dir, "crlf")
+	_ = os.WriteFile(crlf, []byte("#!/bin/sh\nprintf 'tool 9\\r\\nsecond\\r\\n'\n"), 0o700)
+
+	if c := checkBinary(context.Background(), "x", crlf); c != (Check{"x", OK, crlf + ": tool 9"}) {
+		t.Errorf("CRLF: %+v", c)
+	}
+
 	// A binary that does not know --version is present, not failing.
 	noVer := filepath.Join(dir, "nover")
 	_ = os.WriteFile(noVer, []byte("#!/bin/sh\nexit 2\n"), 0o700)
@@ -146,13 +154,7 @@ func runAgainstDaemon(t *testing.T, text string) Report {
 	t.Cleanup(func() { stop(); <-done })
 
 	cbmBin, _ := cbmtest.Binary(t, map[string]any{})
-	cfgPath := filepath.Join(dir, "c.toml")
-	_ = os.WriteFile(cfgPath, []byte("[explore.bin]\ncbm = \""+cbmBin+"\"\n"), 0o600)
-
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadTestConfig(t, "[explore.bin]\ncbm = \""+cbmBin+"\"\n")
 
 	rg, _ := exec.LookPath("rg")
 	if rg == "" {
@@ -233,28 +235,14 @@ func TestRunWithoutDaemon(t *testing.T) {
 	}
 }
 
-// fakeNPX writes an npx stand-in that records its arguments and npm_config_offline, then runs body.
+// fakeNPX returns a configuration with an npx stand-in that records its arguments and
+// npm_config_offline in log, then runs body.
 func fakeNPX(t *testing.T, body string) (cfg *config.Config, log string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	bin, log := filepath.Join(dir, "npx"), filepath.Join(dir, "log")
+	log = filepath.Join(t.TempDir(), "log")
 
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"offline=$npm_config_offline $*\" >>'"+log+"'\n"+body+"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	path := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(path, []byte("[explore.bin]\nnpx = \""+bin+"\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return cfg, log
+	return stubBinaries(t, map[string]string{"npx": "echo \"offline=$npm_config_offline $*\" >>'" + log + "'\n" + body}), log
 }
 
 func TestLanguageServerCache(t *testing.T) {
@@ -277,13 +265,7 @@ func TestLanguageServerCache(t *testing.T) {
 }
 
 func TestLanguageServerCacheWithoutNPX(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	_ = os.WriteFile(path, []byte("[explore.bin]\nnpx = \"/nonexistent/npx\"\n"), 0o600)
-
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadTestConfig(t, "[explore.bin]\nnpx = \"/nonexistent/npx\"\n")
 
 	if c := checkServerCache(context.Background(), cfg, lsp.TypeScript); c.Status != Skip {
 		t.Errorf("without npx: %+v", c)
@@ -321,18 +303,19 @@ func stubBinaries(t *testing.T, scripts map[string]string) *config.Config {
 	t.Helper()
 
 	dir := t.TempDir()
-	toml := "[explore.bin]\n"
 
-	var tomlSb326 strings.Builder
+	var toml strings.Builder
+
+	toml.WriteString("[explore.bin]\n")
+
 	for key, script := range scripts {
 		bin := filepath.Join(dir, key)
 		writeTestFile(t, bin, "#!/bin/sh\n"+script+"\n", 0o700)
 
-		tomlSb326.WriteString(key + " = \"" + bin + "\"\n")
+		toml.WriteString(key + " = \"" + bin + "\"\n")
 	}
-	toml += tomlSb326.String()
 
-	return loadTestConfig(t, toml)
+	return loadTestConfig(t, toml.String())
 }
 
 // goStub is a go that appends its arguments and environment to log, answers `go env GOMODCACHE` with
@@ -702,34 +685,23 @@ func TestRealGoWithoutTheNeededToolchain(t *testing.T) {
 
 func TestAdviseCheck(t *testing.T) {
 	dir := t.TempDir()
-	load := func(toml string) *config.Config {
-		path := filepath.Join(dir, "c.toml")
-		_ = os.WriteFile(path, []byte(toml), 0o600)
-
-		cfg, err := config.Load(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		return cfg
-	}
 
 	if c := checkAdvise(config.Defaults()); c.Status != Skip || !strings.Contains(c.Detail, "config set advise.mode") {
 		t.Errorf("off: %+v", c)
 	}
 
-	if c := checkAdvise(load("[advise]\nmode = \"brief\"\n")); c.Status != OK || !strings.Contains(c.Detail, "auto") {
+	if c := checkAdvise(loadTestConfig(t, "[advise]\nmode = \"brief\"\n")); c.Status != OK || !strings.Contains(c.Detail, "auto") {
 		t.Errorf("brief: %+v", c)
 	}
 
 	full := "[advise]\nmode = \"full\"\n[advise.full]\nconfig_dir = \"" + dir + "\"\n"
-	if c := checkAdvise(load(full)); c.Status != Warn {
+	if c := checkAdvise(loadTestConfig(t, full)); c.Status != Warn {
 		t.Errorf("full without transcripts: %+v", c)
 	}
 
 	_ = os.Mkdir(filepath.Join(dir, "projects"), 0o700)
 
-	if c := checkAdvise(load(full)); c.Status != OK {
+	if c := checkAdvise(loadTestConfig(t, full)); c.Status != OK {
 		t.Errorf("full: %+v", c)
 	}
 }
@@ -749,15 +721,7 @@ func TestDecideEgressCheck(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "c.toml")
-			if err := os.WriteFile(path, []byte("[decide]\n"+c.toml), 0o600); err != nil {
-				t.Fatal(err)
-			}
-
-			cfg, err := config.Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			cfg := loadTestConfig(t, "[decide]\n"+c.toml)
 
 			// The exact detail also shows that the endpoint host is not printed.
 			if got, want := checkDecideEgress(cfg), (Check{"decide.egress", c.status, c.detail}); got != want {
@@ -772,15 +736,7 @@ func TestLoopCheck(t *testing.T) {
 		t.Errorf("default: %+v, want %+v", got, want)
 	}
 
-	path := filepath.Join(t.TempDir(), "c.toml")
-	if err := os.WriteFile(path, []byte("[loop]\nbackend = \"route\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := loadTestConfig(t, "[loop]\nbackend = \"route\"\n")
 
 	want := Check{"loop", OK, "backend route: summarize, draft and run_task hand the work back to the session"}
 	if got := checkLoop(cfg); got != want {

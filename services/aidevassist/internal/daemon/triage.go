@@ -46,14 +46,8 @@ func (d *Daemon) handleTriage(w http.ResponseWriter, r *http.Request) {
 // triage reads the state of the root and says where each finding lies. A failed git command ends the
 // call: a partial answer could call a changed file outside.
 func triage(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, in api.TriageInput) (*api.TriageOutput, error) {
-	git := projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}
-
-	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, scope, in.Root)
+	root, err := state.root(ctx, eff, scope, in.Root)
 	if err != nil {
-		return nil, err
-	}
-
-	if err := projcfg.AddRoot(eff, state.cfg, root); err != nil {
 		return nil, err
 	}
 
@@ -61,7 +55,7 @@ func triage(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, 
 		return nil, err
 	}
 
-	head, changes, err := git.CommittedLines(ctx, root, in.Base)
+	head, changes, err := state.git.CommittedLines(ctx, root, in.Base)
 	if errors.Is(err, projcfg.ErrNoCommit) || errors.Is(err, projcfg.ErrNoMergeBase) {
 		return nil, badRequest("%v: %q", err, in.Base)
 	}
@@ -70,7 +64,7 @@ func triage(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, 
 		return nil, err
 	}
 
-	clean, branch, err := git.TreeState(ctx, root)
+	clean, branch, err := state.git.TreeState(ctx, root)
 	if err != nil {
 		return nil, err
 	}

@@ -16,9 +16,10 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// generateFake writes a claude stand-in into its own directory: it records every argument on its
-// own line (file args), its working directory, EXPLORE_DEPTH, the decision marker and CLAUDECODE
-// (file log) and its stdin (file stdin), then runs body.
+// generateFake writes a claude stand-in into its own directory, for every call but Ask: it records
+// every argument on its own line (file args), its working directory, the number of entries there,
+// EXPLORE_DEPTH, the decision marker, CLAUDECODE and the advisor switch (file log) and its stdin
+// (file stdin), then runs body.
 func generateFake(t *testing.T, body string) (bin, dir string) {
 	t.Helper()
 
@@ -26,7 +27,7 @@ func generateFake(t *testing.T, body string) (bin, dir string) {
 	bin = filepath.Join(dir, "claude")
 	script := "#!/bin/sh\n" +
 		"for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > " + shQuote(filepath.Join(dir, "args")) + "\n" +
-		"{ echo \"cwd=$(pwd)\"; echo \"depth=$EXPLORE_DEPTH\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; echo \"noadvisor=$CLAUDE_CODE_DISABLE_ADVISOR_TOOL\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
+		"{ echo \"cwd=$(pwd)\"; echo \"entries=$(ls -A | wc -l | tr -d ' ')\"; echo \"depth=$EXPLORE_DEPTH\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; echo \"noadvisor=$CLAUDE_CODE_DISABLE_ADVISOR_TOOL\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
 		"cat > " + shQuote(filepath.Join(dir, "stdin")) + "\n" +
 		body + "\n"
 

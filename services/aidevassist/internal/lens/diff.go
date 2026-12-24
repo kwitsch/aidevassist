@@ -116,9 +116,7 @@ func labelPattern(name string) *regexp.Regexp {
 // symbolName returns the name of an outline label, or "" when it has none.
 func symbolName(label, rel string) string {
 	pattern := codeLabel
-
-	switch strings.ToLower(filepath.Ext(rel)) {
-	case ".sh", ".bash", ".bats":
+	if shellFile(rel) {
 		pattern = shellLabel
 	}
 
@@ -504,7 +502,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 		e.traceSymbols(ctx, p, l, syms, &h, &res, st)
 		e.searchSymbols(ctx, p, l, &h, &res)
 
-		res = e.finishDiff(ctx, p, l, h, res, st)
+		res = finishDiff(p, h, res)
 		partial = partial || len(h.unknown) > 0 || h.graphErr != nil
 	} else if ctx.Err() != nil {
 		res.Status = api.LensError
@@ -634,7 +632,7 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out rg.Result) {
 
 // finishDiff merges the hits, applies the evidence limit and the token budget and names what they
 // cut. Env.Run applies the token budget again, which changes nothing then.
-func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, res api.LensResult, st *Stats) api.LensResult {
+func finishDiff(p Params, h diffHits, res api.LensResult) api.LensResult {
 	found := mergeHits(h.graph, h.mentions)
 
 	// Without any hit a graph failure says more than "no result".
@@ -661,7 +659,7 @@ func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, 
 
 	if h.graphErr != nil {
 		if len(res.Evidence) == 0 {
-			res = e.graphFailed(ctx, p, l, api.KindImpact, res, st, h.graphErr, "", false)
+			res = graphGap(res, p, h.graphErr, "")
 		} else {
 			res.Gaps = append(res.Gaps, clip("code graph unavailable: "+shortCause(h.graphErr, p.Timeout)))
 		}

@@ -1,14 +1,12 @@
 package claudep
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -45,11 +43,7 @@ func (r *Runner) structuredArgs(system string, schema []byte) []string {
 		args = append(args, "--model", r.Model)
 	}
 
-	if r.BudgetUSD > 0 {
-		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
-	}
-
-	return args
+	return append(args, r.budgetArgs()...)
 }
 
 // decideEnv is base without CLAUDECODE and with the decision child marker.
@@ -69,23 +63,15 @@ func decideEnv(base []string) []string {
 
 // structuredOutput reads the structured_output of a claude JSON envelope.
 func structuredOutput(raw []byte) (json.RawMessage, error) {
-	var env struct {
-		IsError          bool            `json:"is_error"`
-		Result           string          `json:"result"`
-		StructuredOutput json.RawMessage `json:"structured_output"`
+	env, err := open(raw)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
-		return nil, errors.New("claude answered something other than JSON")
-	}
-
-	if env.IsError {
-		return nil, errors.New("claude reported an error" + tail(env.Result))
-	}
-
-	if len(env.StructuredOutput) == 0 || string(env.StructuredOutput) == "null" {
+	out := env.structured()
+	if out == nil {
 		return nil, errors.New("claude's answer holds no structured_output")
 	}
 
-	return env.StructuredOutput, nil
+	return out, nil
 }

@@ -3,6 +3,7 @@ package lsptest
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,16 +15,26 @@ import (
 func Binary(t *testing.T) string {
 	t.Helper()
 
-	_, file, _, _ := runtime.Caller(0)
-	src := filepath.Join(filepath.Dir(filepath.Dir(file)), "fakelsp")
-	out := filepath.Join(t.TempDir(), "fakelsp")
-
-	cmd := exec.Command("go", "build", "-o", out, src)
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build fakelsp: %v\n%s", err, msg)
+	out, err := Build(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	return out
+}
+
+// Build builds cmd fakelsp into dir and returns its path. A TestMain that builds the server once
+// for its package calls it; a single test uses Binary.
+func Build(dir string) (string, error) {
+	_, file, _, _ := runtime.Caller(0)
+	src := filepath.Join(filepath.Dir(filepath.Dir(file)), "fakelsp")
+	out := filepath.Join(dir, "fakelsp")
+
+	if msg, err := exec.Command("go", "build", "-o", out, src).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build fakelsp: %w\n%s", err, msg)
+	}
+
+	return out, nil
 }
 
 // Script writes a script for the fake server and returns the environment that selects it, plus the

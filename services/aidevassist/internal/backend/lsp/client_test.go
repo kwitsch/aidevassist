@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +16,24 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp/lsptest"
 )
+
+// fakeServer is the scripted language server, built once for all tests of the package.
+var fakeServer string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "aidevassist-fakelsp-")
+	if err != nil {
+		panic(err)
+	}
+
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	if fakeServer, err = lsptest.Build(dir); err != nil {
+		panic(err)
+	}
+
+	m.Run()
+}
 
 type logged struct {
 	Method string          `json:"method"`
@@ -69,12 +86,10 @@ func startFake(t *testing.T, script map[string]any, mutate func(*lsp.Spec)) (*ls
 	t.Helper()
 
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "a.ts"), []byte("export function é() {}\nconst x = é();\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(root, "a.ts"), "export function é() {}\nconst x = é();\n")
 
 	env, logPath := lsptest.Script(t, script)
-	spec := lsp.Spec{Bin: lsptest.Binary(t), Args: []string{"--stdio"}, Root: root, Env: env, MaxOpenDocs: 8, StopGrace: time.Second}
+	spec := lsp.Spec{Bin: fakeServer, Args: []string{"--stdio"}, Root: root, Env: env, MaxOpenDocs: 8, StopGrace: time.Second}
 
 	if mutate != nil {
 		mutate(&spec)
@@ -206,9 +221,7 @@ func TestUnchangedDocumentIsOpenedOnceChangedOneIsSynced(t *testing.T) {
 		t.Fatalf("%d didOpen for an unchanged file, want 1", n)
 	}
 
-	if err := os.WriteFile(path, []byte("// changed and longer\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(t, path, "// changed and longer\n")
 
 	if _, err := c.Implementation(context.Background(), pos); err != nil {
 		t.Fatal(err)
@@ -225,9 +238,7 @@ func TestOpenDocumentsAreCapped(t *testing.T) {
 
 	for _, name := range []string{"1.ts", "2.ts", "3.ts"} {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		write(t, path, "x\n")
 
 		if _, err := c.Definition(context.Background(), lsp.Position{Path: path}); err != nil {
 			t.Fatal(err)
@@ -320,7 +331,7 @@ func TestNoCallHierarchyItemMeansNoCalls(t *testing.T) {
 
 func TestStartFailures(t *testing.T) {
 	env, _ := lsptest.Script(t, map[string]any{"failInit": true})
-	bin := lsptest.Binary(t)
+	bin := fakeServer
 
 	if _, err := lsp.Start(context.Background(), lsp.Spec{Bin: bin, Root: t.TempDir(), Env: env, StopGrace: time.Second}); err == nil || !strings.Contains(err.Error(), "init failed on purpose") {
 		t.Errorf("failing initialize: err = %v", err)
@@ -370,16 +381,8 @@ func TestStopEndsTheWholeProcessGroup(t *testing.T) {
 
 	c.Stop()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) != nil {
-			return
-		}
-
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	t.Error("the grandchild survived Stop")
+	// The grandchild must not survive Stop.
+	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
 }
 
 func TestRequestsWaitForTheServerToFinishLoadingAfterAFreshOpen(t *testing.T) {
@@ -419,7 +422,7 @@ func TestWaitingForLoadingEndsWithTheContext(t *testing.T) {
 }
 
 func TestStartRunsTheProgramThatTheLocateCommandPrints(t *testing.T) {
-	bin := lsptest.Binary(t)
+	bin := fakeServer
 	root := t.TempDir()
 	seen := filepath.Join(t.TempDir(), "seen")
 	locate := func(script string) lsp.Spec {
@@ -487,15 +490,22 @@ func TestStartEndsALocateCommandWithTheContext(t *testing.T) {
 	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
 }
 
-// The caller's other variables stay out: they could name another npm or Go cache than the daemon's.
-func TestEnvironIsPathHomeAndTheExtraEntries(t *testing.T) {
-	t.Setenv("PATH", "/usr/bin:/bin")
-	t.Setenv("HOME", "/home/tester")
+// The server gets PATH, HOME and the entries of its spec, in this order, and nothing else of the
+// caller: another variable could name another npm or Go cache than the daemon's.
+func TestServerEnvironmentIsPathHomeAndTheSpecsEntries(t *testing.T) {
 	t.Setenv("npm_config_cache", "/elsewhere")
 
-	want := []string{"PATH=/usr/bin:/bin", "HOME=/home/tester", "PATH=/opt/go/bin", "A=b"}
-	if got := lsp.Environ([]string{"PATH=/opt/go/bin", "A=b"}); !slices.Equal(got, want) {
-		t.Errorf("Environ = %q, want %q", got, want)
+	c, _, _ := startFake(t, map[string]any{}, nil)
+
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", c.PID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	if len(got) != 4 || got[0] != "PATH="+os.Getenv("PATH") || got[1] != "HOME="+os.Getenv("HOME") ||
+		!strings.HasPrefix(got[2], "FAKE_LSP_SCRIPT=") || !strings.HasPrefix(got[3], "FAKE_LSP_LOG=") {
+		t.Errorf("environment = %q, want PATH, HOME and the two entries of the spec", got)
 	}
 }
 

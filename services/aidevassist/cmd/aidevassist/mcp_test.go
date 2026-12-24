@@ -49,15 +49,37 @@ func mcpSession(t *testing.T, socket, project string) *mcp.ClientSession {
 	return session
 }
 
-func callExplore(t *testing.T, s *mcp.ClientSession, args map[string]any) *mcp.CallToolResult {
+// callTool calls a tool of the session; the result can still be a tool error.
+func callTool(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
 	t.Helper()
 
-	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "explore", Arguments: args})
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	return res
+}
+
+// structured decodes the structured content of a tool call that must have succeeded into out and
+// returns it as JSON.
+func structured(t *testing.T, res *mcp.CallToolResult, out any) []byte {
+	t.Helper()
+
+	if res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	raw, err := json.Marshal(res.StructuredContent)
+	if err == nil {
+		err = json.Unmarshal(raw, out)
+	}
+
+	if err != nil {
+		t.Fatalf("structured content %s: %v", raw, err)
+	}
+
+	return raw
 }
 
 func lensArgs(extra map[string]any) map[string]any {
@@ -76,17 +98,9 @@ func TestMCPExploreThroughTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := callExplore(t, mcpSession(t, socket, repo), lensArgs(nil))
-	if res.IsError {
-		t.Fatalf("tool error: %+v", res.Content)
-	}
-
 	var out api.ExploreOutput
 
-	raw, _ := json.Marshal(res.StructuredContent)
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatal(err)
-	}
+	raw := structured(t, callTool(t, mcpSession(t, socket, repo), front.ToolName, lensArgs(nil)), &out)
 
 	if out.Root != resolved || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
 		t.Errorf("output = %s, want root %s and a result for l1", raw, resolved)
@@ -97,7 +111,7 @@ func TestMCPForeignRootIsAScopeError(t *testing.T) {
 	socket := startDaemon(t)
 	repo, foreign := gitRepo(t, ""), gitRepo(t, "")
 
-	res := callExplore(t, mcpSession(t, socket, repo), lensArgs(map[string]any{"root": foreign}))
+	res := callTool(t, mcpSession(t, socket, repo), front.ToolName, lensArgs(map[string]any{"root": foreign}))
 	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "scope") {
 		t.Errorf("result = %+v, want a tool error with code scope", res)
 	}
@@ -106,7 +120,7 @@ func TestMCPForeignRootIsAScopeError(t *testing.T) {
 func TestMCPWithoutDaemonIsAToolErrorWithAHint(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "none.sock")
 
-	res := callExplore(t, mcpSession(t, socket, gitRepo(t, "")), lensArgs(nil))
+	res := callTool(t, mcpSession(t, socket, gitRepo(t, "")), front.ToolName, lensArgs(nil))
 	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "systemctl --user status aidevassist.socket") {
 		t.Errorf("result = %+v, want a tool error with the systemd hint", res)
 	}
@@ -125,20 +139,11 @@ func TestMCPGateThroughTheDaemon(t *testing.T) {
 
 	s := mcpSession(t, socket, gitRepo(t, ""))
 
-	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "gate", Arguments: map[string]any{"question": "Is this ok?", "text": "GOOD"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if res.IsError {
-		t.Fatalf("tool error: %+v", res.Content)
-	}
-
 	var out api.GateOutput
 
-	raw, _ := json.Marshal(res.StructuredContent)
-	if err := json.Unmarshal(raw, &out); err != nil || out.Verdict != api.VerdictAccept || out.Model != "claude-haiku-5-5" {
-		t.Errorf("output = %s (%v), want accept from the claude decision model", raw, err)
+	raw := structured(t, callTool(t, s, front.GateTool, map[string]any{"question": "Is this ok?", "text": "GOOD"}), &out)
+	if out.Verdict != api.VerdictAccept || out.Model != "claude-haiku-5-5" {
+		t.Errorf("output = %s, want accept from the claude decision model", raw)
 	}
 }
 
@@ -149,20 +154,11 @@ func TestMCPSizeThroughTheDaemon(t *testing.T) {
 
 	s := mcpSession(t, socket, gitRepo(t, ""))
 
-	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "size", Arguments: map[string]any{"task": "Add a --json flag to the status command"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if res.IsError {
-		t.Fatalf("tool error: %+v", res.Content)
-	}
-
 	var out api.SizeOutput
 
-	raw, _ := json.Marshal(res.StructuredContent)
-	if err := json.Unmarshal(raw, &out); err != nil || out.Size != "M" || out.P != 0.75 || !out.Confident || out.Scale != api.ScaleTask || out.Model != "claude-haiku-5-5" {
-		t.Errorf("output = %s (%v), want M from the claude decision model", raw, err)
+	raw := structured(t, callTool(t, s, front.SizeTool, map[string]any{"task": "Add a --json flag to the status command"}), &out)
+	if out.Size != "M" || out.P != 0.75 || !out.Confident || out.Scale != api.ScaleTask || out.Model != "claude-haiku-5-5" {
+		t.Errorf("output = %s, want M from the claude decision model", raw)
 	}
 }
 
@@ -176,21 +172,7 @@ func TestMCPTriageThroughTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := mcpSession(t, socket, repo).CallTool(context.Background(), &mcp.CallToolParams{Name: front.TriageTool, Arguments: args})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if res.IsError {
-		t.Fatalf("tool error: %+v", res.Content)
-	}
-
-	raw, err := json.Marshal(res.StructuredContent)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	wantTriage(t, repo, raw)
+	wantTriage(t, repo, structured(t, callTool(t, mcpSession(t, socket, repo), front.TriageTool, args), new(api.TriageOutput)))
 }
 
 // A session learns the catalog from the tool descriptions, also while the daemon is down.
@@ -242,28 +224,17 @@ func TestMCPRunTaskHandsTheTaskBack(t *testing.T) {
 		t.Fatalf("run_task tool = %+v, want it listed, neither readOnly nor idempotent", tool)
 	}
 
-	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "run_task", Arguments: map[string]any{"instructions": "add a test"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if res.IsError {
-		t.Fatalf("tool error: %+v", res.Content)
-	}
+	task := map[string]any{"instructions": "add a test"}
 
 	var out api.LoopOutput
 
-	raw, _ := json.Marshal(res.StructuredContent)
-	if err := json.Unmarshal(raw, &out); err != nil || out.Backend != "claude_p" || out.Route != "claude" || out.Reason != "subagent" || out.Path != "" || out.Bytes != 0 {
-		t.Errorf("output = %s (%v), want the subagent route", raw, err)
+	raw := structured(t, callTool(t, s, front.RunTaskTool, task), &out)
+	if out.Backend != "claude_p" || out.Route != "claude" || out.Reason != "subagent" || out.Path != "" || out.Bytes != 0 {
+		t.Errorf("output = %s, want the subagent route", raw)
 	}
 
 	// The wrapper's session identity reaches the daemon: the same task is refused the second time.
-	again, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "run_task", Arguments: map[string]any{"instructions": "add a test"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	again := callTool(t, s, front.RunTaskTool, task)
 	if !again.IsError || !strings.Contains(again.Content[0].(*mcp.TextContent).Text, "already handed back") {
 		t.Errorf("repeat = %+v, want a tool error that refuses it", again.Content)
 	}

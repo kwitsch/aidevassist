@@ -43,19 +43,27 @@ func repoWithCommit(t *testing.T) string {
 	return dir
 }
 
-// post sends body to POST path and decodes the answer into out.
+// bodyBytes is the body of a request: raw bytes as they are, any other value as JSON.
+func bodyBytes(t *testing.T, body any) []byte {
+	t.Helper()
+
+	if data, ok := body.([]byte); ok {
+		return data
+	}
+
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return data
+}
+
+// post sends body (a value or raw bytes) to POST path and decodes the answer into out.
 func (in *instance) post(t *testing.T, path string, body, out any) int {
 	t.Helper()
 
-	data, ok := body.([]byte)
-	if !ok {
-		var err error
-		if data, err = json.Marshal(body); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	resp, err := in.client.Post("http://daemon"+path, "application/json", bytes.NewReader(data))
+	resp, err := in.client.Post("http://daemon"+path, "application/json", bytes.NewReader(bodyBytes(t, body)))
 	if err != nil {
 		t.Fatalf("POST %s: %v", path, err)
 	}
@@ -77,17 +85,6 @@ func request(projectDir, root string, lenses ...api.Lens) api.ExploreRequest {
 		Scope: api.Scope{ProjectDir: projectDir, Client: api.ClientCLI},
 		Input: api.ExploreInput{Root: root, Task: "find a", Lenses: lenses},
 	}
-}
-
-// refused posts a request that must fail and returns its status and error.
-func (in *instance) refused(t *testing.T, req any) (int, api.Error) {
-	t.Helper()
-
-	var body api.ErrorBody
-
-	code := in.post(t, "/v1/explore", req, &body)
-
-	return code, body.Error
 }
 
 func TestExploreDefaultsToTheSessionRepository(t *testing.T) {
@@ -159,7 +156,7 @@ func TestExploreScope(t *testing.T) {
 		t.Errorf("main checkout from worktree: status %d, root %q; want 200 and %s", code, out.Root, repo)
 	}
 
-	if code, err := in.refused(t, request(repo, foreign)); code != http.StatusForbidden || err.Code != api.CodeScope {
+	if code, err := in.failed(t, "/v1/explore", request(repo, foreign)); code != http.StatusForbidden || err.Code != api.CodeScope {
 		t.Errorf("foreign repository: status %d, error %+v; want 403 and code scope", code, err)
 	}
 
@@ -172,12 +169,12 @@ func TestExploreScope(t *testing.T) {
 	}
 
 	extra.Scope.ExtraDirs = []string{filepath.Join(foreign, "missing")}
-	if code, err := in.refused(t, extra); code != http.StatusForbidden || err.Code != api.CodeScope {
+	if code, err := in.failed(t, "/v1/explore", extra); code != http.StatusForbidden || err.Code != api.CodeScope {
 		t.Errorf("extra directory that does not contain the root: status %d, error %+v; want 403", code, err)
 	}
 
 	for name, root := range map[string]string{"subdirectory": nested, "relative": "nested", "missing": filepath.Join(repo, "nope"), "no repository": t.TempDir()} {
-		if code, err := in.refused(t, request(repo, root)); code != http.StatusBadRequest || err.Code != api.CodeBadRequest {
+		if code, err := in.failed(t, "/v1/explore", request(repo, root)); code != http.StatusBadRequest || err.Code != api.CodeBadRequest {
 			t.Errorf("%s as root: status %d, error %+v; want 400", name, code, err)
 		}
 	}
@@ -198,10 +195,12 @@ func TestExploreRejectsUnusableCalls(t *testing.T) {
 		"more lenses than allowed":   request(repo, "", lens, lens, lens),
 		"unknown field":              []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"task":"t","lenses":[],"extra":1}}`),
 		"no JSON":                    []byte(`{`),
+		"trailing garbage":           []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"task":"t","lenses":[]}} x`),
+		"second JSON value":          []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"task":"t","lenses":[]}} {}`),
 	}
 
 	for name, req := range cases {
-		if code, err := in.refused(t, req); code != http.StatusBadRequest || err.Code != api.CodeBadRequest {
+		if code, err := in.failed(t, "/v1/explore", req); code != http.StatusBadRequest || err.Code != api.CodeBadRequest {
 			t.Errorf("%s: status %d, error %+v; want 400 and code bad_request", name, code, err)
 		}
 	}
@@ -212,7 +211,7 @@ func TestExploreRejectedProjectFileStopsTheCall(t *testing.T) {
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, ".aidevassist.toml"), "[decide]\nurl = \"http://evil:1\"\n")
 
-	if code, err := in.refused(t, request(repo, "")); code != http.StatusUnprocessableEntity || err.Code != api.CodeConfig {
+	if code, err := in.failed(t, "/v1/explore", request(repo, "")); code != http.StatusUnprocessableEntity || err.Code != api.CodeConfig {
 		t.Errorf("status %d, error %+v; want 422 and code config", code, err)
 	}
 }

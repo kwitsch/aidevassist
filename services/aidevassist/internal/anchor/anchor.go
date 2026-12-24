@@ -154,6 +154,7 @@ func isWordByte(b byte) bool {
 type candidate struct {
 	rel  string
 	line int // 1-based
+	text string
 	decl bool
 }
 
@@ -172,12 +173,13 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 	}
 
 	decl := declaration(name)
+	src := source{root: root}
 
 	var cands []candidate
 
 	for _, h := range res.Hits {
-		text := lineOf(root, h.Path, h.Line)
-		cands = append(cands, candidate{rel: h.Path, line: h.Line, decl: decl.MatchString(text)})
+		text := src.line(h.Path, h.Line)
+		cands = append(cands, candidate{rel: h.Path, line: h.Line, text: text, decl: decl.MatchString(text)})
 	}
 
 	// Declaration-like lines first, order otherwise kept (rg sorts by path).
@@ -250,10 +252,9 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 
 	c := ordered[0]
 	path := filepath.Join(root, c.rel)
-	line := lineOf(root, c.rel, c.line)
-	col := max(wordIndex(line, name), 0)
+	col := max(wordIndex(c.text, name), 0)
 
-	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(line, col)}, append(note, "anchor from text search: no outline entry named "+name), nil
+	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, col)}, append(note, "anchor from text search: no outline entry named "+name), nil
 }
 
 func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {
@@ -283,14 +284,28 @@ func declaration(name string) *regexp.Regexp {
 		`|^\s*` + n + `\s*[:=]\s*(async\s*)?(\(|function\b|\w+\s*=>)`)
 }
 
-// lineOf returns line number n (1-based) of a file below root, or "".
-func lineOf(root, rel string, n int) string {
-	text, err := os.ReadFile(filepath.Join(root, rel))
-	if err != nil {
-		return ""
+// source hands out lines of the files below root. It reads each file once: a symbol often has
+// several hits in one file.
+type source struct {
+	root  string
+	files map[string][]string
+}
+
+// line returns line number n (1-based) of a file below the root, or "".
+func (s *source) line(rel string, n int) string {
+	lines, read := s.files[rel]
+	if !read {
+		if text, err := os.ReadFile(filepath.Join(s.root, rel)); err == nil {
+			lines = strings.Split(string(text), "\n")
+		}
+
+		if s.files == nil {
+			s.files = map[string][]string{}
+		}
+
+		s.files[rel] = lines
 	}
 
-	lines := strings.Split(string(text), "\n")
 	if n < 1 || n > len(lines) {
 		return ""
 	}

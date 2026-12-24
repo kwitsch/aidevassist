@@ -16,27 +16,6 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
 
-// decideFake writes a claude stand-in for decision runs into its own directory: it records every
-// argument on its own line (file args), its working directory, the number of entries there, the
-// decision marker and CLAUDECODE (file log), and its stdin (file stdin), then runs body.
-func decideFake(t *testing.T, body string) (bin, dir string) {
-	t.Helper()
-
-	dir = t.TempDir()
-	bin = filepath.Join(dir, "claude")
-	script := "#!/bin/sh\n" +
-		"for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > " + filepath.Join(dir, "args") + "\n" +
-		"{ echo \"cwd=$(pwd)\"; echo \"entries=$(ls -A | wc -l | tr -d ' ')\"; echo \"child=$AIDEVASSIST_DECIDE_CHILD\"; echo \"claudecode=${CLAUDECODE-unset}\"; } > " + filepath.Join(dir, "log") + "\n" +
-		"cat > " + filepath.Join(dir, "stdin") + "\n" +
-		body + "\n"
-
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	return bin, dir
-}
-
 // decideArgs returns the arguments the stand-in was started with.
 func decideArgs(t *testing.T, dir string) []string {
 	t.Helper()
@@ -99,7 +78,7 @@ const decided = `{"type":"result","is_error":false,"result":"","structured_outpu
 func TestStructuredRunsAnIsolatedChild(t *testing.T) {
 	t.Setenv("CLAUDECODE", "1")
 
-	bin, dir := decideFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
+	bin, dir := generateFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
 
 	got, err := runner(bin).Structured(context.Background(), "sys", "Text:\nhello", []byte(`{"type":"object"}`))
 	if err != nil {
@@ -145,7 +124,7 @@ func TestStructuredRunsAnIsolatedChild(t *testing.T) {
 }
 
 func TestStructuredWithoutModelAndBudget(t *testing.T) {
-	bin, dir := decideFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
+	bin, dir := generateFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
 	r := &Runner{Bin: bin, Limit: sched.New(1), Grace: 200 * time.Millisecond}
 
 	if _, err := r.Structured(context.Background(), "sys", "u", []byte(`{}`)); err != nil {
@@ -170,7 +149,7 @@ func TestStructuredEnvelopeErrors(t *testing.T) {
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			bin, _ := decideFake(t, c.body)
+			bin, _ := generateFake(t, c.body)
 
 			_, err := runner(bin).Structured(context.Background(), "sys", "u", []byte(`{}`))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -181,7 +160,7 @@ func TestStructuredEnvelopeErrors(t *testing.T) {
 }
 
 func TestStructuredKillsTheChildAtTheDeadline(t *testing.T) {
-	bin, dir := decideFake(t, `echo "pid=$$" >> "$(dirname "$0")/log"; exec sleep 30`)
+	bin, dir := generateFake(t, `echo "pid=$$" >> "$(dirname "$0")/log"; exec sleep 30`)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -208,7 +187,7 @@ func TestStructuredKillsTheChildAtTheDeadline(t *testing.T) {
 }
 
 func TestStructuredWithoutTemporaryDirectoryStartsNoChild(t *testing.T) {
-	bin, dir := decideFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
+	bin, dir := generateFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
 	missing := filepath.Join(t.TempDir(), "missing")
 	t.Setenv("TMPDIR", missing)
 
@@ -226,7 +205,7 @@ func TestAskAndStructuredShareTheSlots(t *testing.T) {
 	limit := sched.New(1)
 
 	askBin, askLog := fake(t, "sleep 1; cat <<'EOF'\n"+answer+"\nEOF")
-	decideBin, dir := decideFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
+	decideBin, dir := generateFake(t, "cat <<'EOF'\n"+decided+"\nEOF")
 	asker := &Runner{Bin: askBin, Limit: limit, Grace: 200 * time.Millisecond}
 	decider := &Runner{Bin: decideBin, Limit: limit, Grace: 200 * time.Millisecond}
 

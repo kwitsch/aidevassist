@@ -3,6 +3,7 @@ package d1
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,8 +19,12 @@ import (
 func refusing(t *testing.T, code int, body string, calls *atomic.Int32) *httptest.Server {
 	t.Helper()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+
+		// A long request is read to its end, or the client may see a reset in place of the status.
+		_, _ = io.Copy(io.Discard, r.Body)
+
 		w.WriteHeader(code)
 		_, _ = w.Write([]byte(body))
 	}))
@@ -156,5 +161,15 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 				t.Errorf("redirect target got %d requests, want none", n)
 			}
 		})
+	}
+}
+
+func TestCooldownDefaultsTo15Seconds(t *testing.T) {
+	if got := (&Client{}).cooldown(); got != 15*time.Second {
+		t.Errorf("cooldown of the zero value = %v, want 15 s", got)
+	}
+
+	if got := (&Client{Cooldown: time.Minute}).cooldown(); got != time.Minute {
+		t.Errorf("cooldown = %v, want the configured minute", got)
 	}
 }

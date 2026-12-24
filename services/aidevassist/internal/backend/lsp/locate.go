@@ -48,7 +48,7 @@ func Output(ctx context.Context, spec Spec) (string, error) {
 	defer remove()
 
 	cmd := proc.Command(ctx, spec.Bin, spec.Args...)
-	cmd.Dir, cmd.Env = dir, Environ(spec.Env)
+	cmd.Dir, cmd.Env = dir, proc.Env(spec.Env...)
 	// A grandchild that keeps the pipes open must not hold Wait back after the command was killed.
 	cmd.WaitDelay = time.Second
 

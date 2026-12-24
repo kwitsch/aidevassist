@@ -26,13 +26,14 @@ type handBackID [sha256.Size]byte
 // run_task tasks went back to their session, a second one the trust notes already shown.
 type handBacks struct {
 	mu   sync.Mutex
-	keep time.Duration // newHandBacks sets handBackKeep
+	keep time.Duration
 	at   map[handBackID]time.Time
 	now  func() time.Time
 }
 
-func newHandBacks() *handBacks {
-	return &handBacks{keep: handBackKeep, at: map[handBackID]time.Time{}, now: time.Now}
+// newHandBacks returns an empty set whose entries last for keep.
+func newHandBacks(keep time.Duration) *handBacks {
+	return &handBacks{keep: keep, at: map[handBackID]time.Time{}, now: time.Now}
 }
 
 // seen reports whether id was remembered less than h.keep ago.

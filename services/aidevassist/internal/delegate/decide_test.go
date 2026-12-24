@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -73,7 +74,6 @@ func TestDecideRejectsInvalidInput(t *testing.T) {
 		return out
 	}
 
-	ten := []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 	long := strings.Repeat("d", api.MaxInstructionLength)
 
 	cases := []struct {
@@ -97,8 +97,8 @@ func TestDecideRejectsInvalidInput(t *testing.T) {
 		{"choice description over the limit", api.DecideInput{State: "s", Type: "choice", Instructions: "i", Options: map[string]string{"a": long + "x"}}, false},
 		{"choice with levels", api.DecideInput{State: "s", Type: "choice", Instructions: "i", Options: options(1), Levels: []string{"a"}}, false},
 		{"score without levels", api.DecideInput{State: "s", Type: "score", Instructions: "i"}, false},
-		{"score with ten levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: ten}, true},
-		{"score with eleven levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: append(append([]string{}, ten...), "10")}, false},
+		{"score with ten levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: tenLevels}, true},
+		{"score with eleven levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: append(slices.Clone(tenLevels), "10")}, false},
 		{"score with options", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: []string{"a"}, Options: options(1)}, false},
 	}
 

@@ -228,8 +228,7 @@ func checkChoice(q wireQuestion, a rawAnswer, invalid error) (Answer, error) {
 
 func checkScore(q wireQuestion, a rawAnswer, invalid error) (Answer, error) {
 	lv, ok := levels(q)
-	if !ok || !inUnit(a.Confidence) || a.Score == nil || math.IsNaN(*a.Score) || math.IsInf(*a.Score, 0) ||
-		*a.Score < 0 || *a.Score > float64(len(lv)-1) {
+	if !ok || !inUnit(a.Confidence) || !finiteIn(a.Score, float64(len(lv)-1)) {
 		return Answer{}, invalid
 	}
 

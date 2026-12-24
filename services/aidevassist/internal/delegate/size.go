@@ -117,18 +117,8 @@ func checkSize(in api.SizeInput) error {
 	}
 
 	for k, s := range in.Subsystems {
-		field := fmt.Sprintf("subsystems[%d]", k)
-
-		if err := checkText(field, s); err != nil {
+		if err := checkLine(fmt.Sprintf("subsystems[%d]", k), s, api.MaxSubsystemLength); err != nil {
 			return err
-		}
-
-		if err := checkOneLine(field, s); err != nil {
-			return err
-		}
-
-		if len(s) > api.MaxSubsystemLength {
-			return Invalid("%s is longer than %d bytes", field, api.MaxSubsystemLength)
 		}
 	}
 

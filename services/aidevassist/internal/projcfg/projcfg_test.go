@@ -326,22 +326,15 @@ func TestOutsideARepository(t *testing.T) {
 }
 
 func TestExecGitHead(t *testing.T) {
-	dir := t.TempDir()
+	dir := repo(t, "")
 	g := ExecGit{Bin: "git"}
-
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
 
 	// A repository without commits has no HEAD: empty, not an error.
 	if head, err := g.Head(context.Background(), dir); err != nil || head != "" {
 		t.Errorf("Head() before the first commit = %q, %v", head, err)
 	}
 
-	commit := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "m")
-	if out, err := commit.CombinedOutput(); err != nil {
-		t.Fatalf("git commit: %v\n%s", err, out)
-	}
+	git(t, dir, "commit", "-q", "--allow-empty", "-m", "m")
 
 	want, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,7 +159,7 @@ func TestReferencesAreSortedDedupedAndKeptInsideTheRoot(t *testing.T) {
 
 	var places []string
 	for _, e := range got.Evidence {
-		places = append(places, e.Path+":"+itoa(e.Line)+":"+e.Role)
+		places = append(places, e.Path+":"+strconv.Itoa(e.Line)+":"+e.Role)
 	}
 
 	if strings.Join(places, " ") != "a.ts:3:reference a.ts:10:reference z.ts:5:reference" || got.Total != 3 {
@@ -168,14 +169,6 @@ func TestReferencesAreSortedDedupedAndKeptInsideTheRoot(t *testing.T) {
 	if len(got.Gaps) != 1 || !strings.Contains(got.Gaps[0], "outside the root") {
 		t.Errorf("gaps = %v", got.Gaps)
 	}
-}
-
-func itoa(n int) string {
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-
-	return itoa(n/10) + string(rune('0'+n%10))
 }
 
 func TestReferencesTruncateToTheEvidenceLimit(t *testing.T) {
@@ -448,6 +441,17 @@ func TestOutlinePatterns(t *testing.T) {
 	for _, c := range cases {
 		if got := regexp.MustCompile(outlinePattern(c.file)).MatchString(c.line); got != c.want {
 			t.Errorf("%s %q: match = %v, want %v", c.file, c.line, got, c.want)
+		}
+	}
+}
+
+func TestShellFile(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"install.sh": true, "lib/run.bash": true, "test/i.bats": true, "RUN.SH": true,
+		"a.go": false, "sh": false, "notes.sh.md": false, "": false,
+	} {
+		if got := shellFile(rel); got != want {
+			t.Errorf("shellFile(%q) = %v, want %v", rel, got, want)
 		}
 	}
 }

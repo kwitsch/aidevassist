@@ -83,21 +83,13 @@ func serveLoop(d *Daemon, tool, lead string, subagent bool) http.HandlerFunc {
 
 		out, err := d.runLoop(r.Context(), tool, req.Scope, loop.Request{Prompt: lead + req.Input.Instructions, Files: req.Input.Files, Subagent: subagent})
 
-		var (
-			reqErr *requestError
-			cfgErr *projcfg.Error
-		)
-
 		switch {
 		case err == nil:
 			writeJSON(w, http.StatusOK, out)
-		case errors.As(err, &reqErr), errors.As(err, &cfgErr), errors.Is(err, projcfg.ErrNotRepo):
-			writeAdmitError(w, tool, req.Scope, err)
 		case errors.Is(err, loop.ErrInvalidRequest):
 			writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
 		default:
-			log.Printf("%s: %v", tool, err)
-			writeError(w, http.StatusInternalServerError, api.CodeInternal, err.Error())
+			writeAdmitError(w, tool, req.Scope, err)
 		}
 	}
 }

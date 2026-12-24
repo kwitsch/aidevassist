@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,6 +33,9 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 
 	return f.model, f.answers, nil
 }
+
+// tenLevels is the longest list of levels a score question takes.
+var tenLevels = []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 
 func noulAnswer(p float64) map[string]d1.Answer {
 	return map[string]d1.Answer{"q0": {Type: "noul", Noul: new(p)}}
@@ -158,8 +162,6 @@ func TestJudgeLevelFromRoundedScore(t *testing.T) {
 }
 
 func TestJudgeRejectsInvalidInput(t *testing.T) {
-	ten := []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
-
 	cases := []struct {
 		name string
 		in   api.JudgeInput
@@ -171,8 +173,8 @@ func TestJudgeRejectsInvalidInput(t *testing.T) {
 		{"criterion at the limit", api.JudgeInput{Text: "t", Criterion: strings.Repeat("c", api.MaxInstructionLength), Rubric: []string{"a", "b"}}, true},
 		{"no rubric", api.JudgeInput{Text: "t", Criterion: "c"}, false},
 		{"one level", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a"}}, false},
-		{"ten levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: ten}, true},
-		{"eleven levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: append(append([]string{}, ten...), "10")}, false},
+		{"ten levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: tenLevels}, true},
+		{"eleven levels", api.JudgeInput{Text: "t", Criterion: "c", Rubric: append(slices.Clone(tenLevels), "10")}, false},
 		{"blank level", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", " "}}, false},
 		{"level at the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", strings.Repeat("l", api.MaxInstructionLength)}}, true},
 		{"level over the limit", api.JudgeInput{Text: "t", Criterion: "c", Rubric: []string{"a", strings.Repeat("l", api.MaxInstructionLength+1)}}, false},
@@ -238,5 +240,28 @@ func TestATextTooLongForTheBackendIsAnInputError(t *testing.T) {
 				t.Errorf("cooldown: err = %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+func TestCheckLine(t *testing.T) {
+	cases := map[string]struct {
+		s    string
+		want string // the message; empty means accepted
+	}{
+		"at the limit":              {"12345", ""},
+		"over the limit":            {"123456", "f[0] is longer than 5 bytes"},
+		"blank":                     {" \t", "f[0] must not be blank"},
+		"line feed":                 {"a\nb", "f[0] must not contain line breaks"},
+		"carriage return":           {"a\rb", "f[0] must not contain line breaks"},
+		"line break over the limit": {"a\n3456", "f[0] must not contain line breaks"},
+	}
+
+	for name, tc := range cases {
+		err := checkLine("f[0]", tc.s, 5)
+
+		var inErr *InputError
+		if tc.want == "" && err != nil || tc.want != "" && (!errors.As(err, &inErr) || inErr.Msg != tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
 	}
 }

@@ -191,14 +191,11 @@ func TestGateCheckPolicyBlocksWithoutAnAuditLine(t *testing.T) {
 
 func TestGateCheckBlocksAtOrigin(t *testing.T) {
 	s := newCheckSetup(t, "exit 0")
-	outside := filepath.Join(t.TempDir(), "outside.txt")
+	outside := t.TempDir()
 
-	if err := os.WriteFile(outside, []byte("outside\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
+	put(t, outside, "outside.txt", "outside\n")
 	put(t, s.home, "dir/x.go", "package dir\n")
-	mustSymlink(t, outside, filepath.Join(s.home, "out.link"))
+	mustSymlink(t, filepath.Join(outside, "outside.txt"), filepath.Join(s.home, "out.link"))
 	mustSymlink(t, "secret.txt", filepath.Join(s.home, "in.link"))
 	commitAll(t, s.home)
 	put(t, s.home, "secret.txt", "inside only\n")

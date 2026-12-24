@@ -198,7 +198,10 @@ func TestDelegateErrorsBecomeToolErrors(t *testing.T) {
 
 // A daemon that answers neither a result nor an error must not take the session down.
 func TestDelegateWithoutAnAnswerIsAToolError(t *testing.T) {
-	for name, args := range validDelegateArgs {
+	tools := maps.Clone(validDelegateArgs)
+	tools[ToolName] = validArgs
+
+	for name, args := range tools {
 		res := callTool(t, connect(t, &fakeDaemon{}, api.Scope{ProjectDir: "/repo"}), name, args)
 		if !res.IsError || res.Content[0].(*mcp.TextContent).Text != name+" failed: the daemon sent no answer" {
 			t.Errorf("%s: %+v, want a tool error", name, res.Content)
@@ -295,17 +298,10 @@ func TestNewServerBuildsEverySchema(t *testing.T) {
 }
 
 func TestCatalogNotesExtendTheirTools(t *testing.T) {
-	serverSide, clientSide := mcp.NewInMemoryTransports()
-	server := NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, false, map[string]string{GateTool: " gate note", RankTool: " rank note", JudgeTool: " judge note"})
-
-	go func() { _ = server.Run(context.Background(), serverSide) }()
-
-	s, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(context.Background(), clientSide, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = s.Close() })
+	s := openSession(t, delegateFake(), sessionOptions{
+		scope:   api.Scope{ProjectDir: "/repo"},
+		catalog: map[string]string{GateTool: " gate note", RankTool: " rank note", JudgeTool: " judge note"},
+	})
 
 	list, err := s.ListTools(context.Background(), nil)
 	if err != nil {
@@ -382,19 +378,7 @@ func TestLoopToolsForwardScopeAndInput(t *testing.T) {
 func TestRunTaskToolHandsTheTaskBackWithoutAChild(t *testing.T) {
 	s := connect(t, delegateFake(), api.Scope{ProjectDir: "/repo"})
 
-	list, err := s.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var tool *mcp.Tool
-
-	for _, tl := range list.Tools {
-		if tl.Name == RunTaskTool {
-			tool = tl
-		}
-	}
-
+	tool := findTool(t, s, RunTaskTool)
 	if tool == nil {
 		t.Fatalf("no %s tool listed", RunTaskTool)
 	}

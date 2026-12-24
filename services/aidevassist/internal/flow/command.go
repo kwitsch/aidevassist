@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -53,9 +52,11 @@ func (o *output) Write(p []byte) (int, error) {
 		}
 	}
 
+	// The end is cut back once it holds twice what is kept: a cut at every write would copy the whole
+	// end for each piece of a long stream.
 	o.end = append(o.end, p...)
-	if size := cmp.Or(o.tail, maxTail); len(o.end) > size {
-		o.end = slices.Clone(o.end[len(o.end)-size:])
+	if size := cmp.Or(o.tail, maxTail); len(o.end) > 2*size {
+		o.end = append(o.end[:0], o.end[len(o.end)-size:]...)
 	}
 
 	return len(p), nil
@@ -65,7 +66,9 @@ func (o *output) Write(p []byte) (int, error) {
 func (o *output) text() string {
 	end := o.end
 
-	if len(end) == cmp.Or(o.tail, maxTail) {
+	if size := cmp.Or(o.tail, maxTail); len(end) >= size {
+		end = end[len(end)-size:]
+
 		for i := 0; i < utf8.UTFMax-1 && !utf8.RuneStart(end[0]); i++ {
 			end = end[1:]
 		}

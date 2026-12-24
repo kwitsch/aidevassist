@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var testLimits = limits{grace: 300 * time.Millisecond, output: 1 << 20, command: 100_000}
@@ -147,6 +148,44 @@ func TestOutputKeepsALongerTail(t *testing.T) {
 	}
 }
 
+// The end of a stream many times longer than the tail is the same for every size of the writes, and
+// no more than twice the tail is held on the way.
+func TestOutputKeepsTheEndOfALongStream(t *testing.T) {
+	const size = 64
+
+	for name, stream := range map[string]string{
+		"cut at a character":     strings.Repeat("0123456789", 500) + "END",
+		"cut inside a character": strings.Repeat("ä", 2500) + "x",
+	} {
+		want := stream[len(stream)-size:]
+		for !utf8.RuneStart(want[0]) {
+			want = want[1:]
+		}
+
+		for _, chunk := range []int{1, 7, size - 1, size, size + 1, 2*size + 1, 1000, len(stream)} {
+			o := &output{w: io.Discard, tail: size}
+
+			for rest := []byte(stream); len(rest) > 0; {
+				n := min(chunk, len(rest))
+
+				if written, err := o.Write(rest[:n]); written != n || err != nil {
+					t.Fatalf("%s, writes of %d bytes: n = %d, err = %v", name, chunk, written, err)
+				}
+
+				if len(o.end) > 2*size {
+					t.Fatalf("%s, writes of %d bytes: %d bytes are held, want at most %d", name, chunk, len(o.end), 2*size)
+				}
+
+				rest = rest[n:]
+			}
+
+			if got := o.text(); got != want {
+				t.Errorf("%s, writes of %d bytes: tail = %q, want %q", name, chunk, got, want)
+			}
+		}
+	}
+}
+
 func TestWaitKeepsAStderrOfTheCaller(t *testing.T) {
 	const script = "echo out; echo err >&2"
 
@@ -255,15 +294,7 @@ func TestRunCommandInterrupted(t *testing.T) {
 	root := t.TempDir()
 	pid := filepath.Join(root, "pid")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go func() {
-		waitForFile(pid)
-		cancel()
-	}()
-
-	res, err := runCommand(ctx, "bash", root, "echo $$ > pid; sleep 60", time.Minute, testLimits, &evidence)
+	res, err := runCommand(endAt(t, pid), "bash", root, "echo $$ > pid; sleep 60", time.Minute, testLimits, &evidence)
 	if err != nil || !res.interrupted || res.timedOut || res.exit != nil {
 		t.Errorf("result = %+v, err = %v", res, err)
 	}

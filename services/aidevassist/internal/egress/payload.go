@@ -70,18 +70,12 @@ func readFiles(home string, paths []string, used int) ([]File, int, *Blocked) {
 		return files, used, nil
 	}
 
-	root, err := os.OpenRoot(home)
-	if err != nil {
-		log.Printf("egress: %v", err)
-
+	root, done, ok := openRepo(home)
+	if !ok {
 		return nil, used, &Blocked{Check: "origin", Reason: reasonNoRepository}
 	}
 
-	defer func() {
-		if err := root.Close(); err != nil {
-			log.Printf("egress: %v", err)
-		}
-	}()
+	defer done()
 
 	for _, p := range paths {
 		data, b := readFile(root, home, p, maxPayload-used)
@@ -94,6 +88,23 @@ func readFiles(home string, paths []string, used int) ([]File, int, *Blocked) {
 	}
 
 	return files, used, nil
+}
+
+// openRepo opens home as the root of every read of one call. done closes it. ok is false when home
+// cannot be opened: the reason is logged, and there is nothing to close.
+func openRepo(home string) (root *os.Root, done func(), ok bool) {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		log.Printf("egress: %v", err)
+
+		return nil, nil, false
+	}
+
+	return root, func() {
+		if err := root.Close(); err != nil {
+			log.Printf("egress: %v", err)
+		}
+	}, true
 }
 
 func readFile(root *os.Root, home, p string, remaining int) ([]byte, *Blocked) {
@@ -155,18 +166,12 @@ func CheckPayload(home, prompt string, paths []string) error {
 	total := int64(len(prompt))
 
 	if len(paths) > 0 {
-		root, err := os.OpenRoot(home)
-		if err != nil {
-			log.Printf("egress: %v", err)
-
+		root, done, ok := openRepo(home)
+		if !ok {
 			return errors.New(reasonNoRepository)
 		}
 
-		defer func() {
-			if err := root.Close(); err != nil {
-				log.Printf("egress: %v", err)
-			}
-		}()
+		defer done()
 
 		for _, p := range paths {
 			f, size, ok := openRegular(root, home, p)

@@ -17,7 +17,7 @@ import (
 // clockedHandBacks returns a memory whose time the test sets through the returned pointer.
 func clockedHandBacks() (*handBacks, *time.Time) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	h := newHandBacks()
+	h := newHandBacks(handBackKeep)
 	h.now = func() time.Time { return now }
 
 	return h, &now
@@ -359,7 +359,7 @@ func TestHandBackFirstOnAStoredIDEvictsNothing(t *testing.T) {
 }
 
 func TestHandBackFirstIsAtomic(t *testing.T) {
-	h := newHandBacks()
+	h := newHandBacks(handBackKeep)
 
 	var (
 		wg     sync.WaitGroup

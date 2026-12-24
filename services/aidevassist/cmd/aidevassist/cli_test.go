@@ -229,6 +229,48 @@ func TestCLIMeasureReadsTheJournal(t *testing.T) {
 	}
 }
 
+// Without --journal, measure reads the journal the daemon writes.
+func TestCLIMeasureReadsTheJournalOfTheDaemonByDefault(t *testing.T) {
+	home(t)
+
+	opts, err := daemonOptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(opts.LogPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(opts.LogPath, []byte(`{"ms":100,"warm":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct{ Calls int }
+	if err := json.Unmarshal([]byte(mustRun(t, "cli", "measure")), &got); err != nil || got.Calls != 1 {
+		t.Errorf("calls = %d, %v; want the one call of the daemon's journal", got.Calls, err)
+	}
+}
+
+func TestSocketPath(t *testing.T) {
+	t.Setenv("AIDEVASSIST_SOCKET", "/run/default.sock")
+
+	if got, err := socketPath("/run/named.sock"); err != nil || got != "/run/named.sock" {
+		t.Errorf("a named socket: %q, %v", got, err)
+	}
+
+	if got, err := socketPath(""); err != nil || got != "/run/default.sock" {
+		t.Errorf("no socket: %q, %v; want the default", got, err)
+	}
+
+	t.Setenv("AIDEVASSIST_SOCKET", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+
+	if _, err := socketPath(""); err == nil {
+		t.Error("no socket and no default: no error")
+	}
+}
+
 func TestCLIMeasureMissingJournal(t *testing.T) {
 	for _, format := range []string{"json", "table"} {
 		code, stdout, stderr := exec1(t, "cli", "measure", "--format", format, "--journal", filepath.Join(t.TempDir(), "none"))

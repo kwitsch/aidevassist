@@ -83,7 +83,11 @@ func TestChangedLinesListsAFileThatOnlyLeftTheIndexOnce(t *testing.T) {
 	wantChanges(t, dir, "base", []ChangedFile{{Path: "a.go", Lines: []LineRange{{1, math.MaxInt}}}})
 }
 
-func TestChangedLinesStartsAtTheMergeBase(t *testing.T) {
+// forked returns a repository whose branch upstream changed b.go after the checked-out branch left
+// it, and whose checked-out branch changed a.go since.
+func forked(t *testing.T) string {
+	t.Helper()
+
 	dir := repo(t, "")
 
 	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
@@ -98,7 +102,11 @@ func TestChangedLinesStartsAtTheMergeBase(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.go"), "changed here\n")
 	commitAll(t, dir, "")
 
-	wantChanges(t, dir, "upstream", []ChangedFile{{Path: "a.go", Lines: []LineRange{{1, 1}}}})
+	return dir
+}
+
+func TestChangedLinesStartsAtTheMergeBase(t *testing.T) {
+	wantChanges(t, forked(t), "upstream", []ChangedFile{{Path: "a.go", Lines: []LineRange{{1, 1}}}})
 }
 
 func TestChangedLinesRemovalDeletionRenameAndBinary(t *testing.T) {
@@ -188,8 +196,11 @@ func TestChangedLinesRefusesABaseThatNamesNoCommit(t *testing.T) {
 	}
 }
 
-func TestChangedLinesNeedsACommonHistory(t *testing.T) {
-	g := ExecGit{Bin: "git"}
+// wantNoMergeBase asks for the lines since the tag base on a branch that shares no history with it:
+// first unborn, then with a commit of its own.
+func wantNoMergeBase(t *testing.T, lines func(dir string) error) {
+	t.Helper()
+
 	dir := repo(t, "")
 
 	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
@@ -197,7 +208,7 @@ func TestChangedLinesNeedsACommonHistory(t *testing.T) {
 
 	git(t, dir, "checkout", "-q", "--orphan", "other")
 
-	if _, _, err := g.ChangedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
+	if err := lines(dir); !errors.Is(err, ErrNoMergeBase) {
 		t.Errorf("unborn branch: %v, want ErrNoMergeBase", err)
 	}
 
@@ -205,9 +216,17 @@ func TestChangedLinesNeedsACommonHistory(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "a.go"), "unrelated\n")
 	commitAll(t, dir, "")
 
-	if _, _, err := g.ChangedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
+	if err := lines(dir); !errors.Is(err, ErrNoMergeBase) {
 		t.Errorf("unrelated history: %v, want ErrNoMergeBase", err)
 	}
+}
+
+func TestChangedLinesNeedsACommonHistory(t *testing.T) {
+	wantNoMergeBase(t, func(dir string) error {
+		_, _, err := ExecGit{Bin: "git"}.ChangedLines(context.Background(), dir, "base")
+
+		return err
+	})
 }
 
 func TestChangedLinesReportsAnEndedContextAsSuch(t *testing.T) {
@@ -287,21 +306,7 @@ func TestCommittedLinesCountsCommitsOnly(t *testing.T) {
 }
 
 func TestCommittedLinesStartsAtTheMergeBase(t *testing.T) {
-	dir := repo(t, "")
-
-	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
-	writeFile(t, filepath.Join(dir, "b.go"), "b\n")
-	commitAll(t, dir, "")
-
-	git(t, dir, "checkout", "-q", "-b", "upstream")
-	writeFile(t, filepath.Join(dir, "b.go"), "changed upstream\n")
-	commitAll(t, dir, "")
-
-	git(t, dir, "checkout", "-q", "-")
-	writeFile(t, filepath.Join(dir, "a.go"), "changed here\n")
-	commitAll(t, dir, "")
-
-	wantCommitted(t, dir, "upstream", map[string][]LineRange{"a.go": {{1, 1}}})
+	wantCommitted(t, forked(t), "upstream", map[string][]LineRange{"a.go": {{1, 1}}})
 }
 
 // A path that changed without lines at HEAD must be there: its absence would say that it did not change.
@@ -393,24 +398,11 @@ func TestCommittedLinesRefusesABaseThatNamesNoCommit(t *testing.T) {
 }
 
 func TestCommittedLinesNeedsACommonHistory(t *testing.T) {
-	g := ExecGit{Bin: "git"}
-	dir := repo(t, "")
+	wantNoMergeBase(t, func(dir string) error {
+		_, _, err := ExecGit{Bin: "git"}.CommittedLines(context.Background(), dir, "base")
 
-	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
-	commitAll(t, dir, "base")
-	git(t, dir, "checkout", "-q", "--orphan", "other")
-
-	if _, _, err := g.CommittedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
-		t.Errorf("unborn branch: %v, want ErrNoMergeBase", err)
-	}
-
-	// Other content: the same tree committed in the same second would be the same commit.
-	writeFile(t, filepath.Join(dir, "a.go"), "unrelated\n")
-	commitAll(t, dir, "")
-
-	if _, _, err := g.CommittedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
-		t.Errorf("unrelated history: %v, want ErrNoMergeBase", err)
-	}
+		return err
+	})
 }
 
 func TestCommittedLinesReportsACanceledContextAsSuch(t *testing.T) {
@@ -451,5 +443,21 @@ func TestParseDiff(t *testing.T) {
 		if files, _, err := ParseDiff(strings.NewReader(bad)); err == nil {
 			t.Errorf("%q: %+v, want an error", bad, files)
 		}
+	}
+}
+
+// A git that the context stopped fails with its own error: the caller gets the context's.
+func TestEndedPrefersTheErrorOfTheContext(t *testing.T) {
+	failed := errors.New("git failed")
+
+	if err := ended(context.Background(), failed); !errors.Is(err, failed) {
+		t.Errorf("live context: %v, want the error itself", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := ended(ctx, failed); !errors.Is(err, context.Canceled) || errors.Is(err, failed) {
+		t.Errorf("ended context: %v, want context.Canceled alone", err)
 	}
 }

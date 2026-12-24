@@ -19,7 +19,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-// serveDelegate decodes an api.DelegateRequest[I] like handleExplore, settles refusal, scope and the
+// serveDelegate decodes an api.DelegateRequest[I], settles refusal, scope and the
 // call slot, runs run and maps its errors: an invalid input is bad_request, any other error of the
 // decision step is upstream (502). Delegate calls write no journal line and no file.
 func serveDelegate[I, O any](d *Daemon, tool string, run func(context.Context, *loadedConfig, I) (*O, error)) http.HandlerFunc {
@@ -78,9 +78,14 @@ func errorClass(err error) string {
 	}
 }
 
+// maxRequestBody bounds the body of every POST request.
+const maxRequestBody = 1 << 20
+
 // decodeDelegate reads an api.DelegateRequest[I]: the whole body (at most maxRequestBody) before
 // any work starts, unknown fields rejected, nothing but whitespace after the object. A bad body is
-// answered with 400 bad_request here; ok is false then.
+// answered with 400 bad_request here; ok is false then. The body is read to its end first because
+// net/http notices a client that went away, and cancels the request context, only once nothing is
+// left to read.
 func decodeDelegate[I any](w http.ResponseWriter, r *http.Request) (api.DelegateRequest[I], bool) {
 	var req api.DelegateRequest[I]
 
@@ -120,9 +125,8 @@ func (d *Daemon) admitDelegate(ctx context.Context, tool string, scope api.Scope
 	}
 
 	state := d.state.Load()
-	git := projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}
 
-	eff, err := projcfg.Resolve(ctx, state.cfg, d.trust, git, scope.ProjectDir)
+	eff, err := projcfg.Resolve(ctx, state.cfg, d.trust, state.git, scope.ProjectDir)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -135,8 +139,10 @@ func (d *Daemon) admitDelegate(ctx context.Context, tool string, scope api.Scope
 	return state, eff, release, nil
 }
 
-// writeAdmitError answers an error of admitDelegate the way handleExplore answers the same errors.
-func writeAdmitError(w http.ResponseWriter, tool string, scope api.Scope, err error) {
+// classify maps the error of a request to its HTTP status and error code: a requestError brings
+// both, a rejected project file is config (422), a directory outside a repository is bad_request,
+// anything else is internal (500).
+func classify(err error) (status int, code string) {
 	var (
 		reqErr *requestError
 		cfgErr *projcfg.Error
@@ -144,19 +150,29 @@ func writeAdmitError(w http.ResponseWriter, tool string, scope api.Scope, err er
 
 	switch {
 	case errors.As(err, &reqErr):
-		if reqErr.code == api.CodeScope {
-			log.Printf("%s: %v (client %s, pid %d)", tool, err, scope.Client, scope.PID)
-		}
-
-		writeError(w, reqErr.status, reqErr.code, reqErr.message)
+		return reqErr.status, reqErr.code
 	case errors.As(err, &cfgErr):
-		writeError(w, http.StatusUnprocessableEntity, api.CodeConfig, err.Error())
+		return http.StatusUnprocessableEntity, api.CodeConfig
 	case errors.Is(err, projcfg.ErrNotRepo):
-		writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
-	default:
-		log.Printf("%s: %v", tool, err)
-		writeError(w, http.StatusInternalServerError, api.CodeInternal, err.Error())
+		return http.StatusBadRequest, api.CodeBadRequest
 	}
+
+	return http.StatusInternalServerError, api.CodeInternal
+}
+
+// writeAdmitError answers the error of a request that classify knows: every error of admitDelegate,
+// of explore and of the configuration endpoint. A refused scope and an internal error are logged.
+func writeAdmitError(w http.ResponseWriter, tool string, scope api.Scope, err error) {
+	status, code := classify(err)
+
+	switch code {
+	case api.CodeScope:
+		log.Printf("%s: %v (client %s, pid %d)", tool, err, scope.Client, scope.PID)
+	case api.CodeInternal:
+		log.Printf("%s: %v", tool, err)
+	}
+
+	writeError(w, status, code, err.Error())
 }
 
 func (d *Daemon) gate(ctx context.Context, state *loadedConfig, in api.GateInput) (*api.GateOutput, error) {

@@ -61,7 +61,6 @@ type entry struct {
 	err     error
 	leases  int
 	lastUse time.Time
-	label   string
 }
 
 // Pool keeps one server per language and root, shared by all sessions.
@@ -267,7 +266,7 @@ func (p *Pool) start(e *entry) {
 		return
 	}
 
-	e.client, e.lastUse, e.label = c, time.Now(), c.spec.Label
+	e.client, e.lastUse = c, time.Now()
 	close(e.ready)
 }
 
@@ -352,18 +351,29 @@ func (p *Pool) Starts() int {
 // Snapshot describes the instances, ordered by root and language.
 func (p *Pool) Snapshot() []Info {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 
 	out := make([]Info, 0, len(p.entries))
+	rss := map[int]int{}
 
 	for _, e := range p.entries {
-		info := Info{Language: e.lang, Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse, Detail: e.label}
+		info := Info{Language: e.lang, Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse}
 		if e.client != nil {
-			info.State, info.PID = "ready", e.client.PID()
-			info.RSSKB = groupRSSKB(info.PID)
+			info.State, info.PID, info.Detail = "ready", e.client.PID(), e.client.spec.Label
+			rss[info.PID] = 0
 		}
 
 		out = append(out, info)
+	}
+
+	p.mu.Unlock()
+
+	// Outside the lock: the walk over the processes of the machine must not hold up an Acquire.
+	if len(rss) > 0 {
+		groupRSSKB(rss)
+	}
+
+	for i := range out {
+		out[i].RSSKB = rss[out[i].PID]
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -377,14 +387,13 @@ func (p *Pool) Snapshot() []Info {
 	return out
 }
 
-// groupRSSKB sums the resident set sizes of the processes in a process group.
-func groupRSSKB(pgid int) int {
+// groupRSSKB adds, to each process group that is a key of sums, the resident set sizes of its
+// processes, in one pass over /proc.
+func groupRSSKB(sums map[int]int) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return 0
+		return
 	}
-
-	sum := 0
 
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -393,12 +402,12 @@ func groupRSSKB(pgid int) int {
 		}
 
 		// A process that ends in between has no group.
-		if g, err := syscall.Getpgid(pid); err == nil && g == pgid {
-			sum += RSSKB(pid)
+		if g, err := syscall.Getpgid(pid); err == nil {
+			if _, wanted := sums[g]; wanted {
+				sums[g] += RSSKB(pid)
+			}
 		}
 	}
-
-	return sum
 }
 
 // RSSKB reads the resident set size of a process from /proc, 0 if unknown.
@@ -446,7 +455,7 @@ func (p *Pool) Close() {
 	var wg sync.WaitGroup
 
 	for _, c := range all {
-		wg.Go(func() { ; c.Stop() })
+		wg.Go(c.Stop)
 	}
 
 	wg.Wait()

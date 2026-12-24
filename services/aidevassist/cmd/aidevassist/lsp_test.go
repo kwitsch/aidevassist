@@ -26,23 +26,9 @@ func fakeNPX(t *testing.T, code int) (bin, argv string) {
 	return bin, argv
 }
 
-// warmConfig writes the daemon configuration that `lsp warm` reads through XDG_CONFIG_HOME.
-func warmConfig(t *testing.T, content string) {
-	t.Helper()
-
-	dir := filepath.Join(home(t), "config", "aidevassist")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 	bin, argv := fakeNPX(t, 0)
-	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 	code, stdout, stderr := exec1(t, "lsp", "warm")
 	if code != 0 {
@@ -79,7 +65,7 @@ func TestLSPWarmMapsEveryChildFailureToOne(t *testing.T) {
 	for _, child := range []int{1, 2, 3} {
 		t.Run("child exit "+strconv.Itoa(child), func(t *testing.T) {
 			bin, _ := fakeNPX(t, child)
-			warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
+			writeConfig(t, home(t), "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 			code, _, stderr := exec1(t, "lsp", "warm")
 			if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: run "+bin) {
@@ -90,7 +76,7 @@ func TestLSPWarmMapsEveryChildFailureToOne(t *testing.T) {
 }
 
 func TestLSPWarmWithoutNPX(t *testing.T) {
-	warmConfig(t, "[explore.bin]\nnpx = \"/nonexistent/npx\"\ngo = \"/nonexistent/go\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \"/nonexistent/npx\"\ngo = \"/nonexistent/go\"\n")
 
 	code, _, stderr := exec1(t, "lsp", "warm")
 	if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: run /nonexistent/npx") {
@@ -99,7 +85,7 @@ func TestLSPWarmWithoutNPX(t *testing.T) {
 }
 
 func TestLSPWarmRejectsABrokenConfiguration(t *testing.T) {
-	warmConfig(t, "[explore.bin]\ntsls = \"x\"\n")
+	writeConfig(t, home(t), "[explore.bin]\ntsls = \"x\"\n")
 
 	code, _, stderr := exec1(t, "lsp", "warm")
 	if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: configuration:") || !strings.Contains(stderr, "config check") {
@@ -119,7 +105,7 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 	project := t.TempDir()
 	t.Chdir(project)
@@ -150,7 +136,7 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
 	npx, _ := fakeNPX(t, 1)
 	gobin, argv := fakeNPX(t, 0)
-	warmConfig(t, "[explore.bin]\nnpx = \""+npx+"\"\ngo = \""+gobin+"\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+npx+"\"\ngo = \""+gobin+"\"\n")
 
 	if code, stdout, _ := exec1(t, "lsp", "warm"); code != exitFailure || strings.Count(stdout, "failed") != 2 {
 		t.Errorf("exit %d, stdout %q; want both npx servers failed", code, stdout)
@@ -166,20 +152,21 @@ func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
 // environment, and the user learns which settings that leaves out.
 func TestLSPWarmUsesTheEnvironmentOfTheDaemon(t *testing.T) {
 	dir := t.TempDir()
-	config := "[explore.bin]\n"
 
-	var configSb171 strings.Builder
+	var config strings.Builder
+
+	config.WriteString("[explore.bin]\n")
+
 	for _, name := range []string{"npx", "go"} {
 		bin := filepath.Join(dir, name)
 		if err := os.WriteFile(bin, []byte("#!/bin/sh\nenv >>'"+bin+".env'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 
-		configSb171.WriteString(name + " = \"" + bin + "\"\n")
+		config.WriteString(name + " = \"" + bin + "\"\n")
 	}
-	config += configSb171.String()
 
-	warmConfig(t, config)
+	writeConfig(t, home(t), config.String())
 	t.Setenv("HOME", dir)
 	t.Setenv("npm_config_cache", "/hidden/npm")
 	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.example/private")

@@ -2,7 +2,8 @@ package api
 
 // DelegateRequest is the body of POST /v1/delegate/gate, /v1/delegate/rank, /v1/delegate/judge,
 // /v1/delegate/size, /v1/delegate/triage, /v1/delegate/summarize, /v1/delegate/draft,
-// /v1/delegate/run_task and POST /v1/decide.
+// /v1/delegate/run_task, /v1/delegate/advise and POST /v1/decide; with ExploreInput it is the body
+// of POST /v1/explore.
 type DelegateRequest[I any] struct {
 	Scope Scope `json:"scope"`
 	Input I     `json:"input"`

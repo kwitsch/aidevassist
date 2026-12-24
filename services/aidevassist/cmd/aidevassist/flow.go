@@ -26,13 +26,15 @@ func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 1 {
 		switch args[0] {
 		case "plan_load":
-			return runPlanLoad(stdin, stdout, stderr)
+			return runFlowCommand(args[0], stdin, stdout, stderr, func(in planLoadInput) (*flow.Plan, error) { return flow.LoadPlan(in.Plan) })
 		case "verify":
-			return runVerify(stdin, stdout, stderr)
+			return runFlowCommand(args[0], stdin, stdout, stderr, here(flow.Verify))
 		case "ci":
-			return runCI(stdin, stdout, stderr)
+			return runFlowCommand(args[0], stdin, stdout, stderr, here(func(ctx context.Context, dir string, in flow.CIInput) (*flow.CIResult, error) {
+				return flow.CI(ctx, dir, in, decideIn(dir))
+			}))
 		case "merge":
-			return runMerge(stdin, stdout, stderr)
+			return runFlowCommand(args[0], stdin, stdout, stderr, here(flow.Merge))
 		}
 	}
 
@@ -41,30 +43,25 @@ func runFlow(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return exitUsage
 }
 
-func runPlanLoad(stdin io.Reader, stdout, stderr io.Writer) int {
-	path, err := readPlanInput(stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow plan_load: %v\n", err)
-
-		return exitUsage
-	}
-
-	plan, err := flow.LoadPlan(path)
-	if err == nil {
-		err = writeFlowOutput(stdout, plan)
-	}
-
-	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow plan_load: %v\n", err)
-
-		return exitFailure
-	}
-
-	return 0
+// planLoadInput is the input of plan_load: {"plan": "<absolute path>"}.
+type planLoadInput struct {
+	Plan string `json:"plan"`
 }
 
-func runVerify(stdin io.Reader, stdout, stderr io.Writer) int {
-	var in flow.VerifyInput
+// Check reports input a caller has to correct.
+func (in planLoadInput) Check() error {
+	if !filepath.IsAbs(in.Plan) {
+		return fmt.Errorf("plan must be an absolute path, got %q", in.Plan)
+	}
+
+	return nil
+}
+
+// runFlowCommand runs the session command name: it decodes and checks the input, calls the command
+// and writes its result on one line. Input that the command refuses is a usage error; a call
+// without a result and a result that cannot be written are failures.
+func runFlowCommand[I interface{ Check() error }, O any](name string, stdin io.Reader, stdout, stderr io.Writer, call func(I) (O, error)) int {
+	var in I
 
 	err := decodeFlowInput(stdin, &in)
 	if err == nil {
@@ -72,18 +69,24 @@ func runVerify(stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow verify: %v\n", err)
+		fmt.Fprintf(stderr, "aidevassist flow %s: %v\n", name, err)
 
 		return exitUsage
 	}
 
-	result, err := verifyHere(in)
+	result, err := call(in)
+
+	var data []byte
 	if err == nil {
-		err = writeFlowOutput(stdout, result)
+		data, err = flow.EncodeJSON(result)
+	}
+
+	if err == nil {
+		_, err = stdout.Write(data)
 	}
 
 	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow verify: %v\n", err)
+		fmt.Fprintf(stderr, "aidevassist flow %s: %v\n", name, err)
 
 		return exitFailure
 	}
@@ -91,59 +94,20 @@ func runVerify(stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// verifyHere verifies the checkout of the working directory. A signal ends the running command; the
-// tree is cleaned before the call returns.
-func verifyHere(in flow.VerifyInput) (*flow.VerifyResult, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, err
+// here runs a command on the checkout of the working directory. A signal ends its context: the
+// command stops what is running and brings the checkout back before it returns.
+func here[I, O any](command func(ctx context.Context, dir string, in I) (O, error)) func(I) (O, error) {
+	return func(in I) (result O, err error) {
+		dir, err := os.Getwd()
+		if err != nil {
+			return result, err
+		}
+
+		ctx, stop := interruptContext()
+		defer stop()
+
+		return command(ctx, dir, in)
 	}
-
-	ctx, stop := interruptContext()
-	defer stop()
-
-	return flow.Verify(ctx, dir, in)
-}
-
-func runCI(stdin io.Reader, stdout, stderr io.Writer) int {
-	var in flow.CIInput
-
-	err := decodeFlowInput(stdin, &in)
-	if err == nil {
-		err = in.Check()
-	}
-
-	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow ci: %v\n", err)
-
-		return exitUsage
-	}
-
-	result, err := ciHere(in)
-	if err == nil {
-		err = writeFlowOutput(stdout, result)
-	}
-
-	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow ci: %v\n", err)
-
-		return exitFailure
-	}
-
-	return 0
-}
-
-// ciHere waits for the CI of a branch of the checkout of the working directory.
-func ciHere(in flow.CIInput) (*flow.CIResult, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, stop := interruptContext()
-	defer stop()
-
-	return flow.CI(ctx, dir, in, decideIn(dir))
 }
 
 // decideIn asks the daemon one question about the project in dir, as `aidevassist cli decide
@@ -163,48 +127,6 @@ func decideIn(dir string) flow.Decide {
 
 		return c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: in})
 	}
-}
-
-func runMerge(stdin io.Reader, stdout, stderr io.Writer) int {
-	var in flow.MergeInput
-
-	err := decodeFlowInput(stdin, &in)
-	if err == nil {
-		err = in.Check()
-	}
-
-	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow merge: %v\n", err)
-
-		return exitUsage
-	}
-
-	result, err := mergeHere(in)
-	if err == nil {
-		err = writeFlowOutput(stdout, result)
-	}
-
-	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist flow merge: %v\n", err)
-
-		return exitFailure
-	}
-
-	return 0
-}
-
-// mergeHere merges into the checkout of the working directory. A signal ends the running merge, which
-// is taken back before the call returns.
-func mergeHere(in flow.MergeInput) (*flow.MergeResult, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, stop := interruptContext()
-	defer stop()
-
-	return flow.Merge(ctx, dir, in)
 }
 
 // interruptContext ends with the first signal that interrupts a run.
@@ -229,34 +151,6 @@ func interruptSignals(ignored func(os.Signal) bool) []os.Signal {
 	}
 
 	return signals
-}
-
-func writeFlowOutput(stdout io.Writer, v any) error {
-	data, err := flow.EncodeJSON(v)
-	if err != nil {
-		return err
-	}
-
-	_, err = stdout.Write(data)
-
-	return err
-}
-
-// readPlanInput decodes {"plan": "<absolute path>"} strictly and returns the path.
-func readPlanInput(r io.Reader) (string, error) {
-	var in struct {
-		Plan string `json:"plan"`
-	}
-
-	if err := decodeFlowInput(r, &in); err != nil {
-		return "", err
-	}
-
-	if !filepath.IsAbs(in.Plan) {
-		return "", fmt.Errorf("plan must be an absolute path, got %q", in.Plan)
-	}
-
-	return in.Plan, nil
 }
 
 // decodeFlowInput decodes one JSON object of at most 1 MiB into in and refuses unknown fields and

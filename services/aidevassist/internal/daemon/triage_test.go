@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,12 +179,9 @@ func finding(file string, line int) api.TriageFinding {
 }
 
 func TestTriageThroughTheDaemon(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := branchWithChange(t)
 	head := git(t, repo, "rev-parse", "HEAD")
 
@@ -247,10 +243,7 @@ func TestTriageThroughTheDaemon(t *testing.T) {
 		t.Errorf("%d requests to decide.url, want none", calls.Load())
 	}
 
-	state := filepath.Dir(in.logPath)
-	for _, path := range []string{
-		in.logPath, filepath.Join(state, "egress.jsonl"), filepath.Join(state, "advise.jsonl"), filepath.Join(repo, ".git", "aidevassist", "out"),
-	} {
+	for _, path := range []string{in.logPath, in.auditPath(), in.advisePath(), filepath.Join(repo, ".git", "aidevassist", "out")} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: %v, want nothing written", path, err)
 		}

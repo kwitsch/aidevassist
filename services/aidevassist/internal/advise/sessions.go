@@ -83,9 +83,9 @@ func (s *Sessions) left(key any, limit int) int {
 	return limit
 }
 
-// store keeps an answer for a repeated call: Claude Code may send a pending read-only call again
-// after its connection dropped.
-func (s *Sessions) store(id string, out api.AdviseOutput) {
+// Store keeps the finished answer for a repeated call with the same tool use id: Claude Code may
+// send a pending read-only call again after its connection dropped.
+func (s *Sessions) Store(id string, out api.AdviseOutput) {
 	if id == "" {
 		return
 	}

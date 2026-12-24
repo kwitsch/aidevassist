@@ -65,7 +65,7 @@ type Key struct {
 func (k Key) IsExternal(value any) bool {
 	s, ok := value.(string)
 
-	return ok && contains(k.External, s)
+	return ok && slices.Contains(k.External, s)
 }
 
 const (
@@ -269,7 +269,7 @@ func convertStrings(k Key, raw any) (any, error) {
 }
 
 func checkEnum(k Key, s string) error {
-	if len(k.Enum) > 0 && !contains(k.Enum, s) {
+	if len(k.Enum) > 0 && !slices.Contains(k.Enum, s) {
 		return fmt.Errorf("%q is not one of %s", s, strings.Join(k.Enum, ", "))
 	}
 
@@ -351,10 +351,6 @@ func Format(v any) string {
 	}
 
 	return fmt.Sprint(v)
-}
-
-func contains(list []string, s string) bool {
-	return slices.Contains(list, s)
 }
 
 // checked adapts the check of a T to Key.check. convert has given the value the type of the key's

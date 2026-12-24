@@ -649,13 +649,7 @@ func TestVerifyInterrupted(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "marker")
 	in.Toolchain = tools(nil, "echo x >> a; echo n > n; echo $$ > "+pid+"; sleep 60", "echo > "+marker, "", "")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go func() {
-		waitForFile(pid)
-		cancel()
-	}()
+	ctx := endAt(t, pid)
 
 	res, err := verify(ctx, root, in, testLimits)
 	if err == nil || res != nil || !strings.Contains(err.Error(), "interrupted") {

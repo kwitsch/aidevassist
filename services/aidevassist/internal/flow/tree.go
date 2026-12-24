@@ -51,18 +51,18 @@ func gitWithout(ctx context.Context, root, stdin, key string, args ...string) (s
 	defer cancel()
 
 	global := []string{"-C", root, "--no-optional-locks"}
+	env := gitEnv()
+
 	// Only a merge runs the hooks of the repository, as when an agent merges; taking it back does not.
-	if args[0] != "merge" || slices.Contains(args, "--abort") {
+	// The hooks read text in the locale of the session.
+	if args[0] == "merge" && !slices.Contains(args, "--abort") {
+		env = hookEnv()
+	} else {
 		global = append(global, "-c", "core.hooksPath=/dev/null")
 	}
 
-	env := gitEnv()
-	// The hooks of a merge read text in the locale of the session.
-	if args[0] == "merge" && !slices.Contains(args, "--abort") {
-		env = hookEnv()
-	}
-
-	// restore is the only subcommand that takes a list of paths; check-ignore refuses the option.
+	// restore is the only subcommand that takes a list of paths. ls-files marks its one path as literal
+	// itself, and check-ignore refuses the option.
 	if args[0] == "restore" {
 		global = append(global, "--literal-pathspecs")
 
@@ -213,6 +213,21 @@ func exitCode(err error) int {
 	return -1
 }
 
+// gitSays runs a git command that answers with its exit code: 0 is yes, 1 is no. Any other answer
+// is an error.
+func gitSays(ctx context.Context, root string, args ...string) (bool, error) {
+	_, err := git(ctx, root, "", args...)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
 func splitNul(out string) []string {
 	return slices.DeleteFunc(strings.Split(out, "\x00"), func(s string) bool { return s == "" })
 }
@@ -324,18 +339,20 @@ func resolvePath(path string) string {
 }
 
 // ignored reports whether git ignores the absolute path below root. A path that names a directory
-// that does not exist yet ends in "/". Any answer of git but yes and no is an error.
+// that does not exist yet ends in "/".
 func ignored(ctx context.Context, root, path string) (bool, error) {
-	_, err := git(ctx, root, "", "check-ignore", "-q", "--", path)
+	return gitSays(ctx, root, "check-ignore", "-q", "--", path)
+}
 
-	switch {
-	case err == nil:
-		return true, nil
-	case exitCode(err) == 1:
-		return false, nil
-	default:
-		return false, err
+// toplevel is the root of the checkout that contains dir. A lookup that was cut off looks like a
+// missing repository, so the end of ctx is reported in its place.
+func toplevel(ctx context.Context, dir string) (string, error) {
+	root, err := projcfg.ExecGit{Bin: "git"}.Toplevel(ctx, dir)
+	if ctx.Err() != nil {
+		return "", errInterrupted
 	}
+
+	return root, err
 }
 
 // tree brings the checkout back to its clean start after a command.
@@ -348,6 +365,45 @@ type tree struct {
 	open     *[3]string      // contents of the stateFiles at the start
 	restored map[string]bool // tracked files restored so far
 	stray    map[string]bool // new files moved so far
+}
+
+// start records the commit and the branch of the checkout a run starts on: a clean one that has
+// branch checked out. The problem says why the checkout is not that.
+func (t *tree) start(ctx context.Context, lookup projcfg.ExecGit, branch string) (problem string, err error) {
+	head, err := lookup.Head(ctx, t.root)
+
+	switch {
+	case err != nil:
+		return "", err
+	case ctx.Err() != nil: // a lookup that was cut off looks like a repository without a commit
+		return "", errInterrupted
+	case head == "":
+		return "the repository has no commit", nil
+	}
+
+	t.head = head
+
+	current, err := currentBranch(ctx, t.root)
+
+	switch {
+	case err != nil:
+		return "", err
+	case current != branch:
+		return wrongBranch(current, branch), nil
+	}
+
+	t.branch = current
+
+	changes, err := status(ctx, t.root)
+
+	switch {
+	case err != nil:
+		return "", err
+	case len(changes) > 0:
+		return notClean(changes), nil
+	}
+
+	return "", nil
 }
 
 // clean restores the tracked files a command changed and moves the new files git does not ignore to

@@ -44,23 +44,16 @@ const (
 		" That subagent does the work with its own tools and must not call run_task: the daemon refuses the same task from this session for 30 minutes."
 )
 
-// addDelegate registers one delegate tool. Its calls go to the daemon with the session's scope as
-// it is: delegate tools take texts and file names, not roots, so the client's roots are not asked
-// for. Gate, rank, judge and size only read (readOnly); summarize, draft and run_task write their
-// out file. Model answers can vary, so no tool is idempotent.
-func addDelegate[I, O any](server *mcp.Server, name, description string, output *jsonschema.Schema, readOnly bool, scope api.Scope,
-	call func(context.Context, api.DelegateRequest[I]) (*O, error),
-) {
-	mcp.AddTool(server, &mcp.Tool{
-		Name:         name,
-		Description:  description,
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: false},
-		InputSchema:  schemaFor[I](name + " input"),
-		OutputSchema: output,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in I) (*mcp.CallToolResult, O, error) {
+// scopeFunc returns the scope a tool call goes to the daemon with.
+type scopeFunc func(context.Context, *mcp.CallToolRequest) api.Scope
+
+// handler returns the handler of the tool name: it sends the input to the daemon with the scope of
+// the call and turns an error or a missing answer into a tool error.
+func handler[I, O any](name string, scope scopeFunc, call func(context.Context, api.DelegateRequest[I]) (*O, error)) mcp.ToolHandlerFor[I, O] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in I) (*mcp.CallToolResult, O, error) {
 		var zero O
 
-		out, err := call(ctx, api.DelegateRequest[I]{Scope: scope, Input: in})
+		out, err := call(ctx, api.DelegateRequest[I]{Scope: scope(ctx, req), Input: in})
 		if err != nil {
 			return nil, zero, errors.New(describe(name, err))
 		}
@@ -70,7 +63,23 @@ func addDelegate[I, O any](server *mcp.Server, name, description string, output 
 		}
 
 		return nil, *out, nil
-	})
+	}
+}
+
+// addDelegate registers one delegate tool. Its calls go to the daemon with the session's scope as
+// it is: delegate tools take texts and file names, not roots, so the client's roots are not asked
+// for. Gate, rank, judge and size only read (readOnly); summarize, draft and run_task write their
+// out file. Model answers can vary, so no tool is idempotent.
+func addDelegate[I, O any](server *mcp.Server, name, description string, output *jsonschema.Schema, readOnly bool, scope scopeFunc,
+	call func(context.Context, api.DelegateRequest[I]) (*O, error),
+) {
+	mcp.AddTool(server, &mcp.Tool{
+		Name:         name,
+		Description:  description,
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: false},
+		InputSchema:  schemaFor[I](name + " input"),
+		OutputSchema: output,
+	}, handler(name, scope, call))
 }
 
 // schemaFor infers the JSON schema of T; name says which schema failed.

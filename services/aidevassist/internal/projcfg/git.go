@@ -1,7 +1,6 @@
 package projcfg
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,12 +30,36 @@ type ExecGit struct {
 
 // Toplevel returns the root of the working tree that contains dir.
 func (g ExecGit) Toplevel(ctx context.Context, dir string) (string, error) {
-	return g.revParse(ctx, dir, "--show-toplevel")
+	return g.revParsePath(ctx, dir, "--show-toplevel")
 }
 
 // CommonDir returns the repository's shared git directory, the same for all of its worktrees.
 func (g ExecGit) CommonDir(ctx context.Context, dir string) (string, error) {
-	return g.revParse(ctx, dir, "--path-format=absolute", "--git-common-dir")
+	return g.revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir")
+}
+
+// Repo returns what Toplevel and CommonDir return for dir, from one git call. git prints the two
+// paths as two lines; any other number of lines is an error.
+func (g ExecGit) Repo(ctx context.Context, dir string) (top, common string, err error) {
+	out, err := g.revParse(ctx, dir, "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	if err != nil {
+		return "", "", err
+	}
+
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("run %s rev-parse: %d lines of output, want 2", g.Bin, len(lines))
+	}
+
+	if top, err = resolvePath(lines[0]); err != nil {
+		return "", "", err
+	}
+
+	if common, err = resolvePath(lines[1]); err != nil {
+		return "", "", err
+	}
+
+	return top, common, nil
 }
 
 // Head returns the commit that HEAD of the working tree containing dir points to. It is empty in a
@@ -68,10 +91,8 @@ func (g ExecGit) Tracked(ctx context.Context, dir string, paths []string) (map[s
 		return nil, err
 	}
 
-	for name := range strings.SplitSeq(out, "\x00") {
-		if name != "" {
-			set[name] = true
-		}
+	for _, name := range splitNUL(out) {
+		set[name] = true
 	}
 
 	return set, nil
@@ -134,6 +155,11 @@ func (g ExecGit) list(ctx context.Context, dir string, flags ...string) ([]strin
 		return nil, err
 	}
 
+	return splitNUL(out), nil
+}
+
+// splitNUL returns the names of a list that git wrote with -z, never nil.
+func splitNUL(out string) []string {
 	names := []string{}
 
 	for name := range strings.SplitSeq(out, "\x00") {
@@ -142,7 +168,7 @@ func (g ExecGit) list(ctx context.Context, dir string, flags ...string) ([]strin
 		}
 	}
 
-	return names, nil
+	return names
 }
 
 // Remotes returns the names of the remotes configured for the repository of dir.
@@ -190,26 +216,30 @@ func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, 
 	return strings.TrimRight(string(out), "\n"), nil
 }
 
+// revParse returns what git rev-parse prints for args. A git that exits with an error means that dir
+// is in no repository.
 func (g ExecGit) revParse(ctx context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir, "rev-parse"}, args...)...)
-	cmd.Env = proc.Env("LC_ALL=C")
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	out, err := cmd.Output()
-	if err != nil {
-		if _, ok := errors.AsType[*exec.ExitError](err); ok {
-			return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, strings.TrimSpace(stderr.String()))
-		}
-
-		return "", fmt.Errorf("run %s: %w", g.Bin, err)
+	out, err := g.run(ctx, dir, append([]string{"rev-parse"}, args...)...)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, strings.TrimSpace(string(exit.Stderr)))
 	}
 
-	path, err := filepath.EvalSymlinks(strings.TrimRight(string(out), "\n"))
+	return out, err
+}
+
+// revParsePath is revParse for arguments that print one path, which it resolves.
+func (g ExecGit) revParsePath(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := g.revParse(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+
+	return resolvePath(out)
+}
+
+// resolvePath resolves the symlinks of a path that git printed.
+func resolvePath(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve git path: %w", err)
 	}

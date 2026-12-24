@@ -659,15 +659,15 @@ func TestImpactOfADiffNamesEveryEvidenceCut(t *testing.T) {
 
 		got, _ := diffEnv(&fakeGraph{byName: map[string]graphAnswer{"One": c.one, "Two": c.two}}, twoOutlined(root), search).Run(context.Background(), p, diffLens)
 
-		cut := ""
+		var cuts strings.Builder
 
-		var cutSb664 strings.Builder
 		for _, gap := range got.Gaps {
 			if strings.HasPrefix(gap, "showing ") {
-				cutSb664.WriteString(gap)
+				cuts.WriteString(gap)
 			}
 		}
-		cut += cutSb664.String()
+
+		cut := cuts.String()
 
 		if cut != c.gap || got.Truncated != (c.gap != "") || (got.Next == "refine") != (c.gap != "") {
 			t.Errorf("%s: result %+v, want the gap %q", c.name, got, c.gap)

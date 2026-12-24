@@ -92,6 +92,8 @@ type Daemon struct {
 type loadedConfig struct {
 	cfg *config.Config
 	at  time.Time
+	// git runs the git binary of this configuration.
+	git projcfg.ExecGit
 	// lenses holds the backends of this configuration, so that a call keeps the one it started with.
 	lenses *lens.Env
 	// d1 is the decision model client; its verdict cache lives as long as the configuration.
@@ -106,12 +108,18 @@ type loadedConfig struct {
 // embedTimeout bounds the embedding of one repository map.
 const embedTimeout = 30 * time.Second
 
+// millis reads a configuration key that holds milliseconds.
+func millis(cfg *config.Config, key string) time.Duration {
+	return time.Duration(cfg.Int(key)) * time.Millisecond
+}
+
 func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters) *loadedConfig {
+	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 	judge := &d1.Client{
 		Counters:  decisions,
 		URL:       cfg.String("decide.url"),
 		TokenFile: cfg.String("decide.token_file"),
-		Timeout:   time.Duration(cfg.Int("decide.timeout_ms")) * time.Millisecond,
+		Timeout:   millis(cfg, "decide.timeout_ms"),
 		Model:     cfg.String("decide.model"),
 		Limit:     int(cfg.Int("explore.limits.d1")),
 		Backend:   cfg.String("decide.backend"),
@@ -142,7 +150,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 	}
 
 	planner := &plan.Planner{
-		Git:    projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+		Git:    git,
 		Claude: concept,
 		Embed:  &embed.Client{URL: cfg.String("embed.url"), Model: cfg.String("embed.model"), Timeout: embedTimeout},
 		Decide: judge,
@@ -151,11 +159,11 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		DecideRemote: cfg.DecideRemote(),
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit), loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
+	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit), loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
-		Git:     projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+		Git:     git,
 		Judge:   judge,
 		Concept: concept,
 		Slots:   make(chan struct{}, cfg.Int("explore.limits.rg")),
@@ -165,12 +173,10 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 // newPool builds the language server pool. Its limits and the server commands are read once: a
 // reload does not change running servers, and the next start of the daemon applies new values.
 func newPool(cfg *config.Config) *lsp.Pool {
-	ms := func(key string) time.Duration { return time.Duration(cfg.Int(key)) * time.Millisecond }
-
 	return lsp.NewPool(lsp.PoolConfig{
 		Max:              int(cfg.Int("explore.limits.lsp_instances")),
-		IdleShutdown:     ms("explore.lsp.idle_shutdown_ms"),
-		ColdStartTimeout: ms("explore.lsp.cold_start_timeout_ms"),
+		IdleShutdown:     millis(cfg, "explore.lsp.idle_shutdown_ms"),
+		ColdStartTimeout: millis(cfg, "explore.lsp.cold_start_timeout_ms"),
 		Spec:             func(lang lsp.Language, root string) lsp.Spec { return languageServerSpec(cfg, lang, root) },
 	})
 }
@@ -193,7 +199,7 @@ func newGraph(cfg *config.Config) (*cbm.Service, *cbm.Frontends) {
 		return svc, nil
 	}
 
-	fronts := &cbm.Frontends{Bin: bin, IdleShutdown: time.Duration(cfg.Int("explore.cbm.idle_shutdown_ms")) * time.Millisecond}
+	fronts := &cbm.Frontends{Bin: bin, IdleShutdown: millis(cfg, "explore.cbm.idle_shutdown_ms")}
 	svc.Open = fronts.Open
 
 	return svc, fronts
@@ -220,9 +226,8 @@ func New(opts Options) (*Daemon, error) {
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
-	d.handBacks = newHandBacks()
-	d.trustNoted = newHandBacks()
-	d.trustNoted.keep = trustNoteKeep
+	d.handBacks = newHandBacks(handBackKeep)
+	d.trustNoted = newHandBacks(trustNoteKeep)
 	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit, &d.decisions))
 	d.idle.since = now
 
@@ -369,23 +374,17 @@ func (d *Daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := d.config()
+	state := d.state.Load()
 
-	eff, err := projcfg.Resolve(r.Context(), cfg, d.trust, projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}, projectDir)
+	eff, err := projcfg.Resolve(r.Context(), state.cfg, d.trust, state.git, projectDir)
+	if err != nil {
+		// The scope is logged with a refused one only, and Resolve refuses none.
+		writeAdmitError(w, "config", api.Scope{}, err)
 
-	var cfgErr *projcfg.Error
-
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, eff)
-	case errors.As(err, &cfgErr):
-		writeError(w, http.StatusUnprocessableEntity, api.CodeConfig, err.Error())
-	case errors.Is(err, projcfg.ErrNotRepo):
-		writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
-	default:
-		log.Printf("config: %v", err)
-		writeError(w, http.StatusInternalServerError, api.CodeInternal, err.Error())
+		return
 	}
+
+	writeJSON(w, http.StatusOK, eff)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
@@ -406,7 +405,7 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 // listener is active.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	// Language servers end with the daemon, however it ends.
-	defer d.pool.Close() //nolint:contextcheck // runs after ctx is done; the shutdown of each server has its own limit
+	defer d.pool.Close()
 
 	if d.cbm != nil {
 		defer d.cbm.Close()
@@ -426,10 +425,8 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 
 	notify(ctx, "STOPPING=1")
 
-	timeout := time.Duration(d.config().Int("daemon.drain_timeout_ms")) * time.Millisecond
-
 	// ctx is usually done by now; the drain has its own limit.
-	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), millis(d.config(), "daemon.drain_timeout_ms"))
 	defer cancel()
 
 	if err := srv.Shutdown(drain); err != nil {
@@ -459,7 +456,7 @@ func (d *Daemon) wait(ctx context.Context, failed <-chan error) error {
 		case <-d.opts.Reload:
 			d.reload()
 		case now := <-ticker.C:
-			limit := time.Duration(d.config().Int("daemon.idle_exit_ms")) * time.Millisecond
+			limit := millis(d.config(), "daemon.idle_exit_ms")
 			// A running language server or code graph frontend is warm state worth keeping: their own
 			// idle shutdowns come first.
 			if limit > 0 && d.idle.idleFor(now) >= limit && d.pool.Count() == 0 && d.cbmCount() == 0 {

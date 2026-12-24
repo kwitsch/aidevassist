@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
@@ -423,6 +425,82 @@ func TestIgnored(t *testing.T) {
 	check(t)
 }
 
+func TestGitSays(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	first := runGit(t, root, "rev-parse", "HEAD")
+	shell(t, root, gitCommit+"--allow-empty -m second")
+
+	for name, c := range map[string]struct {
+		ancestor, of string
+		want         bool
+	}{
+		"yes": {first, "HEAD", true},
+		"no":  {"HEAD", first, false},
+	} {
+		if got, err := gitSays(context.Background(), root, "merge-base", "--is-ancestor", c.ancestor, c.of); err != nil || got != c.want {
+			t.Errorf("%s: answer = %v, err = %v, want %v", name, got, err, c.want)
+		}
+	}
+
+	if got, err := gitSays(context.Background(), root, "merge-base", "--is-ancestor", "missing", "HEAD"); got || exitCode(err) != 128 {
+		t.Errorf("an unknown commit: answer = %v, err = %v, want the error with exit code 128", got, err)
+	}
+}
+
+func TestToplevel(t *testing.T) {
+	root := newRepo(t, map[string]string{"sub/a": "a\n"})
+
+	if got, err := toplevel(context.Background(), filepath.Join(root, "sub")); err != nil || got != root {
+		t.Errorf("root = %q, err = %v, want %q", got, err, root)
+	}
+
+	if _, err := toplevel(context.Background(), filepath.Join(root, ".git")); !errors.Is(err, projcfg.ErrNotRepo) {
+		t.Errorf("the git directory: err = %v, want %v", err, projcfg.ErrNotRepo)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// A lookup that was cut off looks like a missing repository.
+	if got, err := toplevel(ctx, root); got != "" || !errors.Is(err, errInterrupted) {
+		t.Errorf("an ended context: root = %q, err = %v, want %v", got, err, errInterrupted)
+	}
+}
+
+func TestTreeStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		script, branch, problem string
+		head                    bool // the commit is recorded
+	}{
+		"clean":          {"true", "main", "", true},
+		"another branch": {"true", "other", `the branch "main" is checked out, not "other"`, true},
+		"detached HEAD":  {"git switch -q --detach", "main", `no branch is checked out, want "main"`, true},
+		"modified file":  {"echo x >> a", "main", `the tree is not clean: 1 entries, the first is "a"`, true},
+		"no commit":      {"git update-ref -d HEAD", "main", "the repository has no commit", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := newRepo(t, map[string]string{"a": "a\n"})
+			head := runGit(t, root, "rev-parse", "HEAD")
+			shell(t, root, c.script)
+
+			tr := &tree{root: root}
+
+			problem, err := tr.start(context.Background(), projcfg.ExecGit{Bin: "git"}, c.branch)
+			if err != nil || problem != c.problem {
+				t.Fatalf("problem = %q, err = %v, want %q", problem, err, c.problem)
+			}
+
+			if got := tr.head == head; got != c.head {
+				t.Errorf("head = %q, want the commit %s recorded: %v", tr.head, head, c.head)
+			}
+
+			if c.problem == "" && tr.branch != "main" {
+				t.Errorf("branch = %q, want main recorded", tr.branch)
+			}
+		})
+	}
+}
+
 func TestGitErrorsNameTheCommand(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n"})
 
@@ -571,19 +649,9 @@ func TestResolvePath(t *testing.T) {
 
 func TestGitEnvironment(t *testing.T) {
 	bin := t.TempDir()
-	writeFile(t, bin, "git", "#!/bin/sh\nenv | grep '^GIT_' | sort\n")
-
-	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	for _, v := range os.Environ() {
-		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
-			unsetenv(t, name)
-		}
-	}
+	writeScript(t, bin, "git", "#!/bin/sh\nenv | grep '^GIT_' | sort\n")
+	prependPath(t, bin)
+	isolateGit(t)
 
 	t.Setenv("GIT_DIR", "/missing")
 	t.Setenv("GIT_TERMINAL_PROMPT", "1")
@@ -704,13 +772,8 @@ func fakeGitDiff(t *testing.T, diff string) string {
 	t.Helper()
 
 	bin := t.TempDir()
-	writeFile(t, bin, "git", "#!/bin/sh\nprintf '%b' '"+diff+"'\n")
-
-	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeScript(t, bin, "git", "#!/bin/sh\nprintf '%b' '"+diff+"'\n")
+	prependPath(t, bin)
 
 	return bin
 }
@@ -743,13 +806,8 @@ func TestChangedLinesRefusesABrokenDiff(t *testing.T) {
 // The terminal sends SIGINT to the foreground process group, which must not end a move half way.
 func TestMoveAcrossOwnProcessGroup(t *testing.T) {
 	bin, group := t.TempDir(), filepath.Join(t.TempDir(), "group")
-	writeFile(t, bin, "mv", "#!/bin/sh\nps -o pgid= -p $$ > '"+group+"'\n")
-
-	if err := os.Chmod(filepath.Join(bin, "mv"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeScript(t, bin, "mv", "#!/bin/sh\nps -o pgid= -p $$ > '"+group+"'\n")
+	prependPath(t, bin)
 
 	if err := moveAcross(context.Background(), "from", "to"); err != nil {
 		t.Fatal(err)

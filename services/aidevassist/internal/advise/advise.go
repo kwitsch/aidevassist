@@ -123,26 +123,27 @@ func (a *Advisor) Run(ctx context.Context, s *Sessions, c Call) *Result {
 	}
 
 	model, notes, reason := a.admit(c)
-	if reason == "" {
-		if left, busy, ok := s.begin(c.Session, a.MaxCalls); !ok {
-			reason = api.AdviseLimit
-			if busy {
-				reason = api.AdviseBusy
-			}
-
-			res := refused(reason)
-			res.Out.CallsLeft = left
-
-			return res
-		}
-
-		defer s.end(c.Session)
-	} else {
+	if reason != "" {
 		res := refused(reason)
 		res.Out.CallsLeft = s.left(c.Session, a.MaxCalls)
 
 		return res
 	}
+
+	left, busy, ok := s.begin(c.Session, a.MaxCalls)
+	if !ok {
+		reason = api.AdviseLimit
+		if busy {
+			reason = api.AdviseBusy
+		}
+
+		res := refused(reason)
+		res.Out.CallsLeft = left
+
+		return res
+	}
+
+	defer s.end(c.Session)
 
 	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
@@ -162,9 +163,6 @@ func (a *Advisor) Run(ctx context.Context, s *Sessions, c Call) *Result {
 
 	return res
 }
-
-// Store keeps the finished answer for a repeated call with the same tool use id.
-func (s *Sessions) Store(toolUseID string, out api.AdviseOutput) { s.store(toolUseID, out) }
 
 // admit applies the rules that need no counter. It returns the reviewer model and notes, or the
 // reason of a refusal.

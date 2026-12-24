@@ -37,7 +37,7 @@ type Spec struct {
 	Files func(ctx context.Context) ([]string, error)
 	// OpenChanged is for a server without file events: changed files are opened instead.
 	OpenChanged bool
-	// MaxOpenDocuments caps documents opened in the server; the least recently used one is closed.
+	// MaxOpenDocs caps documents opened in the server; the least recently used one is closed.
 	MaxOpenDocs int
 	// InitOptions go into initializationOptions of the initialize request.
 	InitOptions any
@@ -107,13 +107,6 @@ type Client struct {
 	stopOnce sync.Once
 }
 
-// Environ is the whole environment of a language server and of the commands that find or fetch it:
-// PATH and HOME of this process, then extra. The daemon, `aidevassist lsp warm` and `aidevassist
-// doctor` all use it, so that they work on the same npm and Go caches.
-func Environ(extra []string) []string {
-	return proc.Env(extra...)
-}
-
 type pipes struct {
 	io.Reader
 	io.Writer
@@ -172,7 +165,9 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 	// The process must outlive the caller's context: Stop ends it.
 	cmd := proc.Command(ctx, spec.Bin, spec.Args...)
 	cmd.Dir = spec.Root
-	cmd.Env = Environ(spec.Env)
+	// proc.Env: PATH and HOME of this process, then the spec's entries. The daemon, `aidevassist lsp
+	// warm` and `aidevassist doctor` all build it this way, so that they work on the same npm and Go caches.
+	cmd.Env = proc.Env(spec.Env...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -585,10 +580,9 @@ func (c *Client) DocumentSymbols(ctx context.Context, path string) ([]Symbol, er
 }
 
 type callItem struct {
-	Name           string          `json:"name"`
-	URI            string          `json:"uri"`
-	SelectionRange lspRange        `json:"selectionRange"`
-	Raw            json.RawMessage `json:"-"`
+	Name           string   `json:"name"`
+	URI            string   `json:"uri"`
+	SelectionRange lspRange `json:"selectionRange"`
 }
 
 // Incoming returns the callers of the function at pos.

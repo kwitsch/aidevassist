@@ -367,13 +367,9 @@ func verify(ctx context.Context, dir string, in VerifyInput, lim limits) (*Verif
 		return r.blocked("git was not found: " + err.Error())
 	}
 
-	lookup := projcfg.ExecGit{Bin: "git"}
-
-	root, err := lookup.Toplevel(ctx, dir)
+	root, err := toplevel(ctx, dir)
 
 	switch {
-	case ctx.Err() != nil: // a lookup that was cut off looks like a missing repository
-		return nil, errInterrupted
 	case errors.Is(err, projcfg.ErrNotRepo):
 		return r.blocked(err.Error())
 	case err != nil:
@@ -381,6 +377,7 @@ func verify(ctx context.Context, dir string, in VerifyInput, lim limits) (*Verif
 	}
 
 	r.result.Root, r.tree.root = root, root
+	lookup := projcfg.ExecGit{Bin: "git"}
 
 	if !in.DryRun {
 		if problem, err := r.prepareOut(ctx, lookup); err != nil || problem != "" {
@@ -454,7 +451,7 @@ func (r *run) prepareOut(ctx context.Context, lookup projcfg.ExecGit) (problem s
 
 	out := r.in.Out
 	if out == "" {
-		out = filepath.Join(common, "aidevassist", "out")
+		out = outDir(common)
 	}
 
 	failed := func(err error) (string, error) {
@@ -504,6 +501,11 @@ func (r *run) prepareOut(ctx context.Context, lookup projcfg.ExecGit) (problem s
 	return "", nil
 }
 
+// outDir is where the session commands write by default, next to the out files of the daemon.
+func outDir(common string) string {
+	return filepath.Join(common, "aidevassist", "out")
+}
+
 func inside(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 
@@ -516,39 +518,11 @@ func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem stri
 		return "bash was not found: " + err.Error(), nil //nolint:nilerr // a missing bash is the problem the result reports, not a failure of the run
 	}
 
-	head, err := lookup.Head(ctx, r.tree.root)
-	if err != nil {
-		return "", err
-	}
+	problem, err = r.tree.start(ctx, lookup, r.in.Branch)
+	r.result.Head = r.tree.head
 
-	if ctx.Err() != nil { // a lookup that was cut off looks like a repository without a commit
-		return "", errInterrupted
-	}
-
-	if head == "" {
-		return "the repository has no commit", nil
-	}
-
-	r.result.Head, r.tree.head = head, head
-
-	branch, err := currentBranch(ctx, r.tree.root)
-	if err != nil {
-		return "", err
-	}
-
-	if branch != r.in.Branch {
-		return wrongBranch(branch, r.in.Branch), nil
-	}
-
-	r.tree.branch = branch
-
-	changes, err := status(ctx, r.tree.root)
-	if err != nil {
-		return "", err
-	}
-
-	if len(changes) > 0 {
-		return notClean(changes), nil
+	if err != nil || problem != "" {
+		return problem, err
 	}
 
 	tc, problem := resolveToolchain(r.in)
@@ -562,7 +536,7 @@ func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem stri
 			return problem, err
 		}
 
-		if r.result.Changed, err = changedFiles(ctx, r.tree.root, *r.in.Base, head); err != nil {
+		if r.result.Changed, err = changedFiles(ctx, r.tree.root, *r.in.Base, r.tree.head); err != nil {
 			return "", err
 		}
 	}
@@ -602,8 +576,8 @@ func (r *run) checkBase(ctx context.Context, base string) (problem string, err e
 		return "", err
 	}
 
-	_, err = git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", base, r.tree.head)
-	if exitCode(err) == 1 {
+	ancestor, err := gitSays(ctx, r.tree.root, "merge-base", "--is-ancestor", base, r.tree.head)
+	if err == nil && !ancestor {
 		return fmt.Sprintf("base %s is no ancestor of HEAD", base), nil
 	}
 

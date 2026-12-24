@@ -3,6 +3,7 @@ package projcfg
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -75,6 +76,107 @@ func TestExecGitRemotes(t *testing.T) {
 	}
 }
 
+func TestExecGitRepoReturnsTheToplevelAndTheCommonDir(t *testing.T) {
+	dir := repo(t, "")
+	writeAll(t, dir, "package b\n", []string{"a/b/x.go"})
+	commitAll(t, dir, "")
+
+	worktree := filepath.Join(t.TempDir(), "wt")
+	git(t, dir, "worktree", "add", "-q", worktree)
+
+	worktree, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := ExecGit{Bin: "git"}
+	ctx := context.Background()
+
+	for name, c := range map[string]struct{ dir, top string }{
+		"root":         {dir, dir},
+		"subdirectory": {filepath.Join(dir, "a", "b"), dir},
+		"worktree":     {filepath.Join(worktree, "a"), worktree},
+	} {
+		top, common, err := g.Repo(ctx, c.dir)
+		if err != nil || top != c.top || common != filepath.Join(dir, ".git") {
+			t.Errorf("%s: Repo = %q, %q, %v; want %q and the .git of %q", name, top, common, err, c.top, dir)
+		}
+
+		// The single calls answer the same.
+		wantTop, topErr := g.Toplevel(ctx, c.dir)
+		wantCommon, commonErr := g.CommonDir(ctx, c.dir)
+
+		if topErr != nil || commonErr != nil || top != wantTop || common != wantCommon {
+			t.Errorf("%s: Toplevel = %q, %v; CommonDir = %q, %v", name, wantTop, topErr, wantCommon, commonErr)
+		}
+	}
+}
+
+func TestExecGitRepoOutsideARepository(t *testing.T) {
+	dir := t.TempDir()
+
+	_, _, err := ExecGit{Bin: "git"}.Repo(context.Background(), dir)
+	if !errors.Is(err, ErrNotRepo) || !strings.Contains(err.Error(), dir) {
+		t.Errorf("err = %v, want ErrNotRepo that names the directory", err)
+	}
+
+	if _, _, err := (ExecGit{Bin: "/nonexistent/git"}).Repo(context.Background(), dir); err == nil || errors.Is(err, ErrNotRepo) {
+		t.Errorf("missing binary: %v, want an error other than ErrNotRepo", err)
+	}
+}
+
+// Two paths come back as two lines. Any other number cannot be told apart, so it is refused.
+func TestExecGitRepoFailsClosedOnAnUnexpectedNumberOfLines(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+
+	fake := func(lines ...string) ExecGit {
+		bin := filepath.Join(t.TempDir(), "git")
+
+		var script strings.Builder
+
+		script.WriteString("#!/bin/sh\n")
+
+		for _, line := range lines {
+			script.WriteString("echo '" + line + "'\n")
+		}
+
+		if err := os.WriteFile(bin, []byte(script.String()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		return ExecGit{Bin: bin}
+	}
+
+	if top, common, err := fake(a, b).Repo(context.Background(), a); err != nil || filepath.Base(top) != filepath.Base(a) || filepath.Base(common) != filepath.Base(b) {
+		t.Fatalf("two lines: %q, %q, %v; want both paths", top, common, err)
+	}
+
+	for name, g := range map[string]ExecGit{"no line": fake(), "one line": fake(a), "three lines": fake(a, b, a), "a blank line between": fake(a, "", b)} {
+		top, common, err := g.Repo(context.Background(), a)
+		if err == nil || errors.Is(err, ErrNotRepo) || top != "" || common != "" {
+			t.Errorf("%s: Repo = %q, %q, %v; want an error other than ErrNotRepo and no path", name, top, common, err)
+		}
+	}
+
+	// A line that names no existing path is refused too.
+	if _, _, err := fake(a, filepath.Join(b, "missing")).Repo(context.Background(), a); err == nil {
+		t.Error("an unresolvable common directory was accepted")
+	}
+}
+
+func TestSplitNUL(t *testing.T) {
+	for out, want := range map[string][]string{
+		"":                       {},
+		"a.go\x00":               {"a.go"},
+		"a.go\x00with space\x00": {"a.go", "with space"},
+		"a.go\x00\x00b\nc":       {"a.go", "b\nc"},
+	} {
+		if got := splitNUL(out); got == nil || !slices.Equal(got, want) {
+			t.Errorf("splitNUL(%q) = %#v, want %q", out, got, want)
+		}
+	}
+}
+
 func TestTrackedAndGitTimeouts(t *testing.T) {
 	if gitTimeout != 5*time.Second || trackedTimeout != 30*time.Second {
 		t.Errorf("gitTimeout = %v, trackedTimeout = %v", gitTimeout, trackedTimeout)
@@ -92,18 +194,10 @@ func TestExecGitTrackedErrorNamesNoFile(t *testing.T) {
 }
 
 func TestExecGitWorktreeListsUntrackedButNotIgnoredFiles(t *testing.T) {
-	dir := t.TempDir()
-	for name, text := range map[string]string{"a.go": "", ".gitignore": "ignored.go\n", "ignored.go": "", "new file.go": ""} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	for _, args := range [][]string{{"init", "-q"}, {"add", "a.go"}} {
-		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
-	}
+	dir := repo(t, "")
+	writeAll(t, dir, "", []string{"a.go", "ignored.go", "new file.go"})
+	writeAll(t, dir, "ignored.go\n", []string{".gitignore"})
+	git(t, dir, "add", "a.go")
 
 	got, err := ExecGit{Bin: "git"}.Worktree(context.Background(), dir)
 	slices.Sort(got)

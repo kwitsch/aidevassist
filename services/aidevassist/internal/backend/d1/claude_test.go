@@ -75,20 +75,6 @@ func decider(bin string) *claudep.Runner {
 	return &claudep.Runner{Bin: bin, Model: "claude-haiku-5-5", Limit: sched.New(2), Grace: 200 * time.Millisecond}
 }
 
-// statusServer answers every request with code after wait and counts the requests.
-func statusServer(t *testing.T, code int, wait time.Duration, calls *atomic.Int32) *httptest.Server {
-	t.Helper()
-
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-
-		_, _ = io.Copy(io.Discard, r.Body)
-
-		time.Sleep(wait)
-		http.Error(w, "boom", code)
-	}))
-}
-
 const (
 	twoAnswers = `{"q0":{"type":"noul","noul":0.95},"q1":{"type":"noul","noul":0.2}}`
 	oneAnswer  = `{"q0":{"type":"noul","noul":0.95}}`
@@ -198,8 +184,7 @@ func TestFallbackAnswersStatusErrors(t *testing.T) {
 		t.Run(strconv.Itoa(code), func(t *testing.T) {
 			var calls atomic.Int32
 
-			srv := statusServer(t, code, 0, &calls)
-			defer srv.Close()
+			srv := refusing(t, code, "", &calls)
 
 			bin, logf := claudeStandIn(t, "", oneAnswer)
 			c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin)}
@@ -223,8 +208,7 @@ func TestFallbackAnswersStatusErrors(t *testing.T) {
 func TestFallbackAnswersDuringAStatusCooldown(t *testing.T) {
 	var calls atomic.Int32
 
-	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
-	defer srv.Close()
+	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
 	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
@@ -291,8 +275,7 @@ func TestFallbackLeavesOtherFailuresAlone(t *testing.T) {
 func TestWithoutFallbackTheStatusErrorStays(t *testing.T) {
 	var calls atomic.Int32
 
-	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
-	defer srv.Close()
+	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
 	c := &Client{URL: srv.URL, Timeout: time.Second, Claude: decider(bin)}
@@ -313,9 +296,12 @@ func TestWithoutFallbackTheStatusErrorStays(t *testing.T) {
 }
 
 func TestFallbackGetsOnlyTheTimeLeft(t *testing.T) {
-	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 
-	srv := statusServer(t, http.StatusInternalServerError, 250*time.Millisecond, &calls)
+		time.Sleep(250 * time.Millisecond)
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
 	defer srv.Close()
 
 	bin, logf := claudeStandIn(t, "sleep 0.3", oneAnswer)
@@ -340,8 +326,7 @@ func TestFallbackGetsOnlyTheTimeLeft(t *testing.T) {
 func TestFallbackFailureOpensItsOwnCooldown(t *testing.T) {
 	var calls atomic.Int32
 
-	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
-	defer srv.Close()
+	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	dir := t.TempDir()
 	bin, logf := filepath.Join(dir, "claude"), filepath.Join(dir, "log")
@@ -449,8 +434,7 @@ func TestClaudeBackendRefusesALongStateDuringTheCooldown(t *testing.T) {
 func TestFallbackDoesNotStepInForALongState(t *testing.T) {
 	var calls, checks atomic.Int32
 
-	srv := statusServer(t, http.StatusInternalServerError, 0, &calls)
-	defer srv.Close()
+	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
 	c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), Check: func(context.Context, string) error {

@@ -65,15 +65,16 @@ func mustMerge(ctx context.Context, t *testing.T, dir string, in MergeInput) *Me
 func checkMerge(t *testing.T, res *MergeResult, want string) {
 	t.Helper()
 
-	got := res.Status + ":"
-	var gotSb69 strings.Builder
-	for _, e := range res.Results {
-		fmt.Fprintf(&gotSb69, " %d=%s", e.ID, e.Status)
-	}
-	got += gotSb69.String()
+	var got strings.Builder
 
-	if got != want {
-		t.Fatalf("result = %q, want %q, detail = %q", got, want, res.Detail)
+	got.WriteString(res.Status + ":")
+
+	for _, e := range res.Results {
+		fmt.Fprintf(&got, " %d=%s", e.ID, e.Status)
+	}
+
+	if got.String() != want {
+		t.Fatalf("result = %q, want %q, detail = %q", got.String(), want, res.Detail)
 	}
 }
 
@@ -534,7 +535,7 @@ case "$*" in
 esac
 exec '`+gitBin+`' "$@"
 `)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	prependPath(t, bin)
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 	checkMerge(t, res, "merged: 1=merged")
