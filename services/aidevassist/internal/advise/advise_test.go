@@ -42,9 +42,15 @@ func fails(context.Context) (*claudep.Reply, error) {
 	return nil, errors.New("exit status 1: secret text")
 }
 
-type fakeGit struct{ status, diff string }
+// fakeGit answers with a fixed status and diff and records what was to be left out.
+type fakeGit struct {
+	status, diff string
+	excluded     [][]string
+}
 
-func (g fakeGit) Changes(context.Context, string) (string, string, error) {
+func (g *fakeGit) Changes(_ context.Context, _ string, exclude []string) (string, string, error) {
+	g.excluded = append(g.excluded, exclude)
+
 	return g.status, g.diff, nil
 }
 
@@ -67,7 +73,7 @@ func (f *fakeExternal) Run(_ context.Context, _ *api.EffectiveConfig, req loop.R
 
 func advisor(r *fakeReviewer) *Advisor {
 	return &Advisor{Mode: api.LevelBrief, Backend: backendClaudeP, MaxCalls: 2, Timeout: time.Minute, MaxAdvice: 1000, DiffBytes: 100,
-		Model: "auto", Effort: "medium", MaxTurns: 12, Claude: r, Git: fakeGit{" M a.go", "-old\n+new"}}
+		Model: "auto", Effort: "medium", MaxTurns: 12, Claude: r, Git: &fakeGit{status: " M a.go", diff: "-old\n+new"}}
 }
 
 func call(mutate func(*Call)) Call {
@@ -169,7 +175,7 @@ func TestBriefConsult(t *testing.T) {
 		t.Errorf("consult = %+v", c)
 	}
 
-	for _, want := range []string{"Is the plan sound?", "the user wants X", "a.go", " M a.go", "+new", "commit to an approach"} {
+	for _, want := range []string{"Is the plan sound?", "the user wants X", "a.go", " M a.go", "+new", "git diff HEAD:\n", "commit to an approach"} {
 		if !strings.Contains(c.Input, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, c.Input)
 		}
@@ -180,7 +186,7 @@ func TestALongDiffIsCutInTheMiddle(t *testing.T) {
 	r := &fakeReviewer{}
 	a := advisor(r)
 	head, tail := strings.Repeat("h", 60), strings.Repeat("t", 40)
-	a.Git = fakeGit{" M a.go", head + strings.Repeat("m", 50) + tail}
+	a.Git = &fakeGit{status: " M a.go", diff: head + strings.Repeat("m", 50) + tail}
 
 	out := a.Run(context.Background(), NewSessions(), call(func(c *Call) { c.In.Diff = true })).Out
 
@@ -446,5 +452,33 @@ func TestSettleWaitsForAGrowingFile(t *testing.T) {
 
 	if took := time.Since(begin); took < 600*time.Millisecond || took > 3*time.Second {
 		t.Errorf("settled after %s", took)
+	}
+}
+
+// Every recipient reads the diff under its own rule, also when Claude steps in for the external model.
+func TestTheDiffLeavesOutWhatTheReviewerMayNotSee(t *testing.T) {
+	r, e := &fakeReviewer{}, &fakeExternal{out: api.LoopOutput{Fallback: "llm_failed"}}
+	a := advisor(r)
+	a.Backend, a.External = backendExternal, e
+
+	res := a.Run(context.Background(), NewSessions(), call(func(c *Call) {
+		c.In.Diff = true
+		c.Eff.Entries = []api.ConfigEntry{{Key: "data_classes.c2", Value: []string{"docs"}}, {Key: "data_classes.c3", Value: []string{"secrets"}}}
+	}))
+	if res.Out.Status != api.AdviseOK || len(r.got) != 1 {
+		t.Fatalf("result = %+v, %d consults", res.Out, len(r.got))
+	}
+
+	excluded := a.Git.(*fakeGit).excluded
+	if len(excluded) != 2 || !slices.Equal(excluded[0], []string{"docs", "secrets"}) || !slices.Equal(excluded[1], []string{"secrets"}) {
+		t.Errorf("excluded = %q, want C2 and C3 for external, C3 for Claude", excluded)
+	}
+
+	if !strings.Contains(e.got.Prompt, "git diff HEAD (without files of class C2 and C3):\n") {
+		t.Errorf("external prompt = %s", e.got.Prompt)
+	}
+
+	if !strings.Contains(r.got[0].Input, "git diff HEAD (without files of class C3):\n") || !slices.Equal(r.got[0].Deny, []string{"secrets"}) {
+		t.Errorf("consult = %+v", r.got[0])
 	}
 }

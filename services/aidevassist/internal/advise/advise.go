@@ -16,8 +16,10 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // Backends of a consult (advise.backend).
@@ -39,9 +41,10 @@ type External interface {
 	Run(ctx context.Context, eff *api.EffectiveConfig, req loop.Request) (*api.LoopOutput, error)
 }
 
-// Changes reads git status and the diff against HEAD; projcfg.ExecGit implements it.
+// Changes reads git status and the diff against HEAD without the files that match exclude;
+// projcfg.ExecGit implements it.
 type Changes interface {
-	Changes(ctx context.Context, dir string) (status, diff string, err error)
+	Changes(ctx context.Context, dir string, exclude []string) (status, diff string, err error)
 }
 
 // Advisor holds the settings of one loaded configuration (advise.*).
@@ -262,11 +265,11 @@ func (a *Advisor) full(ctx context.Context, c Call, model string) (*Result, stri
 }
 
 func (a *Advisor) brief(ctx context.Context, c Call, model string) *Result {
-	changes, notes := a.changes(ctx, c)
+	changes, notes := a.changes(ctx, c, dataclass.C3)
 
 	reply, err := a.Claude.Consult(ctx, claudep.Consult{
 		Dir: c.Root, Model: model, Effort: a.Effort, MaxTurns: a.MaxTurns, ConfigDir: a.ConfigDir,
-		Input: prompt(c.In, api.LevelBrief, changes), Schema: schema,
+		Input: prompt(c.In, api.LevelBrief, changes), Schema: schema, Deny: projcfg.Rules(c.Eff).C3,
 	})
 
 	var res *Result
@@ -284,7 +287,7 @@ func (a *Advisor) brief(ctx context.Context, c Call, model string) *Result {
 // external asks the external model. It returns no result, and a note, when a Claude model should
 // answer instead: the endpoint failed or its answer was rejected.
 func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
-	changes, notes := a.changes(ctx, c)
+	changes, notes := a.changes(ctx, c, dataclass.C2)
 
 	// The Claude model that steps in needs time too.
 	first, cancel := context.WithTimeout(ctx, a.Timeout*6/10)
@@ -323,12 +326,15 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 }
 
 // changes returns the text about uncommitted work for the prompt, empty when it was not asked for.
-func (a *Advisor) changes(ctx context.Context, c Call) (text string, notes []string) {
+// Files of class min and stricter are left out of the diff, and the heading says so.
+func (a *Advisor) changes(ctx context.Context, c Call, min dataclass.Class) (text string, notes []string) {
 	if !c.In.Diff {
 		return "", nil
 	}
 
-	status, diff, err := a.Git.Changes(ctx, c.Root)
+	exclude := projcfg.Rules(c.Eff).Restricted(min)
+
+	status, diff, err := a.Git.Changes(ctx, c.Root, exclude)
 	if err != nil {
 		log.Printf("advise: %v", err)
 
@@ -340,7 +346,18 @@ func (a *Advisor) changes(ctx context.Context, c Call) (text string, notes []str
 		notes = append(notes, "the diff was cut in the middle for the reviewer")
 	}
 
-	return "git status --porcelain:\n" + status + "\n\ngit diff HEAD:\n" + cut, notes
+	heading := "git diff HEAD"
+
+	if len(exclude) > 0 {
+		left := "C3"
+		if min < dataclass.C3 {
+			left = "C2 and C3"
+		}
+
+		heading += " (without files of class " + left + ")"
+	}
+
+	return "git status --porcelain:\n" + status + "\n\n" + heading + ":\n" + cut, notes
 }
 
 func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
