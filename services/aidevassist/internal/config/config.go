@@ -143,22 +143,43 @@ func displayKey(name string) string {
 }
 
 func readTree(path string) (map[string]any, error) {
-	tree := map[string]any{}
-
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return tree, nil
+		return map[string]any{}, nil
 	}
 
 	if err != nil {
 		return nil, fmt.Errorf("read configuration: %w", err)
 	}
 
-	if err := toml.Unmarshal(data, &tree); err != nil {
+	tree, err := ParseTOML(data)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
 	return tree, nil
+}
+
+// ParseTOML decodes a configuration file. Its error names the line and, if it is a key of the schema, the key;
+// it never quotes the text, which may hold a token.
+func ParseTOML(data []byte) (map[string]any, error) {
+	tree := map[string]any{}
+
+	err := toml.Unmarshal(data, &tree)
+	if err == nil {
+		return tree, nil
+	}
+
+	var syntax toml.ParseError
+	if !errors.As(err, &syntax) {
+		return nil, errors.New("invalid TOML syntax")
+	}
+
+	if _, ok := Lookup(syntax.LastKey); ok {
+		return nil, fmt.Errorf("invalid TOML syntax at line %d (key %s)", syntax.Position.Line, syntax.LastKey)
+	}
+
+	return nil, fmt.Errorf("invalid TOML syntax at line %d", syntax.Position.Line)
 }
 
 // Flatten turns nested TOML tables into dotted keys.
