@@ -50,6 +50,10 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 	}
 
 	env := gitEnv()
+	// The hooks of a merge read text in the locale of the session.
+	if args[0] == "merge" && !slices.Contains(args, "--abort") {
+		env = hookEnv()
+	}
 
 	// restore is the only subcommand that takes a list of paths; check-ignore refuses the option.
 	if args[0] == "restore" {
@@ -101,12 +105,15 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 	return stdout.String(), nil
 }
 
-// gitEnv is the environment of the session without the variables that redirect git or change how it
-// reads paths.
+// gitEnv is hookEnv with untranslated messages.
 func gitEnv() []string {
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+	return append(hookEnv(), "LC_ALL=C")
+}
 
-	return append(env, "LC_ALL=C")
+// hookEnv is the environment of the session without the variables that redirect git or change how it
+// reads paths.
+func hookEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 }
 
 // loginEnv puts back how the session logs in to a remote. git itself does not prompt; ssh still can,

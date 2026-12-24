@@ -22,6 +22,9 @@ const (
 	statusPending  = "pending"
 )
 
+// errForeign says that the open merge is not the one of this call.
+var errForeign = errors.New("a merge that this call did not start is open, so it was left as it is")
+
 // errMoved says that a merge was not taken back, because that would mix two commits.
 var errMoved = errors.New("HEAD, the branch or an open cherry-pick or revert state has moved, so the tree was left as it is")
 
@@ -96,6 +99,7 @@ type mergeRun struct {
 	tree     *tree
 	result   *MergeResult
 	headLost bool // the detail already says that HEAD could not be read
+	switched bool // the checkout left the target branch during the call
 }
 
 // Merge merges the entries in order into the target branch, which the checkout that contains dir has
@@ -243,13 +247,16 @@ func (r *mergeRun) checkEntries(ctx context.Context) (problem string) {
 			continue
 		}
 
-		branch, listed := trees[resolvePath(e.Worktree)]
+		path := resolvePath(e.Worktree)
+		branch, listed := trees[path]
 
 		switch {
 		case !listed:
 			return fmt.Sprintf("git lists no worktree %q", e.Worktree)
 		case branch != e.Branch:
 			return fmt.Sprintf("the worktree %q has the branch %q checked out, not %q", e.Worktree, branch, e.Branch)
+		case inside(path, resolvePath(r.tree.root)): // the cleanup would delete the checkout
+			return fmt.Sprintf("the checkout lies inside the worktree %q", e.Worktree)
 		}
 	}
 
@@ -261,9 +268,17 @@ func (r *mergeRun) checkEntries(ctx context.Context) (problem string) {
 func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) error {
 	work := context.WithoutCancel(ctx)
 
+	if err := r.onTarget(work); err != nil {
+		r.fail(res, err)
+
+		return nil
+	}
+
+	var tip string
+
 	before, err := r.contains(work, e.Branch)
 	if err == nil && !before {
-		err = r.tree.remember(work)
+		tip, err = r.ready(work, e.Branch)
 	}
 
 	if err != nil {
@@ -276,7 +291,7 @@ func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) er
 		// The options override a configuration that would commit nothing or stage a recorded resolution.
 		_, err := git(ctx, r.tree.root, "", "merge", "--no-ff", "--no-edit", "--commit", "--no-squash", "--no-rerere-autoupdate", "--", e.Branch)
 		if err != nil {
-			if merged, stop := r.takeBack(ctx, e, res, err); !merged {
+			if merged, stop := r.takeBack(ctx, e, res, err, tip); !merged {
 				return stop
 			}
 		}
@@ -284,6 +299,12 @@ func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) er
 		if !r.readCommit(work, e, res) {
 			return nil
 		}
+	}
+
+	if err := r.onTarget(work); err != nil {
+		r.leftTarget(work, e, res, err)
+
+		return nil
 	}
 
 	left := r.cleanup(work, e)
@@ -309,13 +330,17 @@ func (r *mergeRun) contains(ctx context.Context, branch string) (bool, error) {
 // takeBack brings the checkout back after a merge that ended with an error and records why it did.
 // merged means that the merge commit exists and only something after it failed, such as a post-merge
 // hook. The error is an interruption.
-func (r *mergeRun) takeBack(ctx context.Context, e MergeEntry, res *MergedEntry, mergeErr error) (merged bool, err error) {
+func (r *mergeRun) takeBack(ctx context.Context, e MergeEntry, res *MergedEntry, mergeErr error, tip string) (merged bool, err error) {
 	work := context.WithoutCancel(ctx)
 
 	// The exit code of git is the same for a conflict and for a hook that refuses.
 	out, pathsErr := git(work, r.tree.root, "", "diff", "--name-only", "-z", "--diff-filter=U")
 	paths := slices.Compact(splitNul(out))
-	undoErr := r.undo(work)
+	undoErr := r.undo(work, tip)
+
+	if errors.Is(undoErr, errForeign) {
+		paths = nil // they are those of the other merge
+	}
 
 	merged, containsErr := r.contains(work, e.Branch)
 	if merged {
@@ -353,18 +378,20 @@ func notTakenBack(err error) string {
 	return "the checkout may not be as before the merge: " + err.Error()
 }
 
-// undo takes an unfinished merge back. git writes MERGE_HEAD only after the pre-merge-commit hook; a
-// merge that was cut off before cannot be aborted by git.
-func (r *mergeRun) undo(ctx context.Context) error {
+// undo takes an unfinished merge of the commit tip back. git writes MERGE_HEAD only after the
+// pre-merge-commit hook; a merge that was cut off before cannot be aborted by git.
+func (r *mergeRun) undo(ctx context.Context, tip string) error {
 	open, err := r.tree.openOperations(ctx)
 	if err != nil {
 		return r.withLeft(ctx, err)
 	}
 
-	if open[0] != "" {
-		_, err := git(ctx, r.tree.root, "", "merge", "--abort")
-
-		return r.withLeft(ctx, err)
+	switch head := strings.TrimSpace(open[0]); head {
+	case "":
+	case tip:
+		return r.withLeft(ctx, r.abort(ctx))
+	default:
+		return r.withLeft(ctx, errForeign)
 	}
 
 	_, moved, err := r.tree.clean(ctx)
@@ -428,7 +455,7 @@ func (r *mergeRun) readCommit(ctx context.Context, e MergeEntry, res *MergedEntr
 
 // readHead sets the head of the result after the last entry.
 func (r *mergeRun) readHead(ctx context.Context) {
-	head, err := r.lookup.Head(ctx, r.tree.root)
+	head, err := r.targetHead(ctx)
 	if err == nil && head != "" {
 		r.result.Head = head
 
@@ -450,6 +477,17 @@ func reason(err error) string {
 	return ": " + gitMessage(err)
 }
 
+// targetHead is HEAD, or the tip of the target branch once the checkout has left it.
+func (r *mergeRun) targetHead(ctx context.Context) (string, error) {
+	if !r.switched {
+		return r.lookup.Head(ctx, r.tree.root)
+	}
+
+	out, err := git(ctx, r.tree.root, "", "rev-parse", "--verify", "refs/heads/"+r.in.Target)
+
+	return strings.TrimSpace(out), err
+}
+
 // cleanup removes the worktree and the branch of a merged entry and returns why something stays.
 // Nothing is forced.
 func (r *mergeRun) cleanup(ctx context.Context, e MergeEntry) string {
@@ -466,6 +504,13 @@ func (r *mergeRun) cleanup(ctx context.Context, e MergeEntry) string {
 
 	if branch, listed := trees[path]; !listed || branch != e.Branch {
 		return "the worktree stays: git does not list it for the branch any more"
+	}
+
+	// git removes a nested worktree in an ignored directory with everything in it.
+	for other := range trees {
+		if other != path && inside(path, other) {
+			return "the worktree stays: another worktree lies inside it"
+		}
 	}
 
 	// git refuses a dirty worktree itself, but not untracked files that status.showUntrackedFiles hides.
