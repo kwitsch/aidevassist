@@ -74,7 +74,7 @@ func Resolve(ctx context.Context, cfg *config.Config, trust Trust, git Git, proj
 		return nil, err
 	}
 
-	file := filepath.Join(eff.Home, cfg.String("project.file"))
+	file := projectFile(cfg, eff.Home)
 	sum := sha256.Sum256(data)
 	eff.File, eff.FileSHA256 = file, hex.EncodeToString(sum[:])
 
@@ -88,10 +88,14 @@ func Resolve(ctx context.Context, cfg *config.Config, trust Trust, git Git, proj
 	return eff, nil
 }
 
+func projectFile(cfg *config.Config, home string) string {
+	return filepath.Join(home, cfg.String("project.file"))
+}
+
 // readTree returns the raw bytes and the flattened keys of the project file in home. A missing file
 // is fs.ErrNotExist; every other problem is an *Error.
 func readTree(cfg *config.Config, home string) (data []byte, flat map[string]any, err error) {
-	file := filepath.Join(home, cfg.String("project.file"))
+	file := projectFile(cfg, home)
 
 	data, err = readInside(home, file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -147,7 +151,7 @@ func AddRoot(eff *api.EffectiveConfig, cfg *config.Config, root string) error {
 	m.apply(flat)
 
 	if len(m.problems) > 0 {
-		return &Error{File: filepath.Join(root, cfg.String("project.file")), Problems: m.problems}
+		return &Error{File: projectFile(cfg, root), Problems: m.problems}
 	}
 
 	return nil
