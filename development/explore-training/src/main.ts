@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { ARMS, dumpName, dumpOf } from "./arms.ts";
 import type { Candidate, Context } from "./arms.ts";
-import { compare, summary } from "./report.ts";
+import { fromExplore } from "./extract.ts";
+import { compare, guards, summary } from "./report.ts";
 import { score } from "./score.ts";
 import { readTruth } from "./truth.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
@@ -18,7 +19,8 @@ const home = fileURLToPath(new URL("..", import.meta.url));
 const USAGE = `usage:
   main.ts run --arm <name>[,<name>] --bin <aidevassist> --work <dir> --out <file>
               [--split train|holdout|all] [--cases <id>,<id>] [--runs <n>] [--jobs <n>] [--candidate <file>] [--dump <dir>]
-  main.ts compare <before.json> <after.json> [--arm <name>]
+  main.ts compare <before.json> <after.json> [--arm <name>] [--min <difference>]
+  main.ts rescore <dump dir> --out <file>
 arms: ${Object.keys(ARMS).join(", ")}`;
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- files of this package or written by it
@@ -70,6 +72,38 @@ const measure = async (arm: string, context: Context, dump?: string): Promise<Ro
   console.log(`${arm} ${row.caseId} #${row.run}: total ${row.score.total.toFixed(2)}, core ${row.score.coreRecall.toFixed(2)}, ${row.score.files} files, ${(row.ms / 1000).toFixed(1)} s${row.error === undefined ? "" : ` (${row.error})`}`);
 
   return row;
+};
+
+interface Dump {
+  truth: Pick<Truth, "core" | "companion" | "targets">;
+  error?: string;
+  answer: string;
+}
+
+/** Scores the dump of one run again, as `run` would have: the way to apply a changed scorer to stored answers. */
+export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>): Row => {
+  const [, arm = "", caseId = "", run = ""] = /^(?<arm>.+)-(?<id>pr-\d+)-(?<run>\d+)\.json$/.exec(name) ?? [];
+  const split = cases.find(({ id }) => id === caseId)?.split;
+
+  if (split === undefined) {
+    throw new Error(`the dump ${name} belongs to no case (${caseId})`);
+  }
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a dump this package wrote
+  const { truth, error, answer } = JSON.parse(dump) as Dump;
+  const found = answer === "" ? NOTHING : fromExplore(answer);
+
+  return {
+    arm,
+    caseId,
+    split,
+    run: Number(run),
+    score: score({ ...truth, tracked: [] }, { found, usage: NO_USAGE, ms: 0 }),
+    usage: NO_USAGE,
+    ms: 0,
+    files: found.files.toSorted(),
+    ...(error === undefined ? null : { error }),
+  };
 };
 
 /** The changed source files of the training cases except `task`, most often changed first. */
@@ -176,6 +210,7 @@ const main = async (): Promise<void> => {
       jobs: { type: "string", default: "2" },
       candidate: { type: "string" },
       dump: { type: "string" },
+      min: { type: "string" },
     },
   });
 
@@ -185,9 +220,17 @@ const main = async (): Promise<void> => {
     await runArms(values);
   } else if (command === "compare" && before !== undefined && after !== undefined) {
     const pick = (file: string): Array<Row> => readJson<Array<Row>>(file).filter((row) => values.arm === undefined || row.arm === values.arm);
-    const { difference, low, high, verdict } = compare(pick(before), pick(after));
+    const { difference, low, high, verdict } = compare(pick(before), pick(after), values.min === undefined ? undefined : Number(values.min));
 
-    console.log(`${verdict}: ${difference >= 0 ? "+" : ""}${difference.toFixed(3)} total (90 % interval ${low.toFixed(3)} to ${high.toFixed(3)})`);
+    console.log(`${verdict}: ${difference >= 0 ? "+" : ""}${difference.toFixed(3)} total (90 % interval ${low.toFixed(3)} to ${high.toFixed(3)}); ${guards(pick(before), pick(after))}`);
+  } else if (command === "rescore" && before !== undefined) {
+    const rows = readdirSync(before).filter((name) => name.endsWith(".json")).map((name) => rescored(name, readFileSync(path.join(before, name), "utf8"), readCases()));
+
+    rows.sort((a, b) => a.arm.localeCompare(b.arm) || a.run - b.run || a.caseId.localeCompare(b.caseId));
+
+    writeFileSync(path.resolve(required("out", values.out)), `${JSON.stringify(rows, undefined, 1)}\n`);
+
+    console.log(summary(rows));
   } else {
     console.error(USAGE);
 

@@ -49,6 +49,8 @@ export interface Found {
   evidence?: Array<Evidence>;
   /** The full text the caller reads. */
   text: string;
+  /** Per file the names the answer gives for it. Without it a name counts anywhere in `text`, as in a prose report. */
+  names?: Record<string, string>;
 }
 
 export interface Usage {
@@ -84,6 +86,8 @@ export interface Score {
   precision: number;
   /** Share of the changed declarations that were named or pointed at. */
   targetRecall: number;
+  /** Share of the changed declarations that a line range points at: the stricter part of `targetRecall`. */
+  targetRange: number;
   files: number;
   outputTokens: number;
   /** The number to train on, see `score`. */

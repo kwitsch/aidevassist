@@ -39,6 +39,7 @@ const line = ([arm, all]: [string, Array<Row>]): string => {
     fixed(average((row) => row.score.coreRecall)),
     fixed(average((row) => row.score.precision)),
     fixed(average((row) => row.score.targetRecall)),
+    fixed(average((row) => row.score.targetRange)),
     fixed(average((row) => row.score.recall)),
     fixed(average((row) => row.score.files), 1),
     fixed(average((row) => row.score.outputTokens), 0),
@@ -53,7 +54,7 @@ const line = ([arm, all]: [string, Array<Row>]): string => {
 
 /** One Markdown table line per arm; `±` is the standard deviation of the run totals. */
 export const summary = (rows: ReadonlyArray<Row>): string => {
-  const head = "| arm | runs | failed | total | core recall | precision | targets | all files recall | files | output tokens | Claude tokens | USD | external tokens | seconds |";
+  const head = "| arm | runs | failed | total | core recall | precision | targets | with range | all files recall | files | output tokens | Claude tokens | USD | external tokens | seconds |";
 
   return [head, head.replaceAll(/[^|]+/g, " --- "), ...[...groups(rows, (row) => row.arm)].map((entry) => line(entry))].join("\n");
 };
@@ -68,19 +69,22 @@ export interface Comparison {
 
 const RESAMPLES = 5000;
 
-/** The smallest difference that counts. Runs of the same candidate differ by up to 0.04 from each other. */
+/** The smallest difference that counts between runs that planned on their own: they differ by up to 0.04 from each other. */
 export const MIN_DIFFERENCE = 0.05;
 
-const verdictOf = (difference: number, low: number, high: number) => {
-  if (Math.abs(difference) < MIN_DIFFERENCE || (low <= 0 && high >= 0)) {
+const verdictOf = (difference: number, low: number, high: number, least: number) => {
+  if (Math.abs(difference) < least || (low <= 0 && high >= 0)) {
     return "undecided";
   }
 
   return difference > 0 ? "better" : "worse";
 };
 
-/** Compares two sets of rows case by case with a paired bootstrap over the cases (fixed seed). */
-export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): Comparison => {
+/**
+ * Compares two sets of rows case by case with a paired bootstrap over the cases (fixed seed).
+ * `least` is the smallest difference that counts; replays of the same plans have no planner noise and can use less.
+ */
+export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, least = MIN_DIFFERENCE): Comparison => {
   const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...groups(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
   const old = perCase(before);
 
@@ -108,5 +112,14 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): 
   const low = means[Math.floor(RESAMPLES * 0.05)] ?? 0;
   const high = means[Math.floor(RESAMPLES * 0.95)] ?? 0;
 
-  return { difference: mean(differences), low, high, verdict: verdictOf(mean(differences), low, high) };
+  return { difference: mean(differences), low, high, verdict: verdictOf(mean(differences), low, high, least) };
+};
+
+/** The measures a gain in `total` must not pay for: found source files and found files of any kind. */
+export const guards = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): string => {
+  const ids = new Set(before.map((row) => row.caseId));
+  const shared = (rows: ReadonlyArray<Row>): Array<Row> => rows.filter((row) => ids.has(row.caseId) && after.some((other) => other.caseId === row.caseId));
+  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number): string => mean([...groups(shared(rows), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
+
+  return [["core recall", (row: Row) => row.score.coreRecall] as const, ["all files recall", (row: Row) => row.score.recall] as const].map(([name, pick]) => `${name} ${of(before, pick)} to ${of(after, pick)}`).join(", ");
 };

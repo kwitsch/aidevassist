@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { fromExplore, fromReport, resolvePath } from "./extract.ts";
+import { rescored } from "./main.ts";
 import { compare, summary } from "./report.ts";
 import { score } from "./score.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
@@ -23,7 +24,7 @@ const row = (caseId: string, total: number, run = 1): Row => ({
   usage: NO_USAGE,
   ms: 1000,
   files: [],
-  score: { coreRecall: 1, recall: 1, precision: 1, targetRecall: 1, files: 1, outputTokens: 1, total },
+  score: { coreRecall: 1, recall: 1, precision: 1, targetRecall: 1, targetRange: 1, files: 1, outputTokens: 1, total },
 });
 
 test("an exploration that finds everything and nothing else scores 1", () => {
@@ -57,6 +58,33 @@ test("a declaration counts when it is pointed at or named in a file that was fou
   expect(score(truth, exploration({ files: ["a/run.go"], locations: [{ path: "a/run.go", start: 21, end: 30 }] })).targetRecall).toBe(0);
 });
 
+const answerOf = (lenses: Array<object>, plan: Array<object> = []): string => JSON.stringify({ plan: { lenses: plan }, lenses });
+
+test("in an answer of explore a name counts only in the evidence of its own file", () => {
+  const elsewhere = answerOf([{ evidence: [{ path: "a/run.go", line: 1, symbol: "Other" }, { path: "b/main.go", line: 40, symbol: "Run" }] }], [{ kind: "symbol", query: "Run" }]);
+  const own = answerOf([{ evidence: [{ path: "a/run.go", line: 1, symbol: "(*T).Run" }] }]);
+
+  expect(score(truth, exploration(fromExplore(elsewhere)))).toMatchObject({ targetRecall: 0, targetRange: 0 });
+  expect(score(truth, exploration(fromExplore(own)))).toMatchObject({ targetRecall: 0.5, targetRange: 0 });
+});
+
+test("the declarations an outline only names count for its file, without a range", () => {
+  const answer = answerOf([{ kind: "outline", evidence: [{ path: "a/run.go", line: 1, endLine: 3, symbol: "A" }], more: "Run:10 B:30" }, { evidence: [{ path: "b/main.go", line: 2, endLine: 4, symbol: "main" }] }]);
+
+  expect(score(truth, exploration(fromExplore(answer)))).toMatchObject({ targetRecall: 1, targetRange: 0.5 });
+  expect(score(truth, exploration(fromExplore(answer.replace("Run:10", "Runner:10"))))).toMatchObject({ targetRecall: 0.5 });
+});
+
+test("a dump is scored again without a daemon", () => {
+  const answer = answerOf([{ evidence: [{ path: "a/run.go", line: 12, symbol: "Run" }] }]);
+  const dump = JSON.stringify({ truth: { core: truth.core, companion: truth.companion, targets: truth.targets }, answer });
+  const cases = [{ id: "pr-7", split: "holdout" as const, base: "", change: "", task: "" }];
+
+  expect(rescored("tool-pr-7-2.json", dump, cases)).toMatchObject({ arm: "tool", caseId: "pr-7", run: 2, split: "holdout", files: ["a/run.go"], score: { coreRecall: 0.5, targetRange: 0.5 } });
+  expect(rescored("tool-pr-7-3.json", JSON.stringify({ truth, error: "timeout", answer: "" }), cases)).toMatchObject({ run: 3, error: "timeout", score: { total: 0 } });
+  expect(() => rescored("tool-pr-8-1.json", dump, cases)).toThrow("pr-8");
+});
+
 test("paths of a report are matched exactly or by a suffix that only one file has", () => {
   expect(resolvePath(truth.tracked, "run.go")).toBe("a/run.go");
   expect(resolvePath(truth.tracked, "main.go")).toBeUndefined();
@@ -87,6 +115,7 @@ test("compare pairs the cases and only calls a clear difference", () => {
   expect(compare(before, shifted((index) => (index % 2 === 0 ? 0.1 : -0.1))).verdict).toBe("undecided");
   expect(compare(before, shifted((index) => 0.03 + index / 1000)).verdict).toBe("undecided");
   expect(() => compare(before, [row("z", 1)])).toThrow("share no case");
+  expect(compare(before, shifted((index) => 0.03 + index / 1000), 0.02).verdict).toBe("better");
 });
 
 test("the summary shows the spread between runs, not between cases", () => {
