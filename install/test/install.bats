@@ -2949,6 +2949,24 @@ PLUGIN_WARNING='warning: claude plugin list failed, so the plugin may still be i
   [ "$(calls_of '^config unset')" -eq 0 ]
 }
 
+@test "repair: --yes names config unset for an unknown data_classes key" {
+  seed_invalid data_classes.c33 'unknown key'
+  install --yes
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"aidevassist config unset data_classes.c33"* ]]
+  [[ "$output" != *"--set data_classes.c33="* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+}
+
+@test "repair: --yes says to unset a scalar data_classes key before setting one below it" {
+  seed_invalid data_classes 'unknown key'
+  install --yes
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"aidevassist config unset data_classes, then set"* ]]
+  [[ "$output" != *"--set data_classes="* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+}
+
 @test "repair: on a terminal the removal of a data_classes key says that it lifts the restriction" {
   command -v script >/dev/null || skip "util-linux script is not installed"
   seed_invalid data_classes.c33 'unknown key'
