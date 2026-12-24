@@ -31,10 +31,7 @@ const usage = `Usage: aidevassist <command> [flags]
 Commands:
   version [--json]                        print build information
   daemon [--foreground --socket <path>]   run the daemon (default: on the socket passed by systemd)
-  config check [--format tsv]             list invalid, unknown and missing keys (exit 3 if any)
-  config set <key> <value>                validate a value and write it to the daemon configuration
-  config unset <key>                      remove a key from the daemon configuration
-  config show [--project <dir>] [--json]  print the effective configuration with the source of each key
+  config <subcommand>                     show, edit and check the daemon configuration (config --help)
   trust [<dir>]                           approve the project file of a repository (needs a terminal)
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
   cli health                              ask the daemon for its health
