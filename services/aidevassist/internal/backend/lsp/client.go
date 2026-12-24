@@ -403,17 +403,32 @@ func (c *Client) sync(ctx context.Context, path string) error {
 
 	uri := pathURI(path)
 
+	// The bookkeeping follows the send, here and wherever a document is closed: a notification that
+	// was not sent (see unsent) must not count, or the next request would ask the server about a
+	// document or a text it never got.
 	if open {
-		d.version++
-		d.mtime, d.size, d.used = info.ModTime(), info.Size(), time.Now()
-
-		return c.conn.Notify(ctx, "textDocument/didChange", map[string]any{
-			"textDocument":   map[string]any{"uri": uri, "version": d.version},
+		err := c.conn.Notify(ctx, "textDocument/didChange", map[string]any{
+			"textDocument":   map[string]any{"uri": uri, "version": d.version + 1},
 			"contentChanges": []any{map[string]string{"text": string(text)}},
 		})
+		if !unsent(err) {
+			d.version++
+			d.mtime, d.size, d.used = info.ModTime(), info.Size(), time.Now()
+		}
+
+		return err
 	}
 
-	c.evict(ctx)
+	if err := c.evict(ctx); err != nil {
+		return err
+	}
+
+	err = c.conn.Notify(ctx, "textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{"uri": uri, "languageId": languageID(path), "version": 1, "text": string(text)},
+	})
+	if unsent(err) {
+		return err
+	}
 
 	c.docs[path] = &doc{version: 1, mtime: info.ModTime(), size: info.Size(), used: time.Now()}
 
@@ -421,13 +436,12 @@ func (c *Client) sync(ctx context.Context, path string) error {
 	c.opened = time.Now()
 	c.pmu.Unlock()
 
-	return c.conn.Notify(ctx, "textDocument/didOpen", map[string]any{
-		"textDocument": map[string]any{"uri": uri, "languageId": languageID(path), "version": 1, "text": string(text)},
-	})
+	return err
 }
 
-// evict closes the least recently used documents until there is room for one more. c.mu is held.
-func (c *Client) evict(ctx context.Context) {
+// evict closes the least recently used documents until there is room for one more. A document whose
+// didClose was not sent stays open, and the error says that there is no room. c.mu is held.
+func (c *Client) evict(ctx context.Context) error {
 	for len(c.docs) >= c.spec.MaxOpenDocs {
 		var oldest string
 
@@ -437,9 +451,14 @@ func (c *Client) evict(ctx context.Context) {
 			}
 		}
 
+		if err := c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(oldest)}}); unsent(err) {
+			return err
+		}
+
 		delete(c.docs, oldest)
-		_ = c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(oldest)}})
 	}
+
+	return nil
 }
 
 func pathURI(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }

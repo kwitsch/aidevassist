@@ -126,7 +126,7 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	if err := c.send(ctx, message{ID: rawID(id), Method: method, Params: raw}); err != nil {
+	if _, err := c.send(ctx, message{ID: rawID(id), Method: method, Params: raw}); err != nil {
 		c.forget(id)
 
 		return fmt.Errorf("%s: %w", method, err)
@@ -161,14 +161,33 @@ func (c *Conn) forget(id int64) {
 	c.mu.Unlock()
 }
 
-// Notify sends a notification. It gives up when ctx ends before the peer has read it.
+// Notify sends a notification. It gives up when ctx ends before the peer has read it; unsent tells
+// whether the peer will still get it.
 func (c *Conn) Notify(ctx context.Context, method string, params any) error {
 	raw, err := marshal(params)
 	if err != nil {
-		return fmt.Errorf("%s: %w", method, err)
+		return unsentError{fmt.Errorf("%s: %w", method, err)}
 	}
 
-	return c.send(ctx, message{Method: method, Params: raw})
+	begun, err := c.send(ctx, message{Method: method, Params: raw})
+	if err != nil && !begun {
+		return unsentError{err}
+	}
+
+	return err
+}
+
+// unsentError is the error of a notification whose write had not begun: the peer never gets it. Any
+// other error leaves that open, and the message may still arrive (see write).
+type unsentError struct{ error }
+
+func (e unsentError) Unwrap() error { return e.error }
+
+// unsent reports whether err says that a notification was not sent and will not be.
+func unsent(err error) bool {
+	var u unsentError
+
+	return errors.As(err, &u)
 }
 
 func rawID(id int64) *json.RawMessage {
@@ -195,24 +214,25 @@ func marshal(v any) (json.RawMessage, error) {
 var errGaveUp = errors.New("gave up writing")
 
 // send writes one message and gives up when ctx ends; see write.
-func (c *Conn) send(ctx context.Context, m message) error {
-	if err := c.write(ctx.Done(), m); !errors.Is(err, errGaveUp) {
-		return err
+func (c *Conn) send(ctx context.Context, m message) (begun bool, err error) {
+	if begun, err = c.write(ctx.Done(), m); !errors.Is(err, errGaveUp) {
+		return begun, err
 	}
 
-	return ctx.Err()
+	return begun, ctx.Err()
 }
 
 // write writes one message. A peer that does not read blocks the write, so the wait for it ends
 // when giveUp is closed or the connection ends. A message whose write has begun is still written
 // whole, in the background and with the lock held: the stream stays in step once the peer reads
-// again, and the senders behind it wait no longer than they are willing to.
-func (c *Conn) write(giveUp <-chan struct{}, m message) error {
+// again, and the senders behind it wait no longer than they are willing to. begun says whether the
+// write has begun: without it the peer gets nothing of the message.
+func (c *Conn) write(giveUp <-chan struct{}, m message) (begun bool, err error) {
 	m.JSONRPC = "2.0"
 
 	data, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	frame := append(fmt.Appendf(nil, "Content-Length: %d\r\n\r\n", len(data)), data...)
@@ -220,9 +240,9 @@ func (c *Conn) write(giveUp <-chan struct{}, m message) error {
 	select {
 	case c.wlock <- struct{}{}:
 	case <-giveUp:
-		return errGaveUp
+		return false, errGaveUp
 	case <-c.done:
-		return c.Err()
+		return false, c.Err()
 	}
 
 	written := make(chan error, 1)
@@ -237,9 +257,9 @@ func (c *Conn) write(giveUp <-chan struct{}, m message) error {
 
 	select {
 	case err := <-written:
-		return err
+		return true, err
 	case <-giveUp:
-		return errGaveUp
+		return true, errGaveUp
 	}
 }
 
@@ -327,7 +347,7 @@ func (c *Conn) serve(m message) {
 	}
 
 	// Not bound to any caller: only the end of the connection ends the wait.
-	_ = c.write(nil, out)
+	_, _ = c.write(nil, out)
 }
 
 func readFrame(r *bufio.Reader) ([]byte, error) {
