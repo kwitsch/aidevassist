@@ -1,8 +1,13 @@
-import { expect, test } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, expect, test } from "vitest";
 
 import { fromExplore, fromReport, resolvePath } from "./extract.ts";
-import { rescored } from "./main.ts";
-import { compare, summary } from "./report.ts";
+import { readCases, rescored } from "./main.ts";
+import { compare, guards, summary } from "./report.ts";
 import { score } from "./score.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
 import type { Exploration, Row, Truth } from "./types.ts";
@@ -120,4 +125,61 @@ test("compare pairs the cases and only calls a clear difference", () => {
 
 test("the summary shows the spread between runs, not between cases", () => {
   expect(summary([row("a", 0.2), row("b", 0.8), row("a", 0.4, 2), row("b", 0.6, 2)])).toContain("| x | 2 | 0 | 0.50 ± 0.00 |");
+});
+
+const measured = (caseId: string, coreRecall: number, recall: number, run = 1): Row => {
+  const base = row(caseId, 1, run);
+
+  return { ...base, score: { ...base.score, coreRecall, recall } };
+};
+
+test("the guards average over the cases both results share", () => {
+  const before = [measured("a", 0.4, 0.2), measured("a", 0.6, 0.4, 2), measured("b", 1, 1)];
+  const after = [measured("a", 1, 0.8), measured("c", 0, 0)];
+
+  expect(guards(before, after)).toBe("core recall 0.500 to 1.000, all files recall 0.300 to 0.800");
+});
+
+const work = mkdtempSync(path.join(os.tmpdir(), "explore-training-cli-"));
+const rescoredFile = path.join(work, "rescored.json");
+const caseId = readCases()[0]?.id ?? "";
+const printed = { byDefault: "", withMin: "", rescore: "" };
+
+const cli = (...args: Array<string>): string => execFileSync(process.execPath, [fileURLToPath(new URL("main.ts", import.meta.url)), ...args], { encoding: "utf8" });
+
+const written = (name: string, content: unknown): string => {
+  const file = path.join(work, name);
+
+  writeFileSync(file, JSON.stringify(content));
+
+  return file;
+};
+
+beforeAll(() => {
+  const rows = (total: number): Array<Row> => ["a", "b", "c"].map((id) => row(id, total));
+  const before = written("before.json", rows(0.5));
+  const after = written("after.json", [...rows(0.53), { ...row("a", 0), arm: "other" }]);
+  const dumps = mkdtempSync(path.join(work, "dumps-"));
+
+  for (const run of [2, 1]) {
+    writeFileSync(path.join(dumps, `tool-${caseId}-${run}.json`), JSON.stringify({ truth, answer: "" }));
+  }
+
+  writeFileSync(path.join(dumps, "notes.txt"), "not a dump");
+
+  printed.byDefault = cli("compare", before, after, "--arm", "x");
+  printed.withMin = cli("compare", before, after, "--arm", "x", "--min", "0.02");
+  printed.rescore = cli("rescore", dumps, "--out", rescoredFile);
+}, 30_000);
+
+afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+test("compare prints the verdict for the given smallest difference and arm, with the guards", () => {
+  expect(printed.byDefault).toBe("undecided: +0.030 total (90 % interval 0.030 to 0.030); core recall 1.000 to 1.000, all files recall 1.000 to 1.000\n");
+  expect(printed.withMin).toMatch(/^better: \+0\.030 total/);
+});
+
+test("rescore writes the rows of a dump directory in order and prints their summary", () => {
+  expect(printed.rescore).toContain("| tool | 2 |");
+  expect(JSON.parse(readFileSync(rescoredFile, "utf8"))).toMatchObject([{ arm: "tool", caseId, run: 1 }, { arm: "tool", caseId, run: 2 }]);
 });

@@ -177,6 +177,10 @@ func TestClaudePlan(t *testing.T) {
 		t.Errorf("prompt = %s", claude.user)
 	}
 
+	if !strings.Contains(claude.user, "`symbol` and `text` may carry `scope`, a list of path globs. The test next to a file that such a search hits is added for you.") {
+		t.Errorf("the prompt does not say which tests are added: %s", claude.user)
+	}
+
 	if strings.Contains(claude.user, "secretBody") {
 		t.Error("the prompt holds code")
 	}
