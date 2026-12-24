@@ -33,6 +33,12 @@ const (
 // git runs one git command in root; args[0] is the subcommand. The error wraps the
 // *exec.ExitError.
 func git(ctx context.Context, root, stdin string, args ...string) (string, error) {
+	return gitWithout(ctx, root, stdin, "", args...)
+}
+
+// gitWithout is git with the configuration key cleared, whatever a configuration file or the session
+// sets it to. An empty key clears nothing. Unlike "-c", the environment takes a key that holds "=".
+func gitWithout(ctx context.Context, root, stdin, key string, args ...string) (string, error) {
 	timeout := gitTimeout
 
 	switch args[0] {
@@ -76,6 +82,10 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 		env = slices.Concat(env, configEnv(), identityEnv())
 	}
 
+	if key != "" {
+		env = clearConfig(env, key)
+	}
+
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(stdin)
@@ -103,6 +113,21 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 	}
 
 	return stdout.String(), nil
+}
+
+// clearConfig adds an empty value for key after the entries env already passes to git, so that it wins.
+func clearConfig(env []string, key string) []string {
+	count := 0
+
+	for _, v := range env {
+		if value, ok := strings.CutPrefix(v, "GIT_CONFIG_COUNT="); ok {
+			count, _ = strconv.Atoi(value) // git reads an empty count as none
+		}
+	}
+
+	n := strconv.Itoa(count)
+
+	return append(env, "GIT_CONFIG_KEY_"+n+"="+key, "GIT_CONFIG_VALUE_"+n+"=", "GIT_CONFIG_COUNT="+strconv.Itoa(count+1))
 }
 
 // gitEnv is hookEnv with untranslated messages.

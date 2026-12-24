@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -455,6 +456,63 @@ func TestMergeCommitsDespiteTheBranchOptions(t *testing.T) {
 
 	if got := strings.Fields(runGit(t, root, "rev-list", "--parents", "-n", "1", "HEAD")); len(got) != 3 || got[0] != res.Results[0].Commit {
 		t.Errorf("commit and parents = %q, want a merge commit", got)
+	}
+}
+
+// The options of the target branch must not resolve or drop what a task changes, also for a branch
+// name with "=" and next to the configuration the session passes in the environment.
+func TestMergeClearsTheOptionsOfTheTarget(t *testing.T) {
+	for _, target := range []string{"main", "a=b"} {
+		for _, option := range []string{"-X theirs", "-s ours"} {
+			t.Run(target+" "+option, func(t *testing.T) {
+				root := mergeRepo(t, map[string]string{"a": "a\n"})
+				runGit(t, root, "branch", "-M", target)
+				one := addTask(t, root, "one", map[string]string{"a": "one\n"})
+				writeFile(t, root, "a", "target\n")
+				runGit(t, root, "commit", "-q", "-a", "-m", "target")
+				runGit(t, root, "config", "branch."+target+".mergeOptions", option)
+				t.Setenv("GIT_CONFIG_COUNT", "1")
+				t.Setenv("GIT_CONFIG_KEY_0", "branch."+target+".mergeOptions")
+				t.Setenv("GIT_CONFIG_VALUE_0", option)
+
+				in := mergeInput(mergeEntry(1, "one", one))
+				in.Target = target
+
+				checkMerge(t, mustMerge(t, context.Background(), root, in), "conflict: 1=conflict")
+			})
+		}
+	}
+}
+
+// A Ctrl-C reaches the process group of the terminal. The git on PATH here ends like that when it
+// reads HEAD after a merge inside the group of its caller.
+func TestMergeReadsHeadOutsideTheTerminalGroup(t *testing.T) {
+	root := mergeRepo(t, map[string]string{"a": "a\n"})
+	one := addTask(t, root, "one", map[string]string{"one": "1\n"})
+
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin := t.TempDir()
+	writeScript(t, bin, "git", `#!/bin/sh
+case "$*" in
+*"rev-parse --verify"*HEAD)
+	read -r _ _ _ _ group _ < /proc/$$/stat
+	if [ "$group" != "$$" ] && [ -n "$('`+real+`' -C '`+root+`' rev-list --merges HEAD)" ]; then
+		kill -INT $$
+	fi ;;
+esac
+exec '`+real+`' "$@"
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one)))
+	checkMerge(t, res, "merged: 1=merged")
+
+	if res.Results[0].Commit == "" || res.Head != res.Results[0].Commit {
+		t.Errorf("head %q, commit %q, want the merge commit", res.Head, res.Results[0].Commit)
 	}
 }
 

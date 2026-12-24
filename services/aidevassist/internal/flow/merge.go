@@ -289,7 +289,8 @@ func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) er
 
 	if !before {
 		// The options override a configuration that would commit nothing or stage a recorded resolution.
-		_, err := git(ctx, r.tree.root, "", "merge", "--no-ff", "--no-edit", "--commit", "--no-squash", "--no-rerere-autoupdate", "--", e.Branch)
+		// Those of the target branch are cleared: they can resolve a conflict or drop the task's change.
+		_, err := gitWithout(ctx, r.tree.root, "", "branch."+r.in.Target+".mergeOptions", "merge", "--no-ff", "--no-edit", "--commit", "--no-squash", "--no-rerere-autoupdate", "--", e.Branch)
 		if err != nil {
 			if merged, stop := r.takeBack(ctx, e, res, err, tip); !merged {
 				return stop
@@ -433,7 +434,7 @@ func (r *mergeRun) withLeft(ctx context.Context, err error) error {
 func (r *mergeRun) readCommit(ctx context.Context, e MergeEntry, res *MergedEntry) bool {
 	res.Status = statusMerged
 
-	head, err := r.lookup.Head(ctx, r.tree.root)
+	head, err := r.headCommit(ctx, "HEAD")
 	if err == nil && head != "" {
 		res.Commit, r.tree.head = head, head
 
@@ -477,15 +478,21 @@ func reason(err error) string {
 	return ": " + gitMessage(err)
 }
 
+// headCommit is the commit of rev. Unlike lookup.Head, a Ctrl-C does not reach this git, it has more
+// time, and a git that was ended is an error.
+func (r *mergeRun) headCommit(ctx context.Context, rev string) (string, error) {
+	out, err := git(ctx, r.tree.root, "", "rev-parse", "--verify", rev)
+
+	return strings.TrimSpace(out), err
+}
+
 // targetHead is HEAD, or the tip of the target branch once the checkout has left it.
 func (r *mergeRun) targetHead(ctx context.Context) (string, error) {
 	if !r.switched {
-		return r.lookup.Head(ctx, r.tree.root)
+		return r.headCommit(ctx, "HEAD")
 	}
 
-	out, err := git(ctx, r.tree.root, "", "rev-parse", "--verify", "refs/heads/"+r.in.Target)
-
-	return strings.TrimSpace(out), err
+	return r.headCommit(ctx, "refs/heads/"+r.in.Target)
 }
 
 // cleanup removes the worktree and the branch of a merged entry and returns why something stays.
