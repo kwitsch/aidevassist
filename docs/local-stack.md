@@ -70,12 +70,19 @@ printf 'Authorization: Bearer %s\n' "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/ai
 
 ## Run the public parts
 
-The daemon was developed against a decision model named `d1-3b` behind the alias `jev-latest`. In the live run on the gateway used for testing, the alias answered with model `d1-2b`, so the name `d1-3b` is **Not verified** for that gateway. A public decision model is `LiquidAI/d1-3B-GGUF` (a public Hugging Face repository with the tags `decision` and `system-one`); its model card serves it with `llama-server -hf LiquidAI/d1-3B-GGUF:Q8_0` and the `/v1/systemone` route, which the upstream llama.cpp server documents. **Not verified**: no request was sent to it, and whether its answers match the contract above was not checked. Without a service that fulfils the contract above, use `decide.backend = claude_p`.
+All three endpoints can run on public parts: the stock llama.cpp server and models from Hugging Face. The decision model is [`LiquidAI/d1-3B-GGUF`](https://huggingface.co/LiquidAI/d1-3B-GGUF) (its own license, read it before commercial use).
 
-**Not verified** (Docker was not available): save as `compose.yaml` outside your repositories, then `docker compose up -d`; the first start downloads the models.
+The three server lines below were run on 2026-12-24 with the llama.cpp release `b13678` on a Raspberry Pi 5 without Docker, bound to 127.0.0.1. The three curl checks without a token passed, as did `gate`, `rank` and `explore` with `explore.plan.mode = local`, without Claude. The container setup around them is **Not verified** (Docker was not available). Save it as `compose.yaml` outside your repositories, then `docker compose up -d`; the first start downloads about 4 GB of models.
 
 ```yaml
 services:
+  decision:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command: "-hf LiquidAI/d1-3B-GGUF:Q8_0 --no-mmproj --alias jev-latest --host 0.0.0.0 --port 8080"
+    environment: {LLAMA_CACHE: /models}
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["models:/models"]
+    restart: unless-stopped
   embeddings:
     image: ghcr.io/ggml-org/llama.cpp:server
     command: "-hf nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0 --alias nomic-embed-text-v1.5 --embeddings --pooling mean --batch-size 2048 --ubatch-size 2048 --host 0.0.0.0 --port 8080"
@@ -94,7 +101,9 @@ volumes:
   models:
 ```
 
-The chat model only proves the wiring: use a stronger one for real work (the judge rejects weak answers and Claude takes over) and raise `--ctx-size` for larger files. `--host 0.0.0.0` is inside the container; the `127.0.0.1:` prefix of `ports` keeps the service on loopback. Ports 8081 and 3001 equal the defaults of `embed.url` and `llm.url`, the aliases the default `embed.model` and the `llm.models` value below; port 8080 stays free for a decision endpoint.
+- **Speed:** the decision model reads the whole text on every call. The Pi managed about 20 tokens per second: the curl check above took 6 s, one question about a text of 1200 tokens 58 s. There the ranking of the `local` planner and the judge of `summarize` ran into `decide.timeout_ms` (default 15 s, at most 60 s): the plan was then ranked by similarity only, and `summarize` fell back to Claude. For these two use a GPU or a faster machine.
+- **Chat model:** this small one only proves the wiring. Use a stronger one for real work (the judge rejects weak answers and Claude takes over) and raise `--ctx-size` for larger files.
+- **Network:** `--host 0.0.0.0` is inside the container; the `127.0.0.1:` prefix of `ports` keeps the service on loopback. The ports equal the defaults of `decide.url`, `embed.url` and `llm.url`, the aliases the defaults of `decide.model` and `embed.model` and the `llm.models` value below.
 
 ## Configure and verify
 
