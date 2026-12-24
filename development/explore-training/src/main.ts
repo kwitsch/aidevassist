@@ -171,6 +171,10 @@ const runArms = async (flags: Flags): Promise<void> => {
     writeRows();
   };
 
+  if (arms.includes("replay") && arms.length > 1) {
+    throw new Error("the arm replay replaces the planner of the daemon and runs alone");
+  }
+
   mkdirSync(work, { recursive: true });
 
   const dump = flags.dump === undefined ? undefined : path.resolve(flags.dump);
@@ -179,7 +183,7 @@ const runArms = async (flags: Flags): Promise<void> => {
     mkdirSync(dump, { recursive: true });
   }
 
-  const daemon = await Daemon.start(path.resolve(required("bin", flags.bin)), work, candidate.config);
+  const daemon = await Daemon.start(path.resolve(required("bin", flags.bin)), work, candidate.config, arms.includes("replay") ? candidate.replay : undefined);
 
   try {
     const jobs = arms.flatMap((arm) => Array.from({ length: Number(flags.runs) }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => async () => save(await measure(arm, { task, truth, run, daemon, candidate, cwd: checkout(home, work, task), frequent: frequentFiles(task, truths) }, dump)))));

@@ -23,7 +23,7 @@ export interface Candidate {
   budget: { tokensPerLens?: number; timeoutMs?: number };
   /** Daemon settings by their dotted key, for example explore.evidence_per_lens. */
   config: Record<string, string | number | boolean>;
-  /** Folder of dumps (`--dump`) whose plans the arm `replay` runs again, to compare two binaries on equal plans. */
+  /** Folder of dumps (`--dump`): the daemon of the arm `replay` plans with their plans in place of claude, to compare two binaries on equal plans. */
   replay?: string;
 }
 
@@ -167,7 +167,7 @@ export const ARMS: Record<string, Arm> = {
       throw new Error("the arm replay needs `replay` in the candidate: the folder of an earlier --dump");
     }
 
-    return await explore(context, replayed(context.candidate.replay, context.task.id, context.run));
+    return { found: await context.daemon.explore(context.cwd, context.task.task, [], {}), usage: NO_USAGE };
   },
   oracle: async (context) => await explore(context, context.truth.core.slice(0, context.candidate.maxLenses).map((path, index) => outline(path, index))),
   words: async (context) => await explore(context, wordLenses(context.task.task, context.candidate.maxLenses)),

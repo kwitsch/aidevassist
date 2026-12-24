@@ -9,10 +9,11 @@ import { ARMS, dumpName, dumpOf, pickRandom, planned, replayed, wordLenses } fro
 import { frequentFiles, readCases } from "./main.ts";
 import { baseUrl } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
+import { nextPlan, planOf } from "./replay-planner.ts";
 import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
 import type { Case, Lens, Truth } from "./types.ts";
-import { gitIn, toml } from "./workspace.ts";
+import { gitIn, replayStub, toml } from "./workspace.ts";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-training-"));
 
@@ -106,7 +107,7 @@ test("every run of a planner sends its own prompt", async () => {
   expect(new Set(prompts).size).toBe(2);
 });
 
-test("a dump keeps the plan of a run, and the arm replay runs it again", async () => {
+test("a dump keeps the plan of a run, and the arm replay lets the daemon plan again", async () => {
   const folder = mkdtempSync(path.join(tmp, "dump-"));
   const lenses: Array<Lens> = [{ id: "l1", kind: "outline", query: "structure of a.go", at: { path: "a.go", line: 1 } }];
   const truth: Truth = { tracked: ["a.go", "b.go"], core: ["a.go"], companion: [], targets: [] };
@@ -139,9 +140,38 @@ test("a dump keeps the plan of a run, and the arm replay runs it again", async (
 
   await ARMS["replay"]?.({ ...context, candidate: { ...candidate, replay: folder } });
 
-  expect(asked).toEqual([lenses]);
+  expect(asked).toEqual([[]]);
 
   await expect(ARMS["replay"]?.({ ...context, candidate })).rejects.toThrow("needs `replay`");
+});
+
+test("a stored plan is given to the daemon as the answer of its planner, run by run", () => {
+  const folder = mkdtempSync(path.join(tmp, "replay-"));
+  const state = path.join(folder, "state");
+  const truth: Truth = { tracked: [], core: ["a.go"], companion: [], targets: [] };
+  const cases: Array<Case> = [{ id: "pr-1", split: "train", base: "", change: "", task: "Fix the retry" }, { id: "pr-2", split: "train", base: "", change: "", task: "Fix the retry of the client" }];
+
+  const plans: Array<Array<Lens>> = [
+    [{ id: "l1", kind: "outline", query: "structure of a.go", at: { path: "a.go", line: 1 } }, { id: "l2", kind: "symbol", query: "Run", symbol: "Run", scope: ["a/**"] }],
+    [{ id: "l1", kind: "text", query: "retry_ms" }],
+  ];
+
+  for (const [index, lenses] of plans.entries()) {
+    writeFileSync(path.join(folder, dumpName("tool", "pr-2", index + 1)), dumpOf(truth, { found: { ...NOTHING, text: JSON.stringify({ plan: { lenses }, lenses: [] }) }, usage: NO_USAGE }));
+  }
+
+  expect(planOf(plans[0] ?? [])).toEqual({ lenses: [{ kind: "outline", target: "a.go" }, { kind: "symbol", target: "Run", scope: ["a/**"] }] });
+
+  const prompt = "Task:\nFix the retry of the client\n\nThe repository";
+
+  expect(nextPlan(prompt, cases, folder, state)).toEqual(planOf(plans[0] ?? []));
+  expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
+  expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no dump of pr-2 run 3");
+  expect(() => nextPlan("Task:\nsomething else", cases, folder, state)).toThrow("no case");
+});
+
+test("a replay puts the stored planner in the place of claude", () => {
+  expect(replayStub("/usr/bin/node", "/x/replay-planner.ts")).toBe("#!/bin/sh\nexec '/usr/bin/node' '/x/replay-planner.ts'\n");
 });
 
 test("settings of the candidate go into the daemon configuration", () => {
