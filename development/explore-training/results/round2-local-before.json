@@ -1,0 +1,1356 @@
+[
+ {
+  "arm": "tool",
+  "caseId": "pr-14",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 1,
+   "recall": 0.25,
+   "precision": 0.1,
+   "targetRecall": 0.2857142857142857,
+   "targetRange": 0.2857142857142857,
+   "files": 10,
+   "outputTokens": 7530,
+   "total": 0.33571428571428574
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/cli.go",
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/backend/lsp/jsonrpc.go",
+   "services/aidevassist/internal/backend/rg/rg.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/lens/lens.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-16",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.5,
+   "recall": 0.25,
+   "precision": 0.18181818181818182,
+   "targetRecall": 0.6666666666666666,
+   "targetRange": 0.6666666666666666,
+   "files": 11,
+   "outputTokens": 4888,
+   "total": 0.45925925925925926
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   ".coderabbit.yaml",
+   "AGENTS.md",
+   "package.json",
+   "plugins/aidevassist/vitest.config.ts",
+   "services/aidevassist/cmd/aidevassist/config.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/config/config.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/lens/filter.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/llm/llm.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-19",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 1,
+   "recall": 0.4,
+   "precision": 0.2,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 10,
+   "outputTokens": 8388,
+   "total": 0.6888888888888889
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/cli.go",
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/lsp/jsonrpc.go",
+   "services/aidevassist/internal/config/config.go",
+   "services/aidevassist/internal/config/schema.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-20",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 1,
+   "recall": 0.42857142857142855,
+   "precision": 0.3,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 10,
+   "outputTokens": 6798,
+   "total": 0.7772727272727272
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/anchor/anchor.go",
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/backend/lsp/pos.go",
+   "services/aidevassist/internal/backend/rg/rg.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/filter.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/lens/lang.go",
+   "services/aidevassist/internal/lens/lens.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-21",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.6666666666666666,
+   "recall": 0.2857142857142857,
+   "precision": 0.2,
+   "targetRecall": 0.5,
+   "targetRange": 0.5,
+   "files": 10,
+   "outputTokens": 7741,
+   "total": 0.46818181818181814
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/backend/cbm/service.go",
+   "services/aidevassist/internal/backend/rg/rg.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/lens/lens.go",
+   "services/aidevassist/internal/projcfg/git.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-28",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.5,
+   "recall": 0.2,
+   "precision": 0.1,
+   "targetRecall": 0,
+   "targetRange": 0,
+   "files": 10,
+   "outputTokens": 6606,
+   "total": 0.19444444444444445
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "install/install.sh",
+   "plugins/aidevassist/tsdown.config.ts",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/config/schema.go",
+   "services/aidevassist/internal/config/write.go",
+   "services/aidevassist/internal/daemon/listener.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/doctor/doctor.go",
+   "services/aidevassist/internal/proc/proc.go",
+   "services/aidevassist/internal/projcfg/projcfg.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-32",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.3333333333333333,
+   "recall": 0.13333333333333333,
+   "precision": 0.2,
+   "targetRecall": 0.3333333333333333,
+   "targetRange": 0.3333333333333333,
+   "files": 10,
+   "outputTokens": 4359,
+   "total": 0.3058823529411765
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "install/install.sh",
+   "plugins/aidevassist/tsdown.config.ts",
+   "plugins/aidevassist/vitest.config.ts",
+   "services/aidevassist/internal/backend/lsp/fakelsp/main.go",
+   "services/aidevassist/internal/backend/lsp/lsptest/lsptest.go",
+   "services/aidevassist/internal/backend/lsp/pos.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/daemon/tsserver.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/lang.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-33",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 1,
+   "recall": 0.25,
+   "precision": 0.4,
+   "targetRecall": 0.8333333333333334,
+   "targetRange": 0.8333333333333334,
+   "files": 10,
+   "outputTokens": 6249,
+   "total": 0.7884615384615383
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "plugins/aidevassist/tsdown.config.ts",
+   "plugins/aidevassist/vitest.config.ts",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/config/config.go",
+   "services/aidevassist/internal/config/schema.go",
+   "services/aidevassist/internal/config/write.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/lens/concept.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/llm/llm.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-34",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.2,
+   "recall": 0.11764705882352941,
+   "precision": 0.2,
+   "targetRecall": 0.13333333333333333,
+   "targetRange": 0.13333333333333333,
+   "files": 10,
+   "outputTokens": 5482,
+   "total": 0.18
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "plugins/aidevassist/tsdown.config.ts",
+   "services/aidevassist/internal/backend/cbm/fakecbm/main.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/daemon/scope.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/concept.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-35",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.75,
+   "recall": 0.35294117647058826,
+   "precision": 0.6,
+   "targetRecall": 0.4375,
+   "targetRange": 0.4375,
+   "files": 10,
+   "outputTokens": 6229,
+   "total": 0.6312500000000001
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/cli.go",
+   "services/aidevassist/cmd/aidevassist/main.go",
+   "services/aidevassist/cmd/aidevassist/mcp.go",
+   "services/aidevassist/internal/api/api.go",
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/backend/d1/claude.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/backend/d1/shape.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-38",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.4444444444444444,
+   "recall": 0.21052631578947367,
+   "precision": 0.4,
+   "targetRecall": 0.5555555555555556,
+   "targetRange": 0.5555555555555556,
+   "files": 10,
+   "outputTokens": 4802,
+   "total": 0.47101449275362317
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/main.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/d1/claude.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/loop.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/concept.go",
+   "services/aidevassist/internal/loop/loop.go",
+   "services/aidevassist/internal/proc/proc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-41",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.6666666666666666,
+   "recall": 0.36363636363636365,
+   "precision": 0.4,
+   "targetRecall": 0.7142857142857143,
+   "targetRange": 0.7142857142857143,
+   "files": 10,
+   "outputTokens": 6152,
+   "total": 0.6260504201680672
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/backend/d1/shape.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/delegate/rank.go",
+   "services/aidevassist/internal/lens/filter.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-42",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.75,
+   "recall": 0.3,
+   "precision": 0.3,
+   "targetRecall": 0.6666666666666666,
+   "targetRange": 0.6666666666666666,
+   "files": 10,
+   "outputTokens": 6864,
+   "total": 0.6038461538461539
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/scope.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/sched/sched.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-43",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 1,
+   "recall": 0.6666666666666666,
+   "precision": 0.2,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 10,
+   "outputTokens": 7405,
+   "total": 0.6888888888888889
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/backend/lsp/jsonrpc.go",
+   "services/aidevassist/internal/backend/lsp/pool.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/lens/filter.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/loop/loop.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-51",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.5,
+   "recall": 0.21428571428571427,
+   "precision": 0.3,
+   "targetRecall": 0.2,
+   "targetRange": 0.2,
+   "files": 10,
+   "outputTokens": 7276,
+   "total": 0.36882352941176466
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "install/install.sh",
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/journal.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/loop/loop.go",
+   "services/aidevassist/internal/obs/obs.go",
+   "services/aidevassist/internal/rpc/rpc.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-56",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.3333333333333333,
+   "recall": 0.16666666666666666,
+   "precision": 0.1,
+   "targetRecall": 0.3333333333333333,
+   "targetRange": 0.3333333333333333,
+   "files": 10,
+   "outputTokens": 5890,
+   "total": 0.25909090909090904
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/workspace.ts",
+   "services/aidevassist/cmd/aidevassist/lsp.go",
+   "services/aidevassist/internal/backend/lsp/lsptest/lsptest.go",
+   "services/aidevassist/internal/backend/lsp/pos.go",
+   "services/aidevassist/internal/daemon/langserver.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/lang.go",
+   "services/aidevassist/internal/lens/languages.go",
+   "services/aidevassist/internal/trust/trust.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-59",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 1,
+   "recall": 0.3333333333333333,
+   "precision": 0.1,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 10,
+   "outputTokens": 7019,
+   "total": 0.55
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/models.ts",
+   "development/explore-training/src/workspace.ts",
+   "plugins/aidevassist/tsdown.config.ts",
+   "services/aidevassist/cmd/aidevassist/config.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/projcfg/git.go",
+   "services/aidevassist/internal/projcfg/projcfg.go",
+   "services/aidevassist/internal/trust/trust.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-61",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0,
+   "recall": 0,
+   "precision": 0,
+   "targetRecall": 0,
+   "targetRange": 0,
+   "files": 10,
+   "outputTokens": 5438,
+   "total": 0
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/advise/advise.go",
+   "services/aidevassist/internal/advise/model.go",
+   "services/aidevassist/internal/advise/prompt.go",
+   "services/aidevassist/internal/advise/sessions.go",
+   "services/aidevassist/internal/api/advise.go",
+   "services/aidevassist/internal/backend/claudep/advise.go",
+   "services/aidevassist/internal/backend/d1/claude.go",
+   "services/aidevassist/internal/daemon/advise.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/front/advise.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-64",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.6666666666666666,
+   "recall": 0.2222222222222222,
+   "precision": 0.2,
+   "targetRecall": 0.8,
+   "targetRange": 0.8,
+   "files": 10,
+   "outputTokens": 7436,
+   "total": 0.5581818181818181
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/models.ts",
+   "plugins/aidevassist/tsdown.config.ts",
+   "services/aidevassist/internal/advise/prompt.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/rg/rg.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/egress/payload.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/loop/loop.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-67",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.42857142857142855,
+   "recall": 0.23076923076923078,
+   "precision": 0.3,
+   "targetRecall": 0.2222222222222222,
+   "targetRange": 0.2222222222222222,
+   "files": 10,
+   "outputTokens": 7548,
+   "total": 0.34298245614035083
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "install/install.sh",
+   "services/aidevassist/cmd/aidevassist/config.go",
+   "services/aidevassist/internal/config/config.go",
+   "services/aidevassist/internal/config/schema.go",
+   "services/aidevassist/internal/daemon/handback.go",
+   "services/aidevassist/internal/daemon/listener.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/projcfg/projcfg.go",
+   "services/aidevassist/internal/sched/sched.go",
+   "services/aidevassist/internal/trust/trust.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-69",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.5,
+   "recall": 0.1,
+   "precision": 0.1,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 10,
+   "outputTokens": 7068,
+   "total": 0.49444444444444446
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   ".github/scripts/release-check.sh",
+   "services/aidevassist/cmd/aidevassist/main.go",
+   "services/aidevassist/internal/api/api.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/claudep/structured.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/egress/payload.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/loop/loop.go",
+   "services/aidevassist/internal/plan/plan.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-72",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0,
+   "recall": 0,
+   "precision": 0,
+   "targetRecall": 0,
+   "targetRange": 0,
+   "files": 7,
+   "outputTokens": 3796,
+   "total": 0
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/config.go",
+   "services/aidevassist/cmd/aidevassist/trust.go",
+   "services/aidevassist/internal/advise/transcript.go",
+   "services/aidevassist/internal/config/write.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/projcfg/projcfg.go",
+   "services/aidevassist/internal/trust/trust.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-74",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0,
+   "recall": 0,
+   "precision": 0,
+   "targetRecall": 0,
+   "targetRange": 0,
+   "files": 11,
+   "outputTokens": 5948,
+   "total": 0
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "AGENTS.md",
+   "development/explore-training/src/reference.ts",
+   "package.json",
+   "plugins/aidevassist/tsdown.config.ts",
+   "policy/fixtures/commit-message-matches-diff.toml",
+   "services/aidevassist/internal/backend/claudep/advise.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/loop/loop.go",
+   "services/aidevassist/internal/plan/plan.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-76",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.4,
+   "recall": 0.16666666666666666,
+   "precision": 0.18181818181818182,
+   "targetRecall": 0.125,
+   "targetRange": 0.125,
+   "files": 11,
+   "outputTokens": 7450,
+   "total": 0.2633064516129032
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "AGENTS.md",
+   "development/explore-training/src/map.ts",
+   "development/explore-training/src/report.ts",
+   "development/explore-training/src/truth.ts",
+   "package.json",
+   "plugins/aidevassist/src/mod/commit.ts",
+   "policy/fixtures/commit-message-matches-diff.toml",
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/egress/text.go",
+   "services/aidevassist/internal/flow/tree.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-78",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.6666666666666666,
+   "recall": 0.26666666666666666,
+   "precision": 0.4,
+   "targetRecall": 0.7,
+   "targetRange": 0.7,
+   "files": 10,
+   "outputTokens": 5247,
+   "total": 0.621764705882353
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/doctor.go",
+   "services/aidevassist/cmd/aidevassist/lsp.go",
+   "services/aidevassist/internal/backend/lsp/client.go",
+   "services/aidevassist/internal/backend/lsp/lsptest/lsptest.go",
+   "services/aidevassist/internal/backend/lsp/pos.go",
+   "services/aidevassist/internal/daemon/langserver.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/doctor/doctor.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/lens/languages.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-80",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.22727272727272727,
+   "recall": 0.11627906976744186,
+   "precision": 0.5,
+   "targetRecall": 0.1590909090909091,
+   "targetRange": 0.1590909090909091,
+   "files": 10,
+   "outputTokens": 7043,
+   "total": 0.2262987012987013
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/config/schema.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/egress/gitleaks.go",
+   "services/aidevassist/internal/egress/payload.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/projcfg/projcfg.go",
+   "services/aidevassist/internal/secret/secret.go",
+   "services/aidevassist/internal/trust/trust.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-84",
+  "split": "train",
+  "run": 1,
+  "score": {
+   "coreRecall": 0,
+   "recall": 0,
+   "precision": 0,
+   "targetRecall": 0,
+   "targetRange": 0,
+   "files": 10,
+   "outputTokens": 7396,
+   "total": 0
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "plugins/aidevassist/tsdown.config.ts",
+   "plugins/aidevassist/vitest.config.ts",
+   "services/aidevassist/cmd/aidevassist/config.go",
+   "services/aidevassist/internal/backend/claudep/advise.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/doctor/doctor.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/loop/loop.go",
+   "services/aidevassist/internal/plan/plan.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-52",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.6,
+   "recall": 0.21428571428571427,
+   "precision": 0.3,
+   "targetRecall": 0.6,
+   "targetRange": 0.6,
+   "files": 10,
+   "outputTokens": 5996,
+   "total": 0.53
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/lsp.go",
+   "services/aidevassist/internal/backend/lsp/client.go",
+   "services/aidevassist/internal/backend/lsp/pool.go",
+   "services/aidevassist/internal/backend/lsp/pos.go",
+   "services/aidevassist/internal/daemon/langserver.go",
+   "services/aidevassist/internal/daemon/tsserver.go",
+   "services/aidevassist/internal/lens/graph.go",
+   "services/aidevassist/internal/lens/lang.go",
+   "services/aidevassist/internal/lens/languages.go",
+   "services/aidevassist/internal/sched/sched.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-58",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.2857142857142857,
+   "recall": 0.11764705882352941,
+   "precision": 0.2,
+   "targetRecall": 0.3333333333333333,
+   "targetRange": 0.3333333333333333,
+   "files": 10,
+   "outputTokens": 7033,
+   "total": 0.2842105263157894
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/reference.ts",
+   "development/explore-training/src/workspace.ts",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/daemon/langserver.go",
+   "services/aidevassist/internal/daemon/loop.go",
+   "services/aidevassist/internal/daemon/server.go",
+   "services/aidevassist/internal/daemon/tsserver.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/lens/lang.go",
+   "services/aidevassist/internal/lens/languages.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-60",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.3076923076923077,
+   "recall": 0.17391304347826086,
+   "precision": 0.4,
+   "targetRecall": 0.30434782608695654,
+   "targetRange": 0.30434782608695654,
+   "files": 10,
+   "outputTokens": 8200,
+   "total": 0.3171107994389902
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/models.ts",
+   "services/aidevassist/cmd/aidevassist/main.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/doctor/doctor.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/loop/loop.go",
+   "services/aidevassist/internal/plan/plan.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-62",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.4,
+   "recall": 0.2,
+   "precision": 0.6,
+   "targetRecall": 0.47058823529411764,
+   "targetRange": 0.47058823529411764,
+   "files": 10,
+   "outputTokens": 6340,
+   "total": 0.4411764705882354
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/egress/check.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/egress/gitleaks.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/secret/secret.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-65",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0,
+   "recall": 0,
+   "precision": 0,
+   "targetRecall": 0,
+   "targetRange": 0,
+   "files": 10,
+   "outputTokens": 7052,
+   "total": 0
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/hook.go",
+   "services/aidevassist/internal/advise/advise.go",
+   "services/aidevassist/internal/advise/sessions.go",
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/daemon/advise.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/egress/egress.go",
+   "services/aidevassist/internal/egress/text.go",
+   "services/aidevassist/internal/sched/sched.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-68",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.6666666666666666,
+   "recall": 0.3333333333333333,
+   "precision": 0.6,
+   "targetRecall": 0.5333333333333333,
+   "targetRange": 0.5333333333333333,
+   "files": 10,
+   "outputTokens": 6917,
+   "total": 0.6165217391304347
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/claudep/structured.go",
+   "services/aidevassist/internal/backend/d1/claude.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/daemon/journal.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/lens/filter.go",
+   "services/aidevassist/internal/loop/loop.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-71",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.375,
+   "recall": 0.15789473684210525,
+   "precision": 0.3,
+   "targetRecall": 0.6153846153846154,
+   "targetRange": 0.6153846153846154,
+   "files": 10,
+   "outputTokens": 6595,
+   "total": 0.4346153846153846
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/backend/cbm/fakecbm/main.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/backend/d1/shape.go",
+   "services/aidevassist/internal/daemon/delegate.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/delegate/rank.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/loop/loop.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-73",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.3333333333333333,
+   "recall": 0.11764705882352941,
+   "precision": 0.2,
+   "targetRecall": 0.2,
+   "targetRange": 0.2,
+   "files": 10,
+   "outputTokens": 6366,
+   "total": 0.26588235294117646
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/models.ts",
+   "services/aidevassist/cmd/aidevassist/config.go",
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/backend/claudep/claudep.go",
+   "services/aidevassist/internal/backend/claudep/structured.go",
+   "services/aidevassist/internal/backend/d1/claude.go",
+   "services/aidevassist/internal/delegate/decide.go",
+   "services/aidevassist/internal/lens/concept.go",
+   "services/aidevassist/internal/llm/llm.go",
+   "services/aidevassist/internal/loop/loop.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-75",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.5,
+   "recall": 0.15384615384615385,
+   "precision": 0.2,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 10,
+   "outputTokens": 5231,
+   "total": 0.5692307692307692
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   ".github/scripts/release-check.sh",
+   "AGENTS.md",
+   "package.json",
+   "plugins/aidevassist/src/mod/commit.ts",
+   "policy/fixtures/commit-message-matches-diff.toml",
+   "services/aidevassist/cmd/aidevassist/flow.go",
+   "services/aidevassist/internal/egress/check.go",
+   "services/aidevassist/internal/egress/text.go",
+   "services/aidevassist/internal/flow/plan.go",
+   "services/aidevassist/internal/projcfg/git.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-77",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.3333333333333333,
+   "recall": 0.13333333333333333,
+   "precision": 0.4,
+   "targetRecall": 0.5,
+   "targetRange": 0.5,
+   "files": 10,
+   "outputTokens": 7804,
+   "total": 0.39137931034482754
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "services/aidevassist/cmd/aidevassist/cli.go",
+   "services/aidevassist/internal/api/delegate.go",
+   "services/aidevassist/internal/backend/d1/ask.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/backend/d1/shape.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/delegate/delegate.go",
+   "services/aidevassist/internal/flow/command.go",
+   "services/aidevassist/internal/front/server.go",
+   "services/aidevassist/internal/plan/plan.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-79",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.46153846153846156,
+   "recall": 0.2222222222222222,
+   "precision": 0.6,
+   "targetRecall": 0.24242424242424243,
+   "targetRange": 0.24242424242424243,
+   "files": 10,
+   "outputTokens": 7856,
+   "total": 0.41143695014662757
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   "development/explore-training/src/main.ts",
+   "services/aidevassist/cmd/aidevassist/cli.go",
+   "services/aidevassist/internal/api/explore.go",
+   "services/aidevassist/internal/backend/cbm/service.go",
+   "services/aidevassist/internal/backend/d1/d1.go",
+   "services/aidevassist/internal/daemon/explore.go",
+   "services/aidevassist/internal/daemon/journal.go",
+   "services/aidevassist/internal/daemon/schedule.go",
+   "services/aidevassist/internal/lens/lens.go",
+   "services/aidevassist/internal/obs/obs.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-81",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.8,
+   "recall": 0.25,
+   "precision": 0.5714285714285714,
+   "targetRecall": 1,
+   "targetRange": 1,
+   "files": 7,
+   "outputTokens": 5968,
+   "total": 0.8185185185185185
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   ".github/scripts/release-check.sh",
+   "plugins/aidevassist/src/mod/commit.ts",
+   "services/aidevassist/cmd/aidevassist/flow.go",
+   "services/aidevassist/internal/flow/command.go",
+   "services/aidevassist/internal/flow/plan.go",
+   "services/aidevassist/internal/flow/tree.go",
+   "services/aidevassist/internal/flow/verify.go"
+  ]
+ },
+ {
+  "arm": "tool",
+  "caseId": "pr-86",
+  "split": "holdout",
+  "run": 1,
+  "score": {
+   "coreRecall": 0.5,
+   "recall": 0.14285714285714285,
+   "precision": 0.2857142857142857,
+   "targetRecall": 0.8,
+   "targetRange": 0.8,
+   "files": 7,
+   "outputTokens": 6072,
+   "total": 0.5443478260869565
+  },
+  "usage": {
+   "claudeTokens": 0,
+   "costUsd": 0,
+   "externalTokens": 0
+  },
+  "ms": 0,
+  "files": [
+   ".github/scripts/release-check.sh",
+   "plugins/aidevassist/src/mod/commit.ts",
+   "services/aidevassist/cmd/aidevassist/flow.go",
+   "services/aidevassist/internal/flow/ci.go",
+   "services/aidevassist/internal/flow/command.go",
+   "services/aidevassist/internal/flow/plan.go",
+   "services/aidevassist/internal/flow/tree.go"
+  ]
+ }
+]

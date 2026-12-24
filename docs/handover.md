@@ -27,6 +27,7 @@ Since then, by release:
 - `v0.3.0`, what leaves the machine: the egress check of a remote `decide.url` (#62, it also closes gaps of the secret scan on the `llm.url` path), one 1 MiB limit for both backends (#64), checks of decision inputs (#68), data classes C2 and C3 ([daemon.md](daemon.md#data-classes), #80), configuration errors that never quote the file (#84).
 - `v0.3.0`, tools: a repeated `run_task` is refused (#65), gate catalog (#71), a note about an untrusted project file (#72), `loop.backend = "route"` (#73), `impact` with `base` (#76), the tool `size` (#77, [spec](specs/size.md)), cache hit rates in `measure` (#79), the session commands `flow plan_load` (#69, [spec](specs/plan_load.md)), `flow verify` (#75, [spec](specs/verify.md)) and `flow ci` (#81, [spec](specs/ci.md)).
 - `v0.3.0`, installation: attested release files (#66), repair of the configuration (#67), weekly pull requests for the pinned tools (#70), `lsp warm` with the environment of the daemon (#78), the page [local-stack.md](local-stack.md) with a complete public stack (#82, #83).
+- Not released yet: better answers of planned `explore` calls and a better `local` planner, with 26 new training cases and a second round of measurements ([explore-training.md](explore-training.md#round-2)).
 - Plugin `0.3.0` and `0.4.0`: the routing hint and the optional commit check (#74), the skills `setup` and `explore`, the subagent `scout` (#84).
 - Since `v0.3.0`: the session command `flow merge`, which merges the task branches of a wave in order and stops at the first conflict (#86, [spec](specs/merge.md)).
 
@@ -46,12 +47,12 @@ A blocked decision request (`decide.egress`) sends nothing, opens no cooldown an
 
 Nothing here is started. Start only on the user's word.
 
-| Item                               | Detail                                                                                                                                                                                                    |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch |
-| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                      |
-| Miss rate of the `explore` planner | On the training set `claude_p` misses one source file in ten, the path with the external model one in four ([explore-training.md](explore-training.md))                                                   |
-| Evaluation of `advise`             | No measurement yet whether a second opinion improves results; the evaluation of its design is not started                                                                                                 |
+| Item                               | Detail                                                                                                                                                                                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unmerged branch                    | `worktree-explore-recall-eval` has two commits without a PR (`a53c1ad` rg `--hidden --glob !.git`, `0a00340` lens-planning-experiment doc). Both apply cleanly to `main`. Decided: no PR, keep the branch                               |
+| Stale branches                     | `worktree-wf_a36313d5-9f3-4` and `worktree-wf_4c737bd3-f3f-4` are scratch branches whose content is already in `main`. Decided: keep                                                                                                    |
+| Miss rate of the `explore` planner | On the 13 holdout cases of round 2 `claude_p` misses three source files in ten, `local` five in ten; a stronger model does not help, the planner lacks information about hub files ([explore-training.md](explore-training.md#round-2)) |
+| Evaluation of `advise`             | No measurement yet whether a second opinion improves results; the evaluation of its design is not started                                                                                                                               |
 
 ### Outstanding owner action
 
