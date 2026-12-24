@@ -38,10 +38,9 @@ func NeutralDir() (dir string, remove func(), err error) {
 	return dir, remove, nil
 }
 
-// locate runs spec's command and returns the program it prints: the last line of its output, an
-// absolute path. The command ends with ctx, together with the children it started. It runs in a
-// neutral directory, see NeutralDir.
-func locate(ctx context.Context, spec Spec) (string, error) {
+// Output runs spec's Bin with Args in a neutral directory (see NeutralDir) and returns the last line
+// it prints. The command ends with ctx, together with the children it started.
+func Output(ctx context.Context, spec Spec) (string, error) {
 	dir, remove, err := NeutralDir()
 	if err != nil {
 		return "", err
@@ -49,7 +48,7 @@ func locate(ctx context.Context, spec Spec) (string, error) {
 	defer remove()
 
 	cmd := exec.Command(spec.Bin, spec.Args...)
-	cmd.Dir, cmd.Env = dir, spec.environ()
+	cmd.Dir, cmd.Env = dir, Environ(spec.Env)
 	// A grandchild that keeps the pipes open must not hold Wait back after the command was killed.
 	cmd.WaitDelay = time.Second
 
@@ -81,7 +80,16 @@ func locate(ctx context.Context, spec Spec) (string, error) {
 
 	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
 
-	path := lines[len(lines)-1]
+	return lines[len(lines)-1], nil
+}
+
+// locate runs spec's command and returns the program it prints: an absolute path, see Output.
+func locate(ctx context.Context, spec Spec) (string, error) {
+	path, err := Output(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s printed no absolute path of the server", spec.Bin)
 	}

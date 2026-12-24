@@ -186,8 +186,12 @@ func TestExploreWritesOneJournalLinePerCall(t *testing.T) {
 	}
 
 	e := entries[0]
-	if e["client"] != "cli" || e["pid"] != float64(4242) || e["root"] != repo || e["cached"] != false || e["warm"] != false {
+	if e["client"] != "cli" || e["pid"] != float64(4242) || e["root"] != repo || e["warm"] != false {
 		t.Errorf("entry = %v", e)
+	}
+
+	if _, ok := e["cached"]; ok {
+		t.Errorf("entry = %v, want no key cached", e)
 	}
 
 	lenses, _ := e["lenses"].([]any)

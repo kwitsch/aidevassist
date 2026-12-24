@@ -106,12 +106,12 @@ The reports of the explorers also describe patterns and pitfalls; `explore` retu
 
 **Session commands** are subcommands of the binary that a session runs through its Bash tool: `aidevassist flow <name>`. They read one JSON object from stdin and print one JSON object, like `aidevassist cli`. `plan_load`, `verify`, `merge` and `ci` are of this kind. They do not go through the daemon, except for one optional question of `ci` (see below), and are no MCP tools, for four reasons:
 
-| Reason      | Detail                                                                                                                                                                                                                     |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Environment | Tests, `git push` and `gh` need the session's `PATH`, toolchains and credentials. The daemon takes its environment from the systemd unit, never from a session. `aidevassist lsp warm` is the precedent.                   |
-| Permission  | A Bash call passes the session's Bash rules and its sandbox. An MCP tool that runs the commands of a repository would run them outside both.                                                                               |
-| Duration    | A test suite or a CI wait takes minutes. Claude Code moves a tool call that runs longer than two minutes to the background ([advise.md](advise.md)); the Bash tool has a timeout of up to ten minutes and background runs. |
-| Worktree    | The daemon never edits a worktree. `merge` creates commits, and `verify` restores files a check modified.                                                                                                                  |
+| Reason      | Detail                                                                                                                                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment | Tests, `git push` and `gh` need the session's `PATH`, toolchains and credentials. The daemon takes its environment from the systemd unit, never from a session. A session command runs with the environment of the session that calls it. |
+| Permission  | A Bash call passes the session's Bash rules and its sandbox. An MCP tool that runs the commands of a repository would run them outside both.                                                                                              |
+| Duration    | A test suite or a CI wait takes minutes. Claude Code moves a tool call that runs longer than two minutes to the background ([advise.md](advise.md)); the Bash tool has a timeout of up to ten minutes and background runs.                |
+| Worktree    | The daemon never edits a worktree. `merge` creates commits, and `verify` restores files a check modified.                                                                                                                                 |
 
 The session wrapper stays as thin as it is: the code lives in the package `internal/flow`, imported only by `cmd/aidevassist`. Session commands take programs from the session's `PATH` and need no daemon; only `ci` asks the daemon one optional question.
 

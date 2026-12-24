@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -484,6 +485,29 @@ func TestStartEndsALocateCommandWithTheContext(t *testing.T) {
 
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
+}
+
+// The caller's other variables stay out: they could name another npm or Go cache than the daemon's.
+func TestEnvironIsPathHomeAndTheExtraEntries(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("HOME", "/home/tester")
+	t.Setenv("npm_config_cache", "/elsewhere")
+
+	want := []string{"PATH=/usr/bin:/bin", "HOME=/home/tester", "PATH=/opt/go/bin", "A=b"}
+	if got := lsp.Environ([]string{"PATH=/opt/go/bin", "A=b"}); !slices.Equal(got, want) {
+		t.Errorf("Environ = %q, want %q", got, want)
+	}
+}
+
+func TestOutputReturnsTheLastLine(t *testing.T) {
+	t.Setenv("npm_config_cache", "/elsewhere")
+
+	script := `echo a notice; echo "cache=$npm_config_cache extra=$EXTRA files=$(ls -A)"`
+
+	got, err := lsp.Output(context.Background(), lsp.Spec{Bin: "sh", Args: []string{"-c", script}, Env: []string{"EXTRA=x"}})
+	if err != nil || got != "cache= extra=x files=package.json" {
+		t.Errorf("Output = %q, %v", got, err)
+	}
 }
 
 func waitUntil(t *testing.T, ok func() bool) {

@@ -31,6 +31,20 @@ type Stats struct {
 	// LSP is true if a language server took part; Cold if it had to be started for this call.
 	LSP  bool
 	Cold bool
+	// The cache lookups of the lens: graph questions (one per changed symbol with a base) and
+	// scored search hits, each counted as answered from the cache or not. A question that failed is
+	// a miss.
+	GraphHits, GraphMisses     int
+	VerdictHits, VerdictMisses int
+}
+
+// countGraph counts one question to the code graph.
+func (s *Stats) countGraph(cached bool) {
+	if cached {
+		s.GraphHits++
+	} else {
+		s.GraphMisses++
+	}
 }
 
 // Env holds what lenses share across calls.
@@ -79,7 +93,7 @@ type Params struct {
 func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
 	res, stats := e.run(ctx, p, l)
 	start := time.Now()
-	res = e.refine(ctx, p, l, res)
+	res = e.refine(ctx, p, l, res, &stats)
 
 	res.Evidence = append(res.Evidence, companions(p.Root, textHits(res.Evidence))...)
 

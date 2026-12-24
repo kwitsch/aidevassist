@@ -33,7 +33,11 @@ func LanguageServer(cfg *config.Config, lang lsp.Language, version bool) ServerC
 		// go run builds the package on first use. gopls itself calls go, so its directory goes on PATH.
 		return ServerCommand{Bin: bin, Args: []string{"run", cfg.String("explore.lsp.go.package"), arg}, Env: pathWith(bin)}
 	case lsp.Shell:
-		return npx(cfg, cfg.String("explore.lsp.shell.package"), "bash-language-server", "command -v bash-language-server", []string{"start"}, version)
+		cmd := npx(cfg, cfg.String("explore.lsp.shell.package"), "bash-language-server", "command -v bash-language-server", []string{"start"}, version)
+		// Only locations are asked for: no linting of every opened file.
+		cmd.Env = append(cmd.Env, "SHELLCHECK_PATH=")
+
+		return cmd
 	default:
 		return npx(cfg, cfg.String("explore.lsp.typescript.package"), "tsc", findTSC, []string{"--lsp", "--stdio"}, version)
 	}
@@ -96,8 +100,6 @@ func languageServerSpec(cfg *config.Config, lang lsp.Language, root string) lsp.
 		spec.Label = cfg.String("explore.lsp.shell.package")
 		// It has no handler for file events.
 		spec.OpenChanged = true
-		// Only locations are asked for: no linting of every opened file.
-		spec.Env = append(spec.Env, "SHELLCHECK_PATH=")
 	case lsp.TypeScript:
 		spec.Label = cfg.String("explore.lsp.typescript.package")
 		// Without this the server runs npm to download type packages for plain JavaScript.

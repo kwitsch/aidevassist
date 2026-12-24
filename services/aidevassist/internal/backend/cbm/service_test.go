@@ -343,14 +343,27 @@ func TestLimitCapsHitsAndSnippetLookups(t *testing.T) {
 	}
 }
 
+func wantLookups(t *testing.T, svc *Service, hits, misses int64) {
+	t.Helper()
+
+	if h, m := svc.CacheLookups(); h != hits || m != misses {
+		t.Errorf("lookups = %d hits, %d misses; want %d and %d", h, m, hits, misses)
+	}
+}
+
 func TestAnswersAreCachedPerStampAndDropWhenItChanges(t *testing.T) {
 	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
 	svc := newService(f, st)
 	req := Request{Name: "x", Dir: Inbound, Depth: 2, Limit: 5}
 
-	for range 3 {
-		if _, err := svc.Trace(context.Background(), root, req); err != nil {
+	for i, want := range []bool{false, true, true} {
+		res, err := svc.Trace(context.Background(), root, req)
+		if err != nil {
 			t.Fatal(err)
+		}
+
+		if res.Cached != want {
+			t.Errorf("question %d: Cached = %v, want %v", i, res.Cached, want)
 		}
 	}
 
@@ -358,14 +371,44 @@ func TestAnswersAreCachedPerStampAndDropWhenItChanges(t *testing.T) {
 		t.Fatalf("trace_path = %d, index_status = %d; want 1 each", f.count("trace_path"), f.count("index_status"))
 	}
 
+	wantLookups(t, svc, 2, 1)
+
 	st.set(Stamp{Key: "k2", Newest: indexedAt.Add(-time.Hour)})
 
-	if _, err := svc.Trace(context.Background(), root, req); err != nil {
+	res, err := svc.Trace(context.Background(), root, req)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if f.count("trace_path") != 2 {
-		t.Fatalf("trace_path = %d after the stamp changed, want 2", f.count("trace_path"))
+	if res.Cached || f.count("trace_path") != 2 {
+		t.Fatalf("after the stamp changed: Cached = %v, trace_path = %d; want false and 2", res.Cached, f.count("trace_path"))
+	}
+
+	wantLookups(t, svc, 2, 2)
+}
+
+type brokenStamper struct{}
+
+func (brokenStamper) Stamp(context.Context, string) (Stamp, error) {
+	return Stamp{}, errors.New("no git state")
+}
+
+// A question that fails saved nothing: it is a miss, wherever it failed.
+func TestFailedQuestionsCountAsMisses(t *testing.T) {
+	noBinary := func(context.Context, string) (Caller, func(), error) { return nil, nil, errors.New("no binary") }
+
+	for name, svc := range map[string]*Service{
+		"open":  {Open: noBinary, Stamper: &stamper{}},
+		"stamp": {Open: noBinary, Stamper: brokenStamper{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := svc.Trace(context.Background(), root, Request{Name: "x", Dir: Inbound})
+			if err == nil || res.Cached {
+				t.Fatalf("res = %+v, err = %v; want an error and no cached answer", res, err)
+			}
+
+			wantLookups(t, svc, 0, 1)
+		})
 	}
 }
 

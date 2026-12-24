@@ -490,7 +490,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 	if len(syms) > 0 {
 		var h diffHits
 
-		e.traceSymbols(ctx, p, l, syms, &h, &res)
+		e.traceSymbols(ctx, p, l, syms, &h, &res, st)
 		e.searchSymbols(ctx, p, l, &h, &res)
 
 		res = e.finishDiff(ctx, p, l, h, res, st)
@@ -512,7 +512,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 
 // traceSymbols asks the graph for the callers of each symbol, one after the other. A symbol the
 // graph does not know is remembered; any other error ends the loop.
-func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []changedSymbol, h *diffHits, res *api.LensResult) {
+func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []changedSymbol, h *diffHits, res *api.LensResult, st *Stats) {
 	depth := l.Depth
 	if depth < 1 {
 		depth = defaultImpactDepth
@@ -522,6 +522,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		graph, err := cbm.Result{}, ctx.Err()
 		if err == nil {
 			graph, err = e.Graph.Trace(ctx, p.Root, cbm.Request{Name: s.Name, Container: s.Container, Path: s.Path, StrictFile: true, Dir: cbm.Inbound, Depth: depth, Limit: p.EvidenceLimit})
+			st.countGraph(graph.Cached)
 		}
 
 		if errors.Is(err, cbm.ErrNotFound) {

@@ -19,6 +19,8 @@ type trace struct {
 	// cold is true when the call had to start a language server or waited for one that was starting.
 	cold   bool
 	tuning map[string]tuningEntry
+	// The cache lookups of all lenses of the call.
+	graphHits, graphMisses, verdictHits, verdictMisses int
 }
 
 type tuningEntry struct {
@@ -38,22 +40,26 @@ func tuningOf(eff *api.EffectiveConfig) map[string]tuningEntry {
 }
 
 type journalEntry struct {
-	Time      string                 `json:"ts"`
-	Client    string                 `json:"client,omitempty"`
-	PID       int                    `json:"pid,omitempty"`
-	Depth     int                    `json:"depth,omitempty"`
-	Root      string                 `json:"root,omitempty"`
-	Head      string                 `json:"head,omitempty"`
-	TaskBytes int                    `json:"taskBytes"`
-	Ms        int64                  `json:"ms"`
-	Cached    bool                   `json:"cached"`
-	Warm      bool                   `json:"warm"`
-	Cold      bool                   `json:"cold,omitempty"`
-	Error     string                 `json:"error,omitempty"`
-	Tuning    map[string]tuningEntry `json:"tuning,omitempty"`
-	Plan      string                 `json:"plan,omitempty"`
-	PlanMs    int64                  `json:"planMs,omitempty"`
-	Lenses    []journalLens          `json:"lenses,omitempty"`
+	Time      string `json:"ts"`
+	Client    string `json:"client,omitempty"`
+	PID       int    `json:"pid,omitempty"`
+	Depth     int    `json:"depth,omitempty"`
+	Root      string `json:"root,omitempty"`
+	Head      string `json:"head,omitempty"`
+	TaskBytes int    `json:"taskBytes"`
+	Ms        int64  `json:"ms"`
+	Warm      bool   `json:"warm"`
+	Cold      bool   `json:"cold,omitempty"`
+	// The cache lookups of the call: graph questions and scored search hits.
+	GraphHits     int                    `json:"graphHits,omitempty"`
+	GraphMisses   int                    `json:"graphMisses,omitempty"`
+	VerdictHits   int                    `json:"verdictHits,omitempty"`
+	VerdictMisses int                    `json:"verdictMisses,omitempty"`
+	Error         string                 `json:"error,omitempty"`
+	Tuning        map[string]tuningEntry `json:"tuning,omitempty"`
+	Plan          string                 `json:"plan,omitempty"`
+	PlanMs        int64                  `json:"planMs,omitempty"`
+	Lenses        []journalLens          `json:"lenses,omitempty"`
 }
 
 // journalLens describes a lens without its query: the journal holds no task or query text.
@@ -83,6 +89,8 @@ func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *tra
 
 	if out != nil && tr != nil {
 		e.Root, e.Head, e.Tuning, e.Warm, e.Cold = tr.root, tr.head, tr.tuning, out.Daemon.Warm, tr.cold
+		e.GraphHits, e.GraphMisses = tr.graphHits, tr.graphMisses
+		e.VerdictHits, e.VerdictMisses = tr.verdictHits, tr.verdictMisses
 
 		if out.Plan != nil {
 			e.Plan, e.PlanMs = out.Plan.Mode, out.Plan.Ms

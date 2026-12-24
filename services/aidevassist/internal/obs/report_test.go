@@ -1,14 +1,17 @@
 package obs
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
 
-const journal = `{"ts":"2026-12-18T10:00:00Z","ms":1000,"warm":false,"cached":false,"lenses":[{"ms":900,"queueMs":0,"status":"resolved"}]}
-{"ts":"2026-12-18T10:01:00Z","ms":100,"warm":true,"cached":false,"lenses":[{"ms":90,"queueMs":10,"status":"resolved"}]}
+// The third line has the key cached of older daemons; it is ignored.
+const journal = `{"ts":"2026-12-18T10:00:00Z","ms":1000,"warm":false,"lenses":[{"ms":900,"queueMs":0,"status":"resolved"}]}
+{"ts":"2026-12-18T10:01:00Z","ms":100,"warm":true,"lenses":[{"ms":90,"queueMs":10,"status":"resolved"}]}
 {"ts":"2026-12-18T10:02:00Z","ms":200,"warm":true,"cached":true,"lenses":[{"ms":5,"queueMs":50,"status":"resolved"}]}
-{"ts":"2026-12-18T10:03:00Z","ms":10,"warm":false,"cached":false,"error":"bad_request"}
+{"ts":"2026-12-18T10:03:00Z","ms":10,"warm":false,"error":"bad_request"}
 not json
 `
 
@@ -31,8 +34,8 @@ func TestSummarizeCountsCallsErrorsAndWarmShare(t *testing.T) {
 		t.Errorf("warm share = %v", got)
 	}
 
-	if r.CachedShare < 0.333 || r.CachedShare > 0.334 {
-		t.Errorf("cached share = %v", r.CachedShare)
+	if r.GraphCache != (CacheUse{}) || r.VerdictCache != (CacheUse{}) {
+		t.Errorf("caches = %+v, %+v; lines without lookups add none", r.GraphCache, r.VerdictCache)
 	}
 }
 
@@ -87,5 +90,88 @@ func TestSummarizeColdCallsPerDay(t *testing.T) {
 
 	if r, _ := Summarize(strings.NewReader(""), Baseline{}); r.Days != 0 || r.ColdCallsPerDay != 0 {
 		t.Errorf("empty journal = %+v", r)
+	}
+}
+
+func TestSummarizeCacheUse(t *testing.T) {
+	r, err := Summarize(strings.NewReader(`{"ms":1,"graphHits":1,"verdictHits":3}
+{"ms":1,"graphHits":1,"graphMisses":8,"verdictMisses":1}
+{"ms":1}
+{"ms":1,"error":"scope","graphHits":50,"graphMisses":50,"verdictHits":50,"verdictMisses":50}
+`), Baseline{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2 of 10 and 3 of 4: the rate is taken over all lookups, it is not the mean of the calls.
+	if want := (CacheUse{Hits: 2, Misses: 8, HitRate: 0.2}); r.GraphCache != want {
+		t.Errorf("graph cache = %+v, want %+v", r.GraphCache, want)
+	}
+
+	if want := (CacheUse{Hits: 3, Misses: 1, HitRate: 0.75}); r.VerdictCache != want {
+		t.Errorf("verdict cache = %+v, want %+v", r.VerdictCache, want)
+	}
+
+	if r, _ := Summarize(strings.NewReader(""), Baseline{}); r.GraphCache != (CacheUse{}) || r.VerdictCache != (CacheUse{}) {
+		t.Errorf("empty journal = %+v", r)
+	}
+}
+
+// tableRows returns the rows of the table with single spaces between name and value.
+func tableRows(t *testing.T, r Report) []string {
+	t.Helper()
+
+	var out strings.Builder
+	if err := r.WriteTable(&out); err != nil {
+		t.Fatal(err)
+	}
+
+	var rows []string
+
+	for line := range strings.Lines(out.String()) {
+		rows = append(rows, strings.Join(strings.Fields(line), " "))
+	}
+
+	return rows
+}
+
+func TestWriteTable(t *testing.T) {
+	r := Report{
+		Calls: 3, Errors: 1, Skipped: 2, ErrorRate: 1.0 / 3, WarmShare: 0.5,
+		GraphCache: CacheUse{Hits: 2, Misses: 1, HitRate: 2.0 / 3},
+		ColdCalls:  3, Days: 2, ColdCallsPerDay: 1.5, P50Ms: 100, P95Ms: 1000, P95QueueMs: 50,
+	}
+
+	want := []string{
+		"calls 3", "errors 1", "skipped 2", "errorRate 33.3%", "warmShare 50.0%",
+		"graphCache.hits 2", "graphCache.misses 1", "graphCache.hitRate 66.7%",
+		// Never used is not the same as never hit.
+		"verdictCache.hits 0", "verdictCache.misses 0", "verdictCache.hitRate -",
+		"coldCalls 3", "days 2", "coldCallsPerDay 1.5", "p50Ms 100", "p95Ms 1000", "p95QueueMs 50",
+	}
+	if got := tableRows(t, r); !slices.Equal(got, want) {
+		t.Errorf("rows = %q\nwant %q", got, want)
+	}
+
+	r.VerdictCache = CacheUse{Misses: 4}
+	r.Baseline = Baseline{SubagentMs: 20000, ColdStartMs: 8000}
+	r.Savings = &Savings{VsSubagentMs: 58700, VsColdStartMs: 16000}
+	want[8], want[9], want[10] = "verdictCache.hits 0", "verdictCache.misses 4", "verdictCache.hitRate 0.0%"
+	want = append(want, "baseline.subagentMs 20000", "baseline.coldStartMs 8000", "savings.vsSubagentMs 58700", "savings.vsColdStartMs 16000")
+
+	if got := tableRows(t, r); !slices.Equal(got, want) {
+		t.Errorf("rows with savings = %q\nwant %q", got, want)
+	}
+}
+
+var errFull = errors.New("disk full")
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errFull }
+
+func TestWriteTableReturnsTheWriteError(t *testing.T) {
+	if err := (Report{}).WriteTable(fullDisk{}); !errors.Is(err, errFull) {
+		t.Errorf("err = %v, want the write error", err)
 	}
 }
