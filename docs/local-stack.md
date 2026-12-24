@@ -101,7 +101,7 @@ volumes:
   models:
 ```
 
-- **Speed:** the decision model reads the whole text on every call. The Pi managed about 20 tokens per second: the curl check above took 6 s, one question about a text of 1200 tokens 58 s. There the ranking of the `local` planner and the judge of `summarize` ran into `decide.timeout_ms` (default 15 s, at most 60 s): the plan was then ranked by similarity only, and `summarize` fell back to Claude. For these two use a GPU or a faster machine.
+- **Speed:** the decision model reads the whole text on every call. The Pi managed about 20 tokens per second: the curl check above took 6 s, one question about a text of 1200 tokens 58 s. There the ranking of the `local` planner and the judge of `summarize` ran into `decide.timeout_ms` (default 15 s, at most 60 s): the plan is then ranked by similarity and by the words of the task, and `summarize` fell back to Claude. For these two use a GPU or a faster machine.
 - **Embedding time:** every `explore` call without lenses embeds all source files again when it uses embeddings. All batches together have a fixed 30 s that no configuration key changes; past that the call fails with `upstream`. Then name the lenses or use a faster embedding server.
 - **Chat model:** this small one only proves the wiring. Use a stronger one for real work (the judge rejects weak answers and Claude takes over) and raise `--ctx-size` for larger files.
 - **Network:** `--host 0.0.0.0` is inside the container; the `127.0.0.1:` prefix of `ports` keeps the service on loopback. The ports equal the defaults of `decide.url`, `embed.url` and `llm.url`, the aliases the defaults of `decide.model` and `embed.model` and the `llm.models` value below.
