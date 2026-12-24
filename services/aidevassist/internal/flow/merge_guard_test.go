@@ -73,6 +73,34 @@ func TestMergeKeepsIgnoredFiles(t *testing.T) {
 	}
 }
 
+// A file that the target has stopped tracking is not one that the branch adds, unless the branch
+// changed it: the merge keeps the deletion and does not write the file.
+func TestMergeWithAFileTheTargetUntracked(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files map[string]string // of the branch
+		want  string
+	}{
+		{"unchanged on the branch", map[string]string{"one": "1\n"}, "merged: 1=merged"},
+		{"changed on the branch", map[string]string{".env": "branch\n"}, "failed: 1=failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := mergeRepo(t, map[string]string{"a": "a\n", ".env": "base\n"})
+			one := addTask(t, root, "one", c.files)
+
+			shell(t, root, "git rm -q --cached .env; echo .env > .gitignore; git add .gitignore; "+gitCommit+"-m untrack")
+			writeFile(t, root, ".env", "secret\n")
+
+			res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one)))
+			checkMerge(t, res, c.want)
+
+			if got := readFile(t, root, ".env"); got != "secret\n" {
+				t.Errorf(".env = %q, want it untouched", got)
+			}
+		})
+	}
+}
+
 func TestMergeKeepsAWorktreeWithANestedOne(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{".gitignore": "nested/\n"})
