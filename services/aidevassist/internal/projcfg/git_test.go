@@ -179,6 +179,36 @@ func TestChangesLeavesOutExcludedFiles(t *testing.T) {
 	}
 }
 
+// The exclude patterns do not reach into a submodule, so its diff must never be inlined.
+func TestChangesNeverInlinesASubmodule(t *testing.T) {
+	dir := repo(t, "")
+	sub := filepath.Join(dir, "sub")
+
+	git(t, dir, "init", "-q", sub)
+	writeAll(t, sub, "old-secret\n", []string{".env"})
+	commitAll(t, sub, "")
+	commitAll(t, dir, "")
+	git(t, dir, "config", "diff.submodule", "diff")
+
+	// Once as a change in the submodule's working tree, once as a new commit of it.
+	for _, commit := range []bool{false, true} {
+		writeAll(t, sub, "new-secret\n", []string{".env"})
+
+		if commit {
+			commitAll(t, sub, "")
+		}
+
+		_, diff, err := ExecGit{Bin: "git"}.Changes(context.Background(), dir, []string{"**/.env*"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(diff, "secret") || !strings.Contains(diff, "+Subproject commit ") {
+			t.Errorf("committed %v: want only the submodule's commits, got\n%s", commit, diff)
+		}
+	}
+}
+
 // The matcher, git and ripgrep interpret the patterns themselves; they must select the same files.
 func TestThePatternEnginesAgree(t *testing.T) {
 	files := []string{
