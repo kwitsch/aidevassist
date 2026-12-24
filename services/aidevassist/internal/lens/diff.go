@@ -47,6 +47,20 @@ const (
 	kindInterface = 11
 	kindFunction  = 12
 	kindStruct    = 23
+
+	// Kinds of values.
+	kindProperty   = 7
+	kindField      = 8
+	kindVariable   = 13
+	kindConstant   = 14
+	kindString     = 15
+	kindNumber     = 16
+	kindBoolean    = 17
+	kindArray      = 18
+	kindObject     = 19
+	kindKey        = 20
+	kindNull       = 21
+	kindEnumMember = 22
 )
 
 func isContainer(kind int) bool {
@@ -648,7 +662,7 @@ func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, 
 		res.Gaps = append(res.Gaps, lowerBoundGap)
 	}
 
-	res = fit(res, p.TokensPerLens)
+	res = fit(res, p.TokensPerLens, p.cuts)
 
 	if res.Truncated || h.truncated {
 		res.Truncated, res.Next = true, "refine"

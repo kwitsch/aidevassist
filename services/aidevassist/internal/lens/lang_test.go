@@ -3,6 +3,7 @@ package lens
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -225,6 +226,67 @@ func TestOutlineListsTheSymbolsOfAFile(t *testing.T) {
 	}
 }
 
+// evidenceNames are the symbols of the evidence, in order.
+func evidenceNames(evs []api.Evidence) []string {
+	var out []string
+	for _, ev := range evs {
+		out = append(out, ev.Symbol)
+	}
+
+	return out
+}
+
+func TestOutlineShowsDeclarationsFirstAndNamesTheRest(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	syms := []lsp.Symbol{{Name: "S", Kind: 23, Line: 0, EndLine: 31}}
+	want := []string{"v3:43"}
+
+	for i := 1; i <= 30; i++ {
+		syms = append(syms, lsp.Symbol{Name: fmt.Sprintf("F%d", i), Kind: 8, Line: i, EndLine: i, Depth: 1})
+		want = append(want, fmt.Sprintf("F%d:%d", i, i+1))
+	}
+
+	// The last symbol after the limit has no name: it counts, but nothing can name it.
+	syms[30].Name, want = "", want[:30]
+
+	for i := 1; i <= 3; i++ {
+		syms = append(syms, lsp.Symbol{Name: fmt.Sprintf("v%d", i), Kind: 13, Line: 39 + i, EndLine: 39 + i})
+	}
+
+	for i := 1; i <= 5; i++ {
+		syms = append(syms, lsp.Symbol{Name: fmt.Sprintf("f%d", i), Kind: 12, Line: 49 + i, EndLine: 49 + i})
+	}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{syms: syms}}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"S", "v1", "v2", "f1", "f2", "f3", "f4", "f5"}) {
+		t.Errorf("evidence = %q", names)
+	}
+
+	if got.More != strings.Join(want, " ") {
+		t.Errorf("more = %q, want %q", got.More, strings.Join(want, " "))
+	}
+
+	if got.Total != 39 || !got.Truncated || got.Next != "refine" || got.Status != api.LensResolved {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+func TestOutlineWithinTheLimitKeepsTheFileOrder(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	syms := []lsp.Symbol{{Name: "v", Kind: 13}, {Name: "S", Kind: 23, Line: 1, EndLine: 3}, {Name: "F", Kind: 8, Line: 2, Depth: 1}}
+
+	for i := range 5 {
+		syms = append(syms, lsp.Symbol{Name: fmt.Sprintf("f%d", i), Kind: 12, Line: 5 + i})
+	}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{syms: syms}}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"v", "S", "F", "f0", "f1", "f2", "f3", "f4"}) || got.More != "" || got.Truncated {
+		t.Errorf("evidence = %q, result %+v", names, got)
+	}
+}
+
 func TestCallersAndCallees(t *testing.T) {
 	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
 	lang := &fakeLanguage{calls: []lsp.Call{{Name: "main", Path: abs(root, "m.ts"), Line: 6}}}
@@ -263,7 +325,7 @@ func TestUnavailableServerFallsBackToTextSearchForDefinitionAndReferences(t *tes
 	for _, err := range []error{lsp.ErrBusy, context.DeadlineExceeded, errors.New("spawn failed")} {
 		got, st := langEnv(search, &fakeProvider{err: err}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "target"})
 
-		if got.Status != api.LensPartial || len(got.Evidence) != 2 || got.Evidence[1].Role != "companion" || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
+		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
 			t.Errorf("%v: result %+v", err, got)
 		}
 
@@ -321,6 +383,55 @@ func TestOutlineFallsBackToADeclarationScan(t *testing.T) {
 
 	if len(got.Gaps) == 0 || !strings.Contains(got.Gaps[0], "language server unavailable") || !strings.Contains(got.Gaps[0], "declaration") {
 		t.Errorf("gaps = %v", got.Gaps)
+	}
+}
+
+func TestOutlineFallbackNamesWhatTheEvidenceLeavesOut(t *testing.T) {
+	var (
+		source strings.Builder
+		hits   []rg.Hit
+	)
+
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&source, "export function run%d(a: number) {}\n", i)
+
+		hits = append(hits, rg.Hit{Path: "a.ts", Line: i})
+	}
+
+	source.WriteString("  const local = 1\n")
+
+	// The local is no declaration, line 40 is gone, and a glob without a slash also finds other files.
+	hits = append(hits, rg.Hit{Path: "a.ts", Line: 11}, rg.Hit{Path: "a.ts", Line: 40}, rg.Hit{Path: "sub/a.ts", Line: 1})
+	root := tsRepo(t, map[string]string{"a.ts": source.String(), "sub/a.ts": "function other() {}\n", "a.md": strings.Repeat("# type Secret = x\n", 12)})
+	search := &fakeSearch{res: rg.Result{Hits: hits, Total: 13}}
+	prov := &fakeProvider{err: errors.New("down")}
+
+	got, _ := langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	shown := 0
+
+	for _, ev := range got.Evidence {
+		if ev.Role == "declaration" {
+			shown++
+		}
+	}
+
+	if shown != 8 || got.More != "run9:9 run10:10" || got.Total != 13 || !got.Truncated || got.Next != "refine" || got.Status != api.LensPartial {
+		t.Errorf("result = %+v", got)
+	}
+
+	if search.calls[0].Limit <= 8 {
+		t.Errorf("the search reads %d hits, want more than the evidence shows", search.calls[0].Limit)
+	}
+
+	// Headings are text, not names.
+	for i := range hits {
+		hits[i] = rg.Hit{Path: "a.md", Line: i + 1}
+	}
+
+	got, _ = langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.md", Line: 1}})
+	if got.More != "" || !got.Truncated {
+		t.Errorf("Markdown: result = %+v", got)
 	}
 }
 
@@ -449,5 +560,52 @@ func TestOutlinePatterns(t *testing.T) {
 		if got := regexp.MustCompile(outlinePattern(c.file)).MatchString(c.line); got != c.want {
 			t.Errorf("%s %q: match = %v, want %v", c.file, c.line, got, c.want)
 		}
+	}
+}
+
+// With a small budget the declarations that a scan shows but the budget cuts are named in more.
+func TestOutlineFallbackNamesWhatTheTokenBudgetCuts(t *testing.T) {
+	var (
+		source strings.Builder
+		hits   []rg.Hit
+	)
+
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&source, "export function run%d(a: number) {}\n", i)
+
+		hits = append(hits, rg.Hit{Path: "a.ts", Line: i})
+	}
+
+	root := tsRepo(t, map[string]string{"a.ts": source.String()})
+	p := langParams(root)
+	p.TokensPerLens = 2 * evidenceTokens([]api.Evidence{{Path: "a.ts", Line: 1, Role: "declaration", Via: "rg"}})
+
+	got, _ := langEnv(&fakeSearch{res: rg.Result{Hits: hits, Total: 10}}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if len(got.Evidence) != 2 || got.Evidence[0].Symbol != "" || !strings.HasPrefix(got.More, "run3:3 run4:4 ") {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+// Constants in front of functions that are assigned to a name give way to them.
+func TestOutlineRanksAssignedFunctionsAsDeclarations(t *testing.T) {
+	source := []string{
+		"export const A = 1", "export const B = 2", "const c: (a: number) => void = noop",
+		"export const run = () => 1", "export const load = async <T>(", "const one = x => x", "const old = function () {}",
+	}
+	root := tsRepo(t, map[string]string{"a.ts": strings.Join(source, "\n") + "\n"})
+
+	var syms []lsp.Symbol
+	for i, name := range []string{"A", "B", "c", "run", "load", "one", "old"} {
+		syms = append(syms, lsp.Symbol{Name: name, Kind: kindVariable, Line: i, EndLine: i})
+	}
+
+	p := langParams(root)
+	p.EvidenceLimit = 4
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{syms: syms}}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"run", "load", "one", "old"}) || got.More != "A:1 B:2 c:3" {
+		t.Errorf("evidence = %q, more %q", names, got.More)
 	}
 }

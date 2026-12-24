@@ -298,3 +298,16 @@ func TestScanLimitAfterRgExitedIsNotAnError(t *testing.T) {
 		t.Errorf("hits %d total %d truncated %v; want 3, %d, true", len(res.Hits), res.Total, res.Truncated, maxScan)
 	}
 }
+
+func TestSkippedFilesTakeNoPlaceOfTheLimit(t *testing.T) {
+	root := fixture(t, map[string]string{"a_test.go": "Run\nRun\nRun\n", "z.go": "Run\n"})
+
+	got, err := s.Search(context.Background(), Query{Root: root, Pattern: "Run", Limit: 1, Skip: func(rel string) bool { return rel == "a_test.go" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !equal(paths(got.Hits), []string{"z.go:1"}) || got.Total != 4 || got.Skipped != 3 || got.Truncated {
+		t.Errorf("result = %+v", got)
+	}
+}

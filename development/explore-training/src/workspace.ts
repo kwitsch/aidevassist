@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { fromExplore } from "./extract.ts";
 import { baseUrl, run } from "./models.ts";
@@ -10,6 +11,13 @@ import type { Case, Found, Lens } from "./types.ts";
 
 const EXPLORE_TIMEOUT_MS = 120_000;
 const START_TRIES = 50;
+
+/** Writes the run of a case that is being measured into the state folder of a replay. */
+export const markRun = (state: string, id: string, run: number): void => {
+  mkdirSync(state, { recursive: true });
+
+  writeFileSync(path.join(state, id), String(run));
+};
 
 export const gitIn = (dir: string): Git => (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
@@ -44,27 +52,47 @@ export const toml = (settings: Record<string, string | number | boolean>, decide
     "",
   ].join("\n");
 
+/** The script that stands in for claude in a replay: it answers the planner prompt with a stored plan. */
+export const replayStub = (node: string, script: string) => `#!/bin/sh\nexec '${node}' '${script}'\n`;
+
 /** A foreground daemon with a scratch configuration; explore runs through its real CLI. */
 export class Daemon {
   readonly #bin: string;
   readonly #socket: string;
   readonly #child: ChildProcess;
+  readonly #state: string;
 
-  private constructor(bin: string, socket: string, child: ChildProcess) {
+  private constructor(bin: string, socket: string, child: ChildProcess, state: string) {
     this.#bin = bin;
     this.#socket = socket;
     this.#child = child;
+    this.#state = state;
   }
 
-  static async start(bin: string, work: string, settings: Record<string, string | number | boolean>): Promise<Daemon> {
+  /** Says which run of a case the next call measures, for the stored planner of a replay. Runs of one case must not overlap. */
+  markRun(id: string, run: number): void {
+    markRun(this.#state, id, run);
+  }
+
+  /** With `replay`, the folder of a dump, the daemon plans with the stored plans of that dump in place of claude. */
+  static async start(bin: string, work: string, given: Record<string, string | number | boolean>, replay?: string): Promise<Daemon> {
     const config = path.join(work, "config", "aidevassist");
     const socket = path.join(work, "daemon.sock");
+    const stub = path.join(work, "replay-claude");
+    const state = path.join(work, "replay-state");
+    const settings = replay === undefined ? given : { ...given, "explore.plan.mode": "claude_p", "explore.bin.claude": stub };
 
     mkdirSync(config, { recursive: true });
 
+    rmSync(state, { recursive: true, force: true });
+
+    if (replay !== undefined) {
+      writeFileSync(stub, replayStub(process.execPath, fileURLToPath(new URL("replay-planner.ts", import.meta.url))), { mode: 0o755 });
+    }
+
     writeFileSync(path.join(config, "config.toml"), toml(settings, process.env["AIDEVASSIST_TRAIN_DECIDE_URL"], process.env["AIDEVASSIST_TRAIN_EMBED_URL"]));
 
-    const env = { ...process.env, XDG_CONFIG_HOME: path.join(work, "config"), XDG_STATE_HOME: path.join(work, "state") };
+    const env = { ...process.env, XDG_CONFIG_HOME: path.join(work, "config"), XDG_STATE_HOME: path.join(work, "state"), ...(replay === undefined ? null : { AIDEVASSIST_TRAIN_REPLAY: replay, AIDEVASSIST_TRAIN_REPLAY_STATE: state }) };
     const child = spawn(bin, ["daemon", "--foreground", "--socket", socket], { env, stdio: "ignore" });
 
     for (let attempt = 0; attempt < START_TRIES; attempt += 1) {
@@ -77,7 +105,7 @@ export class Daemon {
       }
 
       if (existsSync(socket)) {
-        return new Daemon(bin, socket, child);
+        return new Daemon(bin, socket, child, state);
       }
     }
 

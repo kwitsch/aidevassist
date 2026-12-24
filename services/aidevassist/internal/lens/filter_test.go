@@ -3,6 +3,7 @@ package lens
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -160,6 +161,56 @@ func TestFilterNeedsATask(t *testing.T) {
 	}
 }
 
+func TestFilterSkipsPlannedCalls(t *testing.T) {
+	for _, l := range []api.Lens{
+		{ID: "l", Kind: api.KindText, Query: "parse"},
+		{ID: "l", Kind: api.KindSymbol, Symbol: "Parse", Query: "parse"},
+	} {
+		for _, planned := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s planned=%t", l.Kind, planned), func(t *testing.T) {
+				f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}}, Total: 2}}
+				j := &fakeJudge{scores: map[string]float64{"b.go:2": 0.1}}
+				e, p := judged(f, j)
+				p.Planned = planned
+
+				got, stats := e.Run(context.Background(), p, l)
+
+				if !planned {
+					if len(j.asked) != 1 || !got.Filtered || len(got.Evidence) != 1 || got.Evidence[0].P != 0.5 {
+						t.Fatalf("asked %v, result %+v, want only a.go with its score", j.asked, got)
+					}
+
+					return
+				}
+
+				if len(j.asked) != 0 || stats.VerdictMisses != 0 {
+					t.Errorf("judge was asked %v, %d verdict misses", j.asked, stats.VerdictMisses)
+				}
+
+				if got.Filtered || len(got.Gaps) != 0 || len(got.Evidence) != 2 || got.Evidence[0].P != 0 || got.Evidence[1].P != 0 {
+					t.Errorf("%+v, want both hits without score and gap", got)
+				}
+			})
+		}
+	}
+}
+
+func TestPlannedCallKeepsTheTokenBudget(t *testing.T) {
+	hits := make([]rg.Hit, 8)
+	for i := range hits {
+		hits[i] = rg.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
+	}
+
+	e, p := judged(&fakeSearch{res: rg.Result{Hits: hits, Total: 8}}, &fakeJudge{})
+	p.Planned, p.TokensPerLens = true, 60
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(got.Evidence) == 0 || evidenceTokens(got.Evidence) > 60 || !got.Truncated || got.Filtered {
+		t.Errorf("%+v, want evidence cut to 60 tokens", got)
+	}
+}
+
 func TestTokenBudgetTruncates(t *testing.T) {
 	hits := make([]rg.Hit, 8)
 	for i := range hits {
@@ -194,6 +245,47 @@ func TestTokenBudgetKeepsAtLeastOne(t *testing.T) {
 
 	if len(got.Evidence) != 1 || !got.Truncated {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestTokenBudgetMovesTheNamesOfAnOutlineToMore(t *testing.T) {
+	outline := func(kind api.Kind, more string) api.LensResult {
+		res := api.LensResult{Kind: kind, More: more}
+		for i := range 6 {
+			res.Evidence = append(res.Evidence, api.Evidence{Path: "a.go", Line: i + 1, Symbol: fmt.Sprintf("f%d", i+1), Role: "symbol", Via: "lsp"})
+		}
+
+		return res
+	}
+
+	each := evidenceTokens(outline(api.KindOutline, "").Evidence[:1])
+	long := strings.TrimSpace(strings.Repeat("field:10 ", 200))
+
+	for _, c := range []struct {
+		name         string
+		res          api.LensResult
+		budget, kept int
+		more         string
+	}{
+		{"cut names come first", outline(api.KindOutline, "x:9"), 4 * each, 4, "f5:5 f6:6 x:9"},
+		{"nothing before", outline(api.KindOutline, ""), 4 * each, 4, "f5:5 f6:6"},
+		{"nothing cut", outline(api.KindOutline, "x:9"), 6 * each, 6, "x:9"},
+		{"no budget", outline(api.KindOutline, long), 0, 6, long},
+		{"another kind", outline(api.KindText, ""), 4 * each, 4, ""},
+		// 40 bytes hold four entries of 9 bytes and the mark, not a fifth one.
+		{"a long rest", api.LensResult{Kind: api.KindOutline, More: long}, 10, 0, "field:10 field:10 field:10 field:10 …"},
+		{"exactly at the bound", api.LensResult{Kind: api.KindOutline, More: "abcdefg:1 hijklm:22"}, 5, 0, "abcdefg:1 hijklm:22"},
+		{"a name with a space", api.LensResult{Kind: api.KindOutline, More: "abc:1 it(\"a b c d\") callback:2"}, 5, 0, "abc:1 …"},
+	} {
+		got := fit(c.res, c.budget, nil)
+
+		if len(got.Evidence) != c.kept || got.More != c.more || got.Truncated != (c.kept < len(c.res.Evidence)) {
+			t.Errorf("%s: %d items, more = %q, truncated %v; want %d, %q", c.name, len(got.Evidence), got.More, got.Truncated, c.kept, c.more)
+		}
+
+		if c.budget > 0 && len(got.More) > 4*c.budget {
+			t.Errorf("%s: more has %d bytes, budget %d tokens", c.name, len(got.More), c.budget)
+		}
 	}
 }
 
@@ -307,5 +399,22 @@ func TestOnlyConfidentialHitsAskNothing(t *testing.T) {
 
 	if len(j.asked) != 0 || got.Filtered || got.Status != api.LensResolved || len(got.Evidence) != 2 || !hasGap(got.Gaps, "2 hits not filtered: C2 files are not sent to a remote decide.url") {
 		t.Errorf("asked %q, result %+v", j.asked, got)
+	}
+}
+
+// The token budget drops the highest rank first and keeps the order of what it shows.
+func TestTokenBudgetCutsByRankAndKeepsTheOrder(t *testing.T) {
+	res := api.LensResult{Kind: api.KindOutline}
+	for i, name := range []string{"v1", "f1", "v2", "f2"} {
+		res.Evidence = append(res.Evidence, api.Evidence{Path: "a.go", Line: i + 1, Symbol: name, Role: "symbol", Via: "lsp"})
+	}
+
+	c := newCuts()
+	c.rank["v1:1"], c.rank["v2:3"] = rankValue, rankValue
+
+	got := fit(res, 2*evidenceTokens(res.Evidence[:1]), c)
+
+	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"f1", "f2"}) || got.More != "v1:1 v2:3" || !got.Truncated {
+		t.Errorf("evidence %q more %q truncated %v", names, got.More, got.Truncated)
 	}
 }

@@ -17,16 +17,11 @@ const (
 	backendFS           = "fs"
 )
 
-var (
-	manifestNames = []string{"package.json", "go.mod", "pyproject.toml", "Cargo.toml"}
-	docNames      = []string{"CLAUDE.md", "AGENTS.md"}
-)
-
-// companions returns the files that usually change with the files of the evidence: the sibling
-// test of a source file, then the manifest and the agent docs of the package that owns it. A
-// change touches them as often as the hit itself, and a text search cannot find them by name.
-// Existing evidence is not repeated; tests come before owners so that the cap keeps breadth.
-func companions(root string, evs []api.Evidence) []api.Evidence {
+// companions returns the sibling test of each source file of the evidence: a change to a source
+// file usually touches its test, and a text search does not find it by name. Manifests and agent
+// documents are not companions. Existing evidence is not repeated. With a focus only its files bring
+// their test.
+func companions(root string, focus map[string]bool, evs []api.Evidence) []api.Evidence {
 	have := map[string]bool{}
 	sources := []string{}
 
@@ -34,7 +29,7 @@ func companions(root string, evs []api.Evidence) []api.Evidence {
 		if !have[ev.Path] {
 			have[ev.Path] = true
 
-			if len(sources) < maxCompanionSources && filepath.IsLocal(ev.Path) {
+			if len(sources) < maxCompanionSources && filepath.IsLocal(ev.Path) && (len(focus) == 0 || focus[ev.Path]) {
 				sources = append(sources, ev.Path)
 			}
 		}
@@ -54,21 +49,6 @@ func companions(root string, evs []api.Evidence) []api.Evidence {
 	for _, src := range sources {
 		if test := testSibling(src); test != "" {
 			add(test, "test of "+src)
-		}
-	}
-
-	for _, src := range sources {
-		if isTest(src) {
-			continue
-		}
-
-		dir, ok := ownerDir(root, src)
-		if !ok {
-			continue
-		}
-
-		for _, name := range append(manifestNames, docNames...) {
-			add(path.Join(dir, name), "owner of "+src)
 		}
 	}
 
@@ -114,21 +94,6 @@ func isTest(p string) bool {
 	b := path.Base(p)
 
 	return strings.HasSuffix(b, "_test.go") || strings.Contains(b, ".test.") || strings.Contains(b, ".spec.") || strings.HasPrefix(b, "test_")
-}
-
-// ownerDir is the nearest directory above src, up to the root, that holds a manifest.
-func ownerDir(root, src string) (string, bool) {
-	for dir := path.Dir(src); ; dir = path.Dir(dir) {
-		for _, name := range manifestNames {
-			if regularFile(root, path.Join(dir, name)) {
-				return dir, true
-			}
-		}
-
-		if dir == "." || dir == "/" {
-			return "", false
-		}
-	}
 }
 
 // regularFile is true for a plain file inside the root; a symlink never counts.

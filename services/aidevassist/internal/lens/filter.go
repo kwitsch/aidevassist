@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"runtime/debug"
+	"slices"
+	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
@@ -21,7 +24,8 @@ type Judge interface {
 const refusedGap = "not filtered: decision requests from a decision child are refused"
 
 // refine applies the relevance filter and the token budget to a finished result. It never makes a
-// result worse than it came in: a failing filter leaves the evidence as it was.
+// result worse than it came in: a failing filter leaves the evidence as it was. The hits of a planned
+// call are not filtered: measured, the scores did not tell hits in changed files from other hits.
 func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) (out api.LensResult) {
 	out = res
 
@@ -33,7 +37,7 @@ func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		}
 	}()
 
-	if e.Judge != nil && p.Task != "" && filterable(res) {
+	if e.Judge != nil && !p.Planned && p.Task != "" && filterable(res) {
 		if p.DecideChild {
 			out.Gaps = append(out.Gaps, refusedGap)
 		} else {
@@ -41,7 +45,7 @@ func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		}
 	}
 
-	return fit(out, p.TokensPerLens)
+	return fit(out, p.TokensPerLens, p.cuts)
 }
 
 // filterable is true for hits of a plain text search, the only evidence without a structural
@@ -147,30 +151,91 @@ func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResu
 	return res
 }
 
+// cuts is what the token budget has to know about the evidence of a lens beyond what the result
+// shows. The zero value cuts from the end and knows no name.
+type cuts struct {
+	// rank is the rank of a declaration of an outline, by its entry; a higher rank is cut first.
+	rank map[string]int
+	// name is the name of a declaration whose evidence holds none, by path and line.
+	name map[linePlace]string
+}
+
+type linePlace struct {
+	path string
+	line int
+}
+
+func newCuts() *cuts { return &cuts{rank: map[string]int{}, name: map[linePlace]string{}} }
+
 // fit cuts the evidence to the token budget. The estimate is a quarter of the JSON bytes, rounded
-// up; at least one item stays so that a tiny budget does not erase a finding.
-func fit(res api.LensResult, budget int) api.LensResult {
-	if budget <= 0 || len(res.Evidence) <= 1 {
+// up; at least one item stays so that a tiny budget does not erase a finding. The highest rank goes
+// first and the rest keeps its order. An outline names in More what was cut, and More has a budget of
+// the same size.
+func fit(res api.LensResult, budget int, c *cuts) api.LensResult {
+	if budget <= 0 {
 		return res
 	}
 
-	used := 0
+	if c == nil {
+		c = &cuts{}
+	}
 
-	for i, ev := range res.Evidence {
+	rank := func(ev api.Evidence) int { return c.rank[entry(ev)] }
+
+	order := slices.Clone(res.Evidence)
+	slices.SortStableFunc(order, func(a, b api.Evidence) int { return rank(a) - rank(b) })
+
+	used, keep := 0, len(order)
+
+	for i, ev := range order {
 		used += evidenceTokens([]api.Evidence{ev})
 		if used > budget && i > 0 {
-			res.Evidence = res.Evidence[:i]
-			res.Truncated = true
+			keep = i
 
-			if res.Next == "" {
-				res.Next = "refine"
-			}
-
-			return res
+			break
 		}
 	}
 
+	if keep < len(order) {
+		shown, rest := cutByRank(res.Evidence, keep, rank)
+
+		if res.Kind == api.KindOutline {
+			for i, ev := range rest {
+				if ev.Symbol == "" {
+					rest[i].Symbol = c.name[linePlace{ev.Path, ev.Line}]
+				}
+			}
+
+			res.More = strings.TrimSpace(entries(rest) + " " + res.More)
+		}
+
+		res.Evidence = shown
+		res.Truncated = true
+
+		if res.Next == "" {
+			res.Next = "refine"
+		}
+	}
+
+	res.More = clipEntries(res.More, 4*budget)
+
 	return res
+}
+
+// moreCut ends a LensResult.More that was cut.
+const moreCut = " …"
+
+// wholeEntries matches up to the last entry that a space follows. Names can hold spaces too, so an
+// entry ends at its line number.
+var wholeEntries = regexp.MustCompile(`(?s)^.*:\d+ `)
+
+// clipEntries cuts a LensResult.More to at most limit bytes, after a whole entry.
+func clipEntries(more string, limit int) string {
+	if len(more) <= limit {
+		return more
+	}
+
+	return strings.TrimSuffix(wholeEntries.FindString(more[:limit-len(moreCut)+1]), " ") + moreCut
 }
 
 func evidenceTokens(evs []api.Evidence) int {
