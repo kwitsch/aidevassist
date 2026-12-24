@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { fromExplore, fromReport, resolvePath } from "./extract.ts";
-import { compare, summary } from "./report.ts";
+import { compare, minstd, summary } from "./report.ts";
 import { score } from "./score.ts";
 import { NO_USAGE, NOTHING } from "./types.ts";
 import type { Exploration, Row, Truth } from "./types.ts";
@@ -91,4 +91,12 @@ test("compare pairs the cases and only calls a clear difference", () => {
 
 test("the summary shows the spread between runs, not between cases", () => {
   expect(summary([row("a", 0.2), row("b", 0.8), row("a", 0.4, 2), row("b", 0.6, 2)])).toContain("| x | 2 | 0 | 0.50 ± 0.00 |");
+});
+
+test("the bootstrap draws from MINSTD: the 10000th state after seed 1 is 399268537", () => {
+  const next = minstd(1);
+  const values = Array.from({ length: 10_000 }, () => next());
+
+  expect(Math.round((values.at(-1) ?? 0) * 2_147_483_647)).toBe(399_268_537);
+  expect(values.every((value) => value > 0 && value < 1)).toBe(true);
 });

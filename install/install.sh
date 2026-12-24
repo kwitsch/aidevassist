@@ -90,6 +90,7 @@ PURGE=0
 CONFIG_VALUES=()
 TO_INSTALL=()
 PLUGIN_ACTION=""
+PLUGIN_RETRY="" # the command to repeat by hand when a claude call of install_plugin failed
 DL_DIR=""
 INSTALLED_VERSION=""
 SUMMARY=()       # "name<TAB>state" per step, filled by record_step
@@ -493,7 +494,17 @@ decide_plugin() {
   fi
 }
 
+# plugin_failed <failed command> [<command to repeat>]: a claude call of install_plugin failed. The binary, the units and the
+# configuration are in place, so the run goes on: verify prints the summary and the command to repeat (default: the failed one),
+# then ends with exit 1.
+plugin_failed() {
+  warn "$1 failed"
+  PLUGIN_RETRY=${2:-$1}
+  record_step plugin failed
+}
+
 # install_plugin: carries out the decision of decide_plugin; runs after the configuration so that the plugin finds a working daemon.
+# A failing claude call does not end the run here (plugin_failed).
 install_plugin() {
   if [ "$INSTALL_PLUGIN" != 1 ]; then
     record_step plugin skipped
@@ -502,15 +513,24 @@ install_plugin() {
   case $PLUGIN_ACTION in
   update)
     log "Plugin $PLUGIN_ID is installed: updating (restart Claude Code to apply)"
-    claude plugin update "$PLUGIN_ID" </dev/null
-    record_step plugin updated
+    if claude plugin update "$PLUGIN_ID" </dev/null; then
+      record_step plugin updated
+    else
+      plugin_failed "claude plugin update $PLUGIN_ID"
+    fi
     ;;
   install)
     if ! claude plugin marketplace list --json </dev/null | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$MARKETPLACE_NAME\""; then
-      claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null
+      if ! claude plugin marketplace add "$MARKETPLACE_SOURCE" </dev/null; then
+        plugin_failed "claude plugin marketplace add $MARKETPLACE_SOURCE" "claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID"
+        return 0
+      fi
     fi
-    claude plugin install "$PLUGIN_ID" </dev/null
-    record_step plugin installed
+    if claude plugin install "$PLUGIN_ID" </dev/null; then
+      record_step plugin installed
+    else
+      plugin_failed "claude plugin install $PLUGIN_ID"
+    fi
     ;;
   *)
     log "Plugin $PLUGIN_ID: plugin not installed (run: claude plugin marketplace add $MARKETPLACE_SOURCE && claude plugin install $PLUGIN_ID)"
@@ -668,7 +688,11 @@ fetch_tools() {
     fi
     [ "$(sha256_of "$DL_DIR/$SRC_FILE")" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
     mkdir "$DL_DIR/$tool"
-    tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null
+    if ! tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null; then
+      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "cannot unpack $SRC_FILE"
+      warn "cannot unpack $SRC_FILE; features that need $tool stay off"
+      continue
+    fi
     if ! archive_complete "$tool"; then
       [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "unexpected archive content for $tool"
       warn "unexpected archive content for $tool; features that need it stay off"
@@ -711,7 +735,10 @@ place_tool() {
     ;;
   esac
   if [ "$tool" = codebase-memory-mcp ] && [ -n "$entry" ] && systemctl --user is-active --quiet aidevassist.service </dev/null; then
-    systemctl --user stop aidevassist.service </dev/null
+    systemctl --user stop aidevassist.service </dev/null || {
+      rm -rf -- "$staged"
+      die "$EXIT_FAILED" "systemctl --user stop aidevassist.service failed"
+    }
   fi
   if [ "$tool" = node ]; then
     # foreign_target passed, so an existing tree of this version is the one this script logged
@@ -1134,6 +1161,7 @@ print_summary() {
 
 # verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
 # starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
+# A plugin step that failed (PLUGIN_RETRY) ends the run here with exit 1, after everything was printed.
 verify() {
   local bin v err nl=$'\n' no_path=0
   bin=$(binary_path)
@@ -1148,9 +1176,14 @@ verify() {
   print_summary
   log ""
   log "Next steps:"
-  if [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
+  if [ -n "$PLUGIN_RETRY" ]; then
+    log "  - Repeat the plugin step: $PLUGIN_RETRY"
+  elif [ "$PLUGIN_ACTION" != skip ]; then
+    log "  - Restart Claude Code to load the plugin"
+  fi
   log "  - Run claude and log in if you have not done so yet"
   if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
+  [ -z "$PLUGIN_RETRY" ] || exit "$EXIT_FAILED"
 }
 
 # drop_log_entry <tool>: removes the tool's line from the installed-tools log (temporary file in the same directory, then mv -f);

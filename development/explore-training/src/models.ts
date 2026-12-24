@@ -44,7 +44,10 @@ export interface Command {
   timeoutMs: number;
 }
 
-/** Runs a command to its end and returns stdout; a non-zero exit or the timeout rejects. */
+/**
+ * Runs a command to its end and returns stdout; a non-zero exit or the timeout rejects. A child
+ * that ends before it read its input breaks the pipe: its exit code reports that, not the pipe.
+ */
 export const run = async ({ bin, args, cwd, env, stdin, timeoutMs }: Command): Promise<string> => {
   const child = spawn(bin, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"], timeout: timeoutMs });
   const out: Array<string> = [];
@@ -54,10 +57,14 @@ export const run = async ({ bin, args, cwd, env, stdin, timeoutMs }: Command): P
 
   child.stderr.setEncoding("utf8").on("data", (part: string) => err.push(part));
 
-  child.stdin.end(stdin);
-
   const code = await new Promise<number | null>((resolve, reject) => {
     child.on("error", reject).on("close", resolve);
+
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") {
+        reject(error);
+      }
+    }).end(stdin);
   });
 
   if (code !== 0) {

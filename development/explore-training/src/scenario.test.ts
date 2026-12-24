@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, expect, test } from "vitest";
 
 import { pickRandom, planned, wordLenses } from "./arms.ts";
-import { frequentFiles, readCases } from "./main.ts";
+import { frequentFiles, readCases, runPlan } from "./main.ts";
 import { baseUrl } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
 import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
@@ -103,6 +103,46 @@ test("every run of a planner sends its own prompt", async () => {
   }
 
   expect(new Set(prompts).size).toBe(2);
+});
+
+test("a follow-up round that fails leaves the result of the first round", async () => {
+  const usage = { claudeTokens: 1, costUsd: 0, externalTokens: 0 };
+  const candidate = { template: "{{TASK}}", followUp: "{{FOUND}}", maxLenses: 1, files: "paths" as const, claude_p: { model: "m" }, external: { reasoningEffort: "low" }, budget: {}, config: {} };
+  const found = { files: ["a.go"], locations: [], text: "first" };
+
+  const context = { task: { id: "c", split: "train" as const, base: "", change: "", task: "t" }, truth: { tracked: [], core: [], companion: [], targets: [] }, cwd: "", daemon: { explore: async () => await Promise.resolve(found) }, candidate, frequent: [], run: 1 };
+
+  let calls = 0;
+
+  const arm = planned(async () => {
+    calls += 1;
+
+    if (calls === 2) {
+      throw new Error("the planner is gone");
+    }
+
+    return await Promise.resolve({ text: "{\"kind\":\"text\",\"target\":\"x\"}", usage });
+  });
+
+  expect(await arm(context)).toMatchObject({ found, usage });
+
+  expect(calls).toBe(2);
+});
+
+test("the flags of a run are checked before anything starts", () => {
+  const flags = { arm: "claude_p,tool", split: "holdout", runs: "3", jobs: "2" };
+
+  expect(runPlan(flags)).toEqual({ arms: ["claude_p", "tool"], split: "holdout", runs: 3, jobs: 2 });
+
+  expect(() => runPlan({ ...flags, arm: undefined })).toThrow("--arm is missing");
+  expect(() => runPlan({ ...flags, arm: "claude_p,nope" })).toThrow("unknown arm nope");
+  expect(() => runPlan({ ...flags, arm: "toString" })).toThrow("unknown arm toString");
+  expect(() => runPlan({ ...flags, split: "trian" })).toThrow("--split");
+
+  for (const count of ["0", "-1", "1.5", "x", ""]) {
+    expect(() => runPlan({ ...flags, runs: count })).toThrow("--runs");
+    expect(() => runPlan({ ...flags, jobs: count })).toThrow("--jobs");
+  }
 });
 
 test("settings of the candidate go into the daemon configuration", () => {

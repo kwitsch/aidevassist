@@ -69,6 +69,20 @@ const verdictOf = (difference: number, low: number, high: number) => {
   return difference > 0 ? "better" : "worse";
 };
 
+/**
+ * The generator MINSTD (multiplier 48271, modulus 2^31 - 1): the same values in (0, 1) for the same
+ * seed. The product stays below 2^53, so it is exact in a double.
+ */
+export const minstd = (seed: number): () => number => {
+  let state = seed;
+
+  return () => {
+    state = state * 48_271 % 2_147_483_647;
+
+    return state / 2_147_483_647;
+  };
+};
+
 /** Compares two sets of rows case by case with a paired bootstrap over the cases (fixed seed). */
 export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): Comparison => {
   const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...Map.groupBy(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
@@ -84,15 +98,7 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): 
     throw new Error("the two results share no case");
   }
 
-  let state = 1;
-
-  const next = (): number => {
-    state = Math.imul(state, 48_271) % 2_147_483_647;
-
-    state = state <= 0 ? state + 2_147_483_646 : state;
-
-    return state / 2_147_483_647;
-  };
+  const next = minstd(1);
 
   const means = Array.from({ length: RESAMPLES }, () => mean(differences.map(() => differences[Math.floor(next() * differences.length)] ?? 0))).toSorted((a, b) => a - b);
   const low = means[Math.floor(RESAMPLES * 0.05)] ?? 0;

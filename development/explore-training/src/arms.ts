@@ -58,7 +58,7 @@ const merge = (a: Found, b: Found): Found => ({
 /**
  * A planner with explore behind it, in one or two rounds. Gateways answer an equal prompt from a
  * cache, so every run marks its prompt; otherwise repeated runs would only look stable. A second
- * round without a usable plan leaves the result of the first.
+ * round that fails or gives no usable plan leaves the result of the first.
  */
 export const planned = (ask: (context: Context, prompt: string) => Promise<Answer>): Arm => async (context) => {
   const { candidate, task, truth, cwd, run } = context;
@@ -81,11 +81,13 @@ export const planned = (ask: (context: Context, prompt: string) => Promise<Answe
     return result;
   }
 
-  const second = await plan(candidate.followUp, { FOUND: outlineOf(result.found) });
-
-  const usage = addUsage(result.usage, second.usage);
+  let { usage } = result;
 
   try {
+    const second = await plan(candidate.followUp, { FOUND: outlineOf(result.found) });
+
+    usage = addUsage(usage, second.usage);
+
     const more = await explore(context, parsePlan(second.text, candidate.maxLenses));
 
     return { found: merge(result.found, more.found), usage, lenses: [...result.lenses ?? [], ...more.lenses ?? []] };

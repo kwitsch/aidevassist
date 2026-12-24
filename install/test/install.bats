@@ -562,7 +562,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 
 # claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries;
 # `plugin list --json` exits 1 while claude.fail-list exists in $BATS_TEST_TMPDIR; `plugin uninstall` empties the plugin list, or exits 1
-# while claude.fail-uninstall exists there.
+# while claude.fail-uninstall exists there. A call whose arguments start with the content of claude.fail exits 7.
 claude_stub() {
   CLAUDE_LOG="$BATS_TEST_TMPDIR/claude.log"
   printf '%s' "$1" >"$BATS_TEST_TMPDIR/plugins.json"
@@ -570,6 +570,7 @@ claude_stub() {
   : >"$CLAUDE_LOG"
   stub claude "echo \"\$*\" >>'$CLAUDE_LOG'
 echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
+if [ -e '$BATS_TEST_TMPDIR/claude.fail' ] && [[ \"\$*\" == \"\$(<'$BATS_TEST_TMPDIR/claude.fail')\"* ]]; then exit 7; fi
 case \"\$*\" in
   'plugin list --json')
     [ ! -e '$BATS_TEST_TMPDIR/claude.fail-list' ] || exit 1
@@ -626,6 +627,45 @@ esac"
   [ "$status" -eq 0 ]
   refute_grep 'plugin install' "$CLAUDE_LOG"
   [[ "$output" == *"plugin not installed"* ]]
+}
+
+@test "a failing claude plugin update warns, still verifies and summarizes, and exits 1" {
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[{"name": "kwitsch-plugins"}]'
+  printf 'plugin update' >"$BATS_TEST_TMPDIR/claude.fail"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warning: claude plugin update aidevassist@kwitsch-plugins failed"* ]]
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"Summary:"* ]]
+  step plugin failed
+  [[ "$output" == *"  - Repeat the plugin step: claude plugin update aidevassist@kwitsch-plugins"* ]]
+  [[ "$output" != *"Restart Claude Code to load the plugin"* ]]
+}
+
+@test "a failing claude plugin install warns, still verifies and summarizes, and exits 1" {
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  printf 'plugin install' >"$BATS_TEST_TMPDIR/claude.fail"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warning: claude plugin install aidevassist@kwitsch-plugins failed"* ]]
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"Summary:"* ]]
+  step plugin failed
+  [[ "$output" == *"  - Repeat the plugin step: claude plugin install aidevassist@kwitsch-plugins"* ]]
+  [[ "$output" != *"Restart Claude Code to load the plugin"* ]]
+}
+
+@test "a failing claude plugin marketplace add skips the plugin install, still verifies and summarizes, and exits 1" {
+  claude_stub '[]' '[]'
+  printf 'plugin marketplace add' >"$BATS_TEST_TMPDIR/claude.fail"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warning: claude plugin marketplace add kwitsch/claude-plugins failed"* ]]
+  refute_grep 'plugin install' "$CLAUDE_LOG"
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"Summary:"* ]]
+  step plugin failed
+  [[ "$output" == *"  - Repeat the plugin step: claude plugin marketplace add kwitsch/claude-plugins && claude plugin install aidevassist@kwitsch-plugins"* ]]
 }
 
 @test "--no-plugin never touches the plugin" {
@@ -848,6 +888,36 @@ esac"
   [[ "$output" == *"download of gitleaks failed; features that need it stay off"* ]]
 }
 
+# unpackable <NAME>: replaces the fake archive in WEB_FILE with bytes that tar cannot unpack and records their sha256 as the pin of <NAME>.
+unpackable() {
+  printf 'not an archive\n' >"$WEB_FILE"
+  printf '%s_SHA256_AMD64 %s\n' "$1" "$(file_sha "$WEB_FILE")" >>"$BATS_TEST_TMPDIR/shas"
+}
+
+@test "a verified archive of a required tool that cannot be unpacked exits 2 naming it, without writing below HOME" {
+  rm "$BIN/rg"
+  fake_tool rg
+  unpackable RG
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"error: cannot unpack ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a verified archive of an optional tool that cannot be unpacked only warns" {
+  rm "$BIN/gitleaks"
+  fake_tool gitleaks
+  unpackable GITLEAKS
+  patched_script
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: cannot unpack gitleaks_$(pin GITLEAKS_VERSION)_linux_x64.tar.gz; features that need gitleaks stay off"* ]]
+  [ ! -e "$HOME/.local/bin/gitleaks" ]
+  [[ "$output" == *"Summary:"* ]]
+}
+
 @test "aarch64 downloads the arm64 archives" {
   stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
   rm "$BIN/rg"
@@ -951,6 +1021,22 @@ exit 0"
   [ "$status" -eq 0 ]
   grep -qx -- '--user is-active --quiet aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log"
   [ "$(grep -A 1 -x -- '--user stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log" | tail -n 1)" = 'old cbm' ]
+}
+
+@test "a running service that cannot be stopped exits 1 naming the command and keeps the logged codebase-memory-mcp" {
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
+  seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  patched_script
+  stub systemctl "case \"\$*\" in '--user stop aidevassist.service') exit 7 ;; esac
+exit 0"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"error: systemctl --user stop aidevassist.service failed"* ]]
+  [ "$(cat "$HOME/.local/bin/codebase-memory-mcp")" = 'old cbm' ]
+  [ ! -e "$HOME/.local/bin/.codebase-memory-mcp.new" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'codebase-memory-mcp\t0.0.1\t%s' "$HOME/.local/bin/codebase-memory-mcp")" ]
 }
 
 @test "a binary that does not report the pinned version is not placed and not logged" {
