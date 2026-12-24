@@ -249,18 +249,28 @@ type option int
 
 const keepOrder option = 1
 
-// finishEvidence makes paths relative, drops what lies outside the root, orders, removes duplicates,
-// applies the evidence limit and sets the status.
+// finishEvidence makes paths relative, drops what lies outside the root or in a C3 file, orders,
+// removes duplicates, applies the evidence limit and sets the status. C3 results are dropped before
+// anything is counted or cut.
 func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap string, opts ...option) api.LensResult {
 	var (
 		kept    []api.Evidence
 		dropped int
+		secret  hidden
 	)
 
 	for _, ev := range found {
 		rel, err := filepath.Rel(p.Root, ev.Path)
 		if err != nil || !filepath.IsLocal(rel) {
 			dropped++
+
+			continue
+		}
+
+		if secret.drop(p, rel) {
+			if p.secrets != nil {
+				*p.secrets = append(*p.secrets, ev)
+			}
 
 			continue
 		}
@@ -302,10 +312,14 @@ func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%d results outside the root were dropped", dropped))
 	}
 
+	if gap := secret.gap(); gap != "" {
+		res.Gaps = append(res.Gaps, clip(gap))
+	}
+
 	switch {
 	case len(res.Evidence) > 0:
 		res.Status = api.LensResolved
-	case dropped == 0:
+	case dropped == 0 && secret.n == 0:
 		res.Gaps = append(res.Gaps, emptyGap)
 	}
 

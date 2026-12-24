@@ -70,3 +70,29 @@ func TestConsultErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestConsultDeniesOnlyWithFileTools(t *testing.T) {
+	bin, dir := generateFake(t, consultAnswer)
+	brief := Consult{Dir: t.TempDir(), Model: "opus", Effort: "high", MaxTurns: 7, Schema: []byte("{}"), Deny: []string{"secrets", "**/*.pem"}}
+
+	if _, err := runner(bin).Consult(context.Background(), brief); err != nil {
+		t.Fatal(err)
+	}
+
+	args := decideArgs(t, dir)
+	if want := []string{"--max-budget-usd", "0.25", "--disallowedTools", "Read(./secrets)", "Read(./**/*.pem)"}; len(args) < len(want) || !slices.Equal(args[len(args)-len(want):], want) {
+		t.Errorf("argv = %q, want it to end in %q", args, want)
+	}
+
+	// A forked session has no tools to deny.
+	forked := brief
+	forked.Transcript = "/c/projects/p/s.jsonl"
+
+	if _, err := runner(bin).Consult(context.Background(), forked); err != nil {
+		t.Fatal(err)
+	}
+
+	if args := decideArgs(t, dir); slices.Contains(args, "--disallowedTools") {
+		t.Errorf("argv of a fork = %q", args)
+	}
+}

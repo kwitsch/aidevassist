@@ -14,9 +14,10 @@ const backendClaudeP = "claude_p"
 // Finding is one location a concept lens got from the agent.
 type Finding = claudep.Finding
 
-// Concept answers concept lenses with an agent. Nil in Env means the mode is off.
+// Concept answers concept lenses with an agent. Nil in Env means the mode is off. deny are the
+// patterns relative to root that the agent must not read.
 type Concept interface {
-	Ask(ctx context.Context, root, task, query string) ([]Finding, error)
+	Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error)
 }
 
 // runConcept answers one concept lens. Inside an agent that explore started (Depth > 0) it starts
@@ -41,7 +42,7 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	found, err := e.Concept.Ask(ctx, p.Root, p.Task, l.Query)
+	found, err := e.Concept.Ask(ctx, p.Root, p.Task, l.Query, p.Classes.C3)
 	if err != nil {
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(reason(err, timeout)))
@@ -51,12 +52,18 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 
 	res.Backends = append(res.Backends, backendClaudeP)
 
+	var secret hidden
+
 	dropped := 0
 
 	for _, f := range found {
 		if !filepath.IsLocal(f.Path) || f.Line < 1 {
 			dropped++
 
+			continue
+		}
+
+		if secret.drop(p, f.Path) {
 			continue
 		}
 
@@ -78,10 +85,14 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%d findings dropped: not a line inside the root", dropped))
 	}
 
+	if gap := secret.gap(); gap != "" {
+		res.Gaps = append(res.Gaps, clip(gap))
+	}
+
 	if len(res.Evidence) > 0 {
 		res.Status = api.LensResolved
 		res.Gaps = append(res.Gaps, "locations come from an agent's reading, not from an index: verify before relying on them")
-	} else if dropped == 0 {
+	} else if dropped == 0 && secret.n == 0 {
 		res.Gaps = append(res.Gaps, "the agent named no finding")
 	}
 

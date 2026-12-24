@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 const (
@@ -23,6 +25,8 @@ type File struct {
 	Summary string
 	// Names are the top-level declarations.
 	Names []string
+	// Confidential is true for a file of class C2: a remote endpoint gets its path only.
+	Confidential bool
 }
 
 func (f File) String() string {
@@ -44,6 +48,15 @@ func (f File) String() string {
 	return strings.Join(parts, " | ")
 }
 
+// row is the map line for an endpoint: of a confidential file a remote one gets the path only.
+func (f File) row(remote bool) string {
+	if remote && f.Confidential {
+		return f.Path
+	}
+
+	return f.String()
+}
+
 // companion matches tests, documents and manifests: explore adds them to the file they belong to.
 var companion = regexp.MustCompile(`(^|/)(AGENTS|CLAUDE|README|LICENSE)(\.md)?$|\.(md|markdown|txt|lock|sum|svg|png|ico|snap)$|_test\.go$|\.(test|spec)\.\w+$|\.bats$|(^|/)(test|tests|testdata|__tests__)/|(^|/)(package\.json|package-lock\.json|go\.mod|pnpm-lock\.yaml|pnpm-workspace\.yaml)$`)
 
@@ -60,16 +73,17 @@ var comment = regexp.MustCompile(`^\s*(?://+!?|/?\*+|#|--|""")\s?(.*?)(?:\*/|"""
 var sentence = regexp.MustCompile(`^.*?[.:](\s|$)`)
 
 // describe reads the map entry of every source file among files below root. A file that cannot be
-// read, a symlink included, is listed by its path.
-func describe(root *os.Root, files []string) []File {
+// read, a symlink included, is listed by its path. A C3 file is neither read nor listed.
+func describe(root *os.Root, files []string, rules dataclass.Rules) []File {
 	var out []File
 
 	for _, name := range files {
-		if companion.MatchString(name) {
+		class, _ := rules.Of(name)
+		if class == dataclass.C3 || companion.MatchString(name) {
 			continue
 		}
 
-		f := File{Path: name}
+		f := File{Path: name, Confidential: class == dataclass.C2}
 		if source, ok := read(root, name); ok {
 			f.Summary, f.Names = summary(source), names(source)
 		}

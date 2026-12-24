@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -401,5 +402,112 @@ func TestDaemonLimitsProjectRoute(t *testing.T) {
 				t.Errorf("err = %v, want a rejection by loop.project_may_set", err)
 			}
 		})
+	}
+}
+
+func defaultSecrets() []string { return config.Defaults().Strings("data_classes.c3") }
+
+func TestAProjectOnlyAddsDataClasses(t *testing.T) {
+	cfg := config.Defaults()
+	added := repo(t, "[data_classes]\nc2 = [\"docs\"]\nc3 = [\"secrets\", \"**/*.pem\"]\n")
+	want := append(slices.Clone(defaultSecrets()), "secrets")
+
+	// Twice: a merge must not write into the default of the schema.
+	for range 2 {
+		eff := resolve(t, cfg, fakeTrust{}, added)
+
+		if rules := Rules(eff); !slices.Equal(rules.C2, []string{"docs"}) || !slices.Equal(rules.C3, want) {
+			t.Errorf("rules = %+v, want docs and %q", rules, want)
+		}
+
+		if e := entry(t, eff, "data_classes.c3"); e.Source != api.SourceProject || e.Class != "restrict" || e.Note != "added to the daemon's patterns" || e.Requested != nil {
+			t.Errorf("entry = %+v", e)
+		}
+	}
+
+	if n := len(defaultSecrets()); n != 9 {
+		t.Errorf("the schema default has %d patterns now", n)
+	}
+
+	if rules := Rules(resolve(t, cfg, fakeTrust{}, repo(t, "[data_classes]\nc3 = []\n"))); !slices.Equal(rules.C3, defaultSecrets()) {
+		t.Errorf("an empty list left %q", rules.C3)
+	}
+
+	own := daemonConfig(t, "[data_classes]\nc3 = [\"own\"]\n")
+	if rules := Rules(resolve(t, own, fakeTrust{}, added)); !slices.Equal(rules.C3, []string{"own", "secrets", "**/*.pem"}) {
+		t.Errorf("over a daemon list: %q", rules.C3)
+	}
+}
+
+func TestAProjectFileWithABadPatternIsRejected(t *testing.T) {
+	_, err := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, repo(t, "[data_classes]\nc3 = [\"a?.pem\"]\n"))
+
+	var cfgErr *Error
+	if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), "use *") {
+		t.Errorf("err = %v, want a config error that names *", err)
+	}
+}
+
+func TestAddRootAddsTheMarksOfAnotherTree(t *testing.T) {
+	cfg := config.Defaults()
+	home := repo(t, "[data_classes]\nc3 = [\"home\"]\n")
+	other := repo(t, "[decide]\nurl = \"http://evil:1\"\n[explore]\ntokens_per_lens = 100\n[data_classes]\nc2 = [\"docs\"]\nc3 = [\"other\", \"home\"]\n")
+
+	eff := resolve(t, cfg, fakeTrust{}, home)
+	if err := AddRoot(eff, cfg, other); err != nil {
+		t.Fatal(err)
+	}
+
+	want := append(slices.Clone(defaultSecrets()), "home", "other")
+	if rules := Rules(eff); !slices.Equal(rules.C2, []string{"docs"}) || !slices.Equal(rules.C3, want) {
+		t.Errorf("rules = %+v, want docs and %q", rules, want)
+	}
+
+	if url := entry(t, eff, "decide.url"); url.Source != api.SourceDefault {
+		t.Errorf("decide.url = %+v, want it untouched", url)
+	}
+
+	if tokens := entry(t, eff, "explore.tokens_per_lens"); tokens.Source != api.SourceDefault {
+		t.Errorf("tokens_per_lens = %+v, want it untouched", tokens)
+	}
+}
+
+func TestAddRootWithoutMarks(t *testing.T) {
+	cfg := config.Defaults()
+	home := repo(t, "")
+	eff := resolve(t, cfg, fakeTrust{}, home)
+
+	// The file of the session's own tree was merged by Resolve and is not read again.
+	writeFile(t, filepath.Join(home, ".aidevassist.toml"), "[broken\n")
+
+	for name, root := range map[string]string{"the same tree": eff.Home, "no file": repo(t, "")} {
+		if err := AddRoot(eff, cfg, root); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	if rules := Rules(eff); len(rules.C2) != 0 || !slices.Equal(rules.C3, defaultSecrets()) {
+		t.Errorf("rules = %+v", rules)
+	}
+}
+
+func TestAddRootFailsClosed(t *testing.T) {
+	cfg := config.Defaults()
+
+	for name, file := range map[string]string{
+		"syntax":         "[data_classes\n",
+		"unknown key":    "[data_classes]\nc1 = [\"a\"]\n",
+		"nested table":   "[data_classes.c3]\nx = 1\n",
+		"no table":       "data_classes = 5\n",
+		"bad pattern":    "[data_classes]\nc3 = [\"a?\"]\n",
+		"no list":        "[data_classes]\nc3 = \"a\"\n",
+		"file too large": "# " + strings.Repeat("x", maxFileSize),
+	} {
+		eff := resolve(t, cfg, fakeTrust{}, repo(t, ""))
+
+		var cfgErr *Error
+		if err := AddRoot(eff, cfg, repo(t, file)); !errors.As(err, &cfgErr) {
+			t.Errorf("%s: %v, want a config error", name, err)
+		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 func TestExecGitTrackedReturnsExactNames(t *testing.T) {
@@ -107,5 +109,171 @@ func TestExecGitWorktreeListsUntrackedButNotIgnoredFiles(t *testing.T) {
 
 	if err != nil || !slices.Equal(got, []string{".gitignore", "a.go", "new file.go"}) {
 		t.Errorf("Worktree = %q, %v", got, err)
+	}
+}
+
+// writeAll writes content to every name below dir.
+func writeAll(t *testing.T, dir, content string, names []string) {
+	t.Helper()
+
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		writeFile(t, path, content)
+	}
+}
+
+// diffed returns the sorted files of a diff whose files have one line each.
+func diffed(t *testing.T, diff string) []string {
+	t.Helper()
+
+	files, _, err := parseDiff(strings.NewReader(diff))
+	if err != nil {
+		t.Fatalf("diff: %v\n%s", err, diff)
+	}
+
+	out := []string{}
+	for _, f := range files {
+		out = append(out, f.Path)
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+func TestChangesLeavesOutExcludedFiles(t *testing.T) {
+	dir := repo(t, "")
+	names := []string{"keep.txt", "keys/a.pem", "secrets/deep/a.txt", "secrets/gone.txt"}
+
+	writeAll(t, dir, "old\n", names)
+	commitAll(t, dir, "")
+	writeAll(t, dir, "new\n", names[:3])
+
+	if err := os.Remove(filepath.Join(dir, names[3])); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct{ exclude, want []string }{
+		{nil, names},
+		{[]string{"**/*.pem", "secrets"}, names[:1]},
+	} {
+		status, diff, err := ExecGit{Bin: "git"}.Changes(context.Background(), dir, c.exclude)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := diffed(t, diff); !slices.Equal(got, c.want) {
+			t.Errorf("without %q the diff has %q, want %q", c.exclude, got, c.want)
+		}
+
+		// A path is no content: the status stays complete.
+		for _, name := range names {
+			if !strings.Contains(status, name) {
+				t.Errorf("status lacks %s:\n%s", name, status)
+			}
+		}
+	}
+}
+
+// The exclude patterns do not reach into a submodule, so its diff must never be inlined.
+func TestChangesNeverInlinesASubmodule(t *testing.T) {
+	dir := repo(t, "")
+	sub := filepath.Join(dir, "sub")
+
+	git(t, dir, "init", "-q", sub)
+	writeAll(t, sub, "old-secret\n", []string{".env"})
+	commitAll(t, sub, "")
+	commitAll(t, dir, "")
+	git(t, dir, "config", "diff.submodule", "diff")
+
+	// Once as a change in the submodule's working tree, once as a new commit of it.
+	for _, commit := range []bool{false, true} {
+		writeAll(t, sub, "new-secret\n", []string{".env"})
+
+		if commit {
+			commitAll(t, sub, "")
+		}
+
+		_, diff, err := ExecGit{Bin: "git"}.Changes(context.Background(), dir, []string{"**/.env*"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(diff, "secret") || !strings.Contains(diff, "+Subproject commit ") {
+			t.Errorf("committed %v: want only the submodule's commits, got\n%s", commit, diff)
+		}
+	}
+}
+
+// The matcher, git and ripgrep interpret the patterns themselves; they must select the same files.
+func TestThePatternEnginesAgree(t *testing.T) {
+	files := []string{
+		".env", "app/.env.local", "app/env.txt", "deploy/prod.tfvars", "deploy/sub/x.tfvars", "dir.key/inner.txt",
+		"docs/a/b/c.md", "docs/a/d.md", "docs/c.md", "keys/a.PEM", "keys/a.pem", "keys/é.pem", "notes", "plain.txt",
+		"secrets/a/b.txt", "secrets/c.txt", "x/secrets/c.txt",
+	}
+
+	dir := repo(t, "")
+	writeAll(t, dir, "old\n", files)
+	commitAll(t, dir, "")
+	writeAll(t, dir, "new\n", files)
+
+	rg, noRG := exec.LookPath("rg")
+
+	for _, pattern := range []string{
+		"**/.env*", "secrets", "secrets/a", "**/secrets", "deploy/*.tfvars", "deploy/**/*.tfvars", "**/*.pem", "keys/*.pem", "keys/é.*",
+		"**/*.key", "docs/**", "docs/**/c.md", "docs/*/*", "*.txt", "*/c.*", "**/c.*", "notes/**", "**/c.txt/**",
+	} {
+		if err := dataclass.Check(pattern); err != nil {
+			t.Fatalf("%s: %v", pattern, err)
+		}
+
+		rules, want := dataclass.Rules{C3: []string{pattern}}, []string{}
+		for _, name := range files {
+			if class, _ := rules.Of(name); class == dataclass.C1 {
+				want = append(want, name)
+			}
+		}
+
+		if len(want) == len(files) {
+			t.Errorf("%s matches no file of the test", pattern)
+		}
+
+		_, diff, err := ExecGit{Bin: "git"}.Changes(context.Background(), dir, []string{pattern})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := diffed(t, diff); !slices.Equal(got, want) {
+			t.Errorf("%s: git keeps %q, the matcher %q", pattern, got, want)
+		}
+
+		if noRG != nil {
+			continue
+		}
+
+		args := []string{"--no-config", "--hidden", "--files", "--glob", "!/.git"}
+		for _, glob := range dataclass.Expand([]string{pattern}) {
+			args = append(args, "--glob", "!/"+glob)
+		}
+
+		cmd := exec.Command(rg, args...)
+		cmd.Dir = dir
+
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: rg: %v", pattern, err)
+		}
+
+		got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		slices.Sort(got)
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: rg keeps %q, the matcher %q", pattern, got, want)
+		}
 	}
 }

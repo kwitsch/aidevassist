@@ -3,12 +3,14 @@ package lens
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 type fakeJudge struct {
@@ -259,5 +261,51 @@ func TestVerdictLookupsAreCounted(t *testing.T) {
 				t.Errorf("stats = %+v, want %d verdict hits, %d verdict misses and no graph lookups", st, c.hits, c.misses)
 			}
 		})
+	}
+}
+
+func TestARemoteJudgeSeesNoConfidentialHit(t *testing.T) {
+	hits := []rg.Hit{{Path: "a.go", Line: 1}, {Path: "conf/c.go", Line: 2}, {Path: "b.go", Line: 3}, {Path: "d.go", Line: 4}}
+	scores := map[string]float64{"a.go": 0.95, "conf/c.go": 0.9, "b.go": 0.1, "d.go": 0.5}
+
+	const held = "1 hits not filtered: C2 files are not sent to a remote decide.url"
+
+	for _, remote := range []bool{true, false} {
+		j := &fakeJudge{scores: scores}
+		e, p := judged(&fakeSearch{res: rg.Result{Hits: hits, Total: 4}}, j)
+		p.Classes, p.RemoteJudge = dataclass.Rules{C2: []string{"conf"}}, remote
+
+		got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+		asked, confidence := []string{"a.go:1 match", "b.go:3 match", "d.go:4 match"}, 0.0
+		if !remote {
+			asked, confidence = []string{"a.go:1 match", "conf/c.go:2 match", "b.go:3 match", "d.go:4 match"}, 0.9
+		}
+
+		if len(j.asked) != 1 || !slices.Equal(j.asked[0], asked) {
+			t.Fatalf("remote %v: asked %q, want %q", remote, j.asked, asked)
+		}
+
+		// The held hit keeps its place, and every score its own hit.
+		ev := got.Evidence
+		if !got.Filtered || len(ev) != 3 || ev[0].P != 0.95 || ev[1].Path != "conf/c.go" || ev[1].P != confidence || ev[2].Path != "d.go" || ev[2].P != 0.5 {
+			t.Errorf("remote %v: %+v", remote, got)
+		}
+
+		if hasGap(got.Gaps, held) != remote || !hasGap(got.Gaps, "1 hit judged irrelevant") {
+			t.Errorf("remote %v: gaps %q", remote, got.Gaps)
+		}
+	}
+}
+
+func TestOnlyConfidentialHitsAskNothing(t *testing.T) {
+	j := &fakeJudge{}
+	e, p := judged(&fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "conf/a.go", Line: 1}, {Path: "conf/b.go", Line: 1}}, Total: 2}}, j)
+	p.Classes, p.RemoteJudge = dataclass.Rules{C2: []string{"conf"}}, true
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(j.asked) != 0 || got.Filtered || got.Status != api.LensResolved || len(got.Evidence) != 2 || !hasGap(got.Gaps, "2 hits not filtered: C2 files are not sent to a remote decide.url") {
+		t.Errorf("asked %q, result %+v", j.asked, got)
 	}
 }

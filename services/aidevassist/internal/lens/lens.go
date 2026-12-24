@@ -14,6 +14,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -86,11 +87,28 @@ type Params struct {
 	// DecideChild is true when the calling session runs inside a decision child; the relevance
 	// filter then refuses to ask the decision backend.
 	DecideChild bool
+	// Classes are the data classes of the call.
+	Classes dataclass.Rules
+	// RemoteJudge is true when Judge runs on another machine: hits in C2 files are not sent there.
+	RemoteJudge bool
+
+	// secrets collects the results that finishEvidence drops as C3, with absolute paths; nil: not wanted.
+	secrets *[]api.Evidence
+	// verdicts caches resultClass for one lens.
+	verdicts map[string]verdict
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
-// milliseconds. A lens never fails the call: every problem becomes a status and a gap.
+// milliseconds. A lens never fails the call: every problem becomes a status and a gap. A lens that
+// names a C3 file is refused, and no search looks into one.
 func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
+	if reason := namedSecret(p, l); reason != "" {
+		return api.LensResult{ID: l.ID, Kind: resolve(l), Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(reason)}}, Stats{}
+	}
+
+	e = e.withoutSecrets(p.Classes.C3)
+	p.verdicts = map[string]verdict{}
+
 	res, stats := e.run(ctx, p, l)
 	start := time.Now()
 	res = e.refine(ctx, p, l, res, &stats)
@@ -195,12 +213,19 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 
 	dropped := 0
 
+	var secret hidden
+
 	hits := make([]rg.Hit, 0, len(out.Hits))
 
 	for _, h := range out.Hits {
 		if !filepath.IsLocal(h.Path) {
 			dropped++
 
+			continue
+		}
+
+		// The search leaves C3 files out already; this is the second check.
+		if secret.drop(p, h.Path) {
 			continue
 		}
 
@@ -219,17 +244,21 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		res.Evidence = append(res.Evidence, ev)
 	}
 
-	res.Total = out.Total - dropped
+	res.Total = out.Total - dropped - secret.n
 	res.Truncated = out.Truncated || len(selected) < len(hits)
 
 	if dropped > 0 {
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%d hits outside the root were dropped", dropped))
 	}
 
+	if gap := secret.gap(); gap != "" {
+		res.Gaps = append(res.Gaps, clip(gap))
+	}
+
 	switch {
 	case len(res.Evidence) > 0:
 		res.Status = api.LensResolved
-	case dropped == 0:
+	case dropped == 0 && secret.n == 0:
 		res.Gaps = append(res.Gaps, "no match")
 	}
 

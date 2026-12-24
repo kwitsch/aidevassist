@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 const (
@@ -90,14 +92,25 @@ func (g ExecGit) Worktree(ctx context.Context, dir string) ([]string, error) {
 	return g.list(ctx, dir, "--cached", "--others", "--exclude-standard")
 }
 
-// Changes returns git status and the diff of tracked files against HEAD. Commands that a repository
-// can configure for a diff do not run.
-func (g ExecGit) Changes(ctx context.Context, dir string) (status, diff string, err error) {
+// Changes returns git status and the diff of tracked files against HEAD without the files that match
+// an exclude pattern (data_classes) or lie below one. The status is complete: it holds paths only.
+// Commands that a repository can configure for a diff do not run, and a submodule shows its commits
+// only: the exclude patterns do not apply inside it.
+func (g ExecGit) Changes(ctx context.Context, dir string, exclude []string) (status, diff string, err error) {
 	if status, err = g.runFor(ctx, trackedTimeout, dir, "status", "--porcelain"); err != nil {
 		return "", "", err
 	}
 
-	diff, err = g.runFor(ctx, trackedTimeout, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD")
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "HEAD"}
+
+	if len(exclude) > 0 {
+		args = append(args, "--", ".")
+		for _, pattern := range dataclass.Expand(exclude) {
+			args = append(args, ":(exclude,glob)"+pattern, ":(exclude,glob)"+pattern+"/**")
+		}
+	}
+
+	diff, err = g.runFor(ctx, trackedTimeout, dir, args...)
 
 	return status, diff, err
 }

@@ -929,10 +929,10 @@ config_check() {
 }
 
 # configure_repair: the daemon and `config show` refuse a file with an unknown or invalid key, so these go first. A key named by --set gets
-# that value; the others are listed and removed after one question (--yes removes without asking). A declined removal, or no terminal
+# that value; the others are listed and removed after one question (--yes removes without asking, but never a data_classes key: it exits 3). A declined removal, or no terminal
 # without --yes, exits 3 and removes nothing. Only keys `config check` calls invalid are removed.
 configure_repair() {
-  local bin="$HOME/.local/bin/aidevassist" line key rest i keys=() reasons=()
+  local bin="$HOME/.local/bin/aidevassist" line key rest i hint keys=() reasons=()
   config_check
   while IFS= read -r line; do
     case $line in invalid$'\t'*) ;; *) continue ;; esac
@@ -950,6 +950,19 @@ configure_repair() {
   [ ${#keys[@]} -gt 0 ] || return 0
   log "  The configuration file has keys this version does not accept:"
   for i in "${!keys[@]}"; do log "    ${keys[i]}: ${reasons[i]}"; done
+  for i in "${!keys[@]}"; do
+    case ${keys[i]} in data_classes | data_classes.*) ;; *) continue ;; esac
+    if [ "$ASSUME_YES" = 1 ]; then
+      # `config set` refuses a key outside the schema, and a key below a scalar data_classes.
+      case ${reasons[i]}:${keys[i]} in
+      'unknown key:data_classes') hint="remove it with aidevassist config unset data_classes, then set data_classes.c2 or data_classes.c3 with aidevassist config set" ;;
+      'unknown key:'*) hint="set data_classes.c2 or data_classes.c3 with aidevassist config set and remove this one with aidevassist config unset ${keys[i]}" ;;
+      *) hint="correct it with aidevassist config set or pass --set ${keys[i]}=value" ;;
+      esac
+      die "$EXIT_CONFIG" "${keys[i]} is invalid (${reasons[i]}); --yes does not remove it, because that lifts a confidentiality restriction; $hint"
+    fi
+    log "  Removing ${keys[i]} lifts its confidentiality restriction: files it covers may be sent to other recipients."
+  done
   if [ "$ASSUME_YES" != 1 ] && ! have_tty; then
     die "$EXIT_CONFIG" "invalid configuration keys: ${keys[*]} (run the installer in a terminal or with --yes to remove them, or repair them with aidevassist config set or aidevassist config unset)"
   fi
