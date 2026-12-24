@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -121,6 +122,7 @@ var schema = []Key{
 	{Name: "data_classes.c3", Class: Restrict, Kind: KindStrings, Default: []string{"**/.env*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*"}, check: checked(checkPatterns)},
 	{Name: "project.file", Class: Strict, Default: ".aidevassist.toml", check: checked(checkFileName)},
 	{Name: "project.require_trust", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "build.docs_dir", Class: Policy, Default: "", check: checked(checkDocsDir)},
 	{Name: "gates.accept", Class: Strict, Kind: KindFloat, Default: 0.85, check: checked(checkUnitInterval)},
 	{Name: "gates.reject", Class: Strict, Kind: KindFloat, Default: 0.35, check: checked(checkUnitInterval)},
 	{Name: "daemon.idle_exit_ms", Class: Strict, Kind: KindInt, Default: int64(1800000), Min: 0, Max: 86400000},
@@ -408,6 +410,33 @@ func checkAbsPathOrEmpty(p string) error {
 func checkFileName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("%q is not a plain file name", name)
+	}
+
+	return nil
+}
+
+// docsDirElement is one element of build.docs_dir. It does not start with "-", so that no command
+// reads it as an option.
+var docsDirElement = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
+
+// checkDocsDir accepts an empty value or a directory relative to the repository root that stays in
+// the tree and out of .git. The error does not quote the value: it may come from a project file.
+func checkDocsDir(s string) error {
+	if s == "" {
+		return nil
+	}
+
+	invalid := errors.New("must be empty or a directory relative to the repository root: " +
+		"at most 128 characters A-Z a-z 0-9 . _ - and /, no element that is ., .. or .git or starts with -")
+
+	if len(s) > 128 {
+		return invalid
+	}
+
+	for element := range strings.SplitSeq(s, "/") {
+		if !docsDirElement.MatchString(element) || element == "." || element == ".." || strings.EqualFold(element, ".git") {
+			return invalid
+		}
 	}
 
 	return nil

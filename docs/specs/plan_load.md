@@ -30,7 +30,7 @@ echo '{"plan":"/abs/path/plan-x.md"}' | aidevassist flow plan_load
 
 Unknown fields are refused.
 
-The file may lie anywhere the session can read, because the command runs as the session: plans live in the session scratchpad, outside the repository.
+The file may lie anywhere the session can read, because the command runs as the session: the skill `build` reads the plan from the session scratchpad, outside the repository, and with `build.docs_dir` a copy of it may lie in the repository.
 
 ## Plan format
 

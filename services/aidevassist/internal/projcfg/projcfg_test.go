@@ -606,3 +606,22 @@ func TestARestrictKeyThatIsNoListIsRejected(t *testing.T) {
 		t.Errorf("problems = %v", m.problems)
 	}
 }
+
+func TestDocsDirOfAProjectNeedsNoTrust(t *testing.T) {
+	cfg := daemonConfig(t, "[build]\ndocs_dir = \"docs/daemon\"\n")
+
+	for _, want := range []string{"docs/build", ""} {
+		eff := resolve(t, cfg, fakeTrust{}, repo(t, "[build]\ndocs_dir = \""+want+"\"\n"))
+
+		if e := entry(t, eff, "build.docs_dir"); e.Value != want || e.Source != api.SourceProject || e.Requested != nil {
+			t.Errorf("project value %q: %+v", want, e)
+		}
+	}
+
+	_, err := Resolve(context.Background(), cfg, fakeTrust{}, ExecGit{Bin: "git"}, repo(t, "[build]\ndocs_dir = \"../x\"\n"))
+
+	var cfgErr *Error
+	if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), "build.docs_dir") {
+		t.Errorf("err = %v, want a config error that names build.docs_dir", err)
+	}
+}

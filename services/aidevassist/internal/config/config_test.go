@@ -1059,3 +1059,49 @@ func TestCheckValue(t *testing.T) {
 		}
 	}
 }
+
+const docsDirMessage = "build.docs_dir: must be empty or a directory relative to the repository root: " +
+	"at most 128 characters A-Z a-z 0-9 . _ - and /, no element that is ., .. or .git or starts with -"
+
+func TestDocsDirKey(t *testing.T) {
+	k, ok := Lookup("build.docs_dir")
+	if !ok || k.Class != Policy || k.Kind != KindString || k.Default != "" || len(k.External) != 0 {
+		t.Fatalf("build.docs_dir = %+v, %v", k, ok)
+	}
+
+	if all := names(Keys()); !strings.Contains(all, "project.require_trust,build.docs_dir,") {
+		t.Errorf("build.docs_dir does not follow project.require_trust: %s", all)
+	}
+}
+
+func TestDocsDirValues(t *testing.T) {
+	for _, value := range []string{"", "docs", "docs/build", ".ai/runs", "a_b/c-d.e", strings.Repeat("a", 128)} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := Set(path, "build.docs_dir", value); err != nil {
+			t.Errorf("Set %q: %v", value, err)
+
+			continue
+		}
+
+		if cfg, err := Load(path); err != nil || cfg.String("build.docs_dir") != value {
+			t.Errorf("%q does not round-trip: %v", value, err)
+		}
+	}
+
+	refused := []string{
+		"/docs", "..", "../x", "a/../b", ".", "./a", "a/", "a//b", ".git", ".git/x", "a/.GIT/b", "~/x", "-a", "a/-b",
+		"a b", "a\\b", "$(x)", "a\nb", "a\n", "ä", strings.Repeat("a", 129),
+	}
+
+	for _, value := range refused {
+		path := filepath.Join(t.TempDir(), "config.toml")
+
+		if err := Set(path, "build.docs_dir", value); err == nil || err.Error() != docsDirMessage {
+			t.Errorf("Set %q: %v, want %q", value, err, docsDirMessage)
+		}
+
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("the refused value %q created the file", value)
+		}
+	}
+}

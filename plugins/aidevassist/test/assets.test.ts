@@ -1,6 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), "utf8");
 const text = (file: string) => read(`assets/${file}`);
@@ -242,4 +245,95 @@ test.each(["agents/scout.md", "skills/setup/SKILL.md", "skills/explore/SKILL.md"
 test.each(BUILD_FILES)("%s fixes no base branch and names no other plugin", (file) => {
   expect(text(file)).not.toContain("origin/main");
   expect(text(file)).not.toMatch(/taskflow|decide plugin|jev-api|graphmind|ponytail|coderabbit/i);
+});
+
+const PRIVATE_ADDRESS = "a private address (the name or address of a host in the user's network, or a personal e-mail address; loopback addresses and values that already stand in the repository are allowed)";
+
+test.each(["designer", "planner", "reviewer"])("the agent %s defines a private address", (name) => {
+  expect(text(`agents/${name}.md`)).toContain(PRIVATE_ADDRESS);
+});
+
+test.each(["designer", "planner"])("the agent %s writes a document that may be committed", (name) => {
+  expect(text(`agents/${name}.md`)).toMatch(/may be committed[^\n]*relative to the checkout[^\n]*no secret[^\n]*home directory, the checkout or the session scratchpad/);
+});
+
+test("the reviewer blocks a secret or a local path in a document", () => {
+  const [documentMode = ""] = text("agents/reviewer.md").split("## Mode `task`");
+
+  expect(documentMode).toMatch(/A secret[^\n]*private address[^\n]*absolute path[^\n]*is `blocking`/);
+});
+
+test("the plan names the file of the spec, not its path", () => {
+  expect(text("agents/planner.md")).toContain("the file name of the spec");
+  expect(text("agents/planner.md")).not.toContain("the path of the spec");
+});
+
+const DOCUMENTS = ["design.md", "spec.md", "plan.md"];
+
+test("the skill reads a key that the binary declares", () => {
+  expect(text("skills/build/SKILL.md")).toContain("build.docs_dir");
+  expect(go("internal/config/schema.go")).toContain("Name: \"build.docs_dir\"");
+});
+
+test("the skill reads the configuration in a form every binary knows", () => {
+  const commands = captures(text("skills/build/SKILL.md"), /^(.*aidevassist" config show.*)$/gm);
+
+  expect(commands).toHaveLength(1);
+  expect(commands.join("")).not.toMatch(/--format|--json/);
+});
+
+test.each(DOCUMENTS)("the storing checks the path of %s and adds it by name", (file) => {
+  const steps = text("skills/build/implement.reference.md");
+
+  expect(steps).toContain(`git check-ignore -q -- <docs>/${file}; echo "$?"`);
+  expect(captures(steps, /git add -- (.*)$/gm).join(" ")).toContain(`<docs>/${file}`);
+});
+
+test("the storing checks a document that changed after its last review", () => {
+  const [, rest = ""] = text("skills/build/implement.reference.md").split("### 2. Documents");
+  const [section = ""] = rest.split("\n### 3.");
+  const [before = ""] = section.split("cp \"<run>/design.md\"");
+
+  expect(before).toMatch(/changed after its last review[^\n]*`aidevassist:reviewer` in mode `document`[^\n]*secret[^\n]*private address[^\n]*absolute path/);
+  expect(before).toMatch(/store none of them[^\n]*fallback without a clean-up/);
+});
+
+test.each(["## 1. Review of the branch", "## 7. Push and pull request"])("the section %s names the committed documents", (heading) => {
+  const [, rest = ""] = text("skills/build/finish.reference.md").split(heading);
+  const [section = ""] = rest.split("\n## ");
+
+  expect(section).toContain("`<docs>`");
+});
+
+test.each(BUILD_FILES)("%s uses no command substitution", (file) => {
+  expect(text(file)).not.toContain("$(");
+});
+
+const ignoreStatuses: Array<number | null> = [];
+
+beforeAll(() => {
+  const dir = mkdtempSync(path.join(tmpdir(), "aidevassist-build-"));
+  const env = { GIT_CONFIG_NOSYSTEM: "1", HOME: "/nonexistent", PATH: process.env.PATH };
+  const git = (...args: Array<string>) => spawnSync("git", ["-C", dir, ...args], { env }).status;
+  const status = (file: string) => git("check-ignore", "-q", "--", file);
+
+  try {
+    const init = git("init", "-q");
+
+    writeFileSync(path.join(dir, ".gitignore"), "ignored/\n");
+
+    mkdirSync(path.join(dir, "target"));
+
+    symlinkSync("target", path.join(dir, "link"));
+
+    symlinkSync("missing", path.join(dir, "dangling"));
+
+    ignoreStatuses.push(init, status("docs/run/design.md"), status("ignored/run/design.md"), status("link/run/design.md"), status("dangling/run/design.md"));
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+test("git check-ignore tells a new path from an ignored one and from one behind a link", () => {
+  expect(ignoreStatuses).toEqual([0, 1, 0, 128, 128]);
 });

@@ -147,7 +147,7 @@ Three agents of a run only copy text into a file or check that a file exists (`e
 - With `explore`, the designer asks for places itself and no exploration file is copied.
 - What is left is the implement result (a few kilobytes of JSON for the PR author), which a script can hand over in the prompt.
 
-The files of a run live in two places. The run directory in the session scratchpad holds design, spec, plan, state and the pull request text; it is gone after the session (the skill `build` uses `<scratchpad>/aidevassist-build/<slug>/`). The out directory `<git common dir>/aidevassist/out/`, where the daemon's out files already are, is the default of the session commands, so that a gate result survives the session.
+The files of a run live in two places, with `build.docs_dir` in three. The run directory in the session scratchpad holds design, spec, plan, state and the pull request text; it is gone after the session (the skill `build` uses `<scratchpad>/aidevassist-build/<slug>/`). The out directory `<git common dir>/aidevassist/out/`, where the daemon's out files already are, is the default of the session commands, so that a gate result survives the session. With `build.docs_dir` the third place is `<docs_dir>/<name>/` in the repository: the skill `build` commits copies of `design.md`, `spec.md` and `plan.md` there, and the other files stay where they are.
 
 ## Not proposed
 
