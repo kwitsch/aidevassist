@@ -95,6 +95,18 @@ func TestDelegateWireNames(t *testing.T) {
 			SizeOutput{Size: "M", P: 0.75, Confident: true, Probabilities: map[string]float64{"S": 0.25, "M": 0.75}, Scale: ScaleTask, Model: "m"},
 			`{"size":"M","p":0.75,"confident":true,"probabilities":{"M":0.75,"S":0.25},"scale":"task","model":"m","truncated":false}`,
 		},
+		"triage input": {
+			TriageInput{Base: "main", Findings: []TriageFinding{{Source: "s", File: "a.go", Title: "t"}}},
+			`{"base":"main","findings":[{"source":"s","file":"a.go","title":"t"}]}`,
+		},
+		"triage input with all fields": {
+			TriageInput{Root: "/r", Base: "main", Findings: []TriageFinding{{Source: "s", File: "a.go", Line: 3, Title: "t", Detail: "d"}}},
+			`{"root":"/r","base":"main","findings":[{"source":"s","file":"a.go","line":3,"title":"t","detail":"d"}]}`,
+		},
+		"triage output on a detached HEAD": {
+			TriageOutput{Git: TriageGit{Clean: true, Head: "abc"}, Findings: []TriagedFinding{{Index: 0, Where: WhereHunk}}},
+			`{"git":{"clean":true,"branch":"","head":"abc"},"findings":[{"index":0,"where":"hunk"}]}`,
+		},
 		"decide input": {
 			DecideInput{State: "s", Type: "choice", Instructions: "i", Options: map[string]string{"a": "first"}},
 			`{"state":"s","type":"choice","instructions":"i","options":{"a":"first"}}`,
@@ -167,6 +179,14 @@ func TestDelegateConstants(t *testing.T) {
 	got := [...]int{MaxInstructionLength, MaxRankItems, MaxItemLength, MaxRankState, MaxChoiceOptions, MaxScoreLevels, MaxSizeSubsystems, MaxSubsystemLength, MaxSizeState}
 	if want := [...]int{2000, 64, 4000, 100000, 255, 10, 8, 300, 8000}; got != want {
 		t.Errorf("limits = %v, want %v", got, want)
+	}
+
+	if got, want := [...]int{MaxTriageFindings, MaxTriageSource, MaxTriageTitle, MaxTriageDetail}, [...]int{200, 64, 300, 4000}; got != want {
+		t.Errorf("triage limits = %v, want %v", got, want)
+	}
+
+	if WhereHunk != "hunk" || WhereNear != "near" || WhereFile != "file" || WhereOutside != "outside" {
+		t.Errorf("places = %q %q %q %q", WhereHunk, WhereNear, WhereFile, WhereOutside)
 	}
 
 	if Protocol != 1 {
