@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
@@ -57,13 +57,21 @@ const TOOLS = new Set([
 
 const AGENTS = ["designer", "planner", "implementer", "reviewer"];
 const AGENT_FILES = AGENTS.map((name) => `agents/${name}.md`);
-const BUILD_FILES = [...AGENT_FILES];
+const SKILL_FILES = ["SKILL.md", "implement.reference.md", "finish.reference.md"].map((file) => `skills/build/${file}`);
+const SKILL_TEXT = SKILL_FILES.map(text).join("\n");
+const BUILD_FILES = [...SKILL_FILES, ...AGENT_FILES];
 const HEREDOC = /aidevassist" flow (\w+)[^\n]*<<'JSON'\n(.*?)\n\s*JSON$/gms;
 const INLINE = /`(?:mcp__\w+__|flow )?([a-z_]+)` with `(\{[^`]*\})`/g;
 
 const EXAMPLES = BUILD_FILES.flatMap((file) => [HEREDOC, INLINE].flatMap((pattern) => [...text(file).matchAll(pattern)].map(([, name = "", json = ""]) => ({ name, json }))));
 
 const INPUTS = new Map([
+  ["plan_load", new Set(goFields("cmd/aidevassist/flow.go", "planLoadInput"))],
+  ["verify", new Set(goFields("internal/flow/verify.go", "VerifyInput"))],
+  ["merge", new Set([...goFields("internal/flow/merge.go", "MergeInput"), ...nested("entries", goFields("internal/flow/merge.go", "MergeEntry"))])],
+  ["ci", new Set(goFields("internal/flow/ci.go", "CIInput"))],
+  ["size", new Set(goFields("internal/api/delegate.go", "SizeInput"))],
+  ["triage", new Set([...goFields("internal/api/delegate.go", "TriageInput"), ...nested("findings", goFields("internal/api/delegate.go", "TriageFinding"))])],
   ["explore", new Set([...goFields("internal/api/explore.go", "ExploreInput"), ...nested("lenses", goFields("internal/api/explore.go", "Lens"))])],
 ]);
 
@@ -103,7 +111,7 @@ test.each([
   expect(meta.get("model")).toBe(model);
 });
 
-test.each(["setup", "explore"])("the skill %s is well-formed", (skill) => {
+test.each(["setup", "explore", "build"])("the skill %s is well-formed", (skill) => {
   const { body, meta } = asset(`skills/${skill}/SKILL.md`);
 
   expect(meta.get("name")).toBe(skill);
@@ -113,6 +121,76 @@ test.each(["setup", "explore"])("the skill %s is well-formed", (skill) => {
   expect(meta.has("disable-model-invocation")).toBe(false);
   expect(body).toContain("$ARGUMENTS");
   expect(body).not.toMatch(/\$\d/);
+});
+
+test.each([
+  ["skills/build/SKILL.md", "size"],
+  ["skills/build/finish.reference.md", "triage"],
+])("%s names the tool %s as Claude Code does", (file, tool) => {
+  expect(text(file)).toContain(`\`${PREFIX}${tool}\``);
+});
+
+test("the skill uses exactly the flow commands of the binary", () => {
+  const used = captures(BUILD_FILES.map(text).join("\n"), /(?:aidevassist"? |`)flow (\w+)/g);
+  const known = captures(go("cmd/aidevassist/flow.go"), /case "(\w+)":/g);
+
+  expect(new Set(used)).toEqual(new Set(known));
+});
+
+test.each([
+  ["internal/flow/plan.go", "Plan", ["status", "waves", "findings"]],
+  ["internal/flow/plan.go", "Task", ["complexity"]],
+  ["internal/flow/verify.go", "VerifyResult", ["status", "head", "failures", "evidence", "changed", "coverage"]],
+  ["internal/flow/merge.go", "MergeResult", ["status"]],
+  ["internal/flow/merge.go", "MergedEntry", ["cleanup"]],
+  ["internal/flow/ci.go", "CIResult", ["status", "jobs"]],
+  ["internal/flow/ci_platform.go", "CIJob", ["name", "state", "cause", "p", "rerunId", "reason", "log"]],
+  ["internal/api/delegate.go", "SizeOutput", ["size", "confident", "probabilities"]],
+  ["internal/api/delegate.go", "TriageOutput", ["git"]],
+  ["internal/api/delegate.go", "TriageGit", ["clean", "branch", "head"]],
+  ["internal/api/delegate.go", "TriagedFinding", ["where"]],
+  ["internal/api/api.go", "BuildInfo", ["version"]],
+])("the skill reads fields that %s has in %s", (file, type, fields) => {
+  const named = captures(SKILL_TEXT, /`(?:git\.)?(\w+)`/g);
+
+  expect(goFields(file, type)).toEqual(expect.arrayContaining(fields));
+  expect(named).toEqual(expect.arrayContaining(fields));
+});
+
+test("a finding outside the changes has the word the tool returns", () => {
+  const [outside = "no constant"] = captures(go("internal/api/delegate.go"), /WhereOutside\s+= "(\w+)"/g);
+
+  expect(text("skills/build/finish.reference.md")).toContain(`\`${outside}\``);
+});
+
+test.each(["skills/setup/SKILL.md", "skills/explore/SKILL.md", ...SKILL_FILES])("every relative link of %s leads to a file", (file) => {
+  const links = captures(text(file), /\]\((?!https?:|#)([^)#]+)/g);
+
+  expect(links.filter((link) => !existsSync(new URL(link, new URL(`../assets/${file}`, import.meta.url))))).toEqual([]);
+});
+
+test("the skill links every reference file beside it", () => {
+  const files = readdirSync(new URL("../assets/skills/build", import.meta.url)).filter((file) => file !== "SKILL.md");
+  const links = captures(text("skills/build/SKILL.md"), /\]\(([^)#]+\.reference\.md)/g);
+
+  expect(new Set(links)).toEqual(new Set(files));
+});
+
+test("the skill starts exactly the agents the plugin has for it", () => {
+  expect(new Set(captures(SKILL_TEXT, /(?<!\/)aidevassist:([a-z]+)/g))).toEqual(new Set(AGENTS));
+});
+
+test("a merge entry takes the branch and the worktree the implementer returned", () => {
+  const entries = EXAMPLES.flatMap(({ name, json }) => (name === "merge" ? [JSON.parse(json)] : []));
+
+  expect(entries).toEqual([{ target: "<work branch>", entries: [{ id: 1, branch: "<BRANCH>", worktree: "<ROOT>" }] }]);
+});
+
+test("the texts of the skill stay short", () => {
+  const sizes = BUILD_FILES.map((file) => Buffer.byteLength(text(file)));
+
+  expect(Buffer.byteLength(text("skills/build/SKILL.md"))).toBeLessThanOrEqual(12_288);
+  expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(40_960);
 });
 
 test.each(["README.md", "skills/setup/SKILL.md"])("%s names the oldest binary the plugin works with", (file) => {
