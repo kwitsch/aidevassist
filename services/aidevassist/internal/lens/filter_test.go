@@ -161,6 +161,56 @@ func TestFilterNeedsATask(t *testing.T) {
 	}
 }
 
+func TestFilterSkipsPlannedCalls(t *testing.T) {
+	for _, l := range []api.Lens{
+		{ID: "l", Kind: api.KindText, Query: "parse"},
+		{ID: "l", Kind: api.KindSymbol, Symbol: "Parse", Query: "parse"},
+	} {
+		for _, planned := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s planned=%t", l.Kind, planned), func(t *testing.T) {
+				f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}}, Total: 2}}
+				j := &fakeJudge{scores: map[string]float64{"b.go:2": 0.1}}
+				e, p := judged(f, j)
+				p.Planned = planned
+
+				got, stats := e.Run(context.Background(), p, l)
+
+				if !planned {
+					if len(j.asked) != 1 || !got.Filtered || len(got.Evidence) != 1 || got.Evidence[0].P != 0.5 {
+						t.Fatalf("asked %v, result %+v, want only a.go with its score", j.asked, got)
+					}
+
+					return
+				}
+
+				if len(j.asked) != 0 || stats.VerdictMisses != 0 {
+					t.Errorf("judge was asked %v, %d verdict misses", j.asked, stats.VerdictMisses)
+				}
+
+				if got.Filtered || len(got.Gaps) != 0 || len(got.Evidence) != 2 || got.Evidence[0].P != 0 || got.Evidence[1].P != 0 {
+					t.Errorf("%+v, want both hits without score and gap", got)
+				}
+			})
+		}
+	}
+}
+
+func TestPlannedCallKeepsTheTokenBudget(t *testing.T) {
+	hits := make([]rg.Hit, 8)
+	for i := range hits {
+		hits[i] = rg.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
+	}
+
+	e, p := judged(&fakeSearch{res: rg.Result{Hits: hits, Total: 8}}, &fakeJudge{})
+	p.Planned, p.TokensPerLens = true, 60
+
+	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+
+	if len(got.Evidence) == 0 || evidenceTokens(got.Evidence) > 60 || !got.Truncated || got.Filtered {
+		t.Errorf("%+v, want evidence cut to 60 tokens", got)
+	}
+}
+
 func TestTokenBudgetTruncates(t *testing.T) {
 	hits := make([]rg.Hit, 8)
 	for i := range hits {

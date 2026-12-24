@@ -82,6 +82,35 @@ func TestExploreWithLensesPlansNothing(t *testing.T) {
 	}
 }
 
+func TestExploreFiltersOnlyLensesOfTheCaller(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := fakeD1(t, &calls)
+	defer srv.Close()
+
+	bin, _ := planningClaude(t, 0)
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n[explore.bin]\nclaude = %q\ngo = \"/nonexistent/go\"\n", srv.URL, bin))
+
+	repo := planRepo(t)
+	writeFile(t, filepath.Join(repo, "noise.txt"), "needle\n")
+	git(t, repo, "add", ".")
+
+	out := exploreOK(t, in, taskOnly(repo))
+	planned := out.Lenses[1]
+
+	if planned.Kind != api.KindText || planned.Filtered || len(planned.Evidence) != 2 || len(planned.Gaps) != 0 || calls.Load() != 0 {
+		t.Fatalf("planned lens = %+v, %d decision requests, want both hits and no request", planned, calls.Load())
+	}
+
+	named := taskOnly(repo)
+	named.Input.Lenses = out.Plan.Lenses
+
+	l := exploreOK(t, in, named).Lenses[1]
+	if !l.Filtered || len(l.Evidence) != 1 || l.Evidence[0].Path != "keep.go" || calls.Load() != 1 {
+		t.Errorf("named lens = %+v, %d decision requests, want only keep.go after one request", l, calls.Load())
+	}
+}
+
 func TestExplorePlansLocally(t *testing.T) {
 	var decisions atomic.Int32
 

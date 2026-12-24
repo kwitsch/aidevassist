@@ -87,6 +87,8 @@ type Params struct {
 	// DecideChild is true when the calling session runs inside a decision child; the relevance
 	// filter then refuses to ask the decision backend.
 	DecideChild bool
+	// Planned is true when the daemon chose the lenses of the call; the relevance filter is then skipped.
+	Planned bool
 	// Classes are the data classes of the call.
 	Classes dataclass.Rules
 	// RemoteJudge is true when Judge runs on another machine: hits in C2 files are not sent there.

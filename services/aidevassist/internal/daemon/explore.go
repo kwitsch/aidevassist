@@ -155,6 +155,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		}
 
 		lenses = planned.Lenses
+		params.Planned = true
 		// A plan names whole files; it needs more room than a pointed question.
 		params.EvidenceLimit = max(params.EvidenceLimit, plannedEvidence)
 		params.TokensPerLens = budgetTokens(req.Input.Budget, max(params.TokensPerLens, plannedTokens), int(tokensKey.Min), int(tokensKey.Max))

@@ -23,7 +23,8 @@ type Judge interface {
 const refusedGap = "not filtered: decision requests from a decision child are refused"
 
 // refine applies the relevance filter and the token budget to a finished result. It never makes a
-// result worse than it came in: a failing filter leaves the evidence as it was.
+// result worse than it came in: a failing filter leaves the evidence as it was. The hits of a planned
+// call are not filtered: measured, the scores did not tell hits in changed files from other hits.
 func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) (out api.LensResult) {
 	out = res
 
@@ -35,7 +36,7 @@ func (e *Env) refine(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		}
 	}()
 
-	if e.Judge != nil && p.Task != "" && filterable(res) {
+	if e.Judge != nil && !p.Planned && p.Task != "" && filterable(res) {
 		if p.DecideChild {
 			out.Gaps = append(out.Gaps, refusedGap)
 		} else {
