@@ -10,6 +10,9 @@ Connects Claude Code to the local `aidevassist` daemon.
 ## What it adds
 
 - MCP server `aidevassist` (started as `aidevassist mcp`).
+- The skill `/aidevassist:setup`: checks the installation, explains the main configuration keys and changes one on request.
+- The skill `/aidevassist:explore <question>`: answers a question about the code with the tool `explore`, reading only the places it returns.
+- The subagent `aidevassist:scout`: answers such a question outside the main conversation, read-only and on a small model, and returns a conclusion with locations.
 - A hook for the tool `advise` (a second opinion from a stronger model, off by default): it tells the daemon which session and model ask. The hook runs only for that tool.
 - A hint at the start of a session when that binary is missing or older than the plugin needs.
 - A hint, once per session, that the tool `explore` answers a search across the repository in one call. Claude gets it with the result of its first broad search (`rg`, `grep -r`, `find`, Grep, Glob) or when an exploring subagent starts. No search is blocked or changed.
