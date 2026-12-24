@@ -121,6 +121,8 @@ linters:
               desc: the session wrapper must not import domain packages
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/config
               desc: the session wrapper must not read configuration, project files or trust; the daemon does
+            - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/configui
+              desc: the session wrapper must not read configuration, project files or trust; the daemon does
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg
               desc: the session wrapper must not read configuration, project files or trust; the daemon does
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/trust
