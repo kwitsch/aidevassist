@@ -32,6 +32,11 @@ test.each(["agents/scout.md", "skills/explore/SKILL.md"])("%s names the tool as 
   expect(asset(file).body).toContain(`\`${EXPLORE}\``);
 });
 
+test.each(["agents/scout.md", "skills/explore/SKILL.md"])("%s says what `more` of an outline is", (file) => {
+  expect(asset(file).body).toContain("`more`");
+  expect(asset(file).body).toContain("`name:line`");
+});
+
 test("scout has exactly the read-only tools", () => {
   const { meta } = asset("agents/scout.md");
 
