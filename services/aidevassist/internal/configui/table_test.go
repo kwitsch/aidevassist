@@ -131,3 +131,26 @@ func TestTableReturnsTheWriteError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestWordWrapStaysWithinTheWidthAndLosesNoRune(t *testing.T) {
+	for _, prefix := range []string{"note: ", "", "a b "} {
+		for _, suffix := range []string{"", " tail"} {
+			for _, word := range []string{"/ab-", "a-", "word"} {
+				for l := 1; l <= 129; l += 16 {
+					s := prefix + strings.Repeat(word, l) + suffix
+					for w := 2; w <= 60; w++ {
+						lines := wordWrap(s, w)
+						for _, line := range lines {
+							if got := ansi.StringWidth(line); got > w {
+								t.Fatalf("wordWrap(%q, %d): line of %d cells: %q", s, w, got, line)
+							}
+						}
+						if got, want := strings.Join(strings.Fields(strings.Join(lines, "")), ""), strings.Join(strings.Fields(s), ""); got != want {
+							t.Fatalf("wordWrap(%q, %d) lost runes: got %q", s, w, got)
+						}
+					}
+				}
+			}
+		}
+	}
+}

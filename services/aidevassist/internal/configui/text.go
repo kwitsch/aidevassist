@@ -74,7 +74,7 @@ func hardWrap(s string, width int) []string {
 
 // wordWrap breaks s between words, and a word that is longer than a line after width cells.
 func wordWrap(s string, width int) []string {
-	return strings.Split(ansi.Wrap(s, max(width, 1), ""), "\n")
+	return hardWrap(ansi.Wrap(s, max(width, 1), ""), width)
 }
 
 // wrapList joins items with commas and breaks after a comma; an item longer than a line breaks after width cells.
