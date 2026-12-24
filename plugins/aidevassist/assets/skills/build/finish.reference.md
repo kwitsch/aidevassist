@@ -40,11 +40,11 @@ If `HEAD` is not the `head` of the last green gate, run a new one as in "Running
 Skip this if the user asked for no pull request. The branch must not be the base branch.
 
 1. `git push -u origin <branch>`. Report a rejected push, never force it.
-2. Write `<run>/pr.md` in the language and by the conventions of the repository: what changed and why, tests and gate results, assumptions, open findings.
+2. Write `<run>/pr.md` in the language and by the conventions of the repository: what changed and why, tests and gate results, assumptions, open findings. All of this text stands between `<!-- aidevassist-build -->` and `<!-- /aidevassist-build -->`, also for a new request.
 3. GitHub: `gh pr view <branch> --json number,state,url,body`. An open pull request gets `gh pr edit <number> --body-file <run>/pr.md`; otherwise `gh pr create --base <base branch> --head <branch> --title '<title>' --body-file <run>/pr.md`.
    GitLab: the same through `glab api` on `projects/:id/merge_requests`, with `-F description=@<run>/pr.md`: look with `?source_branch=<branch>&state=opened`, then `-X PUT` on its `iid`, or `-X POST` with `source_branch`, `target_branch` and `-f title='<title>'`.
    The title always stands in single quotes, and a single quote in it is written as `'\''`; in double quotes the shell would run parts of it.
-   The description of an open request is kept. Before the edit, make `<run>/pr.md` its old text (`body`, on GitLab `description`) plus the text of this run between `<!-- aidevassist-build -->` and `<!-- /aidevassist-build -->`; only an earlier section between these markers is replaced.
+   The description of an open request is kept. Before the edit, make `<run>/pr.md` its old text (`body`, on GitLab `description`) with the text outside the markers unchanged: the marked section of this run replaces an earlier one, and without one it is appended.
 
 ## 8. CI
 
