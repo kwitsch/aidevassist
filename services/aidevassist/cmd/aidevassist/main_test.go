@@ -75,7 +75,8 @@ func TestDaemonOptionsUseTheXDGPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if opts.ConfigPath != "/xdg/config/aidevassist/config.toml" || opts.TrustPath != "/xdg/state/aidevassist/trust.json" || opts.LogPath != "/xdg/state/aidevassist/explore.jsonl" {
+	if opts.ConfigPath != "/xdg/config/aidevassist/config.toml" || opts.TrustPath != "/xdg/state/aidevassist/trust.json" ||
+		opts.LogPath != "/xdg/state/aidevassist/explore.jsonl" || opts.AuditPath != "/xdg/state/aidevassist/egress.jsonl" {
 		t.Errorf("options = %+v", opts)
 	}
 }

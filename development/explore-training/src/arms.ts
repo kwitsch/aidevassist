@@ -7,8 +7,8 @@ import { askClaude, askExternal } from "./models.ts";
 import type { Answer } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
 import { reference } from "./reference.ts";
-import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Case, Exploration, Found, Lens, Truth, Usage } from "./types.ts";
+import { addUsage, NO_USAGE, NOTHING } from "./types.ts";
+import type { Case, Exploration, Found, Lens, Truth } from "./types.ts";
 import type { Daemon } from "./workspace.ts";
 
 /** What training changes: the planner prompt, the models' effort, the budget of the call and daemon settings. */
@@ -55,16 +55,10 @@ const explore = async ({ daemon, cwd, task, candidate }: Context, lenses: Array<
   lenses,
 });
 
-const add = (a: Usage, b: Usage): Usage => ({
-  claudeTokens: a.claudeTokens + b.claudeTokens,
-  costUsd: a.costUsd + b.costUsd,
-  externalTokens: a.externalTokens + b.externalTokens,
-});
-
 /**
  * A planner with explore behind it, in one or two rounds. Gateways answer an equal prompt from a
  * cache, so every run marks its prompt; otherwise repeated runs would only look stable. A second
- * round without a usable plan leaves the result of the first.
+ * round that fails or gives no usable plan leaves the result of the first.
  */
 export const planned = (ask: (context: Context, prompt: string) => Promise<Answer>): Arm => async (context) => {
   const { candidate, task, truth, cwd, run } = context;
@@ -87,11 +81,13 @@ export const planned = (ask: (context: Context, prompt: string) => Promise<Answe
     return result;
   }
 
-  const second = await plan(candidate.followUp, { FOUND: outlineOf(result.found) });
-
-  const usage = add(result.usage, second.usage);
+  let { usage } = result;
 
   try {
+    const second = await plan(candidate.followUp, { FOUND: outlineOf(result.found) });
+
+    usage = addUsage(usage, second.usage);
+
     const more = await explore(context, parsePlan(second.text, candidate.maxLenses));
 
     return { found: merge(result.found, more.found), usage, lenses: [...result.lenses ?? [], ...more.lenses ?? []] };

@@ -42,6 +42,41 @@ func serve(t *testing.T, handler http.HandlerFunc) *Client {
 	return c
 }
 
+// seen is what a recording daemon got: one entry per request, in order.
+type seen struct {
+	mu        sync.Mutex
+	requests  []string // method and path
+	bodies    []string
+	protocols []string
+}
+
+// recording runs a daemon that records every request and answers it with the text for its path; a
+// path without one is an unexpected request.
+func recording(t *testing.T, answers map[string]string) (*Client, *seen) {
+	t.Helper()
+
+	got := &seen{}
+
+	return serve(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+
+		got.mu.Lock()
+		got.requests = append(got.requests, r.Method+" "+r.URL.Path)
+		got.bodies = append(got.bodies, string(body))
+		got.protocols = append(got.protocols, r.Header.Get(api.HeaderProtocol))
+		got.mu.Unlock()
+
+		answer, ok := answers[r.URL.Path]
+		if !ok {
+			http.Error(w, "unexpected request", http.StatusTeapot)
+
+			return
+		}
+
+		_, _ = w.Write([]byte(answer))
+	}), got
+}
+
 func TestRequestsCarryTheProtocolNumber(t *testing.T) {
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(api.HeaderProtocol) != strconv.Itoa(api.Protocol) || r.Method != http.MethodGet || r.URL.Path != "/v1/health" {
@@ -193,36 +228,13 @@ func TestErrorTextHasCodeAndMessage(t *testing.T) {
 }
 
 func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
-	var (
-		mu     sync.Mutex
-		paths  []string
-		bodies []string
-	)
-
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-
-		mu.Lock()
-		paths = append(paths, r.Method+" "+r.URL.Path)
-		bodies = append(bodies, string(body))
-		mu.Unlock()
-
-		switch r.URL.Path {
-		case "/v1/delegate/gate":
-			_, _ = w.Write([]byte(`{"verdict":"accept","p":0.9,"model":"m"}`))
-		case "/v1/delegate/rank":
-			_, _ = w.Write([]byte(`{"items":[{"index":1,"score":2,"confidence":0.5}],"levels":5,"model":"m"}`))
-		case "/v1/delegate/judge":
-			_, _ = w.Write([]byte(`{"score":1,"confidence":0.5,"level":"mid","model":"m"}`))
-		case "/v1/delegate/size":
-			_, _ = w.Write([]byte(`{"size":"M","p":0.75,"confident":true,"probabilities":{"S":0,"M":0.75,"L":0.25,"XL":0},"scale":"task","model":"m","truncated":false}`))
-		case "/v1/delegate/triage":
-			_, _ = w.Write([]byte(`{"git":{"clean":true,"branch":"b","head":"abc"},"findings":[{"index":0,"where":"near"}]}`))
-		case "/v1/decide":
-			_, _ = w.Write([]byte(`{"model":"m","type":"noul","noul":0.7}`))
-		default:
-			http.Error(w, "unexpected request", http.StatusTeapot)
-		}
+	c, got := recording(t, map[string]string{
+		"/v1/delegate/gate":   `{"verdict":"accept","p":0.9,"model":"m"}`,
+		"/v1/delegate/rank":   `{"items":[{"index":1,"score":2,"confidence":0.5}],"levels":5,"model":"m"}`,
+		"/v1/delegate/judge":  `{"score":1,"confidence":0.5,"level":"mid","model":"m"}`,
+		"/v1/delegate/size":   `{"size":"M","p":0.75,"confident":true,"probabilities":{"S":0,"M":0.75,"L":0.25,"XL":0},"scale":"task","model":"m","truncated":false}`,
+		"/v1/delegate/triage": `{"git":{"clean":true,"branch":"b","head":"abc"},"findings":[{"index":0,"where":"near"}]}`,
+		"/v1/decide":          `{"model":"m","type":"noul","noul":0.7}`,
 	})
 
 	ctx := context.Background()
@@ -259,12 +271,12 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 		t.Errorf("Decide = %+v, %v", decide, err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
+	got.mu.Lock()
+	defer got.mu.Unlock()
 
 	wantPaths := []string{"POST /v1/delegate/gate", "POST /v1/delegate/rank", "POST /v1/delegate/judge", "POST /v1/delegate/size", "POST /v1/delegate/triage", "POST /v1/decide"}
-	if !slices.Equal(paths, wantPaths) {
-		t.Errorf("paths = %v, want %v", paths, wantPaths)
+	if !slices.Equal(got.requests, wantPaths) {
+		t.Errorf("paths = %v, want %v", got.requests, wantPaths)
 	}
 
 	wantBodies := []string{
@@ -275,8 +287,8 @@ func TestDelegateMethodsSendScopeAndInput(t *testing.T) {
 		`{"scope":{"projectDir":"/r"},"input":{"base":"main","findings":[{"source":"s","file":"a.go","line":3,"title":"t"}]}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"state":"s","type":"noul","instructions":"i"}}`,
 	}
-	if !slices.Equal(bodies, wantBodies) {
-		t.Errorf("bodies = %q\nwant %q", bodies, wantBodies)
+	if !slices.Equal(got.bodies, wantBodies) {
+		t.Errorf("bodies = %q\nwant %q", got.bodies, wantBodies)
 	}
 }
 
@@ -296,22 +308,9 @@ func TestDelegateKeepsTheUpstreamCode(t *testing.T) {
 }
 
 func TestLoopMethodsSendScopeAndInput(t *testing.T) {
-	var (
-		mu     sync.Mutex
-		paths  []string
-		bodies []string
-	)
+	const answer = `{"backend":"claude_p","source":"default","path":"/r/.git/aidevassist/out/x.md","bytes":0}`
 
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-
-		mu.Lock()
-		paths = append(paths, r.Method+" "+r.URL.Path)
-		bodies = append(bodies, string(body))
-		mu.Unlock()
-
-		_, _ = w.Write([]byte(`{"backend":"claude_p","source":"default","path":"/r/.git/aidevassist/out/x.md","bytes":0}`))
-	})
+	c, got := recording(t, map[string]string{"/v1/delegate/summarize": answer, "/v1/delegate/draft": answer})
 
 	ctx := context.Background()
 	scope := api.Scope{ProjectDir: "/r"}
@@ -326,38 +325,25 @@ func TestLoopMethodsSendScopeAndInput(t *testing.T) {
 		t.Errorf("Draft = %+v, %v", draft, err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
+	got.mu.Lock()
+	defer got.mu.Unlock()
 
-	if want := []string{"POST /v1/delegate/summarize", "POST /v1/delegate/draft"}; !slices.Equal(paths, want) {
-		t.Errorf("paths = %v, want %v", paths, want)
+	if want := []string{"POST /v1/delegate/summarize", "POST /v1/delegate/draft"}; !slices.Equal(got.requests, want) {
+		t.Errorf("paths = %v, want %v", got.requests, want)
 	}
 
 	wantBodies := []string{
 		`{"scope":{"projectDir":"/r"},"input":{"instructions":"i","files":["a.go"]}}`,
 		`{"scope":{"projectDir":"/r"},"input":{"instructions":"j"}}`,
 	}
-	if !slices.Equal(bodies, wantBodies) {
-		t.Errorf("bodies = %q\nwant %q", bodies, wantBodies)
+	if !slices.Equal(got.bodies, wantBodies) {
+		t.Errorf("bodies = %q\nwant %q", got.bodies, wantBodies)
 	}
 }
 
 func TestRunTaskSendsScopeInputAndProtocol(t *testing.T) {
-	var (
-		mu       sync.Mutex
-		gotPath  string
-		gotBody  string
-		protocol string
-	)
-
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-
-		mu.Lock()
-		gotPath, gotBody, protocol = r.Method+" "+r.URL.Path, string(raw), r.Header.Get(api.HeaderProtocol)
-		mu.Unlock()
-
-		_, _ = w.Write([]byte(`{"backend":"claude_p","source":"default","route":"claude","reason":"subagent","bytes":0}`))
+	c, got := recording(t, map[string]string{
+		"/v1/delegate/run_task": `{"backend":"claude_p","source":"default","route":"claude","reason":"subagent","bytes":0}`,
 	})
 
 	out, err := c.RunTask(context.Background(), api.DelegateRequest[api.LoopInput]{Scope: api.Scope{ProjectDir: "/r"}, Input: api.LoopInput{Instructions: "add a test", Files: []string{"a.go"}}})
@@ -365,18 +351,18 @@ func TestRunTaskSendsScopeInputAndProtocol(t *testing.T) {
 		t.Errorf("RunTask = %+v, %v", out, err)
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
+	got.mu.Lock()
+	defer got.mu.Unlock()
 
-	if gotPath != "POST /v1/delegate/run_task" {
-		t.Errorf("path = %q, want POST /v1/delegate/run_task", gotPath)
+	if want := []string{"POST /v1/delegate/run_task"}; !slices.Equal(got.requests, want) {
+		t.Errorf("requests = %q, want %q", got.requests, want)
 	}
 
-	if want := `{"scope":{"projectDir":"/r"},"input":{"instructions":"add a test","files":["a.go"]}}`; gotBody != want {
-		t.Errorf("body = %q, want %q", gotBody, want)
+	if want := []string{`{"scope":{"projectDir":"/r"},"input":{"instructions":"add a test","files":["a.go"]}}`}; !slices.Equal(got.bodies, want) {
+		t.Errorf("bodies = %q, want %q", got.bodies, want)
 	}
 
-	if protocol != strconv.Itoa(api.Protocol) {
-		t.Errorf("protocol header = %q, want %d", protocol, api.Protocol)
+	if want := []string{strconv.Itoa(api.Protocol)}; !slices.Equal(got.protocols, want) {
+		t.Errorf("protocol headers = %q, want %q", got.protocols, want)
 	}
 }

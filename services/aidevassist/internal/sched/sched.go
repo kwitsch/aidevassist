@@ -148,13 +148,6 @@ func (s *Sched) Waiting() int {
 	return n
 }
 
-func (s *Sched) queuedFor(key any) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return len(s.waiters[key])
-}
-
 // Keyed limits the concurrent holders per key.
 type Keyed struct {
 	n    int
@@ -210,12 +203,4 @@ func (k *Keyed) Acquire(ctx context.Context, key any) (func(), error) {
 			leave()
 		})
 	}, nil
-}
-
-// Len is the number of keys with a holder or a waiter.
-func (k *Keyed) Len() int {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-
-	return len(k.sems)
 }

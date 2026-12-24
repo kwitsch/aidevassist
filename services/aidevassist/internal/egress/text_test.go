@@ -2,10 +2,10 @@ package egress
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,15 +23,6 @@ func textGate(t *testing.T, body string) (g *Gate, audit, dir string) {
 	audit = filepath.Join(t.TempDir(), "state", "egress.jsonl")
 
 	return &Gate{Gitleaks: bin, Audit: obs.Open(audit), Model: "jev-latest"}, audit, dir
-}
-
-func textBlocked(t *testing.T, err error, check, reason string) {
-	t.Helper()
-
-	var b *Blocked
-	if !errors.As(err, &b) || b.Check != check || b.Reason != reason {
-		t.Fatalf("CheckText = %v; want blocked by %s: %s", err, check, reason)
-	}
 }
 
 func TestCheckTextAuditsACleanText(t *testing.T) {
@@ -90,7 +81,7 @@ func TestCheckTextBlocks(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			g, audit, dir := textGate(t, c.body)
 
-			textBlocked(t, g.CheckText(WithCaller(context.Background(), "judge", "/r"), c.text), "secrets", c.reason)
+			blockedBy(t, nil, g.CheckText(WithCaller(context.Background(), "judge", "/r"), c.text), "secrets", c.reason)
 
 			lines := auditLines(t, audit)
 			if len(lines) != 1 || lines[0]["verdict"] != "blocked" || lines[0]["check"] != "secrets" || lines[0]["tool"] != "judge" {
@@ -113,16 +104,16 @@ func TestCheckTextWithoutGitleaksBlocks(t *testing.T) {
 	g, _, _ := textGate(t, "exit 0")
 	g.Gitleaks = "/nonexistent/gitleaks"
 
-	textBlocked(t, g.CheckText(context.Background(), "x"), "secrets", "gitleaks failed")
+	blockedBy(t, nil, g.CheckText(context.Background(), "x"), "secrets", "gitleaks failed")
 }
 
 func TestCheckTextNeedsAWritableAudit(t *testing.T) {
 	g, _, _ := textGate(t, "exit 0")
 	g.Audit = nil
 
-	textBlocked(t, g.CheckText(context.Background(), "x"), "audit", "the egress audit could not be written")
+	blockedBy(t, nil, g.CheckText(context.Background(), "x"), "audit", "the egress audit could not be written")
 	// A block without an audit stays blocked by its own check.
-	textBlocked(t, g.CheckText(context.Background(), secretMarker), "secrets", "gitleaks found a secret in the payload")
+	blockedBy(t, nil, g.CheckText(context.Background(), secretMarker), "secrets", "gitleaks found a secret in the payload")
 
 	file := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
@@ -131,7 +122,7 @@ func TestCheckTextNeedsAWritableAudit(t *testing.T) {
 
 	g.Audit = obs.Open(filepath.Join(file, "egress.jsonl"))
 
-	textBlocked(t, g.CheckText(context.Background(), "x"), "audit", "the egress audit could not be written")
+	blockedBy(t, nil, g.CheckText(context.Background(), "x"), "audit", "the egress audit could not be written")
 }
 
 // countingGitleaks writes a stand-in that keeps the stdin of every run in a file run.* of dir, waits
@@ -219,13 +210,9 @@ func heldScans(t *testing.T, g *Gate, dir string, held func(), texts ...heldText
 	var wg sync.WaitGroup
 
 	for i, job := range texts {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			errs[i] = g.CheckText(job.ctx, job.text)
-		}()
+		})
 
 		waitFor(t, "the text to be queued", func() bool {
 			if i == 0 {
@@ -285,7 +272,7 @@ func TestCheckTextBlocksOnlyTheTextWithTheSecret(t *testing.T) {
 	g, _, dir := countingGitleaks(t, "exit 0")
 	errs := heldScans(t, g, dir, func() {}, held("a", "b", "use "+secretMarker, "d")...)
 
-	textBlocked(t, errs[2], "secrets", reasonSecret)
+	blockedBy(t, nil, errs[2], "secrets", reasonSecret)
 
 	for _, i := range []int{0, 1, 3} {
 		if errs[i] != nil {
@@ -303,7 +290,7 @@ func TestCheckTextFailingSharedRunBlocksAll(t *testing.T) {
 	g, _, dir := countingGitleaks(t, "exit 1")
 
 	for _, err := range heldScans(t, g, dir, func() {}, held("a", "b", "c")...) {
-		textBlocked(t, err, "secrets", "gitleaks failed")
+		blockedBy(t, nil, err, "secrets", "gitleaks failed")
 	}
 
 	if n := len(scanRuns(t, dir)); n != 2 {
@@ -320,8 +307,8 @@ func TestCheckTextGivingUpFailsNobodyElse(t *testing.T) {
 	// The running text and one waiting text give up; the last one still gets its result.
 	errs := heldScans(t, g, dir, cancel, heldText{ctx, "a"}, heldText{ctx, "b"}, heldText{context.Background(), "c"})
 
-	textBlocked(t, errs[0], "secrets", "gitleaks did not finish in time")
-	textBlocked(t, errs[1], "secrets", "gitleaks did not finish in time")
+	blockedBy(t, nil, errs[0], "secrets", "gitleaks did not finish in time")
+	blockedBy(t, nil, errs[1], "secrets", "gitleaks did not finish in time")
 
 	if errs[2] != nil {
 		t.Errorf("the remaining text: %v", errs[2])
@@ -339,7 +326,7 @@ func TestCheckTextWithAnExpiredContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	cancel()
-	textBlocked(t, g.CheckText(ctx, "a"), "secrets", "gitleaks did not finish in time")
+	blockedBy(t, nil, g.CheckText(ctx, "a"), "secrets", "gitleaks did not finish in time")
 
 	if l := auditLines(t, audit); len(l) != 1 || l[0]["verdict"] != "blocked" {
 		t.Errorf("audit lines = %v", l)
@@ -369,7 +356,7 @@ func TestCheckTextStopsARunThatNobodyWaitsFor(t *testing.T) {
 			}
 
 			errs := heldScans(t, g, dir, func() {}, texts...)
-			textBlocked(t, errs[len(errs)-1], "secrets", "gitleaks did not finish in time")
+			blockedBy(t, nil, errs[len(errs)-1], "secrets", "gitleaks did not finish in time")
 
 			next, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
@@ -457,20 +444,12 @@ func TestScanQueueNext(t *testing.T) {
 				}
 			}
 
-			if len(got) != len(c.want) {
+			if !slices.Equal(got, c.want) {
 				t.Fatalf("runs = %v, want %v", got, c.want)
 			}
 
-			for i := range got {
-				if got[i] != c.want[i] {
-					t.Fatalf("runs = %v, want %v", got, c.want)
-				}
-			}
-
-			for i := range order {
-				if order[i] != c.texts[i] {
-					t.Fatalf("text %d is out of order", i)
-				}
+			if !slices.Equal(order, c.texts) {
+				t.Fatal("the texts are out of order")
 			}
 
 			if q.running {

@@ -2,6 +2,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -57,7 +58,8 @@ func listenPath(socketPath string) (net.Listener, error) {
 		return nil, fmt.Errorf("remove stale socket: %w", err)
 	}
 
-	ln, err := net.Listen("unix", socketPath)
+	// The context covers the call alone, which does not wait; the listener lives until it is closed.
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", socketPath)
 	if err != nil {
 		lock.Close()
 
@@ -158,7 +160,7 @@ func sameUser(conn net.Conn) error {
 		return fmt.Errorf("read peer credentials: %w", credErr)
 	}
 
-	if cred.Uid != uint32(os.Getuid()) {
+	if int(cred.Uid) != os.Getuid() {
 		return fmt.Errorf("peer uid %d is not the daemon's uid %d", cred.Uid, os.Getuid())
 	}
 

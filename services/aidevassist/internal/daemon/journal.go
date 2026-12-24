@@ -1,12 +1,10 @@
 package daemon
 
 import (
-	"errors"
 	"log"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // tuningKeys are the effective values whose source the journal records.
@@ -109,20 +107,9 @@ func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *tra
 	}
 }
 
+// errorCode is the error code the caller of a failed call received.
 func errorCode(err error) string {
-	var (
-		reqErr *requestError
-		cfgErr *projcfg.Error
-	)
+	_, code := classify(err)
 
-	switch {
-	case errors.As(err, &reqErr):
-		return reqErr.code
-	case errors.As(err, &cfgErr):
-		return api.CodeConfig
-	case errors.Is(err, projcfg.ErrNotRepo):
-		return api.CodeBadRequest
-	}
-
-	return api.CodeInternal
+	return code
 }

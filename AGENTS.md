@@ -68,6 +68,7 @@ claude plugin validate plugins/<name>/plugin
 
 - Run in `services/aidevassist`: `go vet ./...`, `go test -race ./...`, `golangci-lint run`.
 - The binary is static (`CGO_ENABLED=0`). Prefer the standard library; a new dependency needs a reason.
+- `.golangci.yml` enables the standard linters plus the usual bug, style and security linters (among them `gosec`, `revive`, `gocritic`, `errorlint`, `modernize`) and the formatters `gofmt` and `goimports` (`golangci-lint fmt`). Fix a finding instead of silencing it; a `//nolint` names its linter and gives the reason.
 - Import rules are enforced by `depguard` in `.golangci.yml`: the session wrapper (`internal/front`, `internal/rpc`) imports no domain packages, and only `internal/loop` imports `internal/llm`.
 - The daemon takes its environment from the systemd unit, never from a session. Child processes get absolute binary paths from the configuration.
 - Every configuration key is declared in `internal/config/schema.go` with a class (`strict`, `policy`, `tuning`, `restrict`). A new key that names an endpoint, a binary, a limit or a check is `strict`; a policy value that sends data to a new recipient is listed in `External` so that a project file needs trust for it. A `restrict` list only narrows: a project adds to it without trust. `docs/daemon.md` describes the behavior.

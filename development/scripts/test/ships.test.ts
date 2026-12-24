@@ -4,10 +4,9 @@ import type { SpawnSyncReturns } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, URL as NodeURL } from "node:url";
 import { afterAll, beforeAll, test } from "vitest";
+import { repoFile } from "./support/pin-scripts.test-utils.ts";
 
-const script = (name: string): string => fileURLToPath(new NodeURL(`../../../.github/scripts/${name}`, import.meta.url));
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const tmp = mkdtempSync(path.join(os.tmpdir(), "ships-"));
 
@@ -89,7 +88,7 @@ function change(files: Record<string, string | null>): void {
 }
 
 function run(name: string, ...args: Array<string>): SpawnSyncReturns<string> {
-  return spawnSync("bash", [script(name), ...args], { cwd: tmp, env, encoding: "utf8" });
+  return spawnSync("bash", [repoFile(`.github/scripts/${name}`), ...args], { cwd: tmp, env, encoding: "utf8" });
 }
 
 function expectState(dir: string, state: string, from = base): void {

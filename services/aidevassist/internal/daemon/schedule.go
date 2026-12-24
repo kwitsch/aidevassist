@@ -13,8 +13,8 @@ import (
 
 type connKey struct{}
 
-// tagConn is the server's ConnContext: it names the connection a request arrived on, so that the
-// schedulers can be fair per connection (one connection is one session wrapper).
+// tagConn is the server's ConnContext: it names the connection a request arrived on, which stands
+// for the session of a request that names neither a session nor a process (see sessionKey).
 func tagConn(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connKey{}, c)
 }
@@ -26,6 +26,27 @@ func connOf(ctx context.Context) any {
 	}
 
 	return connKey{}
+}
+
+// sessionIDKey and sessionPIDKey are the scheduler keys of a session that names itself; their types
+// keep an id apart from a process id of the same digits.
+type (
+	sessionIDKey  string
+	sessionPIDKey int
+)
+
+// sessionKey names the session of a request for the schedulers and counters: its session id, else
+// the process id of its wrapper, else its connection. The connection alone does not stand for a
+// session: a wrapper opens one per request that runs at the same time.
+func sessionKey(ctx context.Context, scope api.Scope) any {
+	switch {
+	case scope.SessionID != "":
+		return sessionIDKey(scope.SessionID)
+	case scope.PID > 0:
+		return sessionPIDKey(scope.PID)
+	}
+
+	return connOf(ctx)
 }
 
 // acquireLens waits for a global lens slot. The wait comes off the lens timeout: it returns the
@@ -46,7 +67,7 @@ func (d *Daemon) runLens(ctx context.Context, env *lens.Env, conn any, p lens.Pa
 	release, waited, left, err := acquireLens(ctx, d.lenses, conn, p.Timeout)
 	if err != nil {
 		res := invalidResult(l, "gave up waiting for a lens slot")
-		res.Kind = lensKind(l)
+		res.Kind = lens.Resolve(l)
 
 		return res, lens.Stats{QueueMs: waited.Milliseconds()}
 	}
@@ -59,18 +80,6 @@ func (d *Daemon) runLens(ctx context.Context, env *lens.Env, conn any, p lens.Pa
 	st.QueueMs += waited.Milliseconds()
 
 	return res, st
-}
-
-func lensKind(l api.Lens) api.Kind {
-	if l.Kind == api.KindAuto {
-		if l.Symbol != "" {
-			return api.KindSymbol
-		}
-
-		return api.KindText
-	}
-
-	return l.Kind
 }
 
 func d1Stats(c *d1.Client) api.D1Stats {

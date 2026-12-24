@@ -52,14 +52,13 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 	return "m", answers, nil
 }
 
-func ptr[T any](v T) *T { return &v }
-
-func noul(p float64) *fakeDecider {
-	return &fakeDecider{answer: d1.Answer{Type: "noul", Noul: ptr(p)}}
+// noul answers with a noul probability of 0.9.
+func noul() *fakeDecider {
+	return &fakeDecider{answer: d1.Answer{Type: "noul", Noul: new(0.9)}}
 }
 
 func score(s float64) *fakeDecider {
-	return &fakeDecider{answer: d1.Answer{Type: "score", Score: ptr(s), Confidence: ptr(0.5)}}
+	return &fakeDecider{answer: d1.Answer{Type: "score", Score: new(s), Confidence: new(0.5)}}
 }
 
 // loadOne loads a catalog that holds only the file x.toml.
@@ -248,7 +247,7 @@ func TestNotes(t *testing.T) {
 
 func TestGateAsksTheEntry(t *testing.T) {
 	e := entry(t, "answer-complete")
-	f := noul(0.9)
+	f := noul()
 
 	out, err := Gate(context.Background(), f, usual, api.GateInput{Catalog: e.Name, Text: "body"})
 	if err != nil {
@@ -264,7 +263,7 @@ func TestGateAsksTheEntry(t *testing.T) {
 	}
 
 	// The daemon's stricter thresholds stay in force.
-	out, err = Gate(context.Background(), noul(0.9), delegate.Thresholds{Accept: 0.95, Reject: 0.1}, api.GateInput{Catalog: e.Name, Text: "body"})
+	out, err = Gate(context.Background(), noul(), delegate.Thresholds{Accept: 0.95, Reject: 0.1}, api.GateInput{Catalog: e.Name, Text: "body"})
 	if err != nil || out.Verdict != api.VerdictUncertain {
 		t.Errorf("strict daemon: %+v, %v; want uncertain", out, err)
 	}
@@ -307,7 +306,7 @@ func TestJudgeAsksTheEntry(t *testing.T) {
 }
 
 func TestOwnQuestionsNameNoEntry(t *testing.T) {
-	g, err := Gate(context.Background(), noul(0.9), usual, api.GateInput{Question: "ok?", Text: "t"})
+	g, err := Gate(context.Background(), noul(), usual, api.GateInput{Question: "ok?", Text: "t"})
 	if err != nil || *g != (api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "m"}) {
 		t.Errorf("gate = %+v, %v", g, err)
 	}
@@ -382,7 +381,7 @@ func TestInputErrors(t *testing.T) {
 	}
 
 	for name, c := range cases {
-		f := noul(0.9)
+		f := noul()
 		err := c.call(f)
 
 		var inErr *delegate.InputError
@@ -407,10 +406,10 @@ func TestTightenOnlyTightens(t *testing.T) {
 		want   delegate.Thresholds
 	}{
 		"no thresholds":   {Entry{}, delegate.Thresholds{Accept: 0.7, Reject: 0.4}, delegate.Thresholds{Accept: 0.7, Reject: 0.4}},
-		"looser daemon":   {Entry{Accept: ptr(0.9), Reject: ptr(0.2)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.2}},
-		"stricter daemon": {Entry{Accept: ptr(0.9), Reject: ptr(0.2)}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}},
-		"accept only":     {Entry{Accept: ptr(0.9)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.35}},
-		"reject only":     {Entry{Reject: ptr(0.2)}, usual, delegate.Thresholds{Accept: 0.85, Reject: 0.2}},
+		"looser daemon":   {Entry{Accept: new(0.9), Reject: new(0.2)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.2}},
+		"stricter daemon": {Entry{Accept: new(0.9), Reject: new(0.2)}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}},
+		"accept only":     {Entry{Accept: new(0.9)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.35}},
+		"reject only":     {Entry{Reject: new(0.2)}, usual, delegate.Thresholds{Accept: 0.85, Reject: 0.2}},
 	}
 
 	for name, c := range cases {

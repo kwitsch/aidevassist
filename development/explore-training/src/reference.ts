@@ -1,7 +1,8 @@
 import { fromReport } from "./extract.ts";
 import { askClaude } from "./models.ts";
 import type { Answer } from "./models.ts";
-import type { Case, Exploration, Truth, Usage } from "./types.ts";
+import { addUsage } from "./types.ts";
+import type { Case, Exploration, Truth } from "./types.ts";
 
 const MODEL = "haiku";
 const MAX_LENSES = 4;
@@ -46,12 +47,6 @@ design must match, recent related commits, constraints and pitfalls you can
 see in the code. Dense and exact — file paths and symbol names, not prose
 generalities. Structured output only.`;
 
-const add = (a: Usage, b: Usage): Usage => ({
-  claudeTokens: a.claudeTokens + b.claudeTokens,
-  costUsd: a.costUsd + b.costUsd,
-  externalTokens: a.externalTokens + b.externalTokens,
-});
-
 const explorer = async (cwd: string, prompt: string, schema: object): Promise<Answer> => await askClaude({ cwd, prompt, schema, model: MODEL, agent: "Explore", timeoutMs: TIMEOUT_MS });
 
 /**
@@ -78,7 +73,7 @@ export const reference = async (task: Case, truth: Truth, cwd: string): Promise<
       continue;
     }
 
-    usage = add(usage, result.value.usage);
+    usage = addUsage(usage, result.value.usage);
 
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the CLI enforces the schema
     const { report } = JSON.parse(result.value.text) as { report: string };

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +16,24 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp/lsptest"
 )
+
+// fakeServer is the scripted language server, built once for all tests of the package.
+var fakeServer string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "aidevassist-fakelsp-")
+	if err != nil {
+		panic(err)
+	}
+
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	if fakeServer, err = lsptest.Build(dir); err != nil {
+		panic(err)
+	}
+
+	m.Run()
+}
 
 type logged struct {
 	Method string          `json:"method"`
@@ -33,7 +50,7 @@ func readLog(t *testing.T, path string) []logged {
 
 	var out []logged
 
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		var l logged
 		if json.Unmarshal([]byte(line), &l) == nil {
 			out = append(out, l)
@@ -69,12 +86,10 @@ func startFake(t *testing.T, script map[string]any, mutate func(*lsp.Spec)) (*ls
 	t.Helper()
 
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "a.ts"), []byte("export function é() {}\nconst x = é();\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(root, "a.ts"), "export function é() {}\nconst x = é();\n")
 
 	env, logPath := lsptest.Script(t, script)
-	spec := lsp.Spec{Bin: lsptest.Binary(t), Args: []string{"--stdio"}, Root: root, Env: env, MaxOpenDocs: 8, StopGrace: time.Second}
+	spec := lsp.Spec{Bin: fakeServer, Args: []string{"--stdio"}, Root: root, Env: env, MaxOpenDocs: 8, StopGrace: time.Second}
 
 	if mutate != nil {
 		mutate(&spec)
@@ -206,9 +221,7 @@ func TestUnchangedDocumentIsOpenedOnceChangedOneIsSynced(t *testing.T) {
 		t.Fatalf("%d didOpen for an unchanged file, want 1", n)
 	}
 
-	if err := os.WriteFile(path, []byte("// changed and longer\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(t, path, "// changed and longer\n")
 
 	if _, err := c.Implementation(context.Background(), pos); err != nil {
 		t.Fatal(err)
@@ -225,9 +238,7 @@ func TestOpenDocumentsAreCapped(t *testing.T) {
 
 	for _, name := range []string{"1.ts", "2.ts", "3.ts"} {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		write(t, path, "x\n")
 
 		if _, err := c.Definition(context.Background(), lsp.Position{Path: path}); err != nil {
 			t.Fatal(err)
@@ -320,7 +331,7 @@ func TestNoCallHierarchyItemMeansNoCalls(t *testing.T) {
 
 func TestStartFailures(t *testing.T) {
 	env, _ := lsptest.Script(t, map[string]any{"failInit": true})
-	bin := lsptest.Binary(t)
+	bin := fakeServer
 
 	if _, err := lsp.Start(context.Background(), lsp.Spec{Bin: bin, Root: t.TempDir(), Env: env, StopGrace: time.Second}); err == nil || !strings.Contains(err.Error(), "init failed on purpose") {
 		t.Errorf("failing initialize: err = %v", err)
@@ -370,16 +381,8 @@ func TestStopEndsTheWholeProcessGroup(t *testing.T) {
 
 	c.Stop()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) != nil {
-			return
-		}
-
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	t.Error("the grandchild survived Stop")
+	// The grandchild must not survive Stop.
+	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
 }
 
 func TestRequestsWaitForTheServerToFinishLoadingAfterAFreshOpen(t *testing.T) {
@@ -419,7 +422,7 @@ func TestWaitingForLoadingEndsWithTheContext(t *testing.T) {
 }
 
 func TestStartRunsTheProgramThatTheLocateCommandPrints(t *testing.T) {
-	bin := lsptest.Binary(t)
+	bin := fakeServer
 	root := t.TempDir()
 	seen := filepath.Join(t.TempDir(), "seen")
 	locate := func(script string) lsp.Spec {
@@ -487,15 +490,22 @@ func TestStartEndsALocateCommandWithTheContext(t *testing.T) {
 	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
 }
 
-// The caller's other variables stay out: they could name another npm or Go cache than the daemon's.
-func TestEnvironIsPathHomeAndTheExtraEntries(t *testing.T) {
-	t.Setenv("PATH", "/usr/bin:/bin")
-	t.Setenv("HOME", "/home/tester")
+// The server gets PATH, HOME and the entries of its spec, in this order, and nothing else of the
+// caller: another variable could name another npm or Go cache than the daemon's.
+func TestServerEnvironmentIsPathHomeAndTheSpecsEntries(t *testing.T) {
 	t.Setenv("npm_config_cache", "/elsewhere")
 
-	want := []string{"PATH=/usr/bin:/bin", "HOME=/home/tester", "PATH=/opt/go/bin", "A=b"}
-	if got := lsp.Environ([]string{"PATH=/opt/go/bin", "A=b"}); !slices.Equal(got, want) {
-		t.Errorf("Environ = %q, want %q", got, want)
+	c, _, _ := startFake(t, map[string]any{}, nil)
+
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", c.PID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
+	if len(got) != 4 || got[0] != "PATH="+os.Getenv("PATH") || got[1] != "HOME="+os.Getenv("HOME") ||
+		!strings.HasPrefix(got[2], "FAKE_LSP_SCRIPT=") || !strings.HasPrefix(got[3], "FAKE_LSP_LOG=") {
+		t.Errorf("environment = %q, want PATH, HOME and the two entries of the spec", got)
 	}
 }
 
@@ -507,6 +517,81 @@ func TestOutputReturnsTheLastLine(t *testing.T) {
 	got, err := lsp.Output(context.Background(), lsp.Spec{Bin: "sh", Args: []string{"-c", script}, Env: []string{"EXTRA=x"}})
 	if err != nil || got != "cache= extra=x files=package.json" {
 		t.Errorf("Output = %q, %v", got, err)
+	}
+}
+
+// A locate command that is ended with its context gets the default grace to clean up, as a server does.
+func TestOutputGivesTheCommandTheDefaultGraceToEnd(t *testing.T) {
+	dir := t.TempDir()
+	ready, marker := filepath.Join(dir, "ready"), filepath.Join(dir, "cleaned")
+	script := "trap 'sleep 0.3; echo yes >" + marker + "; exit 0' TERM; echo yes >" + ready + "; sleep 60 & wait"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := lsp.Output(ctx, lsp.Spec{Bin: "sh", Args: []string{"-c", script}})
+		done <- err
+	}()
+
+	// The command is ended once it can tell: its trap is set.
+	waitUntil(t, func() bool {
+		_, err := os.Stat(ready)
+
+		return err == nil
+	})
+	cancel()
+
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Output = %v, want the cancellation", err)
+	}
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the command was killed without a grace: %v", err)
+	}
+}
+
+// A server that no longer reads its input must hold neither a request beyond its context nor Stop.
+func TestServerThatStoppedReadingHoldsNeitherRequestsNorStop(t *testing.T) {
+	c, root, _ := startFake(t, map[string]any{"stallAfterInit": true}, nil)
+
+	// More than a pipe takes: the message cannot be written while the server does not read.
+	big := filepath.Join(root, "big.ts")
+	write(t, big, strings.Repeat("export const x = 1;\n", 20000))
+
+	within := func(what string, limit time.Duration, fn func()) {
+		t.Helper()
+
+		done := make(chan struct{})
+
+		go func() { fn(); close(done) }()
+
+		select {
+		case <-done:
+		case <-time.After(limit):
+			t.Fatalf("%s is held by a server that does not read", what)
+		}
+	}
+
+	for _, path := range []string{big, filepath.Join(root, "a.ts")} {
+		within("a request", 3*time.Second, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+
+			if _, err := c.DocumentSymbols(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("DocumentSymbols(%s) = %v, want the deadline", filepath.Base(path), err)
+			}
+		})
+	}
+
+	within("Stop", 8*time.Second, c.Stop)
+
+	select {
+	case <-c.Done():
+	default:
+		t.Error("Stop left the server running")
 	}
 }
 

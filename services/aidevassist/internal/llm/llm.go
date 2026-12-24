@@ -248,7 +248,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		body = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.URL+path, body) //nolint:gosec // the URL is llm.url from the configuration plus a fixed path
 	if err != nil {
 		return fmt.Errorf("llm: build request: %w", err)
 	}
@@ -261,7 +261,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.client().Do(req)
+	resp, err := c.client().Do(req) //nolint:gosec // the request goes to llm.url from the configuration
 	if err != nil {
 		return fmt.Errorf("llm: %s %s: %w", method, path, scrub(err, token))
 	}
@@ -319,7 +319,7 @@ func reason(data []byte, token string) string {
 		msg = strings.ReplaceAll(msg, token, "<token>")
 	}
 	if len(msg) > 200 {
-		msg = msg[:200]
+		msg = strings.ToValidUTF8(msg[:200], "")
 	}
 
 	return ": " + msg

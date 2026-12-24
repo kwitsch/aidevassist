@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 // GitStamper derives a Stamp from git: the HEAD commit and the modified and untracked files.
@@ -20,26 +23,36 @@ type GitStamper struct{ Bin string }
 
 // Stamp implements Stamper.
 func (g GitStamper) Stamp(ctx context.Context, root string) (Stamp, error) {
-	head, err := g.run(ctx, root, "rev-parse", "HEAD")
-	if err != nil {
-		return Stamp{Key: "nogit"}, nil //nolint:nilerr // not a repository, or no commit yet
+	// --no-show-signature: with log.showSignature git prints the signature check before the format line.
+	commit, logErr := g.run(ctx, root, "log", "-1", "--no-show-signature", "--format=%H %ct")
+	if logErr != nil && !isExit(logErr) {
+		return Stamp{}, fmt.Errorf("git log: %w", logErr)
 	}
+
+	// A git that ran and failed has no HEAD commit to name: the root is no repository, or the
+	// repository has no commit yet. The status tells the two apart.
+	commit = strings.TrimSpace(commit)
+	head, ct, _ := strings.Cut(commit[strings.LastIndexByte(commit, '\n')+1:], " ")
 
 	st := Stamp{}
 
-	if ct, err := g.run(ctx, root, "log", "-1", "--format=%ct"); err == nil {
-		if sec, perr := strconv.ParseInt(strings.TrimSpace(ct), 10, 64); perr == nil {
-			st.Newest = time.Unix(sec, 0)
-		}
+	if sec, perr := strconv.ParseInt(ct, 10, 64); perr == nil {
+		st.Newest = time.Unix(sec, 0)
 	}
 
-	status, err := g.run(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+	// --no-optional-locks: reading the state must not take the lock of the index. Every untracked file
+	// is listed: a new directory as one entry would keep its mtime when a file inside is rewritten.
+	status, err := g.run(ctx, root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
+		if logErr != nil && isExit(err) {
+			return Stamp{Key: "nogit"}, nil
+		}
+
 		return Stamp{}, fmt.Errorf("git status: %w", err)
 	}
 
 	h := sha256.New()
-	h.Write([]byte(strings.TrimSpace(head)))
+	h.Write([]byte(head))
 
 	parts := strings.Split(status, "\x00")
 	for i := 0; i < len(parts); i++ {
@@ -71,15 +84,29 @@ func (g GitStamper) Stamp(ctx context.Context, root string) (Stamp, error) {
 	return st, nil
 }
 
+// run returns what git prints. The error is an *exec.ExitError when git ran and failed, the error
+// of ctx when that ended, and the start error otherwise.
 func (g GitStamper) run(ctx context.Context, root string, args ...string) (string, error) {
 	var out bytes.Buffer
 
 	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", root}, args...)...)
 	cmd.Stdout = &out
+	// PATH and HOME only: GIT_DIR and its like of the daemon's environment must not redirect git.
+	cmd.Env = proc.Env("LC_ALL=C")
 
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
 		return "", err
 	}
 
 	return out.String(), nil
+}
+
+func isExit(err error) bool {
+	_, ok := errors.AsType[*exec.ExitError](err)
+
+	return ok
 }

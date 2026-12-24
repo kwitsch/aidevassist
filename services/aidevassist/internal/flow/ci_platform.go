@@ -10,13 +10,14 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 const (
@@ -142,7 +143,7 @@ func (r ciRepo) call(ctx context.Context, out io.Writer, args ...string) error {
 	// The start of stderr: an older gh prints its long usage text behind the line that matters.
 	var head bytes.Buffer
 
-	cmd := exec.Command(r.bin, append([]string{"api", "--hostname=" + r.host}, args...)...)
+	cmd := proc.Command(ctx, r.bin, append([]string{"api", "--hostname=" + r.host}, args...)...)
 	cmd.Dir = r.dir
 	cmd.Env = append(os.Environ(), "NO_COLOR=1", "CLICOLOR_FORCE=0", "GH_FORCE_TTY=", "GH_PROMPT_DISABLED=1")
 	cmd.Stderr = &output{w: &head, limit: maxStderr}

@@ -276,7 +276,8 @@ func ambiguous(qns ...string) func(map[string]any) (any, error) {
 		var sug []any
 
 		for _, q := range qns {
-			sug = append(sug, map[string]any{"qualified_name": proj + "." + q, "file_path": "internal/" + q[:strings.Index(q, ".")] + ".go"})
+			pkg, _, _ := strings.Cut(q, ".")
+			sug = append(sug, map[string]any{"qualified_name": proj + "." + q, "file_path": "internal/" + pkg + ".go"})
 		}
 
 		return map[string]any{"status": "ambiguous", "suggestions": sug}, nil
@@ -286,7 +287,7 @@ func ambiguous(qns ...string) func(map[string]any) (any, error) {
 func TestAmbiguousNameIsNarrowedByAnchorPath(t *testing.T) {
 	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
 	f.handlers["trace_path"] = ambiguous("a.Resolve", "b.Resolve")
-	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+	f.handlers["get_code_snippet"] = func(_ map[string]any) (any, error) {
 		return map[string]any{"file_path": root + "/x.go", "start_line": 1, "original_end_line": 1}, nil
 	}
 
@@ -307,7 +308,7 @@ func TestAmbiguousNameIsNarrowedByAnchorPath(t *testing.T) {
 func TestAmbiguousNameWithoutAnchorMergesAtMostThreeAndSaysSo(t *testing.T) {
 	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
 	f.handlers["trace_path"] = ambiguous("a.Resolve", "b.Resolve", "c.Resolve", "d.Resolve")
-	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+	f.handlers["get_code_snippet"] = func(_ map[string]any) (any, error) {
 		return map[string]any{"file_path": root + "/x.go", "start_line": 1, "original_end_line": 1}, nil
 	}
 
@@ -607,5 +608,206 @@ func TestContainerNarrowsTheCandidates(t *testing.T) {
 	res, err = svc.Trace(context.Background(), root, req)
 	if err != nil || len(traced) != maxCandidates || len(res.Gaps) != 1 {
 		t.Errorf("traced %v, gaps %v, %v", traced, res.Gaps, err)
+	}
+}
+
+// A lookup that failed is no symbol without a location: the answer would be cut short and kept.
+func TestTraceFailsAndKeepsNothingWhenALocationLookupFails(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+	broken := true
+
+	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+		if broken && strings.HasSuffix(a["qualified_name"].(string), ".Run") {
+			return nil, context.DeadlineExceeded
+		}
+
+		return snippet(a)
+	}
+
+	svc := newService(f, st)
+	req := Request{Name: "x", Dir: Inbound, Depth: 2, Limit: 5}
+
+	if res, err := svc.Trace(context.Background(), root, req); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("res = %+v, err = %v; want the error of the lookup", res, err)
+	}
+
+	broken = false
+
+	res, err := svc.Trace(context.Background(), root, req)
+	if err != nil || res.Cached || len(res.Hits) != 2 || len(res.Gaps) != 0 {
+		t.Fatalf("res = %+v, err = %v; want the whole answer, not a kept short one", res, err)
+	}
+}
+
+// CBM 0.13 answers an unknown symbol of get_code_snippet as plain text, which the transports hand on
+// as an error.
+func TestSymbolsWithoutALocationAreDroppedWithAGap(t *testing.T) {
+	for name, miss := range map[string]func() (any, error){
+		"payload":    func() (any, error) { return map[string]any{"error": "symbol not found. Use search_graph first"}, nil },
+		"plain text": func() (any, error) { return nil, toolError("symbol not found. Use search_graph first") },
+		"no file":    func() (any, error) { return map[string]any{"status": "ambiguous"}, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+			f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+				if strings.HasSuffix(a["qualified_name"].(string), ".Run") {
+					return miss()
+				}
+
+				return snippet(a)
+			}
+
+			res, err := newService(f, st).Trace(context.Background(), root, Request{Name: "x", Dir: Inbound, Depth: 2, Limit: 5})
+			if err != nil || len(res.Hits) != 1 || len(res.Gaps) != 1 || !strings.Contains(res.Gaps[0], "1 graph symbols without a source location") {
+				t.Fatalf("res = %+v, err = %v; want one hit and a gap for the other", res, err)
+			}
+		})
+	}
+}
+
+// Only the texts CBM uses for an unknown symbol mean ErrNotFound.
+func TestOtherNotFoundTextsAreToolFailures(t *testing.T) {
+	for text, want := range map[string]bool{
+		"function not found":                      true,
+		"symbol not found. Use search_graph":      true,
+		"tool not found":                          false,
+		"store file not found":                    false,
+		"project not found or not indexed":        false,
+		"exit status 1: unknown tool: trace_path": false,
+	} {
+		f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+		f.handlers["trace_path"] = func(map[string]any) (any, error) { return map[string]any{"error": text}, nil }
+
+		_, err := newService(f, st).Trace(context.Background(), root, Request{Name: "zzz", Dir: Inbound, Depth: 1, Limit: 5})
+		if err == nil || errors.Is(err, ErrNotFound) != want {
+			t.Errorf("%q: err = %v, ErrNotFound wanted: %v", text, err, want)
+		}
+	}
+}
+
+// A branch switch to an older tip, a stash or a checkout of a file changes the tree and leaves every
+// time older than the index.
+func TestIndexIsRebuiltWhenTheTreeChangesBehindItsTimes(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+	svc := newService(f, st)
+	req := Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5}
+
+	trace := func(wantIndexed int) {
+		t.Helper()
+
+		if _, err := svc.Trace(context.Background(), root, req); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := f.count("index_repository"); got != wantIndexed {
+			t.Fatalf("index_repository calls = %d, want %d", got, wantIndexed)
+		}
+	}
+
+	trace(0) // no record of this process: the times decide
+
+	st.set(Stamp{Key: "k2", Newest: indexedAt.Add(-2 * time.Hour)})
+	trace(1)
+	trace(1)
+
+	// An index that was rebuilt from outside since is judged by its time again.
+	f.handlers["index_status"] = readyStatus(time.Now().Add(time.Hour))
+
+	st.set(Stamp{Key: "k3", Newest: indexedAt.Add(-time.Hour)})
+	trace(1)
+}
+
+func TestTreeChangeBehindTheTimesIsAGapWithoutReindex(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k1", Newest: indexedAt.Add(-time.Hour)}}
+	svc := newService(f, st)
+	svc.Reindex = false
+
+	for _, key := range []string{"k1", "k2", "k2"} {
+		st.set(Stamp{Key: key, Newest: indexedAt.Add(-time.Hour)})
+
+		gap, err := svc.Prepare(context.Background(), root)
+		if err != nil || (gap != "") != (key == "k2") {
+			t.Errorf("%s: gap %q, err %v; want a gap for k2 only", key, gap, err)
+		}
+	}
+}
+
+// With reindexing off the user rebuilds the index; neither the gap nor an answer from the stale index
+// may outlive that.
+func TestStaleGapEndsWhenTheIndexIsRebuiltFromOutside(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(time.Minute)}}
+	svc := newService(f, st)
+	svc.Reindex = false
+	req := Request{Name: "x", Dir: Inbound, Depth: 1, Limit: 5}
+
+	for range 2 {
+		res, err := svc.Trace(context.Background(), root, req)
+		if err != nil || res.Cached || len(res.Gaps) != 1 {
+			t.Fatalf("stale index: res = %+v, err = %v; want an uncached answer with the gap", res, err)
+		}
+	}
+
+	f.handlers["index_status"] = readyStatus(indexedAt.Add(time.Hour))
+
+	res, err := svc.Trace(context.Background(), root, req)
+	if err != nil || res.Cached || len(res.Gaps) != 0 {
+		t.Fatalf("rebuilt index: res = %+v, err = %v; want a new answer without a gap", res, err)
+	}
+
+	if gap, err := svc.Prepare(context.Background(), root); err != nil || gap != "" {
+		t.Fatalf("rebuilt index: gap %q, err %v", gap, err)
+	}
+}
+
+// A call must not wait for another call's reindex longer than its own context allows.
+func TestWaitingForAnotherCallsReindexEndsWithTheContext(t *testing.T) {
+	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(time.Minute)}}
+	started, finish := make(chan struct{}), make(chan struct{})
+
+	f.handlers["index_repository"] = func(map[string]any) (any, error) {
+		close(started)
+		<-finish
+
+		return map[string]any{"project": proj}, nil
+	}
+
+	svc := newService(f, st)
+	first := make(chan error, 1)
+
+	go func() {
+		_, err := svc.Prepare(context.Background(), root)
+		first <- err
+	}()
+
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	second := make(chan error, 1)
+
+	go func() {
+		_, err := svc.Prepare(ctx, root)
+		second <- err
+	}()
+
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want the deadline of the waiting call", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the call waited for the other call's reindex beyond its context")
+	}
+
+	close(finish)
+
+	if err := <-first; err != nil {
+		t.Errorf("the reindexing call: %v", err)
+	}
+
+	// The lock is free again.
+	if _, err := svc.Prepare(context.Background(), root); err != nil {
+		t.Errorf("after the reindex: %v", err)
 	}
 }

@@ -23,8 +23,6 @@ import (
 const maxAdvisors = 2
 
 func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, store projcfg.Trust, audit *obs.Log) *advise.Advisor {
-	ms := func(key string) time.Duration { return time.Duration(cfg.Int(key)) * time.Millisecond }
-
 	external := newLoop(cfg, nil, judge, store, audit)
 	external.Gate.DaemonBackend, external.Gate.Fixed = cfg.String("advise.backend"), true
 	external.LLM.Effort = cfg.String("advise.external.reasoning_effort")
@@ -42,14 +40,14 @@ func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, 
 		Backend:   cfg.String("advise.backend"),
 		MaxCalls:  int(cfg.Int("advise.max_calls")),
 		Subagents: cfg.Bool("advise.subagents"),
-		Timeout:   ms("advise.timeout_ms"),
+		Timeout:   millis(cfg, "advise.timeout_ms"),
 		MaxAdvice: int(cfg.Int("advise.max_advice_bytes")),
 		DiffBytes: int(cfg.Int("advise.brief.diff_bytes")),
 		Model:     cfg.String("advise.claude_p.model"),
 		Effort:    cfg.String("advise.claude_p.effort"),
 		MaxTurns:  int(cfg.Int("advise.claude_p.max_turns")),
 		ConfigDir: cfg.String("advise.full.config_dir"),
-		Settle:    ms("advise.full.settle_ms"),
+		Settle:    millis(cfg, "advise.full.settle_ms"),
 		Claude: &claudep.Runner{
 			Bin:       cfg.String("explore.bin.claude"),
 			BudgetUSD: cfg.Float("advise.claude_p.max_budget_usd"),
@@ -106,9 +104,8 @@ func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
 
 		var root string
 		if root, err = adviseRoot(ctx, state, eff, scope, req.Input); err == nil {
-			r = r.WithContext(egress.WithCaller(ctx, "advise", eff.Home))
 			// The note goes in after the answer was stored, so a stored answer never holds one.
-			out := d.advise(r, state, eff, scope, root, nested, req.Input)
+			out := d.advise(egress.WithCaller(ctx, "advise", eff.Home), state, eff, scope, root, nested, req.Input)
 			d.noteTrust(ctx, scope, eff, &out.Note)
 			writeJSON(w, http.StatusOK, out)
 
@@ -122,14 +119,8 @@ func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
 // adviseRoot returns the working tree of a consult. It adds the data classes of that tree to eff and
 // refuses a call that names a C3 file: every level and backend puts the names into its prompt.
 func adviseRoot(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, in api.AdviseInput) (string, error) {
-	git := projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}
-
-	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, scope, in.Root)
+	root, err := state.root(ctx, eff, scope, in.Root)
 	if err != nil {
-		return "", err
-	}
-
-	if err := projcfg.AddRoot(eff, state.cfg, root); err != nil {
 		return "", err
 	}
 
@@ -140,19 +131,19 @@ func adviseRoot(ctx context.Context, state *loadedConfig, eff *api.EffectiveConf
 	return root, nil
 }
 
-func (d *Daemon) advise(r *http.Request, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, root string, nested bool, in api.AdviseInput) *api.AdviseOutput {
+func (d *Daemon) advise(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, root string, nested bool, in api.AdviseInput) *api.AdviseOutput {
 	session := in.SessionID
 	if session == "" {
 		session = scope.SessionID
 	}
 
-	// Without any session id the connection of the wrapper stands for the session.
+	// Without any session id the process of the wrapper stands for the session, else its connection.
 	key := any(session)
 	if session == "" {
-		key = connOf(r.Context())
+		key = sessionKey(ctx, scope)
 	}
 
-	res := state.advisor.Run(r.Context(), d.advice, advise.Call{Session: key, Nested: nested, Eff: eff, Root: root, In: in})
+	res := state.advisor.Run(ctx, d.advice, advise.Call{Session: key, Nested: nested, Eff: eff, Root: root, In: in})
 	if res.Repeated {
 		return &res.Out
 	}
@@ -161,12 +152,22 @@ func (d *Daemon) advise(r *http.Request, state *loadedConfig, eff *api.Effective
 		path, err := writeOut(eff.CommonDir, "advise", adviceFile(in, res))
 		if err != nil {
 			log.Printf("advise: out file: %v", err)
+
+			// No file holds the rest of cut advice: the answer carries all of it, without the note
+			// about the cut, which Run puts last.
+			if res.Out.Advice != res.Full {
+				res.Out.Advice, res.Out.Notes = res.Full, res.Out.Notes[:len(res.Out.Notes)-1]
+			}
 		} else {
 			res.Out.Path = path
 		}
 	}
 
-	d.advice.Store(in.ToolUseID, res.Out)
+	// Only a finished consult is an answer to repeat. A caller that gave up gets its consult when it
+	// sends the call again, and so does one that met a consult of its session still running.
+	if ctx.Err() == nil && res.Out.Reason != api.AdviseBusy {
+		d.advice.Store(in.ToolUseID, res.Out)
+	}
 
 	entry := adviseEntry{
 		Time: time.Now().UTC().Format(time.RFC3339), Session: session, Root: root, Stage: in.Stage, Mode: state.advisor.Mode,

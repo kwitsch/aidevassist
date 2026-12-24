@@ -10,12 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
@@ -50,18 +51,18 @@ func gitWithout(ctx context.Context, root, stdin, key string, args ...string) (s
 	defer cancel()
 
 	global := []string{"-C", root, "--no-optional-locks"}
+	env := gitEnv()
+
 	// Only a merge runs the hooks of the repository, as when an agent merges; taking it back does not.
-	if args[0] != "merge" || slices.Contains(args, "--abort") {
+	// The hooks read text in the locale of the session.
+	if args[0] == "merge" && !slices.Contains(args, "--abort") {
+		env = hookEnv()
+	} else {
 		global = append(global, "-c", "core.hooksPath=/dev/null")
 	}
 
-	env := gitEnv()
-	// The hooks of a merge read text in the locale of the session.
-	if args[0] == "merge" && !slices.Contains(args, "--abort") {
-		env = hookEnv()
-	}
-
-	// restore is the only subcommand that takes a list of paths; check-ignore refuses the option.
+	// restore is the only subcommand that takes a list of paths. ls-files marks its one path as literal
+	// itself, and check-ignore refuses the option.
 	if args[0] == "restore" {
 		global = append(global, "--literal-pathspecs")
 
@@ -205,12 +206,26 @@ func sessionEnv(keep func(name string) bool) []string {
 
 // exitCode returns the exit code err carries, or -1 when the program did not end by itself.
 func exitCode(err error) int {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exit.ExitCode()
 	}
 
 	return -1
+}
+
+// gitSays runs a git command that answers with its exit code: 0 is yes, 1 is no. Any other answer
+// is an error.
+func gitSays(ctx context.Context, root string, args ...string) (bool, error) {
+	_, err := git(ctx, root, "", args...)
+
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	default:
+		return false, err
+	}
 }
 
 func splitNul(out string) []string {
@@ -324,18 +339,20 @@ func resolvePath(path string) string {
 }
 
 // ignored reports whether git ignores the absolute path below root. A path that names a directory
-// that does not exist yet ends in "/". Any answer of git but yes and no is an error.
+// that does not exist yet ends in "/".
 func ignored(ctx context.Context, root, path string) (bool, error) {
-	_, err := git(ctx, root, "", "check-ignore", "-q", "--", path)
+	return gitSays(ctx, root, "check-ignore", "-q", "--", path)
+}
 
-	switch {
-	case err == nil:
-		return true, nil
-	case exitCode(err) == 1:
-		return false, nil
-	default:
-		return false, err
+// toplevel is the root of the checkout that contains dir. A lookup that was cut off looks like a
+// missing repository, so the end of ctx is reported in its place.
+func toplevel(ctx context.Context, dir string) (string, error) {
+	root, err := projcfg.ExecGit{Bin: "git"}.Toplevel(ctx, dir)
+	if ctx.Err() != nil {
+		return "", errInterrupted
 	}
+
+	return root, err
 }
 
 // tree brings the checkout back to its clean start after a command.
@@ -348,6 +365,45 @@ type tree struct {
 	open     *[3]string      // contents of the stateFiles at the start
 	restored map[string]bool // tracked files restored so far
 	stray    map[string]bool // new files moved so far
+}
+
+// start records the commit and the branch of the checkout a run starts on: a clean one that has
+// branch checked out. The problem says why the checkout is not that.
+func (t *tree) start(ctx context.Context, lookup projcfg.ExecGit, branch string) (problem string, err error) {
+	head, err := lookup.Head(ctx, t.root)
+
+	switch {
+	case ctx.Err() != nil: // a lookup that the end of ctx cut off is an interruption, whatever git said
+		return "", errInterrupted
+	case err != nil:
+		return "", err
+	case head == "":
+		return "the repository has no commit", nil
+	}
+
+	t.head = head
+
+	current, err := currentBranch(ctx, t.root)
+
+	switch {
+	case err != nil:
+		return "", err
+	case current != branch:
+		return wrongBranch(current, branch), nil
+	}
+
+	t.branch = current
+
+	changes, err := status(ctx, t.root)
+
+	switch {
+	case err != nil:
+		return "", err
+	case len(changes) > 0:
+		return notClean(changes), nil
+	}
+
+	return "", nil
 }
 
 // clean restores the tracked files a command changed and moves the new files git does not ignore to
@@ -569,7 +625,8 @@ func vanished(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// move moves one untracked entry to the stray directory and replaces an earlier one of that name.
+// move moves one untracked entry to the stray directory and replaces an earlier one of that name. It
+// removes the directories of the checkout that the entry leaves empty.
 func (t *tree) move(ctx context.Context, path string) error {
 	name := strings.TrimSuffix(path, "/")
 	from, to := filepath.Join(t.root, name), filepath.Join(t.strayDir, name)
@@ -603,10 +660,21 @@ func (t *tree) move(ctx context.Context, path string) error {
 
 	err := os.Rename(from, to)
 	if errors.Is(err, syscall.EXDEV) {
-		return moveAcross(ctx, from, to)
+		err = moveAcross(ctx, from, to)
 	}
 
-	return err
+	if err != nil {
+		return err
+	}
+
+	// git lists no directory: one that is empty now would be left, in the way of the next command.
+	// The first one that holds something else ends the way up.
+	dir := filepath.Dir(name)
+	for dir != "." && os.Remove(filepath.Join(t.root, dir)) == nil {
+		dir = filepath.Dir(dir)
+	}
+
+	return nil
 }
 
 // moveAcross moves a file, link or directory to another file system.
@@ -647,95 +715,21 @@ func changedLines(ctx context.Context, root, base, head string) (map[string][]in
 		return nil, err
 	}
 
-	return parseChangedLines(out)
-}
-
-var hunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
-
-// parseChangedLines follows the counts of each hunk header, so that a changed line is never read as
-// a header.
-func parseChangedLines(diff string) (map[string][]int, error) {
-	var (
-		lines                = map[string][]int{}
-		file                 string
-		removed, added, next int // left in the current hunk, and the number of the next added line
-	)
-
-	for text := range strings.SplitSeq(diff, "\n") {
-		if removed > 0 || added > 0 {
-			switch {
-			case added > 0 && strings.HasPrefix(text, "+"):
-				lines[file] = append(lines[file], next)
-				next++
-				added--
-			case removed > 0 && strings.HasPrefix(text, "-"):
-				removed--
-			case strings.HasPrefix(text, `\`): // no line break at the end of the file
-			default:
-				return nil, fmt.Errorf("git diff: unexpected line in a hunk of %q", file)
-			}
-
-			continue
-		}
-
-		switch {
-		case strings.HasPrefix(text, "+++ "):
-			name, err := diffName(strings.TrimPrefix(text, "+++ "))
-			if err != nil {
-				return nil, err
-			}
-
-			file = name
-		case strings.HasPrefix(text, "@@ "):
-			var err error
-			if removed, next, added, err = hunkCounts(text); err != nil || file == "" {
-				return nil, fmt.Errorf("git diff: unexpected hunk header %q", text)
-			}
-		}
+	files, _, err := projcfg.ParseDiff(strings.NewReader(out))
+	if err != nil {
+		return nil, fmt.Errorf("git diff: %w", err)
 	}
 
-	if removed > 0 || added > 0 {
-		return nil, fmt.Errorf("git diff: the last hunk of %q is incomplete", file)
+	lines := map[string][]int{}
+
+	for _, f := range files {
+		for _, r := range f.Lines {
+			// A range of removed lines only is empty.
+			for n := r.First; n <= r.Last; n++ {
+				lines[f.Path] = append(lines[f.Path], n)
+			}
+		}
 	}
 
 	return lines, nil
-}
-
-// diffName reads the name of a file header. git quotes special characters as Go does, and ends a
-// name that contains a space with a tab.
-func diffName(text string) (string, error) {
-	name := strings.TrimSuffix(text, "\t")
-
-	if strings.HasPrefix(name, `"`) {
-		unquoted, err := strconv.Unquote(name)
-		if err != nil {
-			return "", fmt.Errorf("git diff: unreadable file name %s", name)
-		}
-
-		name = unquoted
-	}
-
-	return strings.TrimPrefix(name, "b/"), nil
-}
-
-func hunkCounts(text string) (removed, start, added int, err error) {
-	m := hunkHeader.FindStringSubmatch(text)
-	if m == nil {
-		return 0, 0, 0, errors.New("no hunk header")
-	}
-
-	count := func(s string) int {
-		if s == "" {
-			return 1 // git leaves out a count of one
-		}
-
-		n, atoiErr := strconv.Atoi(s)
-		err = errors.Join(err, atoiErr)
-
-		return n
-	}
-
-	removed, start, added = count(m[1]), count(m[2]), count(m[3])
-
-	return removed, start, added, err
 }

@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -29,19 +27,6 @@ END { printf "}}}" }
 '
 `
 
-func fakeDecideClaude(t *testing.T) (bin, log string) {
-	t.Helper()
-
-	dir := t.TempDir()
-	bin, log = filepath.Join(dir, "claude"), filepath.Join(dir, "log")
-
-	if err := os.WriteFile(bin, []byte(strings.ReplaceAll(decideScript, "LOG", log)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	return bin, log
-}
-
 // decideConfig selects the claude_p backend with a generous decision deadline, so a slow CI
 // machine under -race does not time out the stand-in.
 func decideConfig(url, bin string) string {
@@ -49,15 +34,12 @@ func decideConfig(url, bin string) string {
 }
 
 func TestExploreDecidesThroughClaude(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := fakeD1(t)
 
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
+	bin, logf := scriptedClaude(t, decideScript)
+	in := start(t, decideConfig(url, bin))
 
-	bin, logf := fakeDecideClaude(t)
-	in := start(t, decideConfig(srv.URL, bin))
-
-	l := exploreOK(t, in, request(d1Repo(t), "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+	l := exploreOK(t, in, request(d1Repo(t), "", textLensOf("n", "needle"))).Lenses[0]
 
 	if !l.Filtered || len(l.Evidence) != 1 || l.Evidence[0].Path != "keep.txt" || l.Evidence[0].P != 0.9994 {
 		t.Fatalf("lens = %+v, want only keep.txt with p 0.9994", l)
@@ -79,14 +61,11 @@ func TestExploreDecidesThroughClaude(t *testing.T) {
 }
 
 func TestExploreDecisionChildStartsNoClaude(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := fakeD1(t)
 
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
-
-	bin, logf := fakeDecideClaude(t)
-	in := start(t, decideConfig(srv.URL, bin))
-	req := request(d1Repo(t), "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	bin, logf := scriptedClaude(t, decideScript)
+	in := start(t, decideConfig(url, bin))
+	req := request(d1Repo(t), "", textLensOf("n", "needle"))
 	req.Scope.DecideChild = true
 
 	l := exploreOK(t, in, req).Lenses[0]

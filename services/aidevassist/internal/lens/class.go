@@ -19,7 +19,7 @@ func namedSecret(p Params, l api.Lens) string {
 	name, ok := "", false
 
 	switch {
-	case resolve(l) == api.KindOutline:
+	case Resolve(l) == api.KindOutline:
 		name, ok = anchor.OutlineFile(l)
 	case l.At != nil:
 		name, ok = l.At.Path, true

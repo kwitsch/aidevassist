@@ -10,16 +10,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
-// fakeD1 speaks the System One wire format and scores a hit 0.05 when its text names a path that contains "noise", else 0.9.
-func fakeD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
+// fakeD1 speaks the System One wire format and scores a hit 0.05 when its text names a path that
+// contains "noise", else 0.9. It returns the endpoint's URL and the number of requests it got.
+func fakeD1(t *testing.T) (url string, calls *atomic.Int32) {
 	t.Helper()
 
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	calls = &atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 
 		var req struct {
@@ -50,6 +51,29 @@ func fakeD1(t *testing.T, calls *atomic.Int32) *httptest.Server {
 
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "answers": answers})
 	}))
+	t.Cleanup(srv.Close)
+
+	return srv.URL, calls
+}
+
+// answerNoul answers every question of a decision request with the probability p.
+func answerNoul(w http.ResponseWriter, model string, questions map[string]json.RawMessage, p float64) {
+	answers := map[string]any{}
+	for id := range questions {
+		answers[id] = map[string]any{"type": "noul", "noul": p}
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]any{"model": model, "answers": answers})
+}
+
+// answerEmbeddings answers an embeddings request with one vector for each of its inputs.
+func answerEmbeddings(w http.ResponseWriter, inputs []string) {
+	data := []any{}
+	for i := range inputs {
+		data = append(data, map[string]any{"index": i, "embedding": []float64{1}})
+	}
+
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
 func d1Repo(t *testing.T) string {
@@ -64,15 +88,12 @@ func d1Repo(t *testing.T) string {
 }
 
 func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := fakeD1(t)
 
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := d1Repo(t)
 
-	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+	l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]
 
 	if !l.Filtered {
 		t.Fatalf("lens = %+v, want filtered", l)
@@ -94,7 +115,7 @@ func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
 
 	// The second call is answered from the verdict cache.
 	before := calls.Load()
-	exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"}))
+	exploreOK(t, in, request(repo, "", textLensOf("n", "needle")))
 
 	if calls.Load() != before {
 		t.Errorf("%d new d1 requests, want none (verdict cache)", calls.Load()-before)
@@ -107,15 +128,12 @@ func TestExploreFiltersTextHitsThroughD1(t *testing.T) {
 }
 
 func TestVerdictCacheLookupsReachTheJournalAndSurviveAReload(t *testing.T) {
-	var calls atomic.Int32
+	url, _ := fakeD1(t)
 
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
-
-	conf := func(model string) string { return fmt.Sprintf("[decide]\nurl = %q\nmodel = %q\n", srv.URL, model) }
+	conf := func(model string) string { return fmt.Sprintf("[decide]\nurl = %q\nmodel = %q\n", url, model) }
 
 	in := start(t, conf("model-one"))
-	req := request(d1Repo(t), "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req := request(d1Repo(t), "", textLensOf("n", "needle"))
 
 	wantD1 := func(when string, want api.D1Stats) {
 		t.Helper()
@@ -147,20 +165,7 @@ func TestVerdictCacheLookupsReachTheJournalAndSurviveAReload(t *testing.T) {
 	writeFile(t, in.configPath, withoutRealBinaries(conf("model-two")))
 	in.reload <- struct{}{}
 
-	model := func() any {
-		var eff api.EffectiveConfig
-
-		in.get(t, "/v1/config", nil, &eff)
-		e, _ := eff.Entry("decide.model")
-
-		return e.Value
-	}
-
-	for deadline := time.Now().Add(3 * time.Second); model() != "model-two"; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("decide.model = %v, want model-two after the reload", model())
-		}
-	}
+	in.waitConfig(t, "decide.model", "model-two")
 
 	wantD1("after the reload", api.D1Stats{Requests: 1, Hits: 2, Misses: 2})
 
@@ -173,7 +178,7 @@ func TestExploreWorksWithoutD1(t *testing.T) {
 	in := start(t, "[decide]\nurl = \"http://127.0.0.1:1\"\ntimeout_ms = 200\n")
 	repo := d1Repo(t)
 
-	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+	l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]
 
 	if l.Status != api.LensResolved || len(l.Evidence) != 2 || l.Filtered {
 		t.Fatalf("lens = %+v, want both hits unfiltered", l)
@@ -190,7 +195,7 @@ func TestExploreTokenBudgetFromTheCall(t *testing.T) {
 	writeFile(t, filepath.Join(repo, "many.txt"), strings.Repeat("needle\n", 20))
 	git(t, repo, "add", ".")
 
-	req := request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req := request(repo, "", textLensOf("n", "needle"))
 	req.Input.Budget = &api.Budget{TokensPerLens: 60}
 
 	l := exploreOK(t, in, req).Lenses[0]
@@ -223,14 +228,11 @@ func TestExploreRespectsLensesPerCall(t *testing.T) {
 }
 
 func TestJournalRecordsFilteredWithoutText(t *testing.T) {
-	var calls atomic.Int32
+	url, _ := fakeD1(t)
 
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := d1Repo(t)
-	req := request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req := request(repo, "", textLensOf("n", "needle"))
 	req.Input.Task = "confidential-task-words"
 	exploreOK(t, in, req)
 
@@ -262,20 +264,14 @@ func TestExploreSendsTheConfiguredDecideModel(t *testing.T) {
 
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		model.Store(req.Model)
-
-		answers := map[string]any{}
-		for id := range req.Questions {
-			answers[id] = map[string]any{"type": "noul", "noul": 0.9}
-		}
-
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "fake", "answers": answers})
+		answerNoul(w, "fake", req.Questions, 0.9)
 	}))
 	defer srv.Close()
 
 	in := start(t, fmt.Sprintf("[decide]\nurl = %q\nmodel = \"jev-preview\"\n", srv.URL))
 	repo := d1Repo(t)
 
-	l := exploreOK(t, in, request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})).Lenses[0]
+	l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]
 	if !l.Filtered {
 		t.Fatalf("lens = %+v, want filtered", l)
 	}
@@ -286,13 +282,10 @@ func TestExploreSendsTheConfiguredDecideModel(t *testing.T) {
 }
 
 func TestExploreRefusesDecisionsOfADecisionChild(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := fakeD1(t)
 
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
-	req := request(d1Repo(t), "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	in := start(t, d1Config(url))
+	req := request(d1Repo(t), "", textLensOf("n", "needle"))
 	req.Scope.DecideChild = true
 
 	l := exploreOK(t, in, req).Lenses[0]

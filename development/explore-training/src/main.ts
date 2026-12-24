@@ -61,7 +61,7 @@ const measure = async (arm: string, context: Context, dump?: string): Promise<Ro
     caseId: context.task.id,
     split: context.task.split,
     run: context.run,
-    score: score(context.truth, { ...result, ms: 0 }),
+    score: score(context.truth, result),
     usage: result.usage,
     ms: Date.now() - start,
     files: result.found.files.toSorted(),
@@ -105,7 +105,7 @@ export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>)
     caseId,
     split,
     run: Number(run),
-    score: score({ ...truth, tracked: [] }, { found, usage: NO_USAGE, ms: 0 }),
+    score: score({ ...truth, tracked: [] }, { found }),
     usage: NO_USAGE,
     ms: 0,
     files: found.files.toSorted(),
@@ -174,14 +174,40 @@ interface Flags {
   dump?: string;
 }
 
-const runArms = async (flags: Flags): Promise<void> => {
+const SPLITS = ["train", "holdout", "all"];
+
+const count = (name: string, value: string): number => {
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new Error(`--${name} needs a whole number of at least 1, got "${value}"\n${USAGE}`);
+  }
+
+  return Number(value);
+};
+
+/** The checked flags of a run. A wrong one is a usage error before anything is started or written. */
+export const runPlan = (flags: Pick<Flags, "arm" | "split" | "runs" | "jobs">): { arms: Array<string>; split: string; runs: number; jobs: number } => {
   const arms = required("arm", flags.arm).split(",");
+  const unknown = arms.filter((arm) => !Object.hasOwn(ARMS, arm));
+
+  if (unknown.length > 0) {
+    throw new Error(`unknown arm ${unknown.join(", ")}\n${USAGE}`);
+  }
+
+  if (!SPLITS.includes(flags.split)) {
+    throw new Error(`--split needs one of ${SPLITS.join(", ")}, got "${flags.split}"\n${USAGE}`);
+  }
+
+  return { arms, split: flags.split, runs: count("runs", flags.runs), jobs: count("jobs", flags.jobs) };
+};
+
+const runArms = async (flags: Flags): Promise<void> => {
+  const { arms, split, runs, jobs: size } = runPlan(flags);
   const work = path.resolve(required("work", flags.work));
   const out = path.resolve(required("out", flags.out));
   const git = gitIn(gitIn(home)("rev-parse", "--show-toplevel").trim());
   const truths = new Map(readCases().map((task) => [task, readTruth(git, task)]));
   const ids = flags.cases?.split(",");
-  const chosen = [...truths].filter(([task]) => (flags.split === "all" || task.split === flags.split) && (ids === undefined || ids.includes(task.id)));
+  const chosen = [...truths].filter(([task]) => (split === "all" || task.split === split) && (ids === undefined || ids.includes(task.id)));
   const candidate = readCandidate(path.resolve(flags.candidate ?? path.join(home, "candidate.json")));
 
   const rows: Array<Row> = [];
@@ -208,12 +234,12 @@ const runArms = async (flags: Flags): Promise<void> => {
   const daemon = await Daemon.start(path.resolve(required("bin", flags.bin)), work, candidate.config, arms.includes("replay") ? candidate.replay : undefined);
 
   try {
-    const planned = arms.flatMap((arm) => Array.from({ length: Number(flags.runs) }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => ({ arm, run, task, truth }))));
+    const planned = arms.flatMap((arm) => Array.from({ length: runs }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => ({ arm, run, task, truth }))));
     let started = 0;
 
     const jobs = inTurn(planned, ({ task }) => (arms.includes("replay") ? task.id : String(started += 1)), async ({ arm, run, task, truth }) => save(await measure(arm, { task, truth, run, daemon, candidate, cwd: checkout(home, work, task), frequent: frequentFiles(task, truths) }, dump)));
 
-    await pool(jobs, Number(flags.jobs));
+    await pool(jobs, size);
 
     rows.sort((a, b) => arms.indexOf(a.arm) - arms.indexOf(b.arm) || a.run - b.run || a.caseId.localeCompare(b.caseId));
 

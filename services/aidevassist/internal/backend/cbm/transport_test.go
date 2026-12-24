@@ -3,11 +3,13 @@ package cbm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -17,8 +19,19 @@ import (
 
 // The test binary doubles as a fake CBM: with CBM_FAKE set it serves MCP on stdio.
 func TestMain(m *testing.M) {
-	if os.Getenv("CBM_FAKE") == "1" {
+	switch os.Getenv("CBM_FAKE") {
+	case "1":
 		runFake()
+
+		return
+	case "slow":
+		time.Sleep(400 * time.Millisecond)
+		runFake()
+
+		return
+	case "hang":
+		// A frontend that never answers the handshake.
+		time.Sleep(time.Minute)
 
 		return
 	}
@@ -47,7 +60,26 @@ func runFake() {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: `{"error":"project not found or not indexed"}`}}}, nil, nil
 	})
 
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_code_snippet"}, func(context.Context, *mcp.CallToolRequest, echoArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "symbol not found. Use search_graph first"}}}, nil, nil
+	})
+
+	// garbage breaks the protocol; the process then outlives its session.
+	var lingers atomic.Bool
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "garbage"}, func(context.Context, *mcp.CallToolRequest, echoArgs) (*mcp.CallToolResult, any, error) {
+		lingers.Store(true)
+
+		_, _ = os.Stdout.WriteString("this line is no JSON\n")
+
+		return &mcp.CallToolResult{}, nil, nil
+	})
+
 	_ = srv.Run(context.Background(), &mcp.StdioTransport{})
+
+	if lingers.Load() {
+		time.Sleep(time.Minute)
+	}
 }
 
 func fakeEnv(t *testing.T) {
@@ -94,7 +126,7 @@ func TestFrontendRunsInRootAndIsSharedPerRoot(t *testing.T) {
 	}
 
 	cwd, pid1 := whoami(t, ca)
-	if real, _ := filepath.EvalSymlinks(a); cwd != real && cwd != a {
+	if resolved, _ := filepath.EvalSymlinks(a); cwd != resolved && cwd != a {
 		t.Fatalf("cwd = %q, want %q", cwd, a)
 	}
 
@@ -336,7 +368,238 @@ func TestCLICallerReportsPlainFailure(t *testing.T) {
 	}
 }
 
-func git(t *testing.T, dir string, args ...string) string {
+// CBM 0.13 reports an unknown symbol of get_code_snippet as plain text, through both transports.
+func TestPlainTextToolErrorReachesTheServiceForBothTransports(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "cbm")
+
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'symbol not found. Use search_graph first' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	front, rel, err := newFrontends(t, time.Minute).Open(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel()
+
+	for name, c := range map[string]Caller{"mcp": front, "cli": &CLI{Bin: bin}} {
+		if err := (&Service{}).call(context.Background(), c, "get_code_snippet", nil, nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: err = %v, want ErrNotFound", name, err)
+		}
+	}
+}
+
+// A descendant of the tool that keeps the pipes open must not hold the call back.
+func TestCLICallerDoesNotWaitForDescendantsThatKeepThePipes(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "cbm")
+
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 6 &\necho '{\"ok\":true}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	type answer struct {
+		raw json.RawMessage
+		err error
+	}
+
+	done := make(chan answer, 1)
+
+	go func() {
+		raw, err := (&CLI{Bin: bin}).Call(context.Background(), "index_status", nil)
+		done <- answer{raw, err}
+	}()
+
+	select {
+	case a := <-done:
+		if a.err != nil || string(a.raw) != `{"ok":true}` {
+			t.Errorf("raw = %s, err = %v; want the answer of the tool that exited cleanly", a.raw, a.err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Error("the call waited for a descendant of the tool")
+	}
+}
+
+// The status and the other roots must not wait for a frontend that is starting, and a call waiting
+// for that start gives up with its own context.
+func TestStartingFrontendBlocksNeitherTheStatusNorWaiters(t *testing.T) {
+	t.Setenv("CBM_FAKE", "hang")
+
+	f := &Frontends{Bin: os.Args[0], StopGrace: time.Second}
+	t.Cleanup(f.Close)
+
+	root := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+
+	defer cancel()
+
+	starter := make(chan error, 1)
+
+	go func() {
+		_, _, err := f.Open(ctx, root)
+		starter <- err
+	}()
+
+	within := func(what string, fn func()) {
+		t.Helper()
+
+		done := make(chan struct{})
+
+		go func() { fn(); close(done) }()
+
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Errorf("%s waited for the start of a frontend", what)
+		}
+	}
+
+	// Count names the starting frontend, so that the daemon does not exit under it.
+	for deadline := time.Now().Add(time.Second); f.Count() != 1 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	within("Count", func() {
+		if got := f.Count(); got != 1 {
+			t.Errorf("Count = %d, want the starting frontend", got)
+		}
+	})
+	within("Snapshot", func() {
+		if got := f.Snapshot(); len(got) != 0 {
+			t.Errorf("Snapshot = %+v, want no frontend that has no process yet", got)
+		}
+	})
+	within("a second Open", func() {
+		short, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer stop()
+
+		if _, _, err := f.Open(short, root); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("waiting Open: err = %v, want its own deadline", err)
+		}
+	})
+
+	if err := <-starter; err == nil {
+		t.Error("the handshake with a silent frontend must fail")
+	}
+
+	if f.Count() != 0 {
+		t.Errorf("Count = %d after the failed start", f.Count())
+	}
+}
+
+func TestConcurrentOpensShareOneFrontend(t *testing.T) {
+	f := newFrontends(t, time.Minute)
+	root := t.TempDir()
+	pids := make(chan int, 6)
+
+	for range cap(pids) {
+		go func() {
+			var who struct{ Pid int }
+
+			c, rel, err := f.Open(context.Background(), root)
+			if err == nil {
+				defer rel()
+
+				var raw json.RawMessage
+				if raw, err = c.Call(context.Background(), "whoami", nil); err == nil {
+					err = json.Unmarshal(raw, &who)
+				}
+			}
+
+			if err != nil {
+				t.Error(err)
+			}
+
+			pids <- who.Pid
+		}()
+	}
+
+	first := <-pids
+	for range cap(pids) - 1 {
+		if pid := <-pids; pid != first {
+			t.Errorf("pids %d and %d, want one frontend", first, pid)
+		}
+	}
+
+	if f.Count() != 1 {
+		t.Errorf("Count = %d, want 1", f.Count())
+	}
+}
+
+// The start runs with the context of the call that began it; a call that waited for it must not fail
+// with that context.
+func TestWaiterStartsTheFrontendItselfWhenTheStarterGaveUp(t *testing.T) {
+	t.Setenv("CBM_FAKE", "slow")
+
+	f := &Frontends{Bin: os.Args[0], StopGrace: time.Second}
+	t.Cleanup(f.Close)
+
+	root := t.TempDir()
+	short, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+
+	defer cancel()
+
+	starter := make(chan error, 1)
+
+	go func() {
+		_, _, err := f.Open(short, root)
+		starter <- err
+	}()
+
+	for deadline := time.Now().Add(time.Second); f.Count() != 1 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+
+	c, rel, err := f.Open(context.Background(), root)
+	if err != nil {
+		t.Fatalf("waiting Open: %v", err)
+	}
+	defer rel()
+
+	whoami(t, c)
+
+	if err := <-starter; err == nil {
+		t.Error("the starter's deadline is shorter than the start")
+	}
+}
+
+// A line on stdout that is no JSON ends the MCP session; the process goes on and answers nobody.
+func TestFrontendWhoseSessionEndedIsStoppedAndReplaced(t *testing.T) {
+	f := newFrontends(t, time.Minute)
+	root := t.TempDir()
+
+	c, rel, err := f.Open(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, pid := whoami(t, c)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, _ = c.Call(ctx, "garbage", nil)
+
+	cancel()
+	rel()
+
+	waitGone(t, pid)
+
+	c2, rel2, err := f.Open(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel2()
+
+	if _, pid2 := whoami(t, c2); pid2 == pid {
+		t.Fatalf("the frontend %d with the ended session was handed out again", pid)
+	}
+
+	if f.Count() != 1 {
+		t.Errorf("Count = %d, want the new frontend only", f.Count())
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
@@ -345,8 +608,6 @@ func git(t *testing.T, dir string, args ...string) string {
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
-
-	return string(out)
 }
 
 func TestGitStampTracksHeadAndDirtyFiles(t *testing.T) {

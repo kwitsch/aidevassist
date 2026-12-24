@@ -266,7 +266,11 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
-func (f *fixture) claudeRan(t *testing.T) bool { return exists(t, filepath.Join(f.claudeDir, "log")) }
+func (f *fixture) claudeRan(t *testing.T) bool {
+	t.Helper()
+
+	return exists(t, filepath.Join(f.claudeDir, "log"))
+}
 
 // claudeRuns counts the claude children that started.
 func (f *fixture) claudeRuns(t *testing.T) int {
@@ -296,6 +300,8 @@ func (f *fixture) claudeStdin(t *testing.T) string {
 }
 
 func (f *fixture) gitleaksRan(t *testing.T) bool {
+	t.Helper()
+
 	return exists(t, filepath.Join(f.gitleaksDir, "stdin"))
 }
 
@@ -546,13 +552,7 @@ func TestLoopRunExternalWithoutModelRoutesToClaude(t *testing.T) {
 	res := f.runExternal(t, summarizeReq)
 	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "no_model"})
 
-	if exists(t, f.audit) || f.gitleaksRan(t) {
-		t.Error("a call without a model ran the egress checks")
-	}
-
-	if _, _, hits := f.llm.last(); hits != 0 || f.claudeRan(t) {
-		t.Errorf("a call without a model reached llm.url (%d) or claude", hits)
-	}
+	f.untouched(t)
 }
 
 func TestLoopRunExternalJudgeRejectFallsBackOnce(t *testing.T) {
@@ -772,17 +772,7 @@ func TestLoopRunSubagentClaudePRoutesWithoutAChild(t *testing.T) {
 		t.Errorf("Run = %+v, want %+v", *res, want)
 	}
 
-	if f.claudeRan(t) {
-		t.Error("a subagent call started claude")
-	}
-
-	if _, _, hits := f.llm.last(); hits != 0 {
-		t.Errorf("llm.url got %d requests", hits)
-	}
-
-	if exists(t, f.audit) || f.gitleaksRan(t) {
-		t.Error("a claude_p subagent call ran egress checks")
-	}
+	f.untouched(t)
 }
 
 func TestLoopRunSubagentExternalAcceptReturnsTheAnswer(t *testing.T) {

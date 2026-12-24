@@ -659,13 +659,15 @@ func TestImpactOfADiffNamesEveryEvidenceCut(t *testing.T) {
 
 		got, _ := diffEnv(&fakeGraph{byName: map[string]graphAnswer{"One": c.one, "Two": c.two}}, twoOutlined(root), search).Run(context.Background(), p, diffLens)
 
-		cut := ""
+		var cuts strings.Builder
 
 		for _, gap := range got.Gaps {
 			if strings.HasPrefix(gap, "showing ") {
-				cut += gap
+				cuts.WriteString(gap)
 			}
 		}
+
+		cut := cuts.String()
 
 		if cut != c.gap || got.Truncated != (c.gap != "") || (got.Next == "refine") != (c.gap != "") {
 			t.Errorf("%s: result %+v, want the gap %q", c.name, got, c.gap)
@@ -860,5 +862,14 @@ func TestImpactOfADiffCountsEveryGraphLookup(t *testing.T) {
 				t.Errorf("stats = %+v, want %d graph hits and %d graph misses", st, c.hits, c.misses)
 			}
 		})
+	}
+}
+
+// The file type follows from the extension in any case, as for the declaration patterns.
+func TestHasDeclarationsIgnoresTheCaseOfTheExtension(t *testing.T) {
+	for rel, want := range map[string]bool{"a.py": true, "A.PY": true, "stubs/B.Pyi": true, "T.BATS": true, "a.go": true, "NOTES.MD": false, "py": false} {
+		if got := hasDeclarations(rel); got != want {
+			t.Errorf("hasDeclarations(%q) = %v, want %v", rel, got, want)
+		}
 	}
 }

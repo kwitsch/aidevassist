@@ -55,13 +55,14 @@ func (g *fakeGit) Changes(_ context.Context, _ string, exclude []string) (string
 }
 
 type fakeExternal struct {
-	got loop.Request
-	out api.LoopOutput
-	err error
+	got  loop.Request
+	home string
+	out  api.LoopOutput
+	err  error
 }
 
-func (f *fakeExternal) Run(_ context.Context, _ *api.EffectiveConfig, req loop.Request) (*api.LoopOutput, error) {
-	f.got = req
+func (f *fakeExternal) Run(_ context.Context, eff *api.EffectiveConfig, req loop.Request) (*api.LoopOutput, error) {
+	f.got, f.home = req, eff.Home
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -480,5 +481,76 @@ func TestTheDiffLeavesOutWhatTheReviewerMayNotSee(t *testing.T) {
 
 	if !strings.Contains(r.got[0].Input, "git diff HEAD (without files of class C3):\n") || !slices.Equal(r.got[0].Deny, []string{"secrets"}) {
 		t.Errorf("consult = %+v", r.got[0])
+	}
+}
+
+// The loop and the egress gate read the named files below the home of the configuration they get,
+// so an external consult on another working tree must hand them that tree.
+func TestExternalConsultReadsTheFilesOfTheRoot(t *testing.T) {
+	e := &fakeExternal{out: api.LoopOutput{Text: "VERDICT: proceed\nfine", Model: "big"}}
+	a := advisor(&fakeReviewer{})
+	a.Backend, a.External = backendExternal, e
+
+	c := call(func(c *Call) {
+		c.In.Files = []string{"a.go"}
+		c.Eff.CommonDir, c.Eff.FileSHA256 = "/home/.git", "abc"
+		c.Eff.Entries = []api.ConfigEntry{{Key: "data_classes.c3", Value: []string{"secrets"}}}
+	})
+
+	if out := a.Run(context.Background(), NewSessions(), c).Out; out.Status != api.AdviseOK {
+		t.Fatalf("out = %+v", out)
+	}
+
+	if e.home != "/root" {
+		t.Errorf("the external consult reads files below %q, want the root /root", e.home)
+	}
+
+	if c.Eff.Home != "/home" {
+		t.Errorf("the session's configuration was changed: home = %q", c.Eff.Home)
+	}
+}
+
+// The status holds file names. A name the recipient may not see is left out like its diff.
+func TestTheStatusLeavesOutWhatTheReviewerMayNotSee(t *testing.T) {
+	r, e := &fakeReviewer{}, &fakeExternal{out: api.LoopOutput{Fallback: "llm_failed"}}
+	a := advisor(r)
+	a.Backend, a.External = backendExternal, e
+	a.Git = &fakeGit{diff: "+new", status: strings.Join([]string{
+		" M a.go",
+		" M docs/plan.md",
+		"?? secrets/",
+		"R  old.go -> secrets/moved.go",
+		"R  docs/was.md -> now.md",
+		`A  "docs/with space.md"`,
+		`?? "secrets/\303\244.txt"`,
+		"?? b.go",
+	}, "\n")}
+
+	res := a.Run(context.Background(), NewSessions(), call(func(c *Call) {
+		c.In.Diff = true
+		c.Eff.Entries = []api.ConfigEntry{{Key: "data_classes.c2", Value: []string{"docs"}}, {Key: "data_classes.c3", Value: []string{"secrets"}}}
+	}))
+	if res.Out.Status != api.AdviseOK || len(r.got) != 1 {
+		t.Fatalf("result = %+v, %d consults", res.Out, len(r.got))
+	}
+
+	for _, leaked := range []string{"docs", "secrets", "old.go", "now.md"} {
+		if strings.Contains(e.got.Prompt, leaked) {
+			t.Errorf("the external prompt names %q:\n%s", leaked, e.got.Prompt)
+		}
+	}
+
+	if want := "git status --porcelain (without files of class C2 and C3):\n M a.go\n?? b.go\n\n"; !strings.Contains(e.got.Prompt, want) {
+		t.Errorf("the external prompt lacks %q:\n%s", want, e.got.Prompt)
+	}
+
+	claude := r.got[0].Input
+	if strings.Contains(claude, "secrets") || strings.Contains(claude, "old.go") {
+		t.Errorf("the prompt of the Claude reviewer names a C3 file:\n%s", claude)
+	}
+
+	want := "git status --porcelain (without files of class C3):\n M a.go\n M docs/plan.md\nR  docs/was.md -> now.md\nA  \"docs/with space.md\"\n?? b.go\n\n"
+	if !strings.Contains(claude, want) {
+		t.Errorf("the prompt of the Claude reviewer lacks %q:\n%s", want, claude)
 	}
 }

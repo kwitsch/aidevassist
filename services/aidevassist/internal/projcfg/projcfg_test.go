@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
@@ -304,6 +306,79 @@ func TestSymlinkOutOfTheRepositoryIsRejected(t *testing.T) {
 	}
 }
 
+// A project file that is a link to nothing is a broken project file, not a missing one: treated as
+// missing, the data classes of the tree would be dropped without a word.
+func TestADanglingSymlinkIsRejected(t *testing.T) {
+	cfg := config.Defaults()
+
+	dangling := func() string {
+		dir := repo(t, "")
+		if err := os.Symlink("missing.toml", filepath.Join(dir, ".aidevassist.toml")); err != nil {
+			t.Fatal(err)
+		}
+
+		return dir
+	}
+
+	var cfgErr *Error
+
+	eff, err := Resolve(context.Background(), cfg, fakeTrust{}, ExecGit{Bin: "git"}, dangling())
+	if eff != nil || !errors.As(err, &cfgErr) {
+		t.Errorf("Resolve: a configuration = %t, err = %v; want a config error", eff != nil, err)
+	}
+
+	cfgErr = nil
+
+	if err := AddRoot(resolve(t, cfg, fakeTrust{}, repo(t, "")), cfg, dangling()); !errors.As(err, &cfgErr) {
+		t.Errorf("AddRoot: %v, want a config error", err)
+	}
+}
+
+// The problems of a project file are printed by `aidevassist trust` and `config show`: a key name
+// brings no control character and no flood into that output.
+func TestAnUnknownKeyIsNamedOnOneShortLine(t *testing.T) {
+	problems := func(file string) []string {
+		_, err := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, repo(t, file))
+
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) {
+			t.Fatalf("err = %v, want a config error", err)
+		}
+
+		return cfgErr.Problems
+	}
+
+	if got := problems("\"a\\u001b[2J\\nb\" = 1\n"); !slices.Equal(got, []string{`"a\x1b[2J\nb": unknown key`}) {
+		t.Errorf("control characters: %q", got)
+	}
+
+	if got := problems("\"a\\u2028b\\u202Ec\" = 1\n"); !slices.Equal(got, []string{`"a\u2028b\u202ec": unknown key`}) {
+		t.Errorf("a line separator and a direction override: %q", got)
+	}
+
+	for _, plain := range []string{"explore.nope", "größe.µ"} {
+		if got := problems("\"" + plain + "\" = 1\n"); !slices.Equal(got, []string{plain + ": unknown key"}) {
+			t.Errorf("a plain name: %q", got)
+		}
+	}
+
+	long := problems("\"" + strings.Repeat("k", 5000) + "\" = 1\n")
+	if !slices.Equal(long, []string{strings.Repeat("k", maxKeyName) + "...: unknown key"}) {
+		t.Errorf("a long name: %d problems, the first of %d bytes", len(long), len(long[0]))
+	}
+
+	// The cut falls into a character of two bytes, and the control character behind it.
+	cut := problems("\"x" + strings.Repeat("ä", 5000) + "\\u0007\" = 1\n")
+	if !slices.Equal(cut, []string{"x" + strings.Repeat("ä", (maxKeyName-1)/2) + "...: unknown key"}) || !utf8.ValidString(cut[0]) {
+		t.Errorf("a long name of wide characters: %d problems, the first of %d bytes", len(cut), len(cut[0]))
+	}
+
+	escapes := problems("\"" + strings.Repeat("\\u001b", 5000) + "\" = 1\n")
+	if len(escapes) != 1 || len(escapes[0]) > 5*maxKeyName || strings.ContainsFunc(escapes[0], unicode.IsControl) || !strings.HasSuffix(escapes[0], "\"...: unknown key") {
+		t.Errorf("a long name of control characters: %d problems, the first of %d bytes", len(escapes), len(escapes[0]))
+	}
+}
+
 func TestSubdirectoryUsesTheRepositoryRoot(t *testing.T) {
 	dir := repo(t, "[explore]\ntokens_per_lens = 100\n")
 	sub := filepath.Join(dir, "a", "b")
@@ -326,22 +401,15 @@ func TestOutsideARepository(t *testing.T) {
 }
 
 func TestExecGitHead(t *testing.T) {
-	dir := t.TempDir()
+	dir := repo(t, "")
 	g := ExecGit{Bin: "git"}
-
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
 
 	// A repository without commits has no HEAD: empty, not an error.
 	if head, err := g.Head(context.Background(), dir); err != nil || head != "" {
 		t.Errorf("Head() before the first commit = %q, %v", head, err)
 	}
 
-	commit := exec.Command("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "m")
-	if out, err := commit.CombinedOutput(); err != nil {
-		t.Fatalf("git commit: %v\n%s", err, out)
-	}
+	git(t, dir, "commit", "-q", "--allow-empty", "-m", "m")
 
 	want, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
@@ -356,16 +424,6 @@ func TestExecGitHead(t *testing.T) {
 func TestExecGitHeadFailsForAMissingBinary(t *testing.T) {
 	if _, err := (ExecGit{Bin: "/nonexistent/git"}).Head(context.Background(), t.TempDir()); err == nil {
 		t.Error("want an error for a missing git binary")
-	}
-}
-
-func TestGitEnvIgnoresTheCallersGitVariables(t *testing.T) {
-	t.Setenv("GIT_DIR", "/elsewhere")
-
-	for _, kv := range gitEnv() {
-		if strings.HasPrefix(kv, "GIT_") {
-			t.Errorf("git environment contains %s", kv)
-		}
 	}
 }
 
@@ -525,5 +583,45 @@ func TestAddRootFailsClosed(t *testing.T) {
 		if err := AddRoot(eff, cfg, repo(t, file)); !errors.As(err, &cfgErr) {
 			t.Errorf("%s: %v, want a config error", name, err)
 		}
+	}
+}
+
+// A key that the file spells twice, quoted and below its table, has two values and no order between
+// them: the file is refused, the same way at every call, and none of the values applies.
+func TestAKeyDefinedTwiceIsRejected(t *testing.T) {
+	cfg := config.Defaults()
+	want := "defined more than once, in the quoted and in the nested form"
+
+	for range 20 {
+		_, err := Resolve(context.Background(), cfg, fakeTrust{}, ExecGit{Bin: "git"}, repo(t, "\"explore.tokens_per_lens\" = 100\n[explore]\ntokens_per_lens = 200\n"))
+
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) || !slices.Equal(cfgErr.Problems, []string{"explore.tokens_per_lens: " + want}) {
+			t.Fatalf("Resolve: %v, want a config error for the key", err)
+		}
+
+		eff := resolve(t, cfg, fakeTrust{}, repo(t, ""))
+		err = AddRoot(eff, cfg, repo(t, "\"data_classes.c3\" = [\"a\"]\n[data_classes]\nc3 = [\"b\"]\n"))
+
+		cfgErr = nil
+		if !errors.As(err, &cfgErr) || !slices.Equal(cfgErr.Problems, []string{"data_classes.c3: " + want}) {
+			t.Fatalf("AddRoot: %v, want a config error for the key", err)
+		}
+
+		if rules := Rules(eff); !slices.Equal(rules.C3, defaultSecrets()) {
+			t.Fatalf("rules = %+v, want none of the two values", rules)
+		}
+	}
+}
+
+// A restrict key is a list by its definition. One of another kind is a mistake in the schema, which
+// the merge reports instead of failing on it.
+func TestARestrictKeyThatIsNoListIsRejected(t *testing.T) {
+	m := merger{cfg: config.Defaults(), eff: &api.EffectiveConfig{}}
+
+	m.merge(config.Key{Name: "x", Class: config.Restrict}, "a")
+
+	if len(m.problems) != 1 || m.problems[0] != "x: a restrict key must be a list of strings" {
+		t.Errorf("problems = %v", m.problems)
 	}
 }

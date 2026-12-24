@@ -140,21 +140,29 @@ func TestGateReadFilesReturnsTheExactBytes(t *testing.T) {
 	}
 }
 
-func TestGateReadFilesRefusesWhatIsNotARegularFileInsideTheRepository(t *testing.T) {
-	home := newRepo(t)
-	outside := filepath.Join(t.TempDir(), "outside.txt")
+// linkFixture returns a repository with the file secret.txt and the paths in it that are no regular
+// file inside it: a link out of the repository, a link to secret.txt, a directory, a file below a
+// link to that directory and a missing file.
+func linkFixture(t *testing.T) (home string, paths []string) {
+	t.Helper()
 
-	if err := os.WriteFile(outside, []byte("outside\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	home = newRepo(t)
+	outside := t.TempDir()
 
-	put(t, home, "secret.txt", "inside\n")
+	put(t, outside, "outside.txt", "outside content\n")
+	put(t, home, "secret.txt", "inside content\n")
 	put(t, home, "dir/x.go", "package dir\n")
-	mustSymlink(t, outside, filepath.Join(home, "out.link"))
+	mustSymlink(t, filepath.Join(outside, "outside.txt"), filepath.Join(home, "out.link"))
 	mustSymlink(t, "secret.txt", filepath.Join(home, "in.link"))
 	mustSymlink(t, "dir", filepath.Join(home, "dirlink"))
 
-	for _, p := range []string{"out.link", "in.link", "dir", "dirlink/x.go", "missing.txt"} {
+	return home, []string{"out.link", "in.link", "dir", "dirlink/x.go", "missing.txt"}
+}
+
+func TestGateReadFilesRefusesWhatIsNotARegularFileInsideTheRepository(t *testing.T) {
+	home, paths := linkFixture(t)
+
+	for _, p := range paths {
 		_, _, b := readFiles(home, []string{p}, 0)
 		wantBlocked(t, b, "origin", "cannot read "+p+" as a regular file inside the repository")
 	}
@@ -310,8 +318,7 @@ func TestCheckPayloadLimitsPromptPlusFiles(t *testing.T) {
 				t.Errorf("CheckPayload = %q, want %q", got, c.want)
 			}
 
-			var b *Blocked
-			if errors.As(err, &b) {
+			if b, ok := errors.AsType[*Blocked](err); ok {
 				t.Errorf("CheckPayload returned an egress block: %+v", b)
 			}
 		})
@@ -319,20 +326,9 @@ func TestCheckPayloadLimitsPromptPlusFiles(t *testing.T) {
 }
 
 func TestCheckPayloadRefusesWhatIsNotARegularFileInsideTheRepository(t *testing.T) {
-	home := newRepo(t)
-	outside := filepath.Join(t.TempDir(), "outside.txt")
+	home, paths := linkFixture(t)
 
-	if err := os.WriteFile(outside, []byte("outside content\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	put(t, home, "secret.txt", "inside content\n")
-	put(t, home, "dir/x.go", "package dir\n")
-	mustSymlink(t, outside, filepath.Join(home, "out.link"))
-	mustSymlink(t, "secret.txt", filepath.Join(home, "in.link"))
-	mustSymlink(t, "dir", filepath.Join(home, "dirlink"))
-
-	for _, p := range []string{"out.link", "in.link", "dir", "dirlink/x.go", "missing.txt"} {
+	for _, p := range paths {
 		// The exact text: the caller's path and nothing of a file's content or an OS error.
 		want := "cannot read " + p + " as a regular file inside the repository"
 		if got := errText(CheckPayload(home, "q", []string{"secret.txt", p})); got != want {

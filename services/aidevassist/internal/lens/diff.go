@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
@@ -130,9 +131,7 @@ func labelPattern(name string) *regexp.Regexp {
 // symbolName returns the name of an outline label, or "" when it has none.
 func symbolName(label, rel string) string {
 	pattern := codeLabel
-
-	switch strings.ToLower(filepath.Ext(rel)) {
-	case ".sh", ".bash", ".bats":
+	if shellFile(rel) {
 		pattern = shellLabel
 	}
 
@@ -321,7 +320,7 @@ func (o *leftOut) gaps(p Params) []string {
 // hasDeclarations reports whether a file type has symbols that a language server or the declaration
 // scan can name.
 func hasDeclarations(rel string) bool {
-	switch filepath.Ext(rel) {
+	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".py", ".pyi", ".bats":
 		return true
 	}
@@ -435,14 +434,27 @@ func (e *Env) mapperOf(ctx context.Context, p Params, langs *languages, rel stri
 	return declarationMapper(rel, lines), cause, nil
 }
 
-// readLines reads a file of the repository. A link that replaced it since it was checked is followed
-// inside root only.
+// readLines reads a regular file of the repository. A link that replaced it since it was checked is
+// followed inside root only. Anything else than a regular file is refused: opening a named pipe
+// would wait for a writer forever, so the open does not block and the handle says what it is.
 func readLines(root, rel string) ([]string, error) {
-	f, err := os.OpenInRoot(root, rel)
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }() // only a handle on the directory; nothing was written
+
+	f, err := dir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxScanned+1))
 	if err != nil {
@@ -518,7 +530,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 		e.traceSymbols(ctx, p, l, syms, &h, &res, st)
 		e.searchSymbols(ctx, p, l, &h, &res)
 
-		res = e.finishDiff(ctx, p, l, h, res, st)
+		res = finishDiff(p, h, res)
 		partial = partial || len(h.unknown) > 0 || h.graphErr != nil
 	} else if ctx.Err() != nil {
 		res.Status = api.LensError
@@ -594,7 +606,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 
 // searchSymbols looks for mentions of the symbols the graph does not know.
 func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHits, res *api.LensResult) {
-	helper := &searchSlot{e: e}
+	helper := &searchSlot{e: e, waited: p.waited}
 
 	for i, s := range h.unknown {
 		out, err := rg.Result{}, ctx.Err()
@@ -648,7 +660,7 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out rg.Result) {
 
 // finishDiff merges the hits, applies the evidence limit and the token budget and names what they
 // cut. Env.Run applies the token budget again, which changes nothing then.
-func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, res api.LensResult, st *Stats) api.LensResult {
+func finishDiff(p Params, h diffHits, res api.LensResult) api.LensResult {
 	found := mergeHits(h.graph, h.mentions)
 
 	// Without any hit a graph failure says more than "no result".
@@ -675,7 +687,7 @@ func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, 
 
 	if h.graphErr != nil {
 		if len(res.Evidence) == 0 {
-			res = e.graphFailed(ctx, p, l, api.KindImpact, res, st, h.graphErr, "", false)
+			res = graphGap(res, p, h.graphErr, "")
 		} else {
 			res.Gaps = append(res.Gaps, clip("code graph unavailable: "+shortCause(h.graphErr, p.Timeout)))
 		}

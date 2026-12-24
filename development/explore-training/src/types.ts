@@ -113,3 +113,10 @@ export interface Row {
 
 export const NO_USAGE: Usage = { claudeTokens: 0, costUsd: 0, externalTokens: 0 };
 export const NOTHING: Found = { files: [], locations: [], text: "" };
+
+/** The sum of two usages. */
+export const addUsage = (a: Usage, b: Usage): Usage => ({
+  claudeTokens: a.claudeTokens + b.claudeTokens,
+  costUsd: a.costUsd + b.costUsd,
+  externalTokens: a.externalTokens + b.externalTokens,
+});

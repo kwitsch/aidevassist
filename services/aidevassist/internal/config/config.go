@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -108,7 +109,7 @@ func LoadLenient(path string) (*Config, []Problem, error) {
 
 	var problems []Problem
 
-	for _, name := range sortedKeys(flat) {
+	for _, name := range slices.Sorted(maps.Keys(flat)) {
 		k, ok := Lookup(name)
 		if !ok {
 			problems = append(problems, Problem{Key: displayKey(name), Err: errors.New("unknown key")})
@@ -142,10 +143,16 @@ func displayKey(name string) string {
 	return name
 }
 
+// readTree reads the configuration file. Only a missing directory entry is "no file": a link whose
+// target does not exist is an error, so that the daemon never falls back to the defaults for it.
 func readTree(path string) (map[string]any, error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]any{}, nil
+		return nil, fmt.Errorf("read configuration: %s is a link to a file that does not exist", path)
 	}
 
 	if err != nil {
@@ -182,7 +189,12 @@ func ParseTOML(data []byte) (map[string]any, error) {
 	return nil, fmt.Errorf("invalid TOML syntax at line %d", syntax.Position.Line)
 }
 
-// Flatten turns nested TOML tables into dotted keys.
+// twice is the value Flatten gives a dotted name that the file defines more than once. Coerce
+// refuses it, so the key is reported and none of its values applies.
+type twice struct{}
+
+// Flatten turns nested TOML tables into dotted keys. A name that the file defines more than once,
+// in the quoted form ("llm.url" = ...) and in the nested one, gets a value that Coerce refuses.
 func Flatten(tree map[string]any) map[string]any {
 	flat := map[string]any{}
 	flatten("", tree, flat)
@@ -198,19 +210,12 @@ func flatten(prefix string, tree, flat map[string]any) {
 			continue
 		}
 
+		if _, ok := flat[prefix+name]; ok {
+			v = twice{}
+		}
+
 		flat[prefix+name] = v
 	}
-}
-
-func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
-
-	return keys
 }
 
 // Path returns the file this configuration was loaded from.
@@ -246,23 +251,37 @@ func (c *Config) Get(name string) any {
 	return k.Default
 }
 
+// typed returns the effective value of a schema key as a T. Like Get it panics on a mistake of the
+// caller: here a key of another kind.
+func typed[T any](c *Config, name string) T {
+	v := c.Get(name)
+
+	x, ok := v.(T)
+	if !ok {
+		panic(fmt.Sprintf("config: key %s is %T, not %T", name, v, x))
+	}
+
+	return x
+}
+
 // String returns a string key.
-func (c *Config) String(name string) string { return c.Get(name).(string) }
+func (c *Config) String(name string) string { return typed[string](c, name) }
 
 // Int returns an integer key.
-func (c *Config) Int(name string) int64 { return c.Get(name).(int64) }
+func (c *Config) Int(name string) int64 { return typed[int64](c, name) }
 
 // Float returns a float key.
-func (c *Config) Float(name string) float64 { return c.Get(name).(float64) }
+func (c *Config) Float(name string) float64 { return typed[float64](c, name) }
 
 // Bool returns a boolean key.
-func (c *Config) Bool(name string) bool { return c.Get(name).(bool) }
+func (c *Config) Bool(name string) bool { return typed[bool](c, name) }
 
 // Strings returns a list key.
-func (c *Config) Strings(name string) []string { return c.Get(name).([]string) }
+func (c *Config) Strings(name string) []string { return typed[[]string](c, name) }
 
 // Missing returns the keys that must be set explicitly and are not: the required keys (decide.url
-// only while decide.backend is typesafe) llm.url once loop.backend selects the external endpoint, and embed.url for the local plan mode.
+// only while decide.backend is typesafe), llm.url once loop.backend or an advise that is switched on
+// selects the external endpoint, and embed.url for the local plan mode.
 func (c *Config) Missing() []Key {
 	var missing []Key
 
@@ -281,9 +300,10 @@ func (c *Config) needs(k Key) bool {
 	case "decide.url":
 		return c.String("decide.backend") == backendTypesafe
 	case "embed.url":
-		return c.String("explore.plan.mode") == "local"
+		return c.String("explore.plan.mode") == planLocal
 	case "llm.url":
-		return c.String("loop.backend") == backendExternal
+		return c.String("loop.backend") == backendExternal ||
+			(c.String("advise.backend") == backendExternal && c.String("advise.mode") != "off")
 	}
 
 	return k.Required

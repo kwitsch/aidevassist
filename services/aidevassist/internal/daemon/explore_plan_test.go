@@ -25,16 +25,9 @@ func planningClaude(t *testing.T, exit int) (bin, logf string) {
 func claudeWithPlan(t *testing.T, exit int, lenses string) (bin, logf string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	bin, logf = filepath.Join(dir, "claude"), filepath.Join(dir, "log")
 	answer := `{"is_error":false,"result":"","structured_output":{"lenses":[` + lenses + `]}}`
-	script := fmt.Sprintf("#!/bin/sh\ncat >> %s\nprintf '%%s' '%s'\nexit %d\n", logf, answer, exit)
 
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	return bin, logf
+	return scriptedClaude(t, fmt.Sprintf("#!/bin/sh\ncat >> LOG\nprintf '%%s' '%s'\nexit %d\n", answer, exit))
 }
 
 func planRepo(t *testing.T) string {
@@ -90,13 +83,10 @@ func TestExploreWithLensesPlansNothing(t *testing.T) {
 }
 
 func TestExploreFiltersOnlyLensesOfTheCaller(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
+	url, calls := fakeD1(t)
 
 	bin, _ := planningClaude(t, 0)
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n[explore.bin]\nclaude = %q\ngo = \"/nonexistent/go\"\n", srv.URL, bin))
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n[explore.bin]\nclaude = %q\ngo = \"/nonexistent/go\"\n", url, bin))
 
 	repo := planRepo(t)
 	writeFile(t, filepath.Join(repo, "noise.txt"), "needle\n")
@@ -162,24 +152,13 @@ func TestExplorePlansLocally(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 
 		if r.URL.Path == "/v1/embeddings" {
-			data := []any{}
-			for i := range body.Input {
-				data = append(data, map[string]any{"index": i, "embedding": []float64{1}})
-			}
-
-			_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+			answerEmbeddings(w, body.Input)
 
 			return
 		}
 
 		decisions.Add(1)
-
-		answers := map[string]any{}
-		for id := range body.Questions {
-			answers[id] = map[string]any{"type": "noul", "noul": 0.9}
-		}
-
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "m", "answers": answers})
+		answerNoul(w, "m", body.Questions, 0.9)
 	}))
 	defer srv.Close()
 

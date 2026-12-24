@@ -34,7 +34,7 @@ func outOfScope(format string, args ...any) *requestError {
 // (same git common directory, so worktrees of subagents pass) or the top level of a repository
 // below one of the session's extra directories. The daemon enforces this; the wrapper only reports
 // the session's directories.
-func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, scope api.Scope, root string) (string, error) {
+func resolveRoot(ctx context.Context, git projcfg.ExecGit, home, commonDir string, scope api.Scope, root string) (string, error) {
 	if root == "" {
 		return home, nil
 	}
@@ -43,12 +43,12 @@ func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, s
 		return "", badRequest("root must be an absolute path")
 	}
 
-	real, err := filepath.EvalSymlinks(root)
+	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", badRequest("root %s cannot be resolved", root)
 	}
 
-	top, err := git.Toplevel(ctx, real)
+	top, err := git.Toplevel(ctx, resolved)
 	if errors.Is(err, projcfg.ErrNotRepo) {
 		return "", badRequest("root %s is not a git repository", root)
 	}
@@ -57,21 +57,21 @@ func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, s
 		return "", err
 	}
 
-	if top != real {
+	if top != resolved {
 		return "", badRequest("root %s is not the top level of a working tree (that is %s)", root, top)
 	}
 
-	if real == home {
-		return real, nil
+	if resolved == home {
+		return resolved, nil
 	}
 
-	common, err := git.CommonDir(ctx, real)
+	common, err := git.CommonDir(ctx, resolved)
 	if err != nil {
 		return "", err
 	}
 
 	if common == commonDir {
-		return real, nil
+		return resolved, nil
 	}
 
 	for _, dir := range scope.ExtraDirs {
@@ -80,8 +80,8 @@ func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, s
 		}
 
 		// An extra directory that does not exist grants nothing.
-		if extra, err := filepath.EvalSymlinks(dir); err == nil && within(extra, real) {
-			return real, nil
+		if extra, err := filepath.EvalSymlinks(dir); err == nil && within(extra, resolved) {
+			return resolved, nil
 		}
 	}
 
@@ -93,4 +93,20 @@ func within(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// root returns the working tree a call works on (see resolveRoot) and adds the data classes of that
+// tree to eff: another tree brings its own marks. A broken project file there ends the call like one
+// in the session's tree.
+func (s *loadedConfig) root(ctx context.Context, eff *api.EffectiveConfig, scope api.Scope, root string) (string, error) {
+	resolved, err := resolveRoot(ctx, s.git, eff.Home, eff.CommonDir, scope, root)
+	if err != nil {
+		return "", err
+	}
+
+	if err := projcfg.AddRoot(eff, s.cfg, resolved); err != nil {
+		return "", err
+	}
+
+	return resolved, nil
 }

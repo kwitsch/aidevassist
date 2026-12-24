@@ -90,7 +90,7 @@ func (f fence) closes(open fence) bool {
 func indentWidth(text string) int {
 	width := 0
 
-	for i := 0; i < len(text); i++ {
+	for i := range len(text) {
 		switch text[i] {
 		case ' ':
 			width++

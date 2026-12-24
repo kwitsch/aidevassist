@@ -2,6 +2,7 @@ package claudep
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,6 +94,16 @@ func TestAskErrors(t *testing.T) {
 	}
 }
 
+// Ask words an error that claude reported like Generate, Structured and Consult do.
+func TestAskNamesTheErrorClaudeReported(t *testing.T) {
+	bin, _ := fake(t, `echo '{"is_error":true,"result":"rate limited"}'`)
+
+	_, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", nil)
+	if err == nil || err.Error() != "claude reported an error: rate limited" {
+		t.Fatalf("err = %v, want the reported error after one colon", err)
+	}
+}
+
 func TestAskMissingBinary(t *testing.T) {
 	if _, err := runner("/nonexistent/claude").Ask(context.Background(), t.TempDir(), "t", "q", nil); err == nil {
 		t.Fatal("want an error")
@@ -124,16 +135,12 @@ func TestLimitSharesChildren(t *testing.T) {
 	errs := make([]error, 2)
 
 	for i := range errs {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 
 			_, errs[i] = r.Ask(ctx, t.TempDir(), "t", "q", nil)
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -148,5 +155,68 @@ func TestPromptNamesNoTools(t *testing.T) {
 
 	if !strings.Contains(p, "findings") || !strings.Contains(p, "Never quote source") {
 		t.Fatalf("prompt = %q", p)
+	}
+}
+
+// run adds its own variable to a copy: a caller's slice with room to spare stays as it was.
+func TestRunLeavesTheCallersEnvironmentAlone(t *testing.T) {
+	bin, _ := fake(t, "true")
+
+	env := make([]string, 1, 4)
+	env[0] = "PATH=" + os.Getenv("PATH")
+
+	if _, err := runner(bin).run(context.Background(), t.TempDir(), env, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if spare := env[:2][1]; spare != "" {
+		t.Errorf("run wrote %q behind the caller's environment", spare)
+	}
+}
+
+// A call that never got a child slot says nothing about claude: callers must be able to tell it
+// from a child that failed.
+func TestWaitForASlotIsToldApartFromAFailedChild(t *testing.T) {
+	bin, log := fake(t, "exit 1")
+	r := runner(bin)
+	r.Limit = sched.New(1)
+
+	release, err := r.Limit.Acquire(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	_, err = r.Ask(ctx, t.TempDir(), "t", "q", nil)
+	if !errors.Is(err, ErrSlotWait) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("no free slot: err = %v, want ErrSlotWait with the deadline", err)
+	}
+
+	if _, statErr := os.Stat(log); statErr == nil {
+		t.Error("a child was started without a slot")
+	}
+
+	release()
+
+	if _, err = r.Ask(context.Background(), t.TempDir(), "t", "q", nil); err == nil || errors.Is(err, ErrSlotWait) {
+		t.Errorf("failed child: err = %v, want an error that is not ErrSlotWait", err)
+	}
+}
+
+// A descendant that keeps the output pipes open must not hold the answer of a child that has exited.
+func TestRunDoesNotWaitForDescendantsThatKeepThePipes(t *testing.T) {
+	bin, _ := fake(t, "sleep 6 &\necho '"+strings.ReplaceAll(answer, "'", "")+"'")
+
+	start := time.Now()
+
+	got, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", nil)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("findings %v, err %v: want the answer of the child that exited cleanly", got, err)
+	}
+
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("the answer took %v: the call waited for a descendant of the child", took)
 	}
 }

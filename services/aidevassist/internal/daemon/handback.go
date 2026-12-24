@@ -26,13 +26,14 @@ type handBackID [sha256.Size]byte
 // run_task tasks went back to their session, a second one the trust notes already shown.
 type handBacks struct {
 	mu   sync.Mutex
-	keep time.Duration // newHandBacks sets handBackKeep
+	keep time.Duration
 	at   map[handBackID]time.Time
 	now  func() time.Time
 }
 
-func newHandBacks() *handBacks {
-	return &handBacks{keep: handBackKeep, at: map[handBackID]time.Time{}, now: time.Now}
+// newHandBacks returns an empty set whose entries last for keep.
+func newHandBacks(keep time.Duration) *handBacks {
+	return &handBacks{keep: keep, at: map[handBackID]time.Time{}, now: time.Now}
 }
 
 // seen reports whether id was remembered less than h.keep ago.
@@ -49,6 +50,29 @@ func (h *handBacks) add(id handBackID) {
 	defer h.mu.Unlock()
 
 	h.insert(id)
+}
+
+// reserve remembers id from now on unless it is remembered already, and reports whether it did: of
+// two callers at once only one reserves. A refused reserve leaves the window as it is.
+func (h *handBacks) reserve(id handBackID) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.fresh(id) {
+		return false
+	}
+
+	h.insert(id)
+
+	return true
+}
+
+// forget drops id, for a reserve that led to nothing.
+func (h *handBacks) forget(id handBackID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	delete(h.at, id)
 }
 
 // first reports whether id is new, and in the same step remembers it from now on. Asking again

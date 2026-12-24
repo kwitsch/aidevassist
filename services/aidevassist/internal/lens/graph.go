@@ -143,8 +143,7 @@ func (e *Env) crossCheck(ctx context.Context, p Params, l api.Lens, kind api.Kin
 	var secrets []api.Evidence
 
 	p.secrets = &secrets
-	probe := api.LensResult{ID: res.ID, Kind: res.Kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
-	lspRes := e.runLanguage(ctx, p, first, kind, probe, st)
+	lspRes := e.runLanguage(ctx, p, first, kind, emptyResult(res.ID, res.Kind), st)
 
 	res.Backends = append(res.Backends, lspRes.Backends...)
 
@@ -203,11 +202,9 @@ func firstGap(r api.LensResult) string {
 // graphFailed answers a lens whose graph call failed: callers and callees fall back to the
 // language server, everything else reports the cause.
 func (e *Env) graphFailed(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats, cause error, name string, withLSP bool) api.LensResult {
-	why := "code graph unavailable: " + shortCause(cause, p.Timeout)
-
 	if withLSP && (kind == api.KindCallers || kind == api.KindCallees) && e.canUseLSP(p, l) {
 		out := e.runLanguage(ctx, p, l, kind, res, st)
-		out.Gaps = append([]string{clip(why)}, out.Gaps...)
+		out.Gaps = append([]string{clip("code graph unavailable: " + shortCause(cause, p.Timeout))}, out.Gaps...)
 
 		if out.Status == api.LensResolved {
 			out.Status = api.LensPartial
@@ -216,6 +213,12 @@ func (e *Env) graphFailed(ctx context.Context, p Params, l api.Lens, kind api.Ki
 		return out
 	}
 
+	return graphGap(res, p, cause, name)
+}
+
+// graphGap reports why the code graph gave no answer for name. A symbol or project the graph does
+// not know leaves the lens unresolved; any other cause is an error.
+func graphGap(res api.LensResult, p Params, cause error, name string) api.LensResult {
 	switch {
 	case errors.Is(cause, cbm.ErrNotFound):
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%q not found in the code graph", name))
@@ -223,7 +226,7 @@ func (e *Env) graphFailed(ctx context.Context, p Params, l api.Lens, kind api.Ki
 		res.Gaps = append(res.Gaps, "the project is not indexed in the code graph and reindexing is off")
 	default:
 		res.Status = api.LensError
-		res.Gaps = append(res.Gaps, clip(why))
+		res.Gaps = append(res.Gaps, clip("code graph unavailable: "+shortCause(cause, p.Timeout)))
 	}
 
 	return res
@@ -232,8 +235,7 @@ func (e *Env) graphFailed(ctx context.Context, p Params, l api.Lens, kind api.Ki
 // graphAfterLanguageServer answers a shallow callers or callees lens whose language server failed:
 // the graph takes over, and the language server's failure stays in the gaps.
 func (e *Env) graphAfterLanguageServer(ctx context.Context, p Params, l api.Lens, kind api.Kind, failed api.LensResult, st *Stats) api.LensResult {
-	blank := api.LensResult{ID: failed.ID, Kind: failed.Kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
-	out := e.runGraph(ctx, p, l, kind, blank, st, false)
+	out := e.runGraph(ctx, p, l, kind, emptyResult(failed.ID, failed.Kind), st, false)
 	out.Gaps = append(append([]string{}, failed.Gaps...), out.Gaps...)
 
 	return out

@@ -23,11 +23,11 @@ Both questions already work through the daemon: `/v1/decide` takes a `choice` qu
 echo '{"task":"Add a --json flag to the status command"}' | aidevassist cli size
 ```
 
-| Field        | Type     | Required | Meaning                                                                                                                      |
-| ------------ | -------- | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `task`       | string   | yes      | the task in the words of the user, or the title, files and interfaces of a plan task; must not be blank                      |
-| `subsystems` | string[] | no       | parts the task touches, one line each (`<name> — <focus>`); at most 8 entries of at most 300 bytes, not blank, no line break |
-| `scale`      | string   | no       | `task` (default) or `step`                                                                                                   |
+| Field        | Type     | Required | Meaning                                                                                                                                                              |
+| ------------ | -------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `task`       | string   | yes      | the task in the words of the user, or the title, files and interfaces of a plan task; must not be blank                                                              |
+| `subsystems` | string[] | no       | parts the task touches, one line each (`<name> — <focus>`); at most 8 entries of at most 300 bytes, not blank, no line break or other control character except a tab |
+| `scale`      | string   | no       | `task` (default) or `step`                                                                                                                                           |
 
 The body follows the rules of the other delegate tools: `{scope, input}`, at most 1 MiB, unknown fields refused.
 
@@ -75,11 +75,11 @@ The wording is taskflow's, with "package" for its "plugin". It is part of the to
 
 The daemon handles a request like `gate`: the body, an absolute `scope.projectDir`, the decision child check, the project file and repository, a call slot, then the question. It writes nothing: no journal line, no out file.
 
-| Case                                                                                                              | Result                           |
-| ----------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Blank `task`, an unknown `scale`, more than 8 subsystems, a subsystem that is blank, too long or has a line break | `bad_request`, no question asked |
-| A call from a decision child                                                                                      | `scope`                          |
-| The backend fails, answers with an option that is not offered, or leaves out the probability of an option         | `upstream`; no size is made up   |
+| Case                                                                                                                                   | Result                           |
+| -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Blank `task`, an unknown `scale`, more than 8 subsystems, a subsystem that is blank, too long or has a line break or control character | `bad_request`, no question asked |
+| A call from a decision child                                                                                                           | `scope`                          |
+| The backend fails, answers with an option that is not offered, or leaves out the probability of an option                              | `upstream`; no size is made up   |
 
 The MCP tool has `readOnlyHint` and is not idempotent, like `gate`.
 

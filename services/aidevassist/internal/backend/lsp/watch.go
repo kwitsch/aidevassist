@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,10 +97,11 @@ func (c *Client) refresh(ctx context.Context) {
 	}
 
 	old := c.tree.files
-	c.tree = tree{at: begin, files: files}
 
 	// Without a first state, because listing failed at the start, nothing is known to have changed.
 	if old == nil {
+		c.tree = tree{at: begin, files: files}
+
 		return
 	}
 
@@ -119,50 +121,63 @@ func (c *Client) refresh(ctx context.Context) {
 		}
 	}
 
-	c.report(events)
+	// The tree follows the send, as the documents do (see sync): after a notification that was not
+	// sent the old state stays, and the next call finds the same changes again.
+	if c.report(ctx, events) {
+		c.tree = tree{at: begin, files: files}
+	}
 }
 
 // report brings open documents up to date and sends the events, or opens the changed files for a
-// server that knows no events.
-func (c *Client) report(events map[string]int) {
+// server that knows no events. It reports whether the server was told all of it: false after a
+// notification that was not sent (see unsent).
+func (c *Client) report(ctx context.Context, events map[string]int) (told bool) {
 	if len(events) == 0 {
-		return
+		return true
 	}
 
-	paths := make([]string, 0, len(events))
-	for path := range events {
-		paths = append(paths, path)
-	}
+	told = true
 
-	slices.Sort(paths)
-
+	paths := slices.Sorted(maps.Keys(events))
 	changes := make([]any, 0, len(paths))
 
 	for _, path := range paths {
 		changes = append(changes, map[string]any{"uri": pathURI(path), "type": events[path]})
 
+		var err error
+
 		switch {
 		case events[path] == fileDeleted:
-			c.closeDoc(path)
+			err = c.closeDoc(ctx, path)
 		case c.spec.OpenChanged || c.isOpen(path):
-			if err := c.sync(path); err != nil {
-				log.Printf("language server for %s: %v", c.spec.Root, err)
-			}
+			err = c.sync(ctx, path)
+		}
+
+		if err != nil {
+			log.Printf("language server for %s: %v", c.spec.Root, err)
+
+			told = told && !unsent(err)
 		}
 	}
 
 	if c.spec.OpenChanged {
-		return
+		return told
 	}
 
-	if err := c.conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": changes}); err != nil {
+	if err := c.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": changes}); err != nil {
 		log.Printf("language server for %s: %v", c.spec.Root, err)
+
+		if unsent(err) {
+			return false
+		}
 	}
 
 	// The server may load the project again: the next request waits for that.
 	c.pmu.Lock()
 	c.opened = time.Now()
 	c.pmu.Unlock()
+
+	return told
 }
 
 func (c *Client) isOpen(path string) bool {
@@ -174,14 +189,22 @@ func (c *Client) isOpen(path string) bool {
 	return open
 }
 
-func (c *Client) closeDoc(path string) {
+// closeDoc closes path in the server if it is open there. A document whose didClose was not sent
+// stays open.
+func (c *Client) closeDoc(ctx context.Context, path string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if _, open := c.docs[path]; open {
-		delete(c.docs, path)
-		_ = c.conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(path)}})
+	if _, open := c.docs[path]; !open {
+		return nil
 	}
+
+	err := c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(path)}})
+	if !unsent(err) {
+		delete(c.docs, path)
+	}
+
+	return err
 }
 
 // existing drops the locations in files that are gone: a server may still know them. A location that

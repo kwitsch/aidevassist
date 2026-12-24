@@ -8,11 +8,15 @@ package anchor
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
@@ -92,7 +96,7 @@ func (r *Resolver) Resolve(ctx context.Context, root string, l api.Lens) (Anchor
 	}
 
 	if name == "" {
-		return Anchor{}, nil, fmt.Errorf("the lens needs a symbol or a position (at)")
+		return Anchor{}, nil, errors.New("the lens needs a symbol or a position (at)")
 	}
 
 	return r.fromSymbol(ctx, root, l, name)
@@ -101,7 +105,7 @@ func (r *Resolver) Resolve(ctx context.Context, root string, l api.Lens) (Anchor
 func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 	path := filepath.Join(root, at.Path)
 
-	text, err := os.ReadFile(path)
+	text, err := readRegular(path)
 	if err != nil {
 		return Anchor{}, fmt.Errorf("at.path %s cannot be read", at.Path)
 	}
@@ -113,7 +117,7 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 
 	line := strings.TrimRight(lines[at.Line-1], "\r")
 
-	byteCol := 0
+	var byteCol int
 
 	switch {
 	case at.Character > 0:
@@ -153,6 +157,7 @@ func isWordByte(b byte) bool {
 type candidate struct {
 	rel  string
 	line int // 1-based
+	text string
 	decl bool
 }
 
@@ -166,17 +171,24 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return Anchor{}, nil, err
 	}
 
-	if len(res.Hits) == 0 {
-		return Anchor{}, nil, fmt.Errorf("symbol %s was not found", name)
-	}
-
 	decl := declaration(name)
+	src := source{root: root}
 
 	var cands []candidate
 
 	for _, h := range res.Hits {
-		text := lineOf(root, h.Path, h.Line)
-		cands = append(cands, candidate{rel: h.Path, line: h.Line, decl: decl.MatchString(text)})
+		text := src.line(h.Path, h.Line)
+
+		// The search ignores case for a lower-case name: a line with another spelling only is no hit.
+		if wordIndex(text, name) < 0 {
+			continue
+		}
+
+		cands = append(cands, candidate{rel: h.Path, line: h.Line, text: text, decl: decl.MatchString(text)})
+	}
+
+	if len(cands) == 0 {
+		return Anchor{}, nil, fmt.Errorf("symbol %s was not found", name)
 	}
 
 	// Declaration-like lines first, order otherwise kept (rg sorts by path).
@@ -247,12 +259,15 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return found[0], gaps, nil
 	}
 
-	c := ordered[0]
-	path := filepath.Join(root, c.rel)
-	line := lineOf(root, c.rel, c.line)
-	col := max(wordIndex(line, name), 0)
+	// The first hit in a file a language server reads; the first of all when there is none.
+	c := ordered[max(slices.IndexFunc(ordered, func(c candidate) bool {
+		_, ok := lsp.LanguageOf(c.rel)
 
-	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(line, col)}, append(note, "anchor from text search: no outline entry named "+name), nil
+		return ok
+	}), 0)]
+	path := filepath.Join(root, c.rel)
+
+	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, wordIndex(c.text, name))}, append(note, "anchor from text search: no outline entry named "+name), nil
 }
 
 func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {
@@ -282,14 +297,46 @@ func declaration(name string) *regexp.Regexp {
 		`|^\s*` + n + `\s*[:=]\s*(async\s*)?(\(|function\b|\w+\s*=>)`)
 }
 
-// lineOf returns line number n (1-based) of a file below root, or "".
-func lineOf(root, rel string, n int) string {
-	text, err := os.ReadFile(filepath.Join(root, rel))
+// readRegular reads a regular file. Opening a named pipe would wait for a writer forever, so the
+// open does not block and anything that is no regular file is refused.
+func readRegular(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return ""
+		return nil, err
+	}
+	defer f.Close()
+
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
 	}
 
-	lines := strings.Split(string(text), "\n")
+	return io.ReadAll(f)
+}
+
+// source hands out lines of the files below root. It reads each file once: a symbol often has
+// several hits in one file.
+type source struct {
+	root  string
+	files map[string][]string
+}
+
+// line returns line number n (1-based) of a file below the root, or "".
+func (s *source) line(rel string, n int) string {
+	lines, read := s.files[rel]
+	if !read {
+		if text, err := readRegular(filepath.Join(s.root, rel)); err == nil {
+			lines = strings.Split(string(text), "\n")
+		}
+
+		if s.files == nil {
+			s.files = map[string][]string{}
+		}
+
+		s.files[rel] = lines
+	}
+
 	if n < 1 || n > len(lines) {
 		return ""
 	}

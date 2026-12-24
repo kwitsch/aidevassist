@@ -1,7 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { fromExplore } from "./extract.ts";
@@ -21,14 +23,30 @@ export const markRun = (state: string, id: string, run: number): void => {
 
 export const gitIn = (dir: string): Git => (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
+const checkedOut = (dir: string, base: string): boolean => {
+  if (!existsSync(path.join(dir, ".git"))) {
+    return false;
+  }
+
+  try {
+    return gitIn(dir)("rev-parse", "--verify", "HEAD").trim() === base;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Checks a case out at its base commit into a repository of its own. Only the base commit and its
- * ancestors are fetched, so an explorer that reads the history cannot see the solution.
+ * ancestors are fetched, so an explorer that reads the history cannot see the solution. Git moves
+ * HEAD to the base commit only after it wrote the files, so a checkout whose HEAD is elsewhere was
+ * left unfinished by an earlier run and is done again.
  */
 export const checkout = (repo: string, work: string, task: Case): string => {
   const dir = path.join(work, "repos", task.id);
 
-  if (!existsSync(path.join(dir, ".git"))) {
+  if (!checkedOut(dir, task.base)) {
+    rmSync(dir, { recursive: true, force: true });
+
     mkdirSync(dir, { recursive: true });
 
     const git = gitIn(dir);
@@ -55,7 +73,22 @@ export const toml = (settings: Record<string, string | number | boolean>, decide
 /** The script that stands in for claude in a replay: it answers the planner prompt with a stored plan. */
 export const replayStub = (node: string, script: string) => `#!/bin/sh\nexec '${node}' '${script}'\n`;
 
-/** A foreground daemon with a scratch configuration; explore runs through its real CLI. */
+const acceptsConnections = async (socket: string): Promise<boolean> =>
+  await new Promise((resolve) => {
+    const connection = connect(socket);
+
+    connection.once("connect", () => {
+      connection.destroy();
+
+      resolve(true);
+    }).once("error", () => resolve(false));
+  });
+
+/**
+ * A foreground daemon with a scratch configuration; explore runs through its real CLI. It is
+ * started only when it accepts connections itself: a daemon of an earlier run would keep the
+ * socket, the new one would end on its lock and every call would go to the old one.
+ */
 export class Daemon {
   readonly #bin: string;
   readonly #socket: string;
@@ -82,6 +115,10 @@ export class Daemon {
     const state = path.join(work, "replay-state");
     const settings = replay === undefined ? given : { ...given, "explore.plan.mode": "claude_p", "explore.bin.claude": stub };
 
+    if (await acceptsConnections(socket)) {
+      throw new Error(`a daemon already answers on ${socket}; stop it first`);
+    }
+
     mkdirSync(config, { recursive: true });
 
     rmSync(state, { recursive: true, force: true });
@@ -96,15 +133,15 @@ export class Daemon {
     const child = spawn(bin, ["daemon", "--foreground", "--socket", socket], { env, stdio: "ignore" });
 
     for (let attempt = 0; attempt < START_TRIES; attempt += 1) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
+      await sleep(100);
 
-      if (child.exitCode !== null) {
-        throw new Error(`the daemon ended with ${child.exitCode}`);
+      const ready = await acceptsConnections(socket);
+
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`the daemon ended with ${child.exitCode ?? child.signalCode}`);
       }
 
-      if (existsSync(socket)) {
+      if (ready) {
         return new Daemon(bin, socket, child, state);
       }
     }

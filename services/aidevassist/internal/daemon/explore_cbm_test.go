@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +45,7 @@ func logLines(t *testing.T, path string) []map[string]any {
 
 	var out []map[string]any
 
-	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		var m map[string]any
 		if json.Unmarshal([]byte(l), &m) == nil {
 			out = append(out, m)
@@ -76,25 +75,11 @@ func TestExploreImpactThroughCBMInBothModes(t *testing.T) {
 			}
 
 			// A second call is answered from the cache: no new trace.
-			traces := 0
-
-			for _, c := range calls {
-				if c["tool"] == "trace_path" {
-					traces++
-				}
-			}
+			traces := countTool(t, logPath, "trace_path")
 
 			exploreOK(t, in, request(repo, "", impactLens))
 
-			again := 0
-
-			for _, c := range logLines(t, logPath) {
-				if c["tool"] == "trace_path" {
-					again++
-				}
-			}
-
-			if again != traces {
+			if again := countTool(t, logPath, "trace_path"); again != traces {
 				t.Errorf("trace_path calls %d -> %d on a repeated lens, want a cache hit", traces, again)
 			}
 		})
@@ -165,25 +150,9 @@ func TestStatusListsCBMFrontendsAndDaemonStaysWhileOneLives(t *testing.T) {
 
 	pid := int(logLines(t, logPath)[0]["pid"].(float64))
 
-	in.stop()
+	in.stopAndWait(t)
 
-	select {
-	case err := <-in.done:
-		if err != nil {
-			t.Errorf("Serve: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("daemon did not stop")
-	}
-
-	in.done <- nil // the cleanup of start reads it again
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && syscall.Kill(pid, 0) == nil {
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	if syscall.Kill(pid, 0) == nil {
+	if !gone(pid) {
 		t.Errorf("CBM frontend %d outlived the daemon", pid)
 	}
 }

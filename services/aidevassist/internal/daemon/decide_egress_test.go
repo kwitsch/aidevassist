@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -47,6 +46,10 @@ func (in *instance) auditPath() string {
 	return filepath.Join(filepath.Dir(in.logPath), "egress.jsonl")
 }
 
+func (in *instance) advisePath() string {
+	return filepath.Join(filepath.Dir(in.logPath), "advise.jsonl")
+}
+
 // decisionLines are the audit lines of decision requests: only they name a tool.
 func decisionLines(t *testing.T, path string) []map[string]any {
 	t.Helper()
@@ -79,13 +82,10 @@ func wantDecisionLines(t *testing.T, path, repo, verdict string, tools ...string
 }
 
 func TestDecideEgressBlocksTheDelegateTools(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := typedD1(t, &calls)
-	defer srv.Close()
+	url, calls := typedD1(t)
 
 	bin, _ := decideScanner(t)
-	in := start(t, checkedConfig(srv.URL, bin))
+	in := start(t, checkedConfig(url, bin))
 	repo := repoWithCommit(t)
 
 	const leak = "use AKIA_FAKE_SECRET"
@@ -127,13 +127,10 @@ func TestDecideEgressBlocksTheDelegateTools(t *testing.T) {
 }
 
 func TestDecideEgressNamesTheDelegateTools(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := typedD1(t, &calls)
-	defer srv.Close()
+	url, _ := typedD1(t)
 
 	bin, _ := decideScanner(t)
-	in := start(t, checkedConfig(srv.URL, bin))
+	in := start(t, checkedConfig(url, bin))
 	repo := repoWithCommit(t)
 
 	for _, c := range []struct {
@@ -157,15 +154,12 @@ func TestDecideEgressNamesTheDelegateTools(t *testing.T) {
 
 // A failing scanner leaves explore usable and opens no cooldown.
 func TestDecideEgressDegradesTheExploreFilter(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
+	url, calls := fakeD1(t)
 
 	bin, dir := decideScanner(t)
-	in := start(t, checkedConfig(srv.URL, bin))
+	in := start(t, checkedConfig(url, bin))
 	repo := d1Repo(t)
-	req := request(repo, "", api.Lens{ID: "n", Kind: api.KindText, Query: "needle"})
+	req := request(repo, "", textLensOf("n", "needle"))
 
 	writeFile(t, filepath.Join(dir, "broken"), "")
 
@@ -190,27 +184,18 @@ func TestDecideEgressDegradesTheExploreFilter(t *testing.T) {
 }
 
 func TestDecideEgressCoversTheLocalPlanner(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := fakeD1(t, &calls)
-	defer srv.Close()
+	url, calls := fakeD1(t)
 
 	embed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Input []string }
 
 		_ = json.NewDecoder(r.Body).Decode(&body)
-
-		data := []any{}
-		for i := range body.Input {
-			data = append(data, map[string]any{"index": i, "embedding": []float64{1}})
-		}
-
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+		answerEmbeddings(w, body.Input)
 	}))
 	defer embed.Close()
 
 	bin, dir := decideScanner(t)
-	in := start(t, checkedConfig(srv.URL, bin)+fmt.Sprintf("[embed]\nurl = %q\n[explore.plan]\nmode = \"local\"\n", embed.URL+"/v1"))
+	in := start(t, checkedConfig(url, bin)+fmt.Sprintf("[embed]\nurl = %q\n[explore.plan]\nmode = \"local\"\n", embed.URL+"/v1"))
 	repo := planRepo(t)
 
 	if out := exploreOK(t, in, taskOnly(repo)); out.Plan == nil || out.Plan.Mode != "local" || calls.Load() != 1 {
@@ -279,17 +264,14 @@ func TestDecideEgressNamesAdvise(t *testing.T) {
 
 // In auto the host decides: 0.0.0.0 reaches the local server on Linux but is no loopback address.
 func TestDecideEgressAuto(t *testing.T) {
-	var calls atomic.Int32
-
-	srv := typedD1(t, &calls)
-	defer srv.Close()
+	url, _ := typedD1(t)
 
 	repo := repoWithCommit(t)
 
 	for host, checked := range map[string]bool{"127.0.0.1": false, "0.0.0.0": true} {
 		t.Run(host, func(t *testing.T) {
 			bin, dir := decideScanner(t)
-			in := start(t, fmt.Sprintf("[decide]\nurl = %q\n[explore.bin]\ngitleaks = %q\n", strings.Replace(srv.URL, "127.0.0.1", host, 1), bin))
+			in := start(t, fmt.Sprintf("[decide]\nurl = %q\n[explore.bin]\ngitleaks = %q\n", strings.Replace(url, "127.0.0.1", host, 1), bin))
 
 			var out api.GateOutput
 			if code := in.post(t, "/v1/delegate/gate", delegateReq(repo, sampleGate), &out); code != http.StatusOK || out.Verdict != api.VerdictAccept {

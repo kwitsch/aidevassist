@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,9 +70,6 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
-
 	var (
 		out any
 		err error
@@ -79,15 +77,13 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 
 	switch args[0] {
 	case "health":
-		out, err = cliHealth(ctx, *socket)
+		out, err = cliHealth(*socket)
 	case "gates":
 		out = gates.All()
 	case "measure":
 		out, err = cliMeasure(*journal, obs.Baseline{SubagentMs: *subagentMs, ColdStartMs: *coldMs})
-	case "explore":
-		out, err = cliExplore(ctx, *socket, *project, *input)
 	default:
-		out, err = cliDelegate(ctx, args[0], *socket, *project, *input)
+		out, err = cliDelegate(args[0], *socket, *project, *input)
 	}
 
 	if err == nil {
@@ -99,9 +95,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist cli %s: %v\n", args[0], err)
-
-		return exitFailure
+		return fail(stderr, "cli "+args[0], err)
 	}
 
 	return 0
@@ -114,10 +108,10 @@ func cliMeasure(path string, base obs.Baseline) (any, error) {
 			return nil, err
 		}
 
-		path = filepath.Join(dir, "explore.jsonl")
+		path = filepath.Join(dir, journalFile)
 	}
 
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // the path is the journal the user named on the command line, or the one in the state directory
 	if err != nil {
 		return nil, fmt.Errorf("open the journal: %w", err)
 	}
@@ -126,51 +120,48 @@ func cliMeasure(path string, base obs.Baseline) (any, error) {
 	return obs.Summarize(f, base)
 }
 
+// socketPath returns socket, or the daemon's default socket when none is given.
+func socketPath(socket string) (string, error) {
+	if socket != "" {
+		return socket, nil
+	}
+
+	return rpc.DefaultSocket()
+}
+
 func client(socket string) (*rpc.Client, error) {
-	if socket == "" {
-		var err error
-		if socket, err = rpc.DefaultSocket(); err != nil {
-			return nil, err
-		}
+	socket, err := socketPath(socket)
+	if err != nil {
+		return nil, err
 	}
 
 	return rpc.New(socket), nil
 }
 
-func cliHealth(ctx context.Context, socket string) (any, error) {
+// callContext is the context of a call to the daemon: SIGTERM and SIGINT cancel it, and with it the
+// call in the daemon. It is made after the input is read, so that the read still ends with the
+// default action of the signal: Ctrl-C ends a command that waits for its input on a terminal.
+func callContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+}
+
+func cliHealth(socket string) (any, error) {
 	c, err := client(socket)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
+
+	ctx, stop := callContext()
+	defer stop()
 
 	return c.Health(ctx)
 }
 
-func cliExplore(ctx context.Context, socket, project, inputPath string) (any, error) {
-	scope, err := cliScope(project)
-	if err != nil {
-		return nil, err
-	}
-
-	in, err := readInput[api.ExploreInput](inputPath)
-	if err != nil {
-		return nil, err
-	}
-
-	c, err := client(socket)
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
-
-	return c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
-}
-
-// cliDelegate runs one of gate, rank, judge, size, triage, decide, summarize, draft, run_task and advise
-// with the typed input of that tool. summarize, draft and run_task print the out file's path, not the text; a
+// cliDelegate runs one of explore, gate, rank, judge, size, triage, decide, summarize, draft, run_task and
+// advise with the typed input of that tool. summarize, draft and run_task print the out file's path, not the text; a
 // run_task the controlling session has to carry out itself prints the route to claude.
-func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (any, error) {
+func cliDelegate(tool, socket, project, inputPath string) (any, error) {
 	scope, err := cliScope(project)
 	if err != nil {
 		return nil, err
@@ -183,37 +174,42 @@ func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (
 	defer c.Close()
 
 	switch tool {
+	case "explore":
+		return delegateCall(scope, inputPath, c.Explore)
 	case "gate":
-		return delegateCall(ctx, scope, inputPath, c.Gate)
+		return delegateCall(scope, inputPath, c.Gate)
 	case "rank":
-		return delegateCall(ctx, scope, inputPath, c.Rank)
+		return delegateCall(scope, inputPath, c.Rank)
 	case "judge":
-		return delegateCall(ctx, scope, inputPath, c.Judge)
+		return delegateCall(scope, inputPath, c.Judge)
 	case "size":
-		return delegateCall(ctx, scope, inputPath, c.Size)
+		return delegateCall(scope, inputPath, c.Size)
 	case "triage":
-		return delegateCall(ctx, scope, inputPath, c.Triage)
+		return delegateCall(scope, inputPath, c.Triage)
 	case "decide":
-		return delegateCall(ctx, scope, inputPath, c.Decide)
+		return delegateCall(scope, inputPath, c.Decide)
 	case "summarize":
-		return delegateCall(ctx, scope, inputPath, c.Summarize)
+		return delegateCall(scope, inputPath, c.Summarize)
 	case "draft":
-		return delegateCall(ctx, scope, inputPath, c.Draft)
+		return delegateCall(scope, inputPath, c.Draft)
 	case "run_task":
-		return delegateCall(ctx, scope, inputPath, c.RunTask)
+		return delegateCall(scope, inputPath, c.RunTask)
 	case "advise":
-		return delegateCall(ctx, scope, inputPath, c.Advise)
+		return delegateCall(scope, inputPath, c.Advise)
 	default:
 		return nil, fmt.Errorf("unknown delegate tool %s\n%s", tool, cliUsage)
 	}
 }
 
 // delegateCall reads the input of one delegate call and sends it with scope.
-func delegateCall[I, O any](ctx context.Context, scope api.Scope, inputPath string, call func(context.Context, api.DelegateRequest[I]) (*O, error)) (any, error) {
+func delegateCall[I, O any](scope api.Scope, inputPath string, call func(context.Context, api.DelegateRequest[I]) (*O, error)) (any, error) {
 	in, err := readInput[I](inputPath)
 	if err != nil {
 		return nil, err
 	}
+
+	ctx, stop := callContext()
+	defer stop()
 
 	out, err := call(ctx, api.DelegateRequest[I]{Scope: scope, Input: in})
 	if err != nil {
@@ -247,7 +243,7 @@ func readInput[T any](path string) (T, error) {
 	)
 
 	if path != "-" {
-		f, err := os.Open(path)
+		f, err := os.Open(path) //nolint:gosec // the path is the file the user named on the command line
 		if err != nil {
 			return in, fmt.Errorf("open the input: %w", err)
 		}
@@ -256,18 +252,37 @@ func readInput[T any](path string) (T, error) {
 		src = f
 	}
 
-	data, err := io.ReadAll(io.LimitReader(src, maxCLIInput+1))
+	data, err := readLimited(src)
 	if err != nil {
-		return in, fmt.Errorf("read the input: %w", err)
+		return in, err
 	}
 
-	if len(data) > maxCLIInput {
-		return in, errors.New("the input is larger than 1 MiB")
-	}
+	// A field the tool does not know is refused, as the daemon does: dropped without a word, a
+	// misspelt name would change what the call asks for.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
 
-	if err := json.Unmarshal(data, &in); err != nil {
+	if err := dec.Decode(&in); err != nil {
 		return in, fmt.Errorf("the input is not valid JSON for this tool: %w", err)
 	}
 
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return in, errors.New("the input holds data after the JSON object")
+	}
+
 	return in, nil
+}
+
+// readLimited reads the whole input and refuses one of more than maxCLIInput bytes.
+func readLimited(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxCLIInput+1))
+	if err != nil {
+		return nil, fmt.Errorf("read the input: %w", err)
+	}
+
+	if len(data) > maxCLIInput {
+		return nil, errors.New("the input is larger than 1 MiB")
+	}
+
+	return data, nil
 }

@@ -110,8 +110,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
       - name: Vet
         run: go vet ./...
+      # pinned: with the wide linter set of .golangci.yml a new release can add findings; raise it on purpose
       - uses: golangci/golangci-lint-action@v9
         with:
+          version: v2.16.0
           working-directory: services/aidevassist
       - name: Test
         run: go test -race -count=1 ./...

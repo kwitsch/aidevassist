@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
@@ -18,7 +19,7 @@ var DefaultRankLevels = []string{"does not meet the criterion", "meets it barely
 // Rank scores every item against in.Criterion with one score question per item over one shared
 // state, in one request, and returns the items by score, best first; ties keep the input order.
 func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, error) {
-	levels, err := checkRank(in)
+	levels, state, err := checkRank(in)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +33,7 @@ func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, er
 		}
 	}
 
-	model, answers, err := d.Ask(ctx, rankState(in.Criterion, in.Items), qs)
+	model, answers, err := d.Ask(ctx, state, qs)
 	if err != nil {
 		return nil, fmt.Errorf("rank: %w", err)
 	}
@@ -59,35 +60,25 @@ func Rank(ctx context.Context, d Decider, in api.RankInput) (*api.RankOutput, er
 	return &api.RankOutput{Items: items, Levels: len(levels), Model: model}, nil
 }
 
-// checkRank validates a rank input and returns the levels to ask with. The built state is capped at
-// api.MaxRankState bytes: bytes are at least characters, so the claude path never refuses it for its
-// length.
-func checkRank(in api.RankInput) ([]string, error) {
+// checkRank validates a rank input and returns the levels to ask with and the state to ask about.
+// The state is capped at api.MaxRankState bytes: bytes are at least characters, so the claude path
+// never refuses it for its length.
+func checkRank(in api.RankInput) ([]string, string, error) {
 	if err := checkInstruction("criterion", in.Criterion); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	if err := checkOneLine("criterion", in.Criterion); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	if len(in.Items) == 0 || len(in.Items) > api.MaxRankItems {
-		return nil, invalid("items must hold 1 to %d entries", api.MaxRankItems)
+		return nil, "", Invalid("items must hold 1 to %d entries", api.MaxRankItems)
 	}
 
 	for k, item := range in.Items {
-		field := fmt.Sprintf("items[%d]", k)
-
-		if err := checkText(field, item); err != nil {
-			return nil, err
-		}
-
-		if err := checkOneLine(field, item); err != nil {
-			return nil, err
-		}
-
-		if len(item) > api.MaxItemLength {
-			return nil, invalid("%s is longer than %d bytes", field, api.MaxItemLength)
+		if err := checkLine(fmt.Sprintf("items[%d]", k), item, api.MaxItemLength); err != nil {
+			return nil, "", err
 		}
 	}
 
@@ -95,27 +86,50 @@ func checkRank(in api.RankInput) ([]string, error) {
 
 	if len(in.Levels) > 0 {
 		if err := checkLevels("levels", in.Levels); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		levels = in.Levels
 	}
 
-	if n := len(rankState(in.Criterion, in.Items)); n > api.MaxRankState {
-		return nil, invalid("criterion and items take %d bytes, at most %d are allowed", n, api.MaxRankState)
+	state := rankState(in.Criterion, in.Items)
+	if len(state) > api.MaxRankState {
+		return nil, "", Invalid("criterion and items take %d bytes, at most %d are allowed", len(state), api.MaxRankState)
 	}
 
-	return levels, nil
+	return levels, state, nil
 }
 
-// checkOneLine refuses line breaks: they would let a criterion or an item forge further "i<k>:"
-// lines of the state.
-func checkOneLine(field, s string) error {
-	if strings.ContainsAny(s, "\r\n") {
-		return invalid("%s must not contain line breaks", field)
+// checkLine requires one entry of a list: not blank, on one line and of at most limit bytes.
+func checkLine(field, s string, limit int) error {
+	if err := checkText(field, s); err != nil {
+		return err
+	}
+
+	if err := checkOneLine(field, s); err != nil {
+		return err
+	}
+
+	if len(s) > limit {
+		return Invalid("%s is longer than %d bytes", field, limit)
 	}
 
 	return nil
+}
+
+// checkOneLine refuses line breaks: they would let a criterion or an item forge further "i<k>:"
+// lines of the state. A model can read any control character and the Unicode line and paragraph
+// separators as a line break, so all of them are refused; a tab is not one.
+func checkOneLine(field, s string) error {
+	if strings.ContainsFunc(s, breaksLine) {
+		return Invalid("%s must not contain line breaks or control characters", field)
+	}
+
+	return nil
+}
+
+func breaksLine(r rune) bool {
+	return r != '\t' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029')
 }
 
 // rankState states the criterion once and lists every item as a line "i<k>: <item>"; every line,

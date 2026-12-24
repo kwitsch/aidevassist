@@ -5,11 +5,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, URL as NodeURL } from "node:url";
 import { afterAll, test } from "vitest";
+import { repoFile } from "./support/pin-scripts.test-utils.ts";
 
-const script = (name: string): string => fileURLToPath(new NodeURL(`../../../.github/scripts/${name}`, import.meta.url));
-const realInstall = fileURLToPath(new NodeURL("../../../install/install.sh", import.meta.url));
+const realInstall = repoFile("install/install.sh");
 const tmp = mkdtempSync(path.join(os.tmpdir(), "pins-"));
 const stubDir = path.join(tmp, "bin");
 
@@ -77,7 +76,7 @@ function fakeInstall(dir: string, wrong: Partial<Record<string, string>> = {}, l
 const newCase = (): string => mkdtempSync(path.join(tmp, "case-"));
 
 function run(caseDir: string, installScript: string): SpawnSyncReturns<string> {
-  return spawnSync("bash", [script("pins.sh"), installScript], {
+  return spawnSync("bash", [repoFile(".github/scripts/pins.sh"), installScript], {
     env: { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ""}`, STUB_DIR: caseDir },
     encoding: "utf8",
   });

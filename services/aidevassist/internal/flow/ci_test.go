@@ -451,10 +451,10 @@ func workflow(id int, status, conclusion string) string {
 	return fmt.Sprintf(`{"id":%d,"name":"CI","head_sha":"HEAD","status":%q,"conclusion":%q}`, id, status, conclusion)
 }
 
-// action is a check run that is a job of the workflow run.
-func action(id, run int, name, status, conclusion string) string {
-	return fmt.Sprintf(`{"id":%d,"name":%q,"head_sha":"HEAD","status":%q,"conclusion":%q,"details_url":"https://github.com/owner/repo/actions/runs/%d/job/%d","app":{"slug":"github-actions"},"output":{"title":null}}`,
-		id, name, status, conclusion, run, id)
+// action is a check run that is a job of the workflow run 7.
+func action(id int, name, status, conclusion string) string {
+	return fmt.Sprintf(`{"id":%d,"name":%q,"head_sha":"HEAD","status":%q,"conclusion":%q,"details_url":"https://github.com/owner/repo/actions/runs/7/job/%d","app":{"slug":"github-actions"},"output":{"title":null}}`,
+		id, name, status, conclusion, id)
 }
 
 // external is a check run of another app.
@@ -522,13 +522,13 @@ func TestGitHubChecks(t *testing.T) {
 		want string
 	}{
 		{"nothing", ghPoll{}, ""},
-		{"finished run", ghPoll{runs: workflow(7, "completed", "success"), checks: action(41, 7, "test", "completed", "success")}, "test=passed"},
-		{"run goes on after its jobs", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=running"},
-		{"run goes on with a job", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, 7, "test", "queued", "")}, "test=running"},
+		{"finished run", ghPoll{runs: workflow(7, "completed", "success"), checks: action(41, "test", "completed", "success")}, "test=passed"},
+		{"run goes on after its jobs", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, "test", "completed", "success")}, "test=passed CI=running"},
+		{"run goes on with a job", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, "test", "queued", "")}, "test=running"},
 		{"failed run without jobs", ghPoll{runs: workflow(7, "completed", "startup_failure")}, "CI=failed"},
-		{"failed run with passed jobs", ghPoll{runs: workflow(7, "completed", "failure"), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=failed"},
+		{"failed run with passed jobs", ghPoll{runs: workflow(7, "completed", "failure"), checks: action(41, "test", "completed", "success")}, "test=passed CI=failed"},
 		{"skipped run without jobs", ghPoll{runs: workflow(7, "completed", "skipped")}, "CI=skipped"},
-		{"jobs of another run do not count", ghPoll{runs: workflow(8, "completed", "success"), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=passed"},
+		{"jobs of another run do not count", ghPoll{runs: workflow(8, "completed", "success"), checks: action(41, "test", "completed", "success")}, "test=passed CI=passed"},
 		{"external check and commit status", ghPoll{checks: external("ext", "completed", "failure"), statuses: commitStatus("old", "pending")}, "ext=failed old=running"},
 		{"older commit", ghPoll{
 			runs:   strings.ReplaceAll(workflow(7, "completed", "failure"), "HEAD", otherHead),
@@ -557,7 +557,7 @@ func TestGitHubFailedJobs(t *testing.T) {
 	f := newFakeCLI(t, "gh")
 	f.github(testHead, ghPoll{
 		runs: workflow(7, "completed", "failure") + "," + workflow(8, "completed", "startup_failure"),
-		checks: action(41, 7, "test", "completed", "failure") + "," +
+		checks: action(41, "test", "completed", "failure") + "," +
 			strings.Replace(external("ext", "completed", "timed_out"), `"title":null`, `"title":"two\nlines"`, 1),
 		statuses: commitStatus("a", "error") + "," + strings.Replace(commitStatus("b", "failure"), "null", `"it broke"`, 1),
 	})
@@ -714,7 +714,7 @@ func pushedRepo(t *testing.T, url string) (root, bare string) {
 
 // ciInput polls once and asks for no cause.
 func ciInput() CIInput {
-	return CIInput{Branch: "feature/x", WaitMs: ptr(int64(0)), Classify: ptr(false)}
+	return CIInput{Branch: "feature/x", WaitMs: new(int64(0)), Classify: new(false)}
 }
 
 // callCI runs ci with a decision backend that fails.
@@ -772,14 +772,14 @@ func TestCIInputCheck(t *testing.T) {
 		{"github", CIInput{Branch: "x", Platform: "github"}, ""},
 		{"gitlab", CIInput{Branch: "x", Platform: "gitlab"}, ""},
 		{"unknown platform", CIInput{Branch: "x", Platform: "GitHub"}, `platform must be github or gitlab, got "GitHub"`},
-		{"wait -1", CIInput{Branch: "x", WaitMs: ptr(int64(-1))}, "wait_ms must be from 0 to 570000, got -1"},
-		{"wait 0", CIInput{Branch: "x", WaitMs: ptr(int64(0))}, ""},
-		{"longest wait", CIInput{Branch: "x", WaitMs: ptr(int64(570_000))}, ""},
-		{"wait too long", CIInput{Branch: "x", WaitMs: ptr(int64(570_001))}, "wait_ms must be from 0 to 570000, got 570001"},
-		{"0 lines", CIInput{Branch: "x", LogLines: ptr(0)}, "log_lines must be from 1 to 200, got 0"},
-		{"1 line", CIInput{Branch: "x", LogLines: ptr(1)}, ""},
-		{"200 lines", CIInput{Branch: "x", LogLines: ptr(200)}, ""},
-		{"201 lines", CIInput{Branch: "x", LogLines: ptr(201)}, "log_lines must be from 1 to 200, got 201"},
+		{"wait -1", CIInput{Branch: "x", WaitMs: new(int64(-1))}, "wait_ms must be from 0 to 570000, got -1"},
+		{"wait 0", CIInput{Branch: "x", WaitMs: new(int64(0))}, ""},
+		{"longest wait", CIInput{Branch: "x", WaitMs: new(int64(570_000))}, ""},
+		{"wait too long", CIInput{Branch: "x", WaitMs: new(int64(570_001))}, "wait_ms must be from 0 to 570000, got 570001"},
+		{"0 lines", CIInput{Branch: "x", LogLines: new(0)}, "log_lines must be from 1 to 200, got 0"},
+		{"1 line", CIInput{Branch: "x", LogLines: new(1)}, ""},
+		{"200 lines", CIInput{Branch: "x", LogLines: new(200)}, ""},
+		{"201 lines", CIInput{Branch: "x", LogLines: new(201)}, "log_lines must be from 1 to 200, got 201"},
 	}
 
 	for _, c := range cases {
@@ -817,26 +817,45 @@ func TestCIBlockedAndErrors(t *testing.T) {
 		{"no branch", githubRemote, "blocked", `the branch "nope" does not exist here`,
 			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "nope" }},
 		{"a tag is no branch", githubRemote, "blocked", `the branch "v1" does not exist here`,
-			func(t *testing.T, root, _ string, in *CIInput) { runGit(t, root, "tag", "v1"); in.Branch = "v1" }},
+			func(t *testing.T, root, _ string, in *CIInput) {
+				t.Helper()
+				runGit(t, root, "tag", "v1")
+				in.Branch = "v1"
+			}},
 		{"no remote", githubRemote, "blocked", `not pushed: there is no remote "origin"`,
-			func(t *testing.T, root, _ string, _ *CIInput) { runGit(t, root, "remote", "remove", "origin") }},
+			func(t *testing.T, root, _ string, _ *CIInput) {
+				t.Helper()
+				runGit(t, root, "remote", "remove", "origin")
+			}},
 		{"not pushed", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "main"`,
 			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "main" }},
 		{"older commit pushed", githubRemote, "blocked", `not pushed: the remote "origin" has another commit on "feature/x"`,
-			func(t *testing.T, root, _ string, _ *CIInput) { shell(t, root, gitCommit+"--allow-empty -m x") }},
+			func(t *testing.T, root, _ string, _ *CIInput) {
+				t.Helper()
+				shell(t, root, gitCommit+"--allow-empty -m x")
+			}},
 		{"a longer ref with the same end", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "feature/x"`,
 			func(t *testing.T, root, bare string, _ *CIInput) {
+				t.Helper()
+
 				runGit(t, root, "push", "-q", bare, ":feature/x", "HEAD:refs/heads/y/refs/heads/feature/x")
 			}},
 		{"the remote fails", githubRemote, "error", `the remote "origin" cannot be read (git ls-remote: exit 128)`,
-			func(t *testing.T, root, _ string, _ *CIInput) { runGit(t, root, "config", "core.sshCommand", "false") }},
+			func(t *testing.T, root, _ string, _ *CIInput) {
+				t.Helper()
+				runGit(t, root, "config", "core.sshCommand", "false")
+			}},
 		{"unknown host", "git@git.example.com:owner/repo.git", "error", `the host of the remote "origin" is neither github.com nor gitlab.com; name the platform`, nil},
 		{"no repository", "git@github.com:repo.git", "error", `the URL of the remote "origin" names no repository`, nil},
 		{"too many segments for GitHub", "git@github.com:a/b/c.git", "error", `the URL of the remote "origin" names no repository`, nil},
 		{"no CLI", githubRemote, "error", "gh was not found: ",
-			func(t *testing.T, _, _ string, _ *CIInput) { t.Setenv("PATH", onlyGit(t)) }},
+			func(t *testing.T, _, _ string, _ *CIInput) { t.Helper(); t.Setenv("PATH", onlyGit(t)) }},
 		{"no CLI of the named platform", githubRemote, "error", "glab was not found: ",
-			func(t *testing.T, _, _ string, in *CIInput) { t.Setenv("PATH", onlyGit(t)); in.Platform = "gitlab" }},
+			func(t *testing.T, _, _ string, in *CIInput) {
+				t.Helper()
+				t.Setenv("PATH", onlyGit(t))
+				in.Platform = "gitlab"
+			}},
 	}
 
 	for _, c := range cases {
@@ -893,12 +912,14 @@ func TestCIRemoteIsAURL(t *testing.T) {
 	}{
 		{"pushed", sshURL, "passed", "", nil},
 		{"insteadOf", webURL, "passed", "", func(t *testing.T, root string) {
+			t.Helper()
+
 			runGit(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:secret@github.com/owner/")
 		}},
 		{"another commit", sshURL, "blocked", `not pushed: the remote of the branch has another commit on "feature/x"`,
-			func(t *testing.T, root string) { shell(t, root, gitCommit+"--allow-empty -m x") }},
+			func(t *testing.T, root string) { t.Helper(); shell(t, root, gitCommit+"--allow-empty -m x") }},
 		{"the remote fails", sshURL, "error", "the remote of the branch cannot be read (git ls-remote: exit 128)",
-			func(t *testing.T, root string) { runGit(t, root, "config", "core.sshCommand", "false") }},
+			func(t *testing.T, root string) { t.Helper(); runGit(t, root, "config", "core.sshCommand", "false") }},
 		{"unknown host", "ssh://user:secret@git.example.com/owner/repo.git", "error",
 			"the host of the remote of the branch is neither github.com nor gitlab.com; name the platform", nil},
 	}
@@ -1055,15 +1076,8 @@ func TestCIInterrupted(t *testing.T) {
 	f := newFakeCLI(t, "gh")
 	f.mode("hang")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	pid := filepath.Join(f.dir, "pid")
-
-	go func() {
-		waitForFile(pid)
-		cancel()
-	}()
+	ctx := endAt(t, pid)
 
 	if res, err := callCI(ctx, root, ciInput(), testCI()); !errors.Is(err, errInterrupted) || res != nil {
 		t.Errorf("result = %+v, err = %v", res, err)
@@ -1082,7 +1096,7 @@ func TestCITotalLimit(t *testing.T) {
 	newFakeCLI(t, "gh").mode("hang")
 
 	lim, in := testCI(), ciInput()
-	lim.total, in.WaitMs = 2*time.Second, ptr(int64(60_000))
+	lim.total, in.WaitMs = 2*time.Second, new(int64(60_000))
 
 	if res := mustCI(t, root, in, lim); res.Status != "error" || res.Detail == "" {
 		t.Errorf("result = %+v, want an error", res)
@@ -1139,7 +1153,7 @@ func failedJob(t *testing.T) (f *fakeCLI, root, head string) {
 	f = newFakeCLI(t, "gh")
 	f.github(head, ghPoll{
 		runs:   workflow(7, "in_progress", ""),
-		checks: action(41, 7, "test", "completed", "failure") + "," + action(42, 7, "lint", "in_progress", ""),
+		checks: action(41, "test", "completed", "failure") + "," + action(42, "lint", "in_progress", ""),
 	})
 
 	return f, root, head
@@ -1171,7 +1185,7 @@ func TestCIFinish(t *testing.T) {
 			decide := func(_ context.Context, in api.DecideInput) (*api.DecideOutput, error) {
 				asked = append(asked, in)
 
-				return &api.DecideOutput{Choice: ptr("code-caused"), Probabilities: map[string]float64{"code-caused": 0.83, "flaky-infra": 0.17}}, nil
+				return &api.DecideOutput{Choice: new("code-caused"), Probabilities: map[string]float64{"code-caused": 0.83, "flaky-infra": 0.17}}, nil
 			}
 
 			in := ciInput()
@@ -1185,7 +1199,7 @@ func TestCIFinish(t *testing.T) {
 			want := []CIJob{
 				{
 					Name: "test", State: "failed", RerunID: "7", Reason: "Process completed with exit code 1.", Log: log,
-					Cause: "code-caused", P: ptr(0.83), run: "7", logPath: logPath41,
+					Cause: "code-caused", P: new(0.83), run: "7", logPath: logPath41,
 				},
 				{Name: "lint", State: "running", run: "7"},
 			}
@@ -1230,7 +1244,7 @@ func TestCIFinishGitLab(t *testing.T) {
 	f.answer(base+"jobs/11/trace", fakeAnswer{stdout: "1\n2\n\x1b[31m3\n"})
 
 	in := ciInput()
-	in.LogLines = ptr(2)
+	in.LogLines = new(2)
 
 	res := mustCI(t, root, in, testCI())
 	if res.Status != "failed" || res.Platform != "gitlab" || res.URL != "https://gitlab.com/group/sub/repo/-/merge_requests/3" || res.Detail != "" ||
@@ -1251,7 +1265,7 @@ func TestCIFinishFailuresAreNotes(t *testing.T) {
 	f.answer("repos/owner/repo/commits/"+head+"/pulls?per_page=100", fakeAnswer{code: 1, stderr: "nope"})
 
 	in := ciInput()
-	in.Classify = ptr(true)
+	in.Classify = new(true)
 
 	res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
 		t.Error("a job without a log must not be asked")
@@ -1279,8 +1293,8 @@ func TestCICauseFailures(t *testing.T) {
 	}{
 		{"backend fails", nil, errors.New("daemon\nnot reachable"), "daemon not reachable"},
 		{"no choice", &api.DecideOutput{}, nil, "the answer names no known cause"},
-		{"unknown choice", &api.DecideOutput{Choice: ptr("other"), Probabilities: map[string]float64{"other": 1}}, nil, "the answer names no known cause"},
-		{"no probability", &api.DecideOutput{Choice: ptr("flaky-infra"), Probabilities: map[string]float64{"code-caused": 1}}, nil, "the answer has no probability"},
+		{"unknown choice", &api.DecideOutput{Choice: new("other"), Probabilities: map[string]float64{"other": 1}}, nil, "the answer names no known cause"},
+		{"no probability", &api.DecideOutput{Choice: new("flaky-infra"), Probabilities: map[string]float64{"code-caused": 1}}, nil, "the answer has no probability"},
 	}
 
 	for _, c := range cases {
@@ -1289,7 +1303,7 @@ func TestCICauseFailures(t *testing.T) {
 			f.answer(logPath41, fakeAnswer{stdout: "x\n"})
 
 			in := ciInput()
-			in.Classify = ptr(true)
+			in.Classify = new(true)
 
 			res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) { return c.answer, c.err }, testCI())
 			if err != nil {
@@ -1327,7 +1341,7 @@ func TestCILoginErrorSkipsTheFinish(t *testing.T) {
 	f.github(runGit(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("c", "in_progress", "")}, ghPoll{fail: &fakeAnswer{code: 4, stderr: "log in"}})
 
 	in := ciInput()
-	in.WaitMs, in.Classify = ptr(int64(60_000)), ptr(true)
+	in.WaitMs, in.Classify = new(int64(60_000)), new(true)
 
 	res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
 		t.Error("the backend was asked")

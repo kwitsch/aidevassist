@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
@@ -114,18 +113,15 @@ func (r *ciRun) note(format string, args ...any) {
 func ci(ctx context.Context, dir string, in CIInput, decide Decide, lim ciLimits) (*CIResult, error) {
 	r := &ciRun{in: in, lim: lim, start: time.Now(), result: &CIResult{Jobs: []CIJob{}}}
 
+	// The lookup has a short limit of its own.
+	root, err := toplevel(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+
 	// When work ends and ctx does not, the running call has failed; the end of ctx is an interruption.
 	work, cancel := context.WithDeadline(ctx, r.start.Add(lim.total))
 	defer cancel()
-
-	root, err := projcfg.ExecGit{Bin: "git"}.Toplevel(work, dir)
-
-	switch {
-	case ctx.Err() != nil: // a lookup that was cut off looks like a missing repository
-		return nil, errInterrupted
-	case err != nil:
-		return nil, err
-	}
 
 	if status, detail := r.locate(work, root); status != "" {
 		r.result.Status = status

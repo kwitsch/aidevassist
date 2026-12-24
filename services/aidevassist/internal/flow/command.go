@@ -8,7 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -23,7 +24,7 @@ const maxTail = 4000
 type limits struct {
 	grace   time.Duration // between SIGTERM and SIGKILL
 	output  int           // bytes of output per command in the evidence file
-	command int           // bytes of a format command with its file names
+	command int           // bytes of a format command and the file names of one run
 }
 
 // output writes the first bytes of a command's output to w, counts the rest and keeps the end. It
@@ -52,9 +53,11 @@ func (o *output) Write(p []byte) (int, error) {
 		}
 	}
 
+	// The end is cut back once it holds twice what is kept: a cut at every write would copy the whole
+	// end for each piece of a long stream.
 	o.end = append(o.end, p...)
-	if size := cmp.Or(o.tail, maxTail); len(o.end) > size {
-		o.end = slices.Clone(o.end[len(o.end)-size:])
+	if size := cmp.Or(o.tail, maxTail); len(o.end) > 2*size {
+		o.end = append(o.end[:0], o.end[len(o.end)-size:]...)
 	}
 
 	return len(p), nil
@@ -64,7 +67,9 @@ func (o *output) Write(p []byte) (int, error) {
 func (o *output) text() string {
 	end := o.end
 
-	if len(end) == cmp.Or(o.tail, maxTail) {
+	if size := cmp.Or(o.tail, maxTail); len(end) >= size {
+		end = end[len(end)-size:]
+
 		for i := 0; i < utf8.UTFMax-1 && !utf8.RuneStart(end[0]); i++ {
 			end = end[1:]
 		}
@@ -83,17 +88,40 @@ type commandResult struct {
 	err         error // why the command could not be started
 }
 
+// shellQuote quotes arg as one word of a shell.
+func shellQuote(arg string) string {
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
 // runCommand runs command with bash in root, in a process group of its own, and writes it with its
-// output and exit code to evidence. Whatever is left of the group ends with the command, so that
-// nothing changes the tree later. An error means that evidence could not be written.
-func runCommand(ctx context.Context, bash, root, command string, timeout time.Duration, lim limits, evidence io.Writer) (commandResult, error) {
-	if _, err := fmt.Fprintf(evidence, "$ %s\n", command); err != nil {
+// output and exit code to evidence. args are its positional parameters: data that the shell never
+// reads as text of the command. Whatever is left of the group ends with the command, so that nothing
+// changes the tree later. An error means that evidence could not be written.
+func runCommand(
+	ctx context.Context, bash, root, command string, timeout time.Duration, lim limits, evidence io.Writer, args ...string,
+) (commandResult, error) {
+	var line strings.Builder
+
+	fmt.Fprintf(&line, "$ %s\n", command)
+
+	if len(args) > 0 {
+		line.WriteString(`# "$@":`)
+
+		for _, arg := range args {
+			line.WriteString(" " + shellQuote(arg))
+		}
+
+		line.WriteString("\n")
+	}
+
+	if _, err := io.WriteString(evidence, line.String()); err != nil {
 		return commandResult{}, fmt.Errorf("write the evidence file: %w", err)
 	}
 
 	out := &output{w: evidence, limit: lim.output}
 
-	cmd := exec.Command(bash, "-c", command)
+	// The word after the command is $0: the shell, as it is in a call without parameters.
+	cmd := proc.Command(ctx, bash, append([]string{"-c", command, bash}, args...)...)
 	cmd.Dir = root
 
 	started := time.Now()
@@ -109,7 +137,7 @@ func runCommand(ctx context.Context, bash, root, command string, timeout time.Du
 	case res.timedOut:
 		end = "timeout"
 	case res.exit != nil:
-		end = fmt.Sprint(*res.exit)
+		end = strconv.Itoa(*res.exit)
 	}
 
 	note := ""

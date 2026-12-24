@@ -350,6 +350,12 @@ file_sha() {
   printf '%s\n' "${sum%% *}"
 }
 
+# units_logged: the installed-tools log holds the units line with the sha256 and the path of both unit files as they are on disk.
+units_logged() {
+  local dir="$HOME/.config/systemd/user"
+  grep -qxF -- "$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+}
+
 # systemctl_stub [<failing subcommand>]: logs every call to systemctl.log and order.log (and to systemctl.bin while ~/.local/bin/aidevassist exists).
 # Tests create the control files: is-enabled succeeds only while systemctl.enabled exists; is-active of the service only while
 # systemctl.active exists; is-active of the socket only while systemctl.enabled exists and systemctl.socket-down does not (an enabled
@@ -398,7 +404,7 @@ fake_exe() {
 # fake_tool <tool> [amd64|arm64] [reported version]: builds a fake archive at the URL path install.sh requests
 # (templates mirror tool_source in install.sh) and records its sha256 for patched_script. Sets WEB_FILE.
 fake_tool() {
-  local tool=$1 arch=${2:-amd64} report=${3:-} name version token url member dir sha
+  local tool=$1 arch=${2:-amd64} report=${3:-} name version token url member dir
   case $tool in
   node) name=NODE ;;
   rg) name=RG ;;
@@ -447,8 +453,7 @@ fake_tool() {
   *.tar.xz) tar -cJf "$WEB_FILE" -C "$dir" . ;;
   *) tar -czf "$WEB_FILE" -C "$dir" . ;;
   esac
-  sha=$(sha256sum "$WEB_FILE")
-  printf '%s_SHA256_%s %s\n' "$name" "${arch^^}" "${sha%% *}" >>"$BATS_TEST_TMPDIR/shas"
+  printf '%s_SHA256_%s %s\n' "$name" "${arch^^}" "$(file_sha "$WEB_FILE")" >>"$BATS_TEST_TMPDIR/shas"
 }
 
 # tamper <file>: adds one byte so the file no longer matches its recorded sha256.
@@ -557,7 +562,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 
 # claude_stub <plugin list json> <marketplace list json>: logs every call to $CLAUDE_LOG and answers the two list queries;
 # `plugin list --json` exits 1 while claude.fail-list exists in $BATS_TEST_TMPDIR; `plugin uninstall` empties the plugin list, or exits 1
-# while claude.fail-uninstall exists there.
+# while claude.fail-uninstall exists there. A call whose arguments start with the content of claude.fail exits 7.
 claude_stub() {
   CLAUDE_LOG="$BATS_TEST_TMPDIR/claude.log"
   printf '%s' "$1" >"$BATS_TEST_TMPDIR/plugins.json"
@@ -565,6 +570,7 @@ claude_stub() {
   : >"$CLAUDE_LOG"
   stub claude "echo \"\$*\" >>'$CLAUDE_LOG'
 echo \"claude \$*\" >>'$BATS_TEST_TMPDIR/order.log'
+if [ -e '$BATS_TEST_TMPDIR/claude.fail' ] && [[ \"\$*\" == \"\$(<'$BATS_TEST_TMPDIR/claude.fail')\"* ]]; then exit 7; fi
 case \"\$*\" in
   'plugin list --json')
     [ ! -e '$BATS_TEST_TMPDIR/claude.fail-list' ] || exit 1
@@ -596,7 +602,7 @@ esac"
   install
   [ "$status" -eq 0 ]
   grep -qx 'plugin update aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
-  ! grep -q 'plugin install' "$CLAUDE_LOG"
+  refute_grep 'plugin install' "$CLAUDE_LOG"
 }
 
 @test "a missing plugin is installed with --yes, adding the marketplace first when it is absent" {
@@ -605,28 +611,67 @@ esac"
   [ "$status" -eq 0 ]
   grep -qx 'plugin marketplace add kwitsch/claude-plugins' "$CLAUDE_LOG"
   grep -qx 'plugin install aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
-  ! grep -q 'plugin update' "$CLAUDE_LOG"
+  refute_grep 'plugin update' "$CLAUDE_LOG"
 }
 
 @test "a missing plugin is installed without re-adding a known marketplace" {
   claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
   install --yes
   grep -qx 'plugin install aidevassist@kwitsch-plugins' "$CLAUDE_LOG"
-  ! grep -q 'marketplace add' "$CLAUDE_LOG"
+  refute_grep 'marketplace add' "$CLAUDE_LOG"
 }
 
 @test "a missing plugin is not installed when the question is not answered with yes" {
   claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
   install
   [ "$status" -eq 0 ]
-  ! grep -q 'plugin install' "$CLAUDE_LOG"
+  refute_grep 'plugin install' "$CLAUDE_LOG"
   [[ "$output" == *"plugin not installed"* ]]
+}
+
+@test "a failing claude plugin update warns, still verifies and summarizes, and exits 1" {
+  claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[{"name": "kwitsch-plugins"}]'
+  printf 'plugin update' >"$BATS_TEST_TMPDIR/claude.fail"
+  install
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warning: claude plugin update aidevassist@kwitsch-plugins failed"* ]]
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"Summary:"* ]]
+  step plugin failed
+  [[ "$output" == *"  - Repeat the plugin step: claude plugin update aidevassist@kwitsch-plugins"* ]]
+  [[ "$output" != *"Restart Claude Code to load the plugin"* ]]
+}
+
+@test "a failing claude plugin install warns, still verifies and summarizes, and exits 1" {
+  claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
+  printf 'plugin install' >"$BATS_TEST_TMPDIR/claude.fail"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warning: claude plugin install aidevassist@kwitsch-plugins failed"* ]]
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"Summary:"* ]]
+  step plugin failed
+  [[ "$output" == *"  - Repeat the plugin step: claude plugin install aidevassist@kwitsch-plugins"* ]]
+  [[ "$output" != *"Restart Claude Code to load the plugin"* ]]
+}
+
+@test "a failing claude plugin marketplace add skips the plugin install, still verifies and summarizes, and exits 1" {
+  claude_stub '[]' '[]'
+  printf 'plugin marketplace add' >"$BATS_TEST_TMPDIR/claude.fail"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"warning: claude plugin marketplace add kwitsch/claude-plugins failed"* ]]
+  refute_grep 'plugin install' "$CLAUDE_LOG"
+  grep -qx 'cli health' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"Summary:"* ]]
+  step plugin failed
+  [[ "$output" == *"  - Repeat the plugin step: claude plugin marketplace add kwitsch/claude-plugins && claude plugin install aidevassist@kwitsch-plugins"* ]]
 }
 
 @test "--no-plugin never touches the plugin" {
   claude_stub '[]' '[]'
   install --yes --no-plugin
-  ! grep -q 'plugin' "$CLAUDE_LOG"
+  refute_grep 'plugin' "$CLAUDE_LOG"
 }
 
 @test "every tool has a pinned version, node stays on major 26" {
@@ -694,7 +739,6 @@ esac"
 }
 
 @test "a foreign file at a required tool's target blocks before anything is downloaded or written" {
-  curl_stub
   rm "$BIN/rg"
   put_file "$HOME/.local/bin/rg" 'foreign rg'
   before=$(home_snapshot)
@@ -707,7 +751,6 @@ esac"
 }
 
 @test "a foreign file at an optional tool's target only warns" {
-  curl_stub
   rm "$BIN/gitleaks"
   put_file "$HOME/.local/bin/gitleaks" 'foreign gitleaks'
   install --yes
@@ -728,7 +771,6 @@ esac"
 }
 
 @test "a required update whose target is foreign blocks instead of keeping the logged tool" {
-  curl_stub
   rm "$BIN/rg"
   put_file "$HOME/elsewhere/rg" 'old rg'
   seed_log rg 0.0.1 "$HOME/elsewhere/rg"
@@ -753,7 +795,6 @@ esac"
 }
 
 @test "codebase-memory-mcp in the Claude settings prints a hint when codebase-memory-mcp is planned" {
-  curl_stub
   rm "$BIN/codebase-memory-mcp"
   mkdir -p "$HOME/.claude"
   printf '{"hooks": {"PreToolUse": [{"command": "codebase-memory-mcp hook"}]}}\n' >"$HOME/.claude/settings.json"
@@ -762,7 +803,6 @@ esac"
 }
 
 @test "a codebase-memory-mcp MCP server known to claude prints a hint" {
-  curl_stub
   rm "$BIN/codebase-memory-mcp"
   stub claude 'case "$*" in "mcp list") echo "codebase-memory-mcp: /usr/bin/codebase-memory-mcp - Connected" ;; esac'
   install --yes
@@ -779,7 +819,6 @@ esac"
 }
 
 @test "a missing required tool without a terminal downloads nothing and leaves HOME unchanged" {
-  curl_stub
   rm "$BIN/rg"
   before=$(home_snapshot)
   install
@@ -789,7 +828,6 @@ esac"
 }
 
 @test "a missing optional tool without a terminal warns and downloads nothing" {
-  curl_stub
   rm "$BIN/gitleaks"
   install
   [ "$status" -eq 0 ]
@@ -798,7 +836,6 @@ esac"
 }
 
 @test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
-  curl_stub
   rm "$BIN/rg"
   fake_tool rg
   patched_script
@@ -810,7 +847,6 @@ esac"
 }
 
 @test "a tampered archive stops the run with a checksum mismatch before anything is written" {
-  curl_stub
   rm "$BIN/rg"
   fake_tool rg
   tamper "$WEB_FILE"
@@ -824,7 +860,6 @@ esac"
 }
 
 @test "a tampered optional archive stops the run before a verified required tool is placed" {
-  curl_stub
   rm "$BIN/codebase-memory-mcp" "$BIN/gitleaks"
   fake_tool codebase-memory-mcp
   fake_tool gitleaks
@@ -838,7 +873,6 @@ esac"
 }
 
 @test "a failed download of a required tool exits 2 without writing below HOME" {
-  curl_stub
   rm "$BIN/rg"
   before=$(home_snapshot)
   install --yes
@@ -848,16 +882,44 @@ esac"
 }
 
 @test "a failed download of an optional tool only warns" {
-  curl_stub
   rm "$BIN/gitleaks"
   install --yes
   [ "$status" -eq 0 ]
   [[ "$output" == *"download of gitleaks failed; features that need it stay off"* ]]
 }
 
+# unpackable <NAME>: replaces the fake archive in WEB_FILE with bytes that tar cannot unpack and records their sha256 as the pin of <NAME>.
+unpackable() {
+  printf 'not an archive\n' >"$WEB_FILE"
+  printf '%s_SHA256_AMD64 %s\n' "$1" "$(file_sha "$WEB_FILE")" >>"$BATS_TEST_TMPDIR/shas"
+}
+
+@test "a verified archive of a required tool that cannot be unpacked exits 2 naming it, without writing below HOME" {
+  rm "$BIN/rg"
+  fake_tool rg
+  unpackable RG
+  patched_script
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"error: cannot unpack ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a verified archive of an optional tool that cannot be unpacked only warns" {
+  rm "$BIN/gitleaks"
+  fake_tool gitleaks
+  unpackable GITLEAKS
+  patched_script
+  install --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"warning: cannot unpack gitleaks_$(pin GITLEAKS_VERSION)_linux_x64.tar.gz; features that need gitleaks stay off"* ]]
+  [ ! -e "$HOME/.local/bin/gitleaks" ]
+  [[ "$output" == *"Summary:"* ]]
+}
+
 @test "aarch64 downloads the arm64 archives" {
   stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
-  curl_stub
   rm "$BIN/rg"
   fake_tool rg arm64
   patched_script
@@ -867,25 +929,18 @@ esac"
 }
 
 @test "the plugin question is answered before the first download and the plugin is installed after it" {
-  curl_stub
   rm "$BIN/rg"
   fake_tool rg
   patched_script
   claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
   install --yes
   [ "$status" -eq 0 ]
-  list=$(grep -n '^claude plugin list' "$ORDER_LOG" | head -n 1)
-  fetch=$(grep -n '^curl ' "$ORDER_LOG" | head -n 1)
-  added=$(grep -n '^claude plugin install' "$ORDER_LOG" | head -n 1)
-  [ -n "$list" ]
-  [ -n "$fetch" ]
-  [ -n "$added" ]
-  [ "${list%%:*}" -lt "${fetch%%:*}" ]
-  [ "${fetch%%:*}" -lt "${added%%:*}" ]
+  fetch=$(order_line '^curl ')
+  [ "$(order_line '^claude plugin list')" -lt "$fetch" ]
+  [ "$fetch" -lt "$(order_line '^claude plugin install')" ]
 }
 
 @test "--yes installs a missing rg and codebase-memory-mcp into ~/.local/bin and logs them" {
-  curl_stub
   rm "$BIN/rg" "$BIN/codebase-memory-mcp"
   fake_tool rg
   fake_tool codebase-memory-mcp
@@ -900,7 +955,6 @@ esac"
 }
 
 @test "codebase-memory-mcp is only asked for its version, never installed into Claude Code" {
-  curl_stub
   rm "$BIN/codebase-memory-mcp"
   fake_tool codebase-memory-mcp
   patched_script
@@ -911,7 +965,6 @@ esac"
 
 @test "a codebase-memory-mcp in PATH at another version is replaced by the pinned copy in ~/.local/bin" {
   stub codebase-memory-mcp 'echo codebase-memory-mcp 0.0.1'
-  curl_stub
   fake_tool codebase-memory-mcp
   patched_script
   install --yes
@@ -922,7 +975,6 @@ esac"
 }
 
 @test "a second run finds the installed tools without ~/.local/bin in PATH and downloads no tool again" {
-  curl_stub
   rm "$BIN/rg" "$BIN/codebase-memory-mcp"
   fake_tool rg
   fake_tool codebase-memory-mcp
@@ -943,7 +995,6 @@ esac"
 }
 
 @test "an accepted update replaces the logged tool and logs the pin" {
-  curl_stub
   rm "$BIN/rg"
   put_file "$HOME/.local/bin/rg" 'old rg'
   seed_log rg 0.0.1 "$HOME/.local/bin/rg"
@@ -958,7 +1009,6 @@ esac"
 }
 
 @test "updating a logged codebase-memory-mcp stops the running service before the binary is replaced" {
-  curl_stub
   rm "$BIN/codebase-memory-mcp"
   put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
   seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
@@ -973,8 +1023,23 @@ exit 0"
   [ "$(grep -A 1 -x -- '--user stop aidevassist.service' "$BATS_TEST_TMPDIR/systemctl.log" | tail -n 1)" = 'old cbm' ]
 }
 
+@test "a running service that cannot be stopped exits 1 naming the command and keeps the logged codebase-memory-mcp" {
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
+  seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  patched_script
+  stub systemctl "case \"\$*\" in '--user stop aidevassist.service') exit 7 ;; esac
+exit 0"
+  install --yes
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"error: systemctl --user stop aidevassist.service failed"* ]]
+  [ "$(cat "$HOME/.local/bin/codebase-memory-mcp")" = 'old cbm' ]
+  [ ! -e "$HOME/.local/bin/.codebase-memory-mcp.new" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'codebase-memory-mcp\t0.0.1\t%s' "$HOME/.local/bin/codebase-memory-mcp")" ]
+}
+
 @test "a binary that does not report the pinned version is not placed and not logged" {
-  curl_stub
   rm "$BIN/rg"
   fake_tool rg amd64 0.0.0-wrong
   patched_script
@@ -986,7 +1051,6 @@ exit 0"
 }
 
 @test "a failed version check on an update keeps the existing tool and its log entry" {
-  curl_stub
   rm "$BIN/rg"
   put_file "$HOME/.local/bin/rg" 'old rg'
   seed_log rg 0.0.1 "$HOME/.local/bin/rg"
@@ -1000,10 +1064,7 @@ exit 0"
 }
 
 @test "node is unpacked below ~/.local/share/aidevassist/tools and linked into ~/.local/bin" {
-  curl_stub
-  rm "$BIN/node"
-  fake_tool node
-  patched_script
+  install_fake_node
   install --yes
   [ "$status" -eq 0 ]
   version=$(pin NODE_VERSION)
@@ -1017,7 +1078,6 @@ exit 0"
 }
 
 @test "a node update removes the old tree it installed" {
-  curl_stub
   rm "$BIN/node"
   old="$HOME/.local/share/aidevassist/tools/node-0.0.1"
   put_file "$old/bin/node" 'old node'
@@ -1034,7 +1094,6 @@ exit 0"
 }
 
 @test "a node update never removes a logged tree outside the tools directory" {
-  curl_stub
   rm "$BIN/node"
   old="$HOME/precious"
   put_file "$old/bin/node" 'precious'
@@ -1183,11 +1242,7 @@ exit 0"
   patched_script
   install --yes
   [ "$status" -eq 0 ]
-  release=$(grep -n 'aidevassist_0.1.0_linux_amd64.tar.gz' "$ORDER_LOG" | head -n 1)
-  tool=$(grep -n 'ripgrep' "$ORDER_LOG" | head -n 1)
-  [ -n "$release" ]
-  [ -n "$tool" ]
-  [ "${release%%:*}" -lt "${tool%%:*}" ]
+  [ "$(order_line 'aidevassist_0\.1\.0_linux_amd64\.tar\.gz')" -lt "$(order_line 'ripgrep')" ]
 }
 
 @test "a tool checksum failure leaves HOME unchanged although the release itself is valid" {
@@ -1336,11 +1391,7 @@ exit 0"
   [ ! -e "$dir/.aidevassist.service.new" ]
   [[ "$output" == *"aidevassist.socket installed"* ]]
   [[ "$output" == *"aidevassist.service installed"* ]]
-  reload=$(grep -n -x -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.log" | head -n 1)
-  enable=$(grep -n -x -- '--user enable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.log" | head -n 1)
-  [ -n "$reload" ]
-  [ -n "$enable" ]
-  [ "${reload%%:*}" -lt "${enable%%:*}" ]
+  [ "$(order_line '^systemctl --user daemon-reload$')" -lt "$(order_line '^systemctl --user enable --now aidevassist\.socket$')" ]
   grep -qx -- '--user daemon-reload' "$BATS_TEST_TMPDIR/systemctl.bin"
   grep -qx -- '--user enable --now aidevassist.socket' "$BATS_TEST_TMPDIR/systemctl.bin"
   refute_grep 'restart' "$BATS_TEST_TMPDIR/systemctl.log"
@@ -1373,11 +1424,8 @@ exit 0"
 }
 
 @test "a changed binary restarts the service only when it is active" {
-  systemctl_stub
-  install
-  [ "$status" -eq 0 ]
-  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
-  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
   fake_release 0.2.0 amd64
   install
   [ "$status" -eq 0 ]
@@ -1393,11 +1441,8 @@ exit 0"
 }
 
 @test "a changed unit with an unchanged binary reloads systemd and restarts an active service" {
-  systemctl_stub
-  install
-  [ "$status" -eq 0 ]
-  touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
-  : >"$BATS_TEST_TMPDIR/systemctl.log"
+  installed_before
+  touch "$BATS_TEST_TMPDIR/systemctl.active"
   FAKE_UNIT_REV=2 fake_release 0.1.0 amd64
   install
   [ "$status" -eq 0 ]
@@ -1415,9 +1460,7 @@ exit 0"
   patched_script
   install --yes
   [ "$status" -eq 0 ]
-  dir="$HOME/.config/systemd/user"
-  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
-  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  units_logged
   [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
 }
 
@@ -1428,8 +1471,7 @@ exit 0"
   [ "$status" -eq 0 ]
   cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
   [[ "$output" == *"aidevassist.service updated"* ]]
-  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
-  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  units_logged
 }
 
 @test "a unit this script installed earlier is replaced without a question when the release changed it" {
@@ -1441,8 +1483,7 @@ exit 0"
   dir="$HOME/.config/systemd/user"
   cmp "$(release_src amd64)/units/aidevassist.socket" "$dir/aidevassist.socket"
   cmp "$(release_src amd64)/units/aidevassist.service" "$dir/aidevassist.service"
-  expected=$(printf 'units\t%s,%s\t%s,%s' "$(file_sha "$dir/aidevassist.socket")" "$(file_sha "$dir/aidevassist.service")" "$dir/aidevassist.socket" "$dir/aidevassist.service")
-  grep -qxF -- "$expected" "$HOME/.local/state/aidevassist/installed-tools.tsv"
+  units_logged
 }
 
 @test "a failing daemon-reload exits 1 naming the command and writes no units line" {

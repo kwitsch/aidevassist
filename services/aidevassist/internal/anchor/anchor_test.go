@@ -3,10 +3,13 @@ package anchor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
@@ -92,6 +95,42 @@ func TestPositionErrors(t *testing.T) {
 		if _, _, err := r.Resolve(context.Background(), root, l); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+// Opening a named pipe waits for a writer that never comes; a position in one is an error at once.
+func TestANamedPipeIsNotRead(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "x\n"})
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe.ts"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := fromPosition(root, &api.Pos{Path: "pipe.ts", Line: 1}, "x")
+		if err == nil {
+			done <- errors.New("fromPosition read a named pipe")
+
+			return
+		}
+
+		if got := (&source{root: root}).line("pipe.ts", 1); got != "" {
+			done <- fmt.Errorf("line = %q, want nothing", got)
+
+			return
+		}
+
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a named pipe did not return")
 	}
 }
 
@@ -207,5 +246,69 @@ func TestOutlineFileFromAtOrScope(t *testing.T) {
 
 	if _, ok := OutlineFile(api.Lens{Scope: []string{"src/**"}}); ok {
 		t.Error("a glob is not a file")
+	}
+}
+
+// A symbol with many hits in one file must not read that file once per hit.
+func TestSourceReadsEachFileOnce(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "one\r\ntwo\n"})
+	src := source{root: root}
+
+	if got := src.line("a.ts", 1); got != "one" {
+		t.Errorf("line 1 = %q, want it without the line end", got)
+	}
+
+	if err := os.Remove(filepath.Join(root, "a.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := src.line("a.ts", 2); got != "two" {
+		t.Errorf("line 2 = %q, want it from the first read", got)
+	}
+
+	for name, got := range map[string]string{
+		"line 0":         src.line("a.ts", 0),
+		"line past end":  src.line("a.ts", 9),
+		"missing file":   src.line("gone.ts", 1),
+		"missing, again": src.line("gone.ts", 1),
+	} {
+		if got != "" {
+			t.Errorf("%s = %q, want nothing", name, got)
+		}
+	}
+}
+
+// The text search ignores case for a lower-case name, so a hit can hold another spelling only.
+func TestAHitWithoutTheNameIsNoCandidate(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": "func Run() {}\n", "b.go": "\tx := run\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"})
+	if err != nil || got.Path != filepath.Join(root, "b.go") || got.Line != 0 || got.Char != 6 || len(gaps) != 1 {
+		t.Errorf("got %+v, gaps %v, err %v; want the hit that holds run", got, gaps, err)
+	}
+
+	search.res = rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}
+
+	if got, _, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"}); err == nil || !strings.Contains(err.Error(), "run was not found") {
+		t.Errorf("got %+v, err %v; want a not-found error", got, err)
+	}
+}
+
+// Without an outline entry the anchor is a text hit; a language server must be able to read its file.
+func TestTheTextAnchorPrefersAFileALanguageServerReads(t *testing.T) {
+	root := repo(t, map[string]string{"AGENTS.md": "call handler here\n", "z.go": "\tx := handler()\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "AGENTS.md", Line: 1}, {Path: "z.go", Line: 1}}, Total: 2}}
+
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
+	if err != nil || got.Path != filepath.Join(root, "z.go") || got.Char != 6 || len(gaps) != 1 || !strings.Contains(gaps[0], "text search") {
+		t.Errorf("got %+v, gaps %v, err %v; want the hit in z.go", got, gaps, err)
+	}
+
+	search.res = rg.Result{Hits: []rg.Hit{{Path: "AGENTS.md", Line: 1}}, Total: 1}
+
+	got, _, err = (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
+	if err != nil || got.Path != filepath.Join(root, "AGENTS.md") || got.Char != 5 {
+		t.Errorf("got %+v, err %v; want the only hit", got, err)
 	}
 }

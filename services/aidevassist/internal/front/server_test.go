@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,28 +148,44 @@ func sampleOutput() *api.ExploreOutput {
 // legacyProtocol is the last protocol version with a standalone roots/list request.
 const legacyProtocol = "2025-11-25"
 
-func connect(t *testing.T, d Daemon, scope api.Scope, roots ...string) *mcp.ClientSession {
-	t.Helper()
-
-	return connectVersion(t, d, scope, legacyProtocol, roots...)
+// sessionOptions vary the server and the client of a test session.
+type sessionOptions struct {
+	scope api.Scope
+	// version is the protocol version the client asks for; empty means the client's default.
+	version string
+	advise  bool
+	catalog map[string]string
+	roots   []string
+	// receive wraps the handler of the client for requests of the server; nil leaves it as it is.
+	receive mcp.Middleware
 }
 
-func connectVersion(t *testing.T, d Daemon, scope api.Scope, version string, roots ...string) *mcp.ClientSession {
+// openSession serves d to a client on an in-memory transport and returns the client side.
+func openSession(t *testing.T, d Daemon, o sessionOptions) *mcp.ClientSession {
 	t.Helper()
 
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	server := NewServer(d, scope, false, nil)
+	server := NewServer(d, o.scope, o.advise, o.catalog)
 
 	go func() { _ = server.Run(ctx, serverTransport) }()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-	for _, r := range roots {
+	for _, r := range o.roots {
 		client.AddRoots(&mcp.Root{URI: r}) //nolint:staticcheck // the wrapper reads roots from clients of the older protocol era
 	}
 
-	session, err := client.Connect(ctx, clientTransport, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	if o.receive != nil {
+		client.AddReceivingMiddleware(o.receive)
+	}
+
+	var opts *mcp.ClientSessionOptions
+	if o.version != "" {
+		opts = &mcp.ClientSessionOptions{ProtocolVersion: o.version}
+	}
+
+	session, err := client.Connect(ctx, clientTransport, opts)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -178,15 +195,29 @@ func connectVersion(t *testing.T, d Daemon, scope api.Scope, version string, roo
 	return session
 }
 
-func call(t *testing.T, s *mcp.ClientSession, args any) *mcp.CallToolResult {
+// connect opens a session of the protocol era that still asks for roots.
+func connect(t *testing.T, d Daemon, scope api.Scope, roots ...string) *mcp.ClientSession {
 	t.Helper()
 
-	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "explore", Arguments: args})
+	return openSession(t, d, sessionOptions{scope: scope, version: legacyProtocol, roots: roots})
+}
+
+// findTool returns the listed tool of that name, or nil.
+func findTool(t *testing.T, s *mcp.ClientSession, name string) *mcp.Tool {
+	t.Helper()
+
+	list, err := s.ListTools(context.Background(), nil)
 	if err != nil {
-		t.Fatalf("call: %v", err)
+		t.Fatal(err)
 	}
 
-	return res
+	for _, tool := range list.Tools {
+		if tool.Name == name {
+			return tool
+		}
+	}
+
+	return nil
 }
 
 var validArgs = map[string]any{
@@ -310,7 +341,7 @@ func TestCallForwardsScopeAndInputAndReturnsStructuredContent(t *testing.T) {
 	scope := api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7, Depth: 1}
 	s := connect(t, d, scope)
 
-	res := call(t, s, validArgs)
+	res := callTool(t, s, ToolName, validArgs)
 	if res.IsError {
 		t.Fatalf("unexpected tool error: %+v", res.Content)
 	}
@@ -357,7 +388,7 @@ func TestDaemonErrorsBecomeToolErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := connect(t, &fakeDaemon{err: tc.err}, api.Scope{ProjectDir: "/repo"})
 
-			res := call(t, s, validArgs)
+			res := callTool(t, s, ToolName, validArgs)
 			if !res.IsError {
 				t.Fatal("want a tool error")
 			}
@@ -396,8 +427,8 @@ func TestRootsBecomeExtraDirsOnce(t *testing.T) {
 	d := &fakeDaemon{out: sampleOutput()}
 	s := connect(t, d, api.Scope{ProjectDir: "/repo"}, "file:///work/a", "file:///work/b%20c", "https://example.com/x", "file:///repo/../w/rel")
 
-	call(t, s, validArgs)
-	call(t, s, validArgs)
+	callTool(t, s, ToolName, validArgs)
+	callTool(t, s, ToolName, validArgs)
 
 	reqs := d.requests()
 	if len(reqs) != 2 {
@@ -412,11 +443,56 @@ func TestRootsBecomeExtraDirsOnce(t *testing.T) {
 	}
 }
 
+// A first roots/list that fails, as with a cancelled call, must not leave the session without the
+// client's directories for good.
+func TestRootsAreAskedAgainAfterAFailedAnswer(t *testing.T) {
+	var asked atomic.Int32
+
+	failFirst := func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "roots/list" && asked.Add(1) == 1 {
+				return nil, errors.New("not now")
+			}
+
+			return next(ctx, method, req)
+		}
+	}
+
+	d := &fakeDaemon{out: sampleOutput()}
+	s := openSession(t, d, sessionOptions{scope: api.Scope{ProjectDir: "/repo"}, version: legacyProtocol, roots: []string{"file:///work/a"}, receive: failFirst})
+
+	for range 3 {
+		if res := callTool(t, s, ToolName, validArgs); res.IsError {
+			t.Fatalf("tool error: %+v", res.Content)
+		}
+	}
+
+	reqs := d.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("want 3 requests, got %d", len(reqs))
+	}
+
+	if dirs := reqs[0].Scope.ExtraDirs; len(dirs) != 0 {
+		t.Errorf("ExtraDirs of the call whose roots/list failed = %v, want none", dirs)
+	}
+
+	for i, r := range reqs[1:] {
+		if !slices.Equal(r.Scope.ExtraDirs, []string{"/work/a"}) {
+			t.Errorf("ExtraDirs of call %d = %v, want /work/a", i+2, r.Scope.ExtraDirs)
+		}
+	}
+
+	// The successful answer is kept: the third call does not ask again.
+	if n := asked.Load(); n != 2 {
+		t.Errorf("roots/list was asked %d times, want 2", n)
+	}
+}
+
 func TestNewProtocolEraSkipsRootsButStillWorks(t *testing.T) {
 	d := &fakeDaemon{out: sampleOutput()}
-	s := connectVersion(t, d, api.Scope{ProjectDir: "/repo"}, "2026-07-28", "file:///work/a")
+	s := openSession(t, d, sessionOptions{scope: api.Scope{ProjectDir: "/repo"}, version: "2026-07-28", roots: []string{"file:///work/a"}})
 
-	if res := call(t, s, validArgs); res.IsError {
+	if res := callTool(t, s, ToolName, validArgs); res.IsError {
 		t.Fatalf("tool error: %+v", res.Content)
 	}
 
@@ -429,7 +505,7 @@ func TestNoRootsCapabilityMeansNoExtraDirs(t *testing.T) {
 	d := &fakeDaemon{out: sampleOutput()}
 	s := connect(t, d, api.Scope{ProjectDir: "/repo"})
 
-	if res := call(t, s, validArgs); res.IsError {
+	if res := callTool(t, s, ToolName, validArgs); res.IsError {
 		t.Fatalf("tool error: %+v", res.Content)
 	}
 

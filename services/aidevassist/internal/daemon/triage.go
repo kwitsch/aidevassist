@@ -46,14 +46,8 @@ func (d *Daemon) handleTriage(w http.ResponseWriter, r *http.Request) {
 // triage reads the state of the root and says where each finding lies. A failed git command ends the
 // call: a partial answer could call a changed file outside.
 func triage(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, in api.TriageInput) (*api.TriageOutput, error) {
-	git := projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}
-
-	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, scope, in.Root)
+	root, err := state.root(ctx, eff, scope, in.Root)
 	if err != nil {
-		return nil, err
-	}
-
-	if err := projcfg.AddRoot(eff, state.cfg, root); err != nil {
 		return nil, err
 	}
 
@@ -61,7 +55,7 @@ func triage(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, 
 		return nil, err
 	}
 
-	head, changes, err := git.CommittedLines(ctx, root, in.Base)
+	head, changes, err := state.git.CommittedLines(ctx, root, in.Base)
 	if errors.Is(err, projcfg.ErrNoCommit) || errors.Is(err, projcfg.ErrNoMergeBase) {
 		return nil, badRequest("%v: %q", err, in.Base)
 	}
@@ -70,7 +64,7 @@ func triage(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, 
 		return nil, err
 	}
 
-	clean, branch, err := git.TreeState(ctx, root)
+	clean, branch, err := state.git.TreeState(ctx, root)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +105,8 @@ func checkTriage(in api.TriageInput) error {
 			problem = fmt.Sprintf("source must have at most %d bytes", api.MaxTriageSource)
 		case strings.TrimSpace(f.File) == "":
 			problem = "file must not be blank"
+		case len(f.File) > api.MaxTriageFile:
+			problem = fmt.Sprintf("file must have at most %d bytes", api.MaxTriageFile)
 		case f.Line < 0:
 			problem = "line must not be negative"
 		case strings.TrimSpace(f.Title) == "":
@@ -138,7 +134,7 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 
 	// An absolute path of a changed file does not leave the root.
 	if filepath.IsAbs(file) {
-		rel, err := filepath.Rel(root, file)
+		rel, err := filepath.Rel(root, resolveDir(file))
 		if err != nil {
 			return api.WhereOutside
 		}
@@ -177,6 +173,28 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 	default:
 		return api.WhereFile
 	}
+}
+
+// resolveDir resolves the symbolic links in the directory of an absolute path, as the root is
+// resolved: a reviewer may name the checkout through a link. Only the directories that exist are
+// resolved, because the path of a removed file is a finding too, and the last element stays as it
+// is: a link in the tree is a path of its own for git.
+func resolveDir(file string) string {
+	if !filepath.IsAbs(file) {
+		return file
+	}
+
+	file = filepath.Clean(file)
+
+	// Walk up by cutting the string, so that a long path of directories that do not exist costs
+	// one lookup per directory and no rebuilt path.
+	for end := strings.LastIndexByte(file, filepath.Separator); end > 0; end = strings.LastIndexByte(file[:end], filepath.Separator) {
+		if resolved, err := filepath.EvalSymlinks(file[:end]); err == nil {
+			return filepath.Join(resolved, file[end+1:])
+		}
+	}
+
+	return file
 }
 
 // belowChanged says whether a parent directory of name is a changed path. That is a submodule with

@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,7 +19,7 @@ import (
 // clockedHandBacks returns a memory whose time the test sets through the returned pointer.
 func clockedHandBacks() (*handBacks, *time.Time) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	h := newHandBacks()
+	h := newHandBacks(handBackKeep)
 	h.now = func() time.Time { return now }
 
 	return h, &now
@@ -359,7 +361,7 @@ func TestHandBackFirstOnAStoredIDEvictsNothing(t *testing.T) {
 }
 
 func TestHandBackFirstIsAtomic(t *testing.T) {
-	h := newHandBacks()
+	h := newHandBacks(handBackKeep)
 
 	var (
 		wg     sync.WaitGroup
@@ -378,6 +380,145 @@ func TestHandBackFirstIsAtomic(t *testing.T) {
 
 	if n := firsts.Load(); n != 1 {
 		t.Errorf("%d callers were first, want exactly 1", n)
+	}
+}
+
+// reserve takes an id for a call that is about to run; forget gives it back when nothing was handed
+// back. Unlike first, a refused reserve leaves the window alone.
+func TestHandBackReserve(t *testing.T) {
+	h, now := clockedHandBacks()
+	start := *now
+	id := handBackID{1}
+
+	if !h.reserve(id) {
+		t.Fatal("the first reserve was refused")
+	}
+
+	if h.reserve(id) || !h.seen(id) {
+		t.Error("a reserved id was reserved again")
+	}
+
+	h.forget(id)
+
+	if h.seen(id) || !h.reserve(id) {
+		t.Error("a forgotten id is still remembered")
+	}
+
+	*now = start.Add(handBackKeep - time.Second)
+
+	if h.reserve(id) {
+		t.Error("reserved again inside the window")
+	}
+
+	*now = start.Add(handBackKeep)
+
+	if !h.reserve(id) {
+		t.Error("the refused reserve extended the window")
+	}
+
+	h.forget(handBackID{2}) // an id that is not stored
+}
+
+func TestHandBackReserveIsAtomic(t *testing.T) {
+	h := newHandBacks(handBackKeep)
+
+	var (
+		wg       sync.WaitGroup
+		reserved atomic.Int32
+	)
+
+	for range 64 {
+		wg.Go(func() {
+			if h.reserve(handBackID{1}) {
+				reserved.Add(1)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if n := reserved.Load(); n != 1 {
+		t.Errorf("%d callers reserved the id, want exactly 1", n)
+	}
+}
+
+// Two identical run_task calls at once: one runs and is handed back, the other is refused like a
+// repeat, although the first has not answered yet.
+func TestRunLoopRefusesTheSameTaskWhileItRuns(t *testing.T) {
+	e := newLoopEnv(t, true)
+	e.grant(t)
+	e.llmFail.Store(true)
+
+	scope := api.Scope{ProjectDir: e.repo, SessionID: "s1"}
+	req := loop.Request{Prompt: runTaskLead + "add a test", Files: []string{"a.ts"}, Subagent: true}
+
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	e.llmHook.Store(func(*http.Request) {
+		entered <- struct{}{}
+
+		<-release
+	})
+
+	type answer struct {
+		out *api.LoopOutput
+		err error
+	}
+
+	call := func() <-chan answer {
+		done := make(chan answer, 1)
+
+		go func() {
+			out, err := e.run(t, "run_task", scope, req)
+			done <- answer{out, err}
+		}()
+
+		return done
+	}
+
+	first := call()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first call did not reach the external model")
+	}
+
+	second := call()
+
+	select {
+	case <-entered:
+		t.Fatal("the same task ran twice at once")
+	case got := <-second:
+		var reqErr *requestError
+		if !errors.As(got.err, &reqErr) || reqErr.code != api.CodeScope || !strings.Contains(reqErr.message, "already handed back") {
+			t.Errorf("second call = %+v, %v; want the refusal of a repeat", got.out, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second call did not answer")
+	}
+
+	release <- struct{}{}
+
+	if got := <-first; got.err != nil || got.out.Route != loop.RouteClaude || got.out.Reason != "subagent" {
+		t.Errorf("first call = %+v, %v; want the hand-back", got.out, got.err)
+	}
+
+	if _, err := e.run(t, "run_task", scope, req); err == nil {
+		t.Error("the task ran again after its hand-back")
+	}
+}
+
+// A call that fails hands nothing back, so its reservation must not refuse the next attempt.
+func TestRunLoopForgetsAFailedCall(t *testing.T) {
+	e := newLoopEnv(t, true)
+	scope := api.Scope{ProjectDir: e.repo, SessionID: "s1"}
+	req := loop.Request{Prompt: runTaskLead + "add a test", Files: []string{"../outside"}, Subagent: true}
+
+	for i := range 2 {
+		if _, err := e.run(t, "run_task", scope, req); !errors.Is(err, loop.ErrInvalidRequest) {
+			t.Fatalf("call %d: %v, want the invalid request", i, err)
+		}
 	}
 }
 

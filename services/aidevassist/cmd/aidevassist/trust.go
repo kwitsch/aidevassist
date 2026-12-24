@@ -2,16 +2,20 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"sort"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
@@ -22,6 +26,10 @@ const trustUsage = "usage: aidevassist trust [<dir>] | --list | --revoke [<dir>]
 var openTTY = func() (io.ReadWriteCloser, error) {
 	return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 }
+
+// endpointOf names, for a policy key with an external value, the key of the endpoint that value
+// sends data to. The approval dialog shows it.
+var endpointOf = map[string]string{"loop.backend": "llm.url", "explore.plan.mode": "embed.url"}
 
 func runTrust(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("trust", flag.ContinueOnError)
@@ -50,13 +58,13 @@ func runTrust(args []string, stdout, stderr io.Writer) int {
 		dir = flags.Arg(0)
 	}
 
+	if *revoke {
+		return trustRevoke(store, dir, stdout, stderr)
+	}
+
 	eff, err := resolve(dir)
 	if err != nil {
 		return fail(stderr, "trust", err)
-	}
-
-	if *revoke {
-		return trustRevoke(store, eff, stdout, stderr)
 	}
 
 	return trustGrant(store, eff, stdout, stderr)
@@ -68,14 +76,7 @@ func trustList(store *trust.Store, stdout, stderr io.Writer) int {
 		return fail(stderr, "trust", err)
 	}
 
-	dirs := make([]string, 0, len(entries))
-	for dir := range entries {
-		dirs = append(dirs, dir)
-	}
-
-	sort.Strings(dirs)
-
-	for _, dir := range dirs {
+	for _, dir := range slices.Sorted(maps.Keys(entries)) {
 		e := entries[dir]
 		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", dir, e.SHA256, e.Time.UTC().Format(time.RFC3339), strings.Join(e.Keys, ","))
 	}
@@ -83,21 +84,48 @@ func trustList(store *trust.Store, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func trustRevoke(store *trust.Store, eff *api.EffectiveConfig, stdout, stderr io.Writer) int {
-	found, err := store.Revoke(eff.CommonDir)
+// trustRevoke withdraws the approval of the repository that contains dir. It asks git alone for the
+// repository and reads no project file: an approval must be withdrawable when the daemon rejects
+// that file or its own configuration.
+func trustRevoke(store *trust.Store, dir string, stdout, stderr io.Writer) int {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return fail(stderr, "trust", fmt.Errorf("resolve the project directory: %w", err))
+	}
+
+	home, commonDir, err := projcfg.ExecGit{Bin: gitBinary()}.Repo(context.Background(), dir)
+	if err != nil {
+		return fail(stderr, "trust", err)
+	}
+
+	found, err := store.Revoke(commonDir)
 	if err != nil {
 		return fail(stderr, "trust", err)
 	}
 
 	if !found {
-		fmt.Fprintf(stdout, "No approval for %s.\n", eff.Home)
+		fmt.Fprintf(stdout, "No approval for %s.\n", home)
 
 		return 0
 	}
 
-	fmt.Fprintf(stdout, "Approval for %s withdrawn.\n", eff.Home)
+	fmt.Fprintf(stdout, "Approval for %s withdrawn.\n", home)
 
 	return 0
+}
+
+// gitBinary returns explore.bin.git as far as the configuration file can be read: its valid keys
+// count, and without a readable file the default does.
+func gitBinary() string {
+	cfg := config.Defaults()
+
+	if path, err := config.DefaultPath(); err == nil {
+		if loaded, _, err := config.LoadLenient(path); err == nil {
+			cfg = loaded
+		}
+	}
+
+	return cfg.String("explore.bin.git")
 }
 
 func trustGrant(store *trust.Store, eff *api.EffectiveConfig, stdout, stderr io.Writer) int {
@@ -130,8 +158,12 @@ func trustGrant(store *trust.Store, eff *api.EffectiveConfig, stdout, stderr io.
 		fmt.Fprintf(stdout, "  %s = %s   (daemon: %s)\n", e.Key, config.Format(e.Requested), config.Format(e.Value))
 	}
 
-	if llm, ok := eff.Entry("llm.url"); ok {
-		fmt.Fprintf(stdout, "\nTarget endpoint (llm.url): %s\n", config.Format(llm.Value))
+	fmt.Fprintln(stdout)
+
+	for _, key := range keys {
+		if target, ok := eff.Entry(endpointOf[key]); ok {
+			fmt.Fprintf(stdout, "Target endpoint (%s): %s\n", target.Key, config.Format(target.Value))
+		}
 	}
 
 	tty, err := openTTY()

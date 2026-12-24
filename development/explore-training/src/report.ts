@@ -12,18 +12,8 @@ const deviation = (values: ReadonlyArray<number>): number => {
   return Math.sqrt(values.reduce((sum, value) => sum + (value - average) ** 2, 0) / (values.length - 1));
 };
 
-const groups = <T>(items: ReadonlyArray<T>, key: (item: T) => string): Map<string, Array<T>> => {
-  const map = new Map<string, Array<T>>();
-
-  for (const item of items) {
-    map.set(key(item), [...(map.get(key(item)) ?? []), item]);
-  }
-
-  return map;
-};
-
 /** The total of every run over all its cases, so that runs can be compared with each other. */
-export const runTotals = (rows: ReadonlyArray<Row>): Array<number> => [...groups(rows, (row) => String(row.run)).values()].map((run) => mean(run.map((row) => row.score.total)));
+export const runTotals = (rows: ReadonlyArray<Row>): Array<number> => [...Map.groupBy(rows, (row) => row.run).values()].map((run) => mean(run.map((row) => row.score.total)));
 
 const fixed = (value: number, digits = 2): string => value.toFixed(digits);
 
@@ -56,7 +46,7 @@ const line = ([arm, all]: [string, Array<Row>]): string => {
 export const summary = (rows: ReadonlyArray<Row>): string => {
   const head = "| arm | runs | failed | total | core recall | precision | targets | with range | all files recall | files | output tokens | Claude tokens | USD | external tokens | seconds |";
 
-  return [head, head.replaceAll(/[^|]+/g, " --- "), ...[...groups(rows, (row) => row.arm)].map((entry) => line(entry))].join("\n");
+  return [head, head.replaceAll(/[^|]+/g, " --- "), ...[...Map.groupBy(rows, (row) => row.arm)].map((entry) => line(entry))].join("\n");
 };
 
 export interface Comparison {
@@ -81,6 +71,20 @@ const verdictOf = (difference: number, low: number, high: number, least: number)
 };
 
 /**
+ * The generator MINSTD (multiplier 48271, modulus 2^31 - 1): the same values in (0, 1) for the same
+ * seed. The product stays below 2^53, so it is exact in a double.
+ */
+export const minstd = (seed: number): () => number => {
+  let state = seed;
+
+  return () => {
+    state = state * 48_271 % 2_147_483_647;
+
+    return state / 2_147_483_647;
+  };
+};
+
+/**
  * Compares two sets of rows case by case with a paired bootstrap over the cases (fixed seed).
  * `least` is the smallest difference that counts; replays of the same plans have no planner noise and can use less.
  */
@@ -89,7 +93,7 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, l
     throw new Error("a result holds rows without targetRange: they were scored by an older rule and cannot be compared");
   }
 
-  const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...groups(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
+  const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...Map.groupBy(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
   const old = perCase(before);
 
   const differences = [...perCase(after)].flatMap(([id, total]) => {
@@ -102,28 +106,22 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, l
     throw new Error("the two results share no case");
   }
 
-  let state = 1;
-
-  const next = (): number => {
-    state = Math.imul(state, 48_271) % 2_147_483_647;
-
-    state = state <= 0 ? state + 2_147_483_646 : state;
-
-    return state / 2_147_483_647;
-  };
+  const next = minstd(1);
 
   const means = Array.from({ length: RESAMPLES }, () => mean(differences.map(() => differences[Math.floor(next() * differences.length)] ?? 0))).toSorted((a, b) => a - b);
   const low = means[Math.floor(RESAMPLES * 0.05)] ?? 0;
   const high = means[Math.floor(RESAMPLES * 0.95)] ?? 0;
 
-  return { difference: mean(differences), low, high, verdict: verdictOf(mean(differences), low, high, least) };
+  const difference = mean(differences);
+
+  return { difference, low, high, verdict: verdictOf(difference, low, high, least) };
 };
 
 /** The measures a gain in `total` must not pay for: found source files and found files of any kind. */
 export const guards = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): string => {
   const old = new Set(before.map((row) => row.caseId));
   const shared = new Set(after.flatMap(({ caseId }) => (old.has(caseId) ? [caseId] : [])));
-  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number): string => mean([...groups(rows.filter((row) => shared.has(row.caseId)), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
+  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number): string => mean([...Map.groupBy(rows.filter((row) => shared.has(row.caseId)), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
   const change = (name: string, pick: (row: Row) => number): string => `${name} ${of(before, pick)} to ${of(after, pick)}`;
 
   return `${change("core recall", (row) => row.score.coreRecall)}, ${change("all files recall", (row) => row.score.recall)}`;

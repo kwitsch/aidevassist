@@ -7,9 +7,10 @@ package advise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -89,30 +90,26 @@ type Result struct {
 
 // Check validates an input. Its error is a *delegate.InputError.
 func Check(in api.AdviseInput) error {
-	bad := func(format string, args ...any) error {
-		return &delegate.InputError{Msg: fmt.Sprintf(format, args...)}
-	}
-
 	switch in.Stage {
 	case api.StagePlan, api.StageStuck, api.StageVerify:
 	default:
-		return bad("stage must be plan, stuck or verify")
+		return delegate.Invalid("stage must be plan, stuck or verify")
 	}
 
 	switch {
 	case strings.TrimSpace(in.Question) == "":
-		return bad("question must not be blank")
+		return delegate.Invalid("question must not be blank")
 	case len(in.Question) > api.MaxAdviseQuestion:
-		return bad("question is longer than %d bytes", api.MaxAdviseQuestion)
+		return delegate.Invalid("question is longer than %d bytes", api.MaxAdviseQuestion)
 	case len(in.Context) > api.MaxAdviseContext:
-		return bad("context is longer than %d bytes", api.MaxAdviseContext)
+		return delegate.Invalid("context is longer than %d bytes", api.MaxAdviseContext)
 	case len(in.Files) > api.MaxAdviseFiles:
-		return bad("files must hold at most %d entries", api.MaxAdviseFiles)
+		return delegate.Invalid("files must hold at most %d entries", api.MaxAdviseFiles)
 	}
 
 	for _, p := range in.Files {
 		if !filepath.IsLocal(p) || p != filepath.Clean(p) || strings.ContainsFunc(p, unicode.IsControl) {
-			return bad("invalid file path %q: files are relative to the root", p)
+			return delegate.Invalid("invalid file path %q: files are relative to the root", p)
 		}
 	}
 
@@ -128,26 +125,27 @@ func (a *Advisor) Run(ctx context.Context, s *Sessions, c Call) *Result {
 	}
 
 	model, notes, reason := a.admit(c)
-	if reason == "" {
-		if left, busy, ok := s.begin(c.Session, a.MaxCalls); !ok {
-			reason = api.AdviseLimit
-			if busy {
-				reason = api.AdviseBusy
-			}
-
-			res := refused(reason)
-			res.Out.CallsLeft = left
-
-			return res
-		}
-
-		defer s.end(c.Session)
-	} else {
+	if reason != "" {
 		res := refused(reason)
 		res.Out.CallsLeft = s.left(c.Session, a.MaxCalls)
 
 		return res
 	}
+
+	left, busy, ok := s.begin(c.Session, a.MaxCalls)
+	if !ok {
+		reason = api.AdviseLimit
+		if busy {
+			reason = api.AdviseBusy
+		}
+
+		res := refused(reason)
+		res.Out.CallsLeft = left
+
+		return res
+	}
+
+	defer s.end(c.Session)
 
 	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
 	defer cancel()
@@ -167,9 +165,6 @@ func (a *Advisor) Run(ctx context.Context, s *Sessions, c Call) *Result {
 
 	return res
 }
-
-// Store keeps the finished answer for a repeated call with the same tool use id.
-func (s *Sessions) Store(toolUseID string, out api.AdviseOutput) { s.store(toolUseID, out) }
 
 // admit applies the rules that need no counter. It returns the reviewer model and notes, or the
 // reason of a refusal.
@@ -253,7 +248,7 @@ func (a *Advisor) full(ctx context.Context, c Call, model string) (*Result, stri
 	})
 	if err != nil {
 		if deadline, ok := ctx.Deadline(); ctx.Err() == nil && ok && time.Until(deadline) > minRetry {
-			log.Printf("advise: forking the session failed: %s", class(err))
+			log.Printf("advise: forking the session failed: %s", loop.FailureClass(err))
 
 			return nil, "level brief: the session could not be forked"
 		}
@@ -293,8 +288,13 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 	first, cancel := context.WithTimeout(ctx, a.Timeout*6/10)
 	defer cancel()
 
+	// The loop and the egress gate read the files below the home of their configuration. The consult
+	// is about the working tree of the call, like the diff, so that tree stands in for it.
+	eff := *c.Eff
+	eff.Home = c.Root
+
 	// Subagent: the loop must not start a child of its own in place of the external model.
-	out, err := a.External.Run(first, c.Eff, loop.Request{Prompt: prompt(c.In, backendExternal, changes), Files: c.In.Files, Subagent: true})
+	out, err := a.External.Run(first, &eff, loop.Request{Prompt: prompt(c.In, backendExternal, changes), Files: c.In.Files, Subagent: true})
 
 	res := &Result{Out: api.AdviseOutput{Level: api.LevelBrief, Backend: backendExternal, Notes: notes}}
 
@@ -304,7 +304,7 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 
 		return unavailable(res, api.AdviseEgress), ""
 	case err != nil:
-		log.Printf("advise: external: %s", class(err))
+		log.Printf("advise: external: %s", loop.FailureClass(err))
 
 		return unavailable(res, api.AdviseUpstream), ""
 	case out.Check != "":
@@ -326,13 +326,14 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 }
 
 // changes returns the text about uncommitted work for the prompt, empty when it was not asked for.
-// Files of class min and stricter are left out of the diff, and the heading says so.
-func (a *Advisor) changes(ctx context.Context, c Call, min dataclass.Class) (text string, notes []string) {
+// Files of class floor and stricter are left out of the status and the diff, and the headings say so.
+func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (text string, notes []string) {
 	if !c.In.Diff {
 		return "", nil
 	}
 
-	exclude := projcfg.Rules(c.Eff).Restricted(min)
+	rules := projcfg.Rules(c.Eff)
+	exclude := rules.Restricted(floor)
 
 	status, diff, err := a.Git.Changes(ctx, c.Root, exclude)
 	if err != nil {
@@ -346,18 +347,82 @@ func (a *Advisor) changes(ctx context.Context, c Call, min dataclass.Class) (tex
 		notes = append(notes, "the diff was cut in the middle for the reviewer")
 	}
 
-	heading := "git diff HEAD"
+	without := ""
 
 	if len(exclude) > 0 {
 		left := "C3"
-		if min < dataclass.C3 {
+		if floor < dataclass.C3 {
 			left = "C2 and C3"
 		}
 
-		heading += " (without files of class " + left + ")"
+		without = " (without files of class " + left + ")"
+		status = visibleStatus(status, rules, c.Root, floor)
 	}
 
-	return "git status --porcelain:\n" + status + "\n\n" + heading + ":\n" + cut, notes
+	return "git status --porcelain" + without + ":\n" + status + "\n\n" + "git diff HEAD" + without + ":\n" + cut, notes
+}
+
+// visibleStatus returns the lines of a porcelain status whose paths are all below class floor: the
+// status holds the names of the changed files. A line that cannot be read is left out.
+func visibleStatus(status string, rules dataclass.Rules, root string, floor dataclass.Class) string {
+	var kept []string
+
+	for line := range strings.SplitSeq(status, "\n") {
+		paths, ok := statusPaths(line)
+		if !ok {
+			continue
+		}
+
+		if !slices.ContainsFunc(paths, func(p string) bool {
+			class, _ := rules.OfResolved(root, p)
+
+			return class >= floor
+		}) {
+			kept = append(kept, line)
+		}
+	}
+
+	return strings.Join(kept, "\n")
+}
+
+// statusPaths returns the paths of one line of git status --porcelain: "XY path" or, for a rename
+// or copy, "XY from -> to". Git quotes a path with a space or a special character like a C string.
+func statusPaths(line string) (paths []string, ok bool) {
+	if len(line) < 4 || line[2] != ' ' {
+		return nil, false
+	}
+
+	for rest := line[3:]; ; {
+		var (
+			name string
+			more bool
+		)
+
+		if strings.HasPrefix(rest, `"`) {
+			quoted, err := strconv.QuotedPrefix(rest)
+			if err != nil {
+				return nil, false
+			}
+
+			if name, err = strconv.Unquote(quoted); err != nil {
+				return nil, false
+			}
+
+			if rest = rest[len(quoted):]; rest != "" {
+				if rest, more = strings.CutPrefix(rest, " -> "); !more {
+					return nil, false
+				}
+			}
+		} else {
+			name, rest, more = strings.Cut(rest, " -> ")
+		}
+
+		paths = append(paths, name)
+
+		if !more {
+			return paths, true
+		}
+	}
 }
 
 func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
@@ -383,7 +448,7 @@ func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
 
 func (a *Advisor) failed(err error, level, model string) *Result {
 	// The class only: the error text can quote the conversation.
-	log.Printf("advise: %s: %s", level, class(err))
+	log.Printf("advise: %s: %s", level, loop.FailureClass(err))
 
 	res := &Result{Out: api.AdviseOutput{Level: level, Backend: backendClaudeP, Model: model}}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -391,17 +456,6 @@ func (a *Advisor) failed(err error, level, model string) *Result {
 	}
 
 	return unavailable(res, api.AdviseChild)
-}
-
-func class(err error) string {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		return "failed"
-	}
 }
 
 func unavailable(res *Result, reason string) *Result {

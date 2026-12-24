@@ -17,9 +17,9 @@ func Binary(t *testing.T, script map[string]any) (bin, logPath string) {
 
 	_, file, _, _ := runtime.Caller(0)
 	src := filepath.Join(filepath.Dir(filepath.Dir(file)), "fakecbm")
-	real := filepath.Join(t.TempDir(), "fakecbm")
+	binary := filepath.Join(t.TempDir(), "fakecbm")
 
-	if msg, err := exec.Command("go", "build", "-o", real, src).CombinedOutput(); err != nil {
+	if msg, err := exec.Command("go", "build", "-o", binary, src).CombinedOutput(); err != nil {
 		t.Fatalf("build fakecbm: %v\n%s", err, msg)
 	}
 
@@ -37,7 +37,7 @@ func Binary(t *testing.T, script map[string]any) (bin, logPath string) {
 	}
 
 	bin = filepath.Join(dir, "cbm")
-	body := "#!/bin/sh\nexport FAKE_CBM_SCRIPT=" + scriptPath + " FAKE_CBM_LOG=" + logPath + "\nexec " + real + ` "$@"` + "\n"
+	body := "#!/bin/sh\nexport FAKE_CBM_SCRIPT=" + scriptPath + " FAKE_CBM_LOG=" + logPath + "\nexec " + binary + ` "$@"` + "\n"
 
 	if err := os.WriteFile(bin, []byte(body), 0o700); err != nil {
 		t.Fatal(err)

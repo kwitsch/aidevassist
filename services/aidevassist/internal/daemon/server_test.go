@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -112,6 +112,59 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+// stopAndWait stops the daemon and waits until Serve has returned.
+func (in *instance) stopAndWait(t *testing.T) {
+	t.Helper()
+
+	in.stop()
+
+	select {
+	case err := <-in.done:
+		if err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+
+	in.done <- nil // the cleanup of start reads it again
+}
+
+// gone waits up to five seconds for the process pid to end and reports whether it did.
+func gone(pid int) bool {
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// configValue returns the daemon's value of a configuration key.
+func (in *instance) configValue(t *testing.T, key string) any {
+	t.Helper()
+
+	var eff api.EffectiveConfig
+
+	in.get(t, "/v1/config", nil, &eff)
+	e, _ := eff.Entry(key)
+
+	return e.Value
+}
+
+// waitConfig waits until the daemon's value of key is want: a reload applies a moment after it
+// was asked for.
+func (in *instance) waitConfig(t *testing.T, key, want string) {
+	t.Helper()
+
+	for deadline := time.Now().Add(3 * time.Second); in.configValue(t, key) != want; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s = %v, want %s", key, in.configValue(t, key), want)
+		}
+	}
+}
+
 // get decodes the JSON body of GET path into out and returns the status code.
 func (in *instance) get(t *testing.T, path string, header http.Header, out any) int {
 	t.Helper()
@@ -157,13 +210,7 @@ func TestHealthOverUnixSocket(t *testing.T) {
 		t.Errorf("health = %+v, want protocol %d and pid %d", health, api.Protocol, os.Getpid())
 	}
 
-	in.stop()
-
-	if err := <-in.done; err != nil {
-		t.Errorf("Serve after cancel: %v", err)
-	}
-
-	in.done <- nil // for the cleanup
+	in.stopAndWait(t)
 }
 
 func TestHealthRejectsOtherMethods(t *testing.T) {
@@ -220,9 +267,7 @@ func TestConfigEndpointMergesTheProjectFile(t *testing.T) {
 	in := start(t, "")
 
 	repo := t.TempDir()
-	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	git(t, repo, "init", "-q")
 
 	query := "/v1/config?projectDir=" + url.QueryEscape(repo)
 
@@ -261,48 +306,57 @@ func TestConfigEndpointMergesTheProjectFile(t *testing.T) {
 func TestReloadReplacesTheConfiguration(t *testing.T) {
 	in := start(t, "[decide]\nurl = \"http://old:1\"\n")
 
-	decideURL := func() any {
-		var eff api.EffectiveConfig
-
-		in.get(t, "/v1/config", nil, &eff)
-		e, _ := eff.Entry("decide.url")
-
-		return e.Value
-	}
-
-	waitFor := func(want string) {
-		t.Helper()
-
-		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if decideURL() == want {
-				return
-			}
-		}
-
-		t.Fatalf("decide.url = %v, want %s", decideURL(), want)
-	}
-
 	writeFile(t, in.configPath, "[decide]\nurl = \"http://new:1\"\n")
 
-	if got := decideURL(); got != "http://old:1" {
+	if got := in.configValue(t, "decide.url"); got != "http://old:1" {
 		t.Fatalf("before the reload: decide.url = %v", got)
 	}
 
 	in.reload <- struct{}{}
-	waitFor("http://new:1")
+	in.waitConfig(t, "decide.url", "http://new:1")
 
 	// An invalid file keeps the current configuration; a later valid one is picked up again.
 	writeFile(t, in.configPath, "[decide]\nurl = 5\n")
 	in.reload <- struct{}{}
 	time.Sleep(100 * time.Millisecond)
 
-	if got := decideURL(); got != "http://new:1" {
+	if got := in.configValue(t, "decide.url"); got != "http://new:1" {
 		t.Errorf("after an invalid reload: decide.url = %v, want http://new:1", got)
 	}
 
 	writeFile(t, in.configPath, "[decide]\nurl = \"http://newer:1\"\n")
 	in.reload <- struct{}{}
-	waitFor("http://newer:1")
+	in.waitConfig(t, "decide.url", "http://newer:1")
+}
+
+// Calls that started before a reload still run their searches; with a second set of slots twice
+// explore.limits.rg searches would run at once.
+func TestReloadKeepsTheSearchSlots(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeFile(t, path, "[explore.limits]\nrg = 3\n")
+
+	d, err := New(Options{ConfigPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := d.state.Load()
+	if cap(before.lenses.Slots) != 3 {
+		t.Fatalf("%d search slots, want 3", cap(before.lenses.Slots))
+	}
+
+	// Like the other limits, the number of slots is read at start: a reload does not resize it.
+	writeFile(t, path, "[explore.limits]\nrg = 5\n")
+	d.reload()
+
+	after := d.state.Load()
+	if after == before || after.cfg.Int("explore.limits.rg") != 5 {
+		t.Fatal("the reload did not replace the configuration")
+	}
+
+	if after.lenses.Slots != before.lenses.Slots {
+		t.Error("the reload made new search slots: old and new calls no longer share the limit")
+	}
 }
 
 func TestIdleExit(t *testing.T) {

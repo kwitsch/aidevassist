@@ -51,7 +51,7 @@ func (f *fakeJudge) Score(_ context.Context, task, query string, items []string)
 }
 
 func judged(f *fakeSearch, j *fakeJudge) (*Env, Params) {
-	e := newEnv(f, 1)
+	e := newEnv(f)
 	e.Judge = j
 	p := params
 	p.Task, p.Accept, p.Reject = "fix the parser", 0.85, 0.35
@@ -132,7 +132,7 @@ func TestFilterSkipsStructuralEvidenceAndMissingJudge(t *testing.T) {
 	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 
 	// No judge: nothing changes, no gap.
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 	if got.Filtered || len(got.Gaps) != 0 {
 		t.Errorf("%+v", got)
 	}
@@ -221,7 +221,7 @@ func TestTokenBudgetTruncates(t *testing.T) {
 	p := params
 	p.TokensPerLens = 60
 
-	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	got, _ := newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
 	if len(got.Evidence) == 0 || len(got.Evidence) >= 8 {
 		t.Fatalf("%d evidence items, want some but not all", len(got.Evidence))
@@ -241,7 +241,7 @@ func TestTokenBudgetKeepsAtLeastOne(t *testing.T) {
 	p := params
 	p.TokensPerLens = 1
 
-	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	got, _ := newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
 	if len(got.Evidence) != 1 || !got.Truncated {
 		t.Errorf("%+v", got)
@@ -292,7 +292,7 @@ func TestTokenBudgetMovesTheNamesOfAnOutlineToMore(t *testing.T) {
 func TestZeroTokenBudgetMeansNoLimit(t *testing.T) {
 	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
 
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
 	if len(got.Evidence) != 2 || got.Truncated {
 		t.Errorf("%+v", got)

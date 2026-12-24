@@ -38,7 +38,7 @@ var (
 
 // choiceAnswer picks an option; its confidence differs from every probability used here.
 func choiceAnswer(choice string, probs map[string]float64) map[string]d1.Answer {
-	return map[string]d1.Answer{"q0": {Type: "choice", Choice: ptr(choice), Confidence: ptr(0.99), Probabilities: probs}}
+	return map[string]d1.Answer{"q0": {Type: "choice", Choice: new(choice), Confidence: new(0.99), Probabilities: probs}}
 }
 
 func taskProbs() map[string]float64 {
@@ -111,8 +111,9 @@ func TestSizeRejectsInvalidInput(t *testing.T) {
 		{"eight subsystems", api.SizeInput{Task: "t", Subsystems: slices.Repeat([]string{"a"}, 8)}, ""},
 		{"nine subsystems", api.SizeInput{Task: "t", Subsystems: slices.Repeat([]string{"a"}, 9)}, "subsystems must hold at most 8 entries"},
 		{"blank subsystem", api.SizeInput{Task: "t", Subsystems: []string{"a", " "}}, "subsystems[1] must not be blank"},
-		{"line feed", api.SizeInput{Task: "t", Subsystems: []string{"a\nb"}}, "subsystems[0] must not contain line breaks"},
-		{"carriage return", api.SizeInput{Task: "t", Subsystems: []string{"a\rb"}}, "subsystems[0] must not contain line breaks"},
+		{"line feed", api.SizeInput{Task: "t", Subsystems: []string{"a\nb"}}, "subsystems[0] must not contain line breaks or control characters"},
+		{"carriage return", api.SizeInput{Task: "t", Subsystems: []string{"a\rb"}}, "subsystems[0] must not contain line breaks or control characters"},
+		{"paragraph separator", api.SizeInput{Task: "t", Subsystems: []string{"a\u2029b"}}, "subsystems[0] must not contain line breaks or control characters"},
 		{"300 bytes", api.SizeInput{Task: "t", Subsystems: []string{strings.Repeat("s", 300)}}, ""},
 		{"301 bytes", api.SizeInput{Task: "t", Subsystems: []string{strings.Repeat("s", 301)}}, "subsystems[0] is longer than 300 bytes"},
 	}
@@ -249,7 +250,7 @@ func (c *clearingDecider) Clear(_ context.Context, text string) error {
 
 func TestSizeClearsTheUncutTaskBeforeItIsCut(t *testing.T) {
 	long := "Rename one constant. " + strings.Repeat("background ", 1000) + "the end"
-	answers := map[string]d1.Answer{"q0": {Type: "choice", Choice: ptr("S"), Probabilities: map[string]float64{"S": 0.9, "M": 0.05, "L": 0.03, "XL": 0.02}}}
+	answers := map[string]d1.Answer{"q0": {Type: "choice", Choice: new("S"), Probabilities: map[string]float64{"S": 0.9, "M": 0.05, "L": 0.03, "XL": 0.02}}}
 
 	d := &clearingDecider{fakeDecider: fakeDecider{model: "m", answers: answers}}
 

@@ -1,11 +1,9 @@
 package projcfg
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 const (
@@ -24,36 +23,52 @@ const (
 // ErrNotRepo means the session's project directory is not inside a git repository.
 var ErrNotRepo = errors.New("not a git repository")
 
-// Git resolves the repository of a project directory.
-type Git interface {
-	// Toplevel returns the root of the working tree that contains dir.
-	Toplevel(ctx context.Context, dir string) (string, error)
-	// CommonDir returns the repository's shared git directory, the same for all of its worktrees.
-	CommonDir(ctx context.Context, dir string) (string, error)
-}
-
-// ExecGit implements Git with the git binary.
+// ExecGit asks the git binary about a repository.
 type ExecGit struct {
 	Bin string
 }
 
-// Toplevel implements Git.
+// Toplevel returns the root of the working tree that contains dir.
 func (g ExecGit) Toplevel(ctx context.Context, dir string) (string, error) {
-	return g.revParse(ctx, dir, "--show-toplevel")
+	return g.revParsePath(ctx, dir, "--show-toplevel")
 }
 
-// CommonDir implements Git.
+// CommonDir returns the repository's shared git directory, the same for all of its worktrees.
 func (g ExecGit) CommonDir(ctx context.Context, dir string) (string, error) {
-	return g.revParse(ctx, dir, "--path-format=absolute", "--git-common-dir")
+	return g.revParsePath(ctx, dir, "--path-format=absolute", "--git-common-dir")
+}
+
+// Repo returns what Toplevel and CommonDir return for dir, from one git call. git prints the two
+// paths as two lines; any other number of lines is an error.
+func (g ExecGit) Repo(ctx context.Context, dir string) (top, common string, err error) {
+	out, err := g.revParse(ctx, dir, "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+	if err != nil {
+		return "", "", err
+	}
+
+	lines := strings.Split(out, "\n")
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("run %s rev-parse: %d lines of output, want 2", g.Bin, len(lines))
+	}
+
+	if top, err = resolvePath(lines[0]); err != nil {
+		return "", "", err
+	}
+
+	if common, err = resolvePath(lines[1]); err != nil {
+		return "", "", err
+	}
+
+	return top, common, nil
 }
 
 // Head returns the commit that HEAD of the working tree containing dir points to. It is empty in a
-// repository without commits.
+// repository without commits: git says so with an exit status. A git that was stopped or killed is
+// an error.
 func (g ExecGit) Head(ctx context.Context, dir string) (string, error) {
 	out, err := g.run(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
 
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 {
 		return "", nil
 	}
 
@@ -77,10 +92,8 @@ func (g ExecGit) Tracked(ctx context.Context, dir string, paths []string) (map[s
 		return nil, err
 	}
 
-	for name := range strings.SplitSeq(out, "\x00") {
-		if name != "" {
-			set[name] = true
-		}
+	for _, name := range splitNUL(out) {
+		set[name] = true
 	}
 
 	return set, nil
@@ -143,6 +156,11 @@ func (g ExecGit) list(ctx context.Context, dir string, flags ...string) ([]strin
 		return nil, err
 	}
 
+	return splitNUL(out), nil
+}
+
+// splitNUL returns the names of a list that git wrote with -z, never nil.
+func splitNUL(out string) []string {
 	names := []string{}
 
 	for name := range strings.SplitSeq(out, "\x00") {
@@ -151,7 +169,7 @@ func (g ExecGit) list(ctx context.Context, dir string, flags ...string) ([]strin
 		}
 	}
 
-	return names, nil
+	return names
 }
 
 // Remotes returns the names of the remotes configured for the repository of dir.
@@ -179,17 +197,24 @@ func (g ExecGit) run(ctx context.Context, dir string, args ...string) (string, e
 
 // runFor executes git in dir with the given timeout and returns its output without trailing newlines.
 // Its error leaves out the arguments after "--": they are file names of a caller, and errors are logged.
+// A git that the timeout or the caller's context stopped fails with the error of the context, not
+// with the exit status of a killed process.
 func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir}, args...)...)
-	cmd.Env = gitEnv()
+	// A fixed environment: GIT_DIR and friends of a calling session must not redirect git.
+	cmd.Env = proc.Env("LC_ALL=C")
 
 	out, err := cmd.Output()
 	if err != nil {
 		if i := slices.Index(args, "--"); i >= 0 {
 			args = args[:i]
+		}
+
+		if stopped := ctx.Err(); stopped != nil {
+			err = stopped
 		}
 
 		return "", fmt.Errorf("run %s %s: %w", g.Bin, strings.Join(args, " "), err)
@@ -198,32 +223,31 @@ func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, 
 	return strings.TrimRight(string(out), "\n"), nil
 }
 
-// gitEnv is a fixed environment: GIT_DIR and friends of a calling session must not redirect a lookup.
-func gitEnv() []string {
-	return []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
-}
-
+// revParse returns what git rev-parse prints for args. A git that exits with an error status means
+// that dir is in no repository. A git that was stopped or killed (exit code -1) has not answered:
+// that is an error of its own.
 func (g ExecGit) revParse(ctx context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir, "rev-parse"}, args...)...)
-	cmd.Env = gitEnv()
-
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	out, err := cmd.Output()
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, strings.TrimSpace(stderr.String()))
-		}
-
-		return "", fmt.Errorf("run %s: %w", g.Bin, err)
+	out, err := g.run(ctx, dir, append([]string{"rev-parse"}, args...)...)
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 {
+		return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, strings.TrimSpace(string(exit.Stderr)))
 	}
 
-	path, err := filepath.EvalSymlinks(strings.TrimRight(string(out), "\n"))
+	return out, err
+}
+
+// revParsePath is revParse for arguments that print one path, which it resolves.
+func (g ExecGit) revParsePath(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := g.revParse(ctx, dir, args...)
+	if err != nil {
+		return "", err
+	}
+
+	return resolvePath(out)
+}
+
+// resolvePath resolves the symlinks of a path that git printed.
+func resolvePath(path string) (string, error) {
+	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve git path: %w", err)
 	}

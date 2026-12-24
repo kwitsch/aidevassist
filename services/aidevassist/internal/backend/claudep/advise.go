@@ -1,14 +1,15 @@
 package claudep
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
 // Consult is one question to a reviewer model.
@@ -43,7 +44,7 @@ type Reply struct {
 // Consult asks a reviewer. No settings, plugins, hooks or MCP servers are loaded and no session
 // file is written; a forked session stays as it is.
 func (r *Runner) Consult(ctx context.Context, c Consult) (*Reply, error) {
-	env := append(decideEnv(os.Environ()), EnvDepth+"=1")
+	env := append(decideEnv(os.Environ()), api.EnvDepth+"=1")
 	if c.ConfigDir != "" {
 		env = append(env, "CLAUDE_CONFIG_DIR="+c.ConfigDir)
 	}
@@ -72,9 +73,7 @@ func (r *Runner) consultArgs(c Consult) []string {
 		args = append(args, "--tools", "Read,Grep,Glob", "--max-turns", strconv.Itoa(c.MaxTurns))
 	}
 
-	if r.BudgetUSD > 0 {
-		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
-	}
+	args = append(args, r.budgetArgs()...)
 
 	if c.Transcript == "" {
 		args = append(args, denyArgs(c.Deny)...)
@@ -84,37 +83,15 @@ func (r *Runner) consultArgs(c Consult) []string {
 }
 
 func reply(raw []byte, requested string) (*Reply, error) {
-	var env struct {
-		envelope
-
-		Structured json.RawMessage `json:"structured_output"`
-		ModelUsage map[string]struct {
-			CostUSD float64 `json:"costUSD"`
-		} `json:"modelUsage"`
+	env, err := open(raw)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
-		return nil, errors.New("claude answered something other than JSON")
-	}
-
-	if env.IsError {
-		return nil, errors.New("claude reported an error" + tail(env.Result))
-	}
-
-	out := &Reply{Text: env.Result}
-	if s := string(env.Structured); s != "" && s != "null" {
-		out.Structured = env.Structured
-	}
-
-	names := make([]string, 0, len(env.ModelUsage))
-	for name := range env.ModelUsage {
-		names = append(names, name)
-	}
-
-	slices.Sort(names)
+	out := &Reply{Text: env.Result, Structured: env.structured()}
 
 	// A forked session also lists the models of the conversation so far.
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(env.ModelUsage)) {
 		if strings.Contains(name, requested) {
 			out.Model, out.CostUSD = name, env.ModelUsage[name].CostUSD
 		}

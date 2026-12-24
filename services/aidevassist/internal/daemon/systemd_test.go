@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -43,25 +44,33 @@ func TestNotifySendsTheStateToSystemd(t *testing.T) {
 
 	t.Setenv("NOTIFY_SOCKET", path)
 
-	notify("READY=1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	buf := make([]byte, 64)
 
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	// The daemon reports that it stops after its context has ended.
+	for _, state := range []string{"READY=1", "STOPPING=1"} {
+		notify(ctx, state)
 
-	n, _, err := conn.ReadFrom(buf)
-	if err != nil || string(buf[:n]) != "READY=1" {
-		t.Errorf("got %q, %v; want READY=1", buf[:n], err)
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+
+		n, _, err := conn.ReadFrom(buf)
+		if err != nil || string(buf[:n]) != state {
+			t.Errorf("got %q, %v; want %s", buf[:n], err, state)
+		}
+
+		cancel()
 	}
 }
 
 func TestNotifyWithoutASocketDoesNothing(t *testing.T) {
 	t.Setenv("NOTIFY_SOCKET", "")
 
-	notify("READY=1") // must not panic or block
+	notify(context.Background(), "READY=1") // must not panic or block
 
 	// An unreachable socket is logged, not fatal.
 	t.Setenv("NOTIFY_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
 
-	notify("READY=1")
+	notify(context.Background(), "READY=1")
 }

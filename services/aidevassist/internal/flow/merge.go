@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -107,25 +108,12 @@ type mergeRun struct {
 // first conflict or failure. An error means that there is no result: no checkout, no git, or ctx ended
 // before every entry was merged; the message then names the tasks that are.
 func Merge(ctx context.Context, dir string, in MergeInput) (*MergeResult, error) {
-	r := &mergeRun{
-		in: in, lookup: projcfg.ExecGit{Bin: "git"},
-		tree:   &tree{restored: map[string]bool{}, stray: map[string]bool{}},
-		result: &MergeResult{Status: statusMerged, Results: []MergedEntry{}},
-	}
-
-	for _, e := range in.Entries {
-		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
-	}
-
-	root, err := r.lookup.Toplevel(ctx, dir)
-
-	switch {
-	case ctx.Err() != nil: // a lookup that was cut off looks like a missing repository
-		return nil, errInterrupted
-	case err != nil:
+	root, err := toplevel(ctx, dir)
+	if err != nil {
 		return nil, err
 	}
 
+	r := newMergeRun(in)
 	r.result.Root, r.tree.root = root, root
 
 	if problem := r.prepare(ctx); problem != "" {
@@ -157,37 +145,31 @@ func Merge(ctx context.Context, dir string, in MergeInput) (*MergeResult, error)
 	return r.result, nil
 }
 
+// newMergeRun is a call that has merged nothing yet: every entry is pending.
+func newMergeRun(in MergeInput) *mergeRun {
+	r := &mergeRun{
+		in: in, lookup: projcfg.ExecGit{Bin: "git"},
+		tree:   &tree{restored: map[string]bool{}, stray: map[string]bool{}},
+		result: &MergeResult{Status: statusMerged, Results: []MergedEntry{}},
+	}
+
+	for _, e := range in.Entries {
+		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
+	}
+
+	return r
+}
+
 // prepare checks everything before the first merge. The first problem blocks the call.
 func (r *mergeRun) prepare(ctx context.Context) (problem string) {
-	head, err := r.lookup.Head(ctx, r.tree.root)
+	problem, err := r.tree.start(ctx, r.lookup, r.in.Target)
+	r.result.Head = r.tree.head
 
 	switch {
 	case err != nil:
 		return gitMessage(err)
-	case head == "":
-		return "the repository has no commit"
-	}
-
-	r.result.Head, r.tree.head = head, head
-
-	branch, err := currentBranch(ctx, r.tree.root)
-
-	switch {
-	case err != nil:
-		return gitMessage(err)
-	case branch != r.in.Target:
-		return wrongBranch(branch, r.in.Target)
-	}
-
-	r.tree.branch = branch
-
-	changes, err := status(ctx, r.tree.root)
-
-	switch {
-	case err != nil:
-		return gitMessage(err)
-	case len(changes) > 0:
-		return notClean(changes)
+	case problem != "":
+		return problem
 	}
 
 	// An open merge can have an empty status; taking a failed merge back would destroy it.
@@ -208,7 +190,7 @@ func (r *mergeRun) prepare(ctx context.Context) (problem string) {
 		return gitMessage(err)
 	}
 
-	r.tree.strayDir = filepath.Join(common, "aidevassist", "out", "merge-stray-"+unsafeInName.ReplaceAllString(r.in.Target, "_"))
+	r.tree.strayDir = filepath.Join(outDir(common), "merge-stray-"+outName(r.in.Target))
 
 	return ""
 }
@@ -316,16 +298,7 @@ func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) er
 
 // contains reports whether the branch is merged into HEAD.
 func (r *mergeRun) contains(ctx context.Context, branch string) (bool, error) {
-	_, err := git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", "refs/heads/"+branch, "HEAD")
-
-	switch {
-	case err == nil:
-		return true, nil
-	case exitCode(err) == 1:
-		return false, nil
-	default:
-		return false, err
-	}
+	return gitSays(ctx, r.tree.root, "merge-base", "--is-ancestor", "refs/heads/"+branch, "HEAD")
 }
 
 // takeBack brings the checkout back after a merge that ended with an error and records why it did.
@@ -534,15 +507,71 @@ func (r *mergeRun) cleanup(ctx context.Context, e MergeEntry) string {
 		return "the worktree stays: " + gitMessage(err)
 	}
 
-	if _, err := git(ctx, r.tree.root, "", "branch", "-d", "--", e.Branch); err != nil {
+	delete(trees, path)
+
+	return r.deleteBranch(ctx, e.Branch, trees)
+}
+
+// deleteBranch deletes a merged branch and returns why it stays. git branch -d is of no use here: it
+// compares a branch that has an upstream with the upstream, not with the target, and so keeps every
+// task branch that was created from a remote branch. The checks of git are made here instead: no
+// worktree of others has the branch checked out, its tip is in the target, and it is deleted only
+// while it still has that tip.
+func (r *mergeRun) deleteBranch(ctx context.Context, branch string, others map[string]string) string {
+	for _, path := range slices.Sorted(maps.Keys(others)) {
+		if others[path] == branch {
+			return fmt.Sprintf("the branch stays: the worktree %q has it checked out", path)
+		}
+	}
+
+	ref := "refs/heads/" + branch
+
+	tip, err := r.headCommit(ctx, ref)
+	if err != nil {
 		return "the branch stays: " + gitMessage(err)
+	}
+
+	merged, err := gitSays(ctx, r.tree.root, "merge-base", "--is-ancestor", tip, "refs/heads/"+r.tree.branch)
+
+	switch {
+	case err != nil:
+		return "the branch stays: " + gitMessage(err)
+	case !merged:
+		return "the branch stays: it has commits that the target does not contain"
+	}
+
+	if _, err := git(ctx, r.tree.root, "", "update-ref", "--no-deref", "-d", ref, tip); err != nil {
+		return "the branch stays: " + gitMessage(err)
+	}
+
+	return r.forget(ctx, branch)
+}
+
+// forget removes the configuration of a deleted branch, its upstream for one, as git branch -d does.
+// It returns what stays.
+func (r *mergeRun) forget(ctx context.Context, branch string) string {
+	section := "branch." + branch + "."
+
+	out, err := git(ctx, r.tree.root, "", "config", "--local", "--name-only", "--list", "-z")
+
+	// The name of a variable holds no dot: "branch.a.b.remote" belongs to the branch "a.b", not to "a".
+	if err == nil && slices.ContainsFunc(splitNul(out), func(key string) bool {
+		variable, ok := strings.CutPrefix(key, section)
+
+		return ok && !strings.Contains(variable, ".")
+	}) {
+		_, err = git(ctx, r.tree.root, "", "config", "--local", "--remove-section", strings.TrimSuffix(section, "."))
+	}
+
+	if err != nil {
+		return "the configuration of the deleted branch stays: " + gitMessage(err)
 	}
 
 	return ""
 }
 
-// interrupted is the error of a call that was ended. It names the merged tasks, and the problems of
-// taking the last merge back.
+// interrupted is the error of a call that was ended. It names the merged tasks, the problems of
+// taking the last merge back, and where the new files of that merge are now.
 func (r *mergeRun) interrupted(problems ...error) error {
 	var ids, notes []string
 
@@ -562,12 +591,12 @@ func (r *mergeRun) interrupted(problems ...error) error {
 		}
 	}
 
-	if len(notes) == 0 {
-		return errInterrupted
-	}
-
 	if len(r.tree.stray) > 0 {
 		notes = append(notes, "new files were moved to "+r.tree.strayDir)
+	}
+
+	if len(notes) == 0 {
+		return errInterrupted
 	}
 
 	return fmt.Errorf("%w; %s", errInterrupted, strings.Join(notes, "; "))

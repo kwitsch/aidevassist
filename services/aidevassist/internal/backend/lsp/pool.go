@@ -61,7 +61,6 @@ type entry struct {
 	err     error
 	leases  int
 	lastUse time.Time
-	label   string
 }
 
 // Pool keeps one server per language and root, shared by all sessions.
@@ -122,19 +121,15 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 		}
 
 		e, ok := p.entries[k]
-		if ok && e.client != nil {
-			select {
-			case <-e.client.Done():
-				// The server died: replace it.
-				delete(p.entries, k)
-				p.mu.Unlock()
-				e.client.Stop()
+		if ok && e.client != nil && e.client.dead() {
+			// The server died, or its connection did: replace it.
+			delete(p.entries, k)
+			p.mu.Unlock()
+			e.client.Stop() //nolint:contextcheck // clearing away a dead server is the pool's cleanup, not a part of this request
 
-				warm = false
+			warm = false
 
-				continue
-			default:
-			}
+			continue
 		}
 
 		if !ok {
@@ -145,26 +140,29 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 				return nil, false, err
 			}
 
-			e = &entry{key: k, ready: make(chan struct{}), lastUse: time.Now()}
+			// The caller that starts the server holds a lease from the beginning. Without it the entry is
+			// idle between the end of the start and this caller's first look, and makeRoom of another
+			// caller would clear the new server away under a full pool.
+			e = &entry{key: k, ready: make(chan struct{}), leases: 1, lastUse: time.Now()}
 			p.entries[k] = e
 			p.starts++
 			p.wg.Add(1)
 
-			go p.start(e)
-
-			warm = false
+			go p.start(e) //nolint:contextcheck,gosec // the start goes on when ctx ends, so that a later call finds the server ready
 
 			p.mu.Unlock()
 
 			if victim != nil {
-				victim.Stop()
+				victim.Stop() //nolint:contextcheck // the victim has left the pool and must end whatever becomes of this request
 			}
 
-			if l, err := p.wait(ctx, e); err != nil || l != nil {
-				return l, false, err
+			if err := p.wait(ctx, e); err != nil {
+				p.release(e)
+
+				return nil, false, err
 			}
 
-			continue
+			return p.lease(e), false, nil
 		}
 
 		select {
@@ -186,31 +184,33 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 
 			warm = false
 
-			if l, err := p.wait(ctx, e); err != nil || l != nil {
-				return l, false, err
+			if err := p.wait(ctx, e); err != nil {
+				return nil, false, err
 			}
 		}
 	}
 }
 
-// wait blocks until e is started or ctx ends. A nil lease and a nil error mean: look again.
-func (p *Pool) wait(ctx context.Context, e *entry) (*Lease, error) {
+// wait blocks until e is started or ctx ends. A nil error means: look again.
+func (p *Pool) wait(ctx context.Context, e *entry) error {
 	select {
 	case <-e.ready:
 		// e.err is written before ready is closed.
-		return nil, e.err
+		return e.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }
 
 func (p *Pool) lease(e *entry) *Lease {
-	return &Lease{Client: e.client, release: func() {
-		p.mu.Lock()
-		e.leases--
-		e.lastUse = time.Now()
-		p.mu.Unlock()
-	}}
+	return &Lease{Client: e.client, release: func() { p.release(e) }}
+}
+
+func (p *Pool) release(e *entry) {
+	p.mu.Lock()
+	e.leases--
+	e.lastUse = time.Now()
+	p.mu.Unlock()
 }
 
 // makeRoom removes the least recently used idle instance if the cap is reached and returns it, to be
@@ -267,7 +267,7 @@ func (p *Pool) start(e *entry) {
 		return
 	}
 
-	e.client, e.lastUse, e.label = c, time.Now(), c.spec.Label
+	e.client, e.lastUse = c, time.Now()
 	close(e.ready)
 }
 
@@ -297,12 +297,8 @@ func (p *Pool) sweep(now time.Time) {
 			continue
 		}
 
-		select {
-		case <-e.client.Done():
-		default:
-			if now.Sub(e.lastUse) < p.cfg.IdleShutdown {
-				continue
-			}
+		if !e.client.dead() && now.Sub(e.lastUse) < p.cfg.IdleShutdown {
+			continue
 		}
 
 		delete(p.entries, k)
@@ -352,18 +348,29 @@ func (p *Pool) Starts() int {
 // Snapshot describes the instances, ordered by root and language.
 func (p *Pool) Snapshot() []Info {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 
 	out := make([]Info, 0, len(p.entries))
+	rss := map[int]int{}
 
 	for _, e := range p.entries {
-		info := Info{Language: e.lang, Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse, Detail: e.label}
+		info := Info{Language: e.lang, Root: e.root, State: "starting", Leases: e.leases, LastUse: e.lastUse}
 		if e.client != nil {
-			info.State, info.PID = "ready", e.client.PID()
-			info.RSSKB = groupRSSKB(info.PID)
+			info.State, info.PID, info.Detail = "ready", e.client.PID(), e.client.spec.Label
+			rss[info.PID] = 0
 		}
 
 		out = append(out, info)
+	}
+
+	p.mu.Unlock()
+
+	// Outside the lock: the walk over the processes of the machine must not hold up an Acquire.
+	if len(rss) > 0 {
+		groupRSSKB(rss)
+	}
+
+	for i := range out {
+		out[i].RSSKB = rss[out[i].PID]
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -377,14 +384,13 @@ func (p *Pool) Snapshot() []Info {
 	return out
 }
 
-// groupRSSKB sums the resident set sizes of the processes in a process group.
-func groupRSSKB(pgid int) int {
+// groupRSSKB adds, to each process group that is a key of sums, the resident set sizes of its
+// processes, in one pass over /proc.
+func groupRSSKB(sums map[int]int) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return 0
+		return
 	}
-
-	sum := 0
 
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -393,12 +399,12 @@ func groupRSSKB(pgid int) int {
 		}
 
 		// A process that ends in between has no group.
-		if g, err := syscall.Getpgid(pid); err == nil && g == pgid {
-			sum += RSSKB(pid)
+		if g, err := syscall.Getpgid(pid); err == nil {
+			if _, wanted := sums[g]; wanted {
+				sums[g] += RSSKB(pid)
+			}
 		}
 	}
-
-	return sum
 }
 
 // RSSKB reads the resident set size of a process from /proc, 0 if unknown.
@@ -446,9 +452,7 @@ func (p *Pool) Close() {
 	var wg sync.WaitGroup
 
 	for _, c := range all {
-		wg.Add(1)
-
-		go func() { defer wg.Done(); c.Stop() }()
+		wg.Go(c.Stop)
 	}
 
 	wg.Wait()

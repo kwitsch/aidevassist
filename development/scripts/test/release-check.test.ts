@@ -3,10 +3,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, URL as NodeURL } from "node:url";
 import { afterAll, test } from "vitest";
+import { repoFile } from "./support/pin-scripts.test-utils.ts";
 
-const repoFile = (file: string): string => fileURLToPath(new NodeURL(`../../../${file}`, import.meta.url));
 const tmp = mkdtempSync(path.join(os.tmpdir(), "release-check-"));
 const stubDir = path.join(tmp, "bin");
 

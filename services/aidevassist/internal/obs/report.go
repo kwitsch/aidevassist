@@ -3,6 +3,7 @@ package obs
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -71,31 +72,52 @@ type record struct {
 	} `json:"lenses"`
 }
 
-// Summarize reads a JSONL journal. Lines that are not valid entries are counted in Skipped.
-// The warm share and the cache use are taken over answered calls; refused calls count only as errors.
+// maxLine bounds one journal line in bytes, without its line break.
+const maxLine = 4 << 20
+
+// Summarize reads a JSONL journal. Lines that are not valid entries, a line over maxLine bytes
+// included, are counted in Skipped. The warm share, the latency and the cache use are taken over
+// answered calls; refused calls count only as errors.
 func Summarize(r io.Reader, base Baseline) (Report, error) {
 	rep := Report{Baseline: base}
 
 	var (
-		all, queue     []int64
+		took, queue    []int64
 		answered, warm int
 		spent          int64
 		days           = map[string]bool{}
+		line           []byte
+		last           bool
 	)
 
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	br := bufio.NewReaderSize(r, 64<<10)
 
-	for sc.Scan() {
+	for !last {
+		var (
+			long bool
+			err  error
+		)
+
+		line, long, err = readLine(br, line)
+
+		switch {
+		case errors.Is(err, io.EOF):
+			// What follows the last line break is a line only when something is there.
+			if last = true; len(line) == 0 && !long {
+				continue
+			}
+		case err != nil:
+			return rep, fmt.Errorf("read journal: %w", err)
+		}
+
 		var rec record
-		if json.Unmarshal(sc.Bytes(), &rec) != nil {
+		if long || json.Unmarshal(line, &rec) != nil {
 			rep.Skipped++
 
 			continue
 		}
 
 		rep.Calls++
-		all = append(all, rec.Ms)
 
 		if ts, err := time.Parse(time.RFC3339Nano, rec.Time); err == nil {
 			days[ts.UTC().Format(time.DateOnly)] = true
@@ -109,6 +131,7 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 
 		answered++
 		spent += rec.Ms
+		took = append(took, rec.Ms)
 
 		if rec.Warm {
 			warm++
@@ -128,10 +151,6 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 		}
 	}
 
-	if err := sc.Err(); err != nil {
-		return rep, fmt.Errorf("read journal: %w", err)
-	}
-
 	if rep.Calls > 0 {
 		rep.ErrorRate = float64(rep.Errors) / float64(rep.Calls)
 	}
@@ -147,7 +166,7 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 	rep.GraphCache.rate()
 	rep.VerdictCache.rate()
 
-	rep.P50Ms, rep.P95Ms, rep.P95QueueMs = percentile(all, 0.5), percentile(all, 0.95), percentile(queue, 0.95)
+	rep.P50Ms, rep.P95Ms, rep.P95QueueMs = percentile(took, 0.5), percentile(took, 0.95), percentile(queue, 0.95)
 
 	if base.SubagentMs > 0 || base.ColdStartMs > 0 {
 		rep.Savings = &Savings{
@@ -161,6 +180,29 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 	}
 
 	return rep, nil
+}
+
+// readLine reads the next line into buf and returns it without its line break. long is true for a
+// line over maxLine bytes: it is read to its end and dropped. The last line comes with io.EOF.
+func readLine(br *bufio.Reader, buf []byte) (line []byte, long bool, err error) {
+	line = buf[:0]
+
+	for {
+		part, err := br.ReadSlice('\n')
+		if err == nil {
+			part = part[:len(part)-1]
+		}
+
+		if long = long || len(line)+len(part) > maxLine; long {
+			line = line[:0]
+		} else {
+			line = append(line, part...)
+		}
+
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, long, err
+		}
+	}
 }
 
 // percentile is the nearest-rank percentile; an empty set gives 0.

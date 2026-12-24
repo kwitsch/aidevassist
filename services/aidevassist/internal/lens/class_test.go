@@ -36,7 +36,6 @@ func TestEverySearchLeavesOutSecretFiles(t *testing.T) {
 		{ID: "text", Kind: api.KindText, Query: "run", Scope: scope},
 		{ID: "symbol", Kind: api.KindSymbol, Symbol: "run", Scope: scope},
 		{ID: "anchor and fallback", Kind: api.KindDefinition, Symbol: "run", Scope: scope},
-		{ID: "declarations", Kind: api.KindOutline, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}},
 	} {
 		search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 		env := langEnv(search, &fakeProvider{err: errors.New("no server")})

@@ -1,13 +1,8 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -24,23 +19,9 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-const maxRequestBody = 1 << 20
-
 func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
-	var req api.ExploreRequest
-
-	// The body is read to its end before any work starts: net/http notices a client that went away,
-	// and cancels the request context, only once nothing is left to read.
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
-	if err == nil {
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		err = dec.Decode(&req)
-	}
-
-	if err != nil {
-		writeError(w, http.StatusBadRequest, api.CodeBadRequest, "invalid request body: "+err.Error())
-
+	req, ok := decodeDelegate[api.ExploreInput](w, r)
+	if !ok {
 		return
 	}
 
@@ -52,28 +33,13 @@ func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
 
 	d.journal(req, out, tr, err, time.Since(start))
 
-	var (
-		reqErr *requestError
-		cfgErr *projcfg.Error
-	)
+	if err != nil {
+		writeAdmitError(w, "explore", req.Scope, err)
 
-	switch {
-	case err == nil:
-		writeJSON(w, http.StatusOK, out)
-	case errors.As(err, &reqErr):
-		if reqErr.code == api.CodeScope {
-			log.Printf("explore: %v (client %s, pid %d)", err, req.Scope.Client, req.Scope.PID)
-		}
-
-		writeError(w, reqErr.status, reqErr.code, reqErr.message)
-	case errors.As(err, &cfgErr):
-		writeError(w, http.StatusUnprocessableEntity, api.CodeConfig, err.Error())
-	case errors.Is(err, projcfg.ErrNotRepo):
-		writeError(w, http.StatusBadRequest, api.CodeBadRequest, err.Error())
-	default:
-		log.Printf("explore: %v", err)
-		writeError(w, http.StatusInternalServerError, api.CodeInternal, err.Error())
+		return
 	}
+
+	writeJSON(w, http.StatusOK, out)
 }
 
 // explore answers one call. The order matters: the session's configuration and scope are settled
@@ -85,9 +51,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 	state := d.state.Load()
 	cfg := state.cfg
-	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 
-	eff, err := projcfg.Resolve(ctx, cfg, d.trust, git, req.Scope.ProjectDir)
+	eff, err := projcfg.Resolve(ctx, cfg, d.trust, state.git, req.Scope.ProjectDir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -95,13 +60,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	// For the audit of the filter's and the planner's decision requests.
 	ctx = egress.WithCaller(ctx, "explore", eff.Home)
 
-	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, req.Scope, req.Input.Root)
+	root, err := state.root(ctx, eff, req.Scope, req.Input.Root)
 	if err != nil {
-		return nil, nil, err
-	}
-
-	// Another tree brings its own marks. A broken file there ends the call like one in the session's tree.
-	if err := projcfg.AddRoot(eff, cfg, root); err != nil {
 		return nil, nil, err
 	}
 
@@ -110,9 +70,15 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		return nil, nil, err
 	}
 
-	head, err := git.Head(ctx, root)
+	head, err := state.git.Head(ctx, root)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	// The budget of the call, zero where it sets none.
+	var budget api.Budget
+	if req.Input.Budget != nil {
+		budget = *req.Input.Budget
 	}
 
 	timeoutKey, _ := config.Lookup("explore.timeout_ms")
@@ -120,19 +86,19 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 	params := lens.Params{
 		Root:           root,
 		EvidenceLimit:  effInt(eff, "explore.evidence_per_lens"),
-		Timeout:        time.Duration(budgetTimeoutMs(req.Input.Budget, effInt(eff, "explore.timeout_ms"), int(timeoutKey.Min), int(timeoutKey.Max))) * time.Millisecond,
+		Timeout:        time.Duration(budgetValue(budget.TimeoutMs, effInt(eff, "explore.timeout_ms"), int(timeoutKey.Min), int(timeoutKey.Max))) * time.Millisecond,
 		Task:           req.Input.Task,
 		Accept:         cfg.Float("gates.accept"),
 		Reject:         cfg.Float("gates.reject"),
 		Depth:          req.Scope.Depth,
 		DecideChild:    req.Scope.DecideChild,
-		ConceptTimeout: time.Duration(cfg.Int("explore.concept.timeout_ms")) * time.Millisecond,
-		TokensPerLens:  budgetTokens(req.Input.Budget, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
+		ConceptTimeout: millis(cfg, "explore.concept.timeout_ms"),
+		TokensPerLens:  budgetValue(budget.TokensPerLens, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
 		Classes:        projcfg.Rules(eff),
 		RemoteJudge:    cfg.DecideRemote(),
 	}
 
-	conn := connOf(ctx)
+	conn := sessionKey(ctx, req.Scope)
 
 	env := state.lenses
 	if effString(eff, "explore.concept.mode") != "claude_p" {
@@ -160,7 +126,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		params.Focus = outlinedFiles(lenses)
 		// A plan names whole files; it needs more room than a pointed question.
 		params.EvidenceLimit = max(params.EvidenceLimit, plannedEvidence)
-		params.TokensPerLens = budgetTokens(req.Input.Budget, max(params.TokensPerLens, plannedTokens), int(tokensKey.Min), int(tokensKey.Max))
+		params.TokensPerLens = budgetValue(budget.TokensPerLens, max(params.TokensPerLens, plannedTokens), int(tokensKey.Min), int(tokensKey.Max))
 	}
 
 	out := &api.ExploreOutput{
@@ -284,7 +250,7 @@ func outlinedFiles(lenses []api.Lens) map[string]bool {
 // prepareIndex makes sure the code graph knows the root and says how that went. A graph that is
 // missing or fails is a state, never an error of the call.
 func (d *Daemon) prepareIndex(ctx context.Context, cfg *config.Config, root string) api.IndexState {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Int("explore.cbm.index_timeout_ms"))*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, millis(cfg, "explore.cbm.index_timeout_ms"))
 	defer cancel()
 
 	gap, err := d.graph.Prepare(ctx, root)
@@ -323,36 +289,25 @@ func effInt(eff *api.EffectiveConfig, key string) int {
 	return 0
 }
 
-// budgetTokens returns the evidence budget of a lens: the call's value if set, else the configured
-// one, within the key's bounds.
-func budgetTokens(b *api.Budget, configured, lo, hi int) int {
-	n := configured
-	if b != nil && b.TokensPerLens != 0 {
-		n = b.TokensPerLens
+// budgetValue returns a per-lens budget (evidence tokens or timeout): the call's value if set, else
+// the configured one, within the key's bounds like a value from the project file.
+func budgetValue(call, configured, lo, hi int) int {
+	if call != 0 {
+		configured = call
 	}
 
-	return min(max(n, lo), hi)
+	return min(max(configured, lo), hi)
 }
 
-// budgetTimeoutMs returns the lens timeout of a call: the budget's value if set, else the
-// configured one, within the key's bounds like a value from the project file.
-func budgetTimeoutMs(b *api.Budget, configured, lo, hi int) int {
-	ms := configured
-	if b != nil && b.TimeoutMs != 0 {
-		ms = b.TimeoutMs
-	}
-
-	return min(max(ms, lo), hi)
-}
-
-// invalidResult is the result of a lens that cannot be run.
+// invalidResult is the result of a lens that cannot be run. The id is the caller's, of any length:
+// it is cut so that the answer and the journal line stay small.
 func invalidResult(l api.Lens, problem string) api.LensResult {
 	kind := l.Kind
 	if kind == api.KindAuto || !kind.Valid() {
 		kind = api.KindText
 	}
 
-	return api.LensResult{ID: l.ID, Kind: kind, Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(problem, api.MaxGapLength)}}
+	return api.LensResult{ID: clip(l.ID, api.MaxIDLength), Kind: kind, Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(problem, api.MaxGapLength)}}
 }
 
 // checkCall validates what makes the whole call unusable. Problems of a single lens do not fail
@@ -431,9 +386,10 @@ func localPath(p string) bool {
 	return p != "" && filepath.IsLocal(p)
 }
 
+// clip cuts s to at most n bytes and never inside a character.
 func clip(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return strings.ToValidUTF8(s[:n], "")
 	}
 
 	return s

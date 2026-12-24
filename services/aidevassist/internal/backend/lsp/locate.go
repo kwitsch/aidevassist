@@ -3,9 +3,9 @@ package lsp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -47,8 +47,8 @@ func Output(ctx context.Context, spec Spec) (string, error) {
 	}
 	defer remove()
 
-	cmd := exec.Command(spec.Bin, spec.Args...)
-	cmd.Dir, cmd.Env = dir, Environ(spec.Env)
+	cmd := proc.Command(ctx, spec.Bin, spec.Args...)
+	cmd.Dir, cmd.Env = dir, proc.Env(spec.Env...)
 	// A grandchild that keeps the pipes open must not hold Wait back after the command was killed.
 	cmd.WaitDelay = time.Second
 
@@ -60,19 +60,16 @@ func Output(ctx context.Context, spec Spec) (string, error) {
 		return "", fmt.Errorf("start %s: %w", spec.Bin, err)
 	}
 
-	exited := make(chan struct{})
-
-	go func() { err = cmd.Wait(); close(exited) }()
-
-	select {
-	case <-exited:
-	case <-ctx.Done():
-		proc.KillGroup(cmd, exited, spec.StopGrace)
-
-		return "", fmt.Errorf("%s did not find the server: %w", spec.Bin, ctx.Err())
+	grace := spec.StopGrace
+	if grace == 0 {
+		grace = defaultStopGrace
 	}
 
-	if err != nil {
+	if err := proc.Wait(ctx, cmd, grace); err != nil {
+		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+			return "", fmt.Errorf("%s did not find the server: %w", spec.Bin, cause)
+		}
+
 		msg := strings.TrimSpace(stderr.String())
 
 		return "", fmt.Errorf("%s did not find the server: %w: %s", spec.Bin, err, msg[:min(len(msg), maxLocateError)])

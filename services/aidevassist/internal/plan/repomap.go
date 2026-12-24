@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path"
@@ -118,7 +119,7 @@ func read(root *os.Root, name string) (string, bool) {
 	defer f.Close()
 
 	data, err := io.ReadAll(io.LimitReader(f, maxSource))
-	if err != nil || strings.ContainsRune(string(data[:min(len(data), 1024)]), 0) {
+	if err != nil || bytes.ContainsRune(data[:min(len(data), 1024)], 0) {
 		return "", false
 	}
 

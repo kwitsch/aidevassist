@@ -12,14 +12,17 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 const lspUsage = "usage: aidevassist lsp warm"
+
+// warmStopGrace is what a server gets between SIGTERM and SIGKILL when `lsp warm` is ended.
+const warmStopGrace = 3 * time.Second
 
 // Where a setting can be stored so that the daemon and `aidevassist lsp warm` both see it.
 const (
@@ -29,7 +32,7 @@ const (
 )
 
 // cacheSettings are the variables that choose the cache or the source of npm and go. The daemon does
-// not pass them on (see lsp.Environ). fallback is the default below HOME: a variable that only
+// not pass them on (see proc.Env). fallback is the default below HOME: a variable that only
 // repeats it changes nothing. remedy is one of the constants above.
 var cacheSettings = []struct{ name, fallback, remedy string }{
 	{"npm_config_cache", ".npm", inNpmrc},
@@ -89,9 +92,7 @@ func runLSP(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if err := warmLSP(stdout, stderr); err != nil {
-		fmt.Fprintf(stderr, "aidevassist lsp warm: %v\n", err)
-
-		return exitFailure
+		return fail(stderr, "lsp warm", err)
 	}
 
 	return 0
@@ -101,14 +102,9 @@ func runLSP(args []string, stdout, stderr io.Writer) int {
 // packages now and not on the first explore call. Without go the Go server is skipped: that machine
 // has no use for it. One failure does not stop the others. A child's exit code is never passed on.
 func warmLSP(stdout, stderr io.Writer) error {
-	path, err := config.DefaultPath()
+	cfg, err := loadConfig()
 	if err != nil {
 		return err
-	}
-
-	cfg, err := config.Load(path)
-	if err != nil {
-		return fmt.Errorf("configuration: %w (run `aidevassist config check`)", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -150,21 +146,26 @@ func warmLSP(stdout, stderr io.Writer) error {
 	return failed
 }
 
+// runServer runs the version command of one server. When ctx ends it ends the command with its
+// process group (proc.Start gives it one): SIGTERM, then SIGKILL after warmStopGrace, so that a
+// child that ignores SIGTERM cannot keep `lsp warm` alive. After ctx has ended it starts nothing.
 func runServer(ctx context.Context, server daemon.ServerCommand, dir string, stdout, stderr io.Writer) error {
-	cmd := exec.CommandContext(ctx, server.Bin, server.Args...)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("run %s: %w", server.Bin, err)
+	}
+
+	cmd := proc.Command(ctx, server.Bin, server.Args...)
 	cmd.Dir = dir
 	// The daemon's environment, not the user's: the cache to fill is the one the daemon starts from.
-	cmd.Env = lsp.Environ(server.Env)
+	cmd.Env = proc.Env(server.Env...)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	// proc.Start puts the child in its own process group; a signal ends the whole group.
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 
 	if err := proc.Start(cmd); err != nil {
 		return fmt.Errorf("run %s: %w", server.Bin, err)
 	}
 
-	if err := cmd.Wait(); err != nil {
+	if err := proc.Wait(ctx, cmd, warmStopGrace); err != nil {
 		return fmt.Errorf("run %s: %w", server.Bin, err)
 	}
 

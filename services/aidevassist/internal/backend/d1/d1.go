@@ -28,10 +28,11 @@ import (
 )
 
 const (
-	maxAnswer   = 1 << 20
-	maxReason   = 200
-	defaultTTL  = 30 * time.Minute
-	defaultKeep = 2048
+	maxAnswer       = 1 << 20
+	maxReason       = 200
+	defaultTTL      = 30 * time.Minute
+	defaultKeep     = 2048
+	defaultCooldown = 15 * time.Second
 )
 
 // ErrCoolingDown is returned while a recent failure keeps the client from calling the endpoint.
@@ -299,7 +300,7 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	}
 
 	if c.Backend != BackendClaudeP && c.Check != nil {
-		if err := c.clear(ctx, body); err != nil {
+		if err := c.clearText(ctx, payload(body)); err != nil {
 			return nil, err
 		}
 	}
@@ -323,8 +324,9 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	if c.Backend == BackendClaudeP {
 		resp, err := c.ask(ctx, body, time.Now().Add(c.Timeout))
 		if err != nil {
-			// A caller that gave up says nothing about the backend.
-			if ctx.Err() == nil {
+			// A caller that gave up says nothing about the backend, and neither does a call that got
+			// no child slot before its deadline: no child ran.
+			if ctx.Err() == nil && !errors.Is(err, claudep.ErrSlotWait) {
 				c.fail(false)
 			}
 
@@ -355,7 +357,8 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	// A caller that gave up says nothing about the endpoint.
 	if ctx.Err() == nil {
 		if isStatus && se.refused() {
-			c.countFailure()
+			// Counted, but the backend stays open.
+			c.Counters.failures.Add(1)
 		} else {
 			c.fail(isStatus)
 		}
@@ -375,12 +378,6 @@ func (c *Client) closed(stepIn bool) bool {
 	return time.Now().Before(c.downTill) && (!stepIn || !c.downStatus)
 }
 
-// clear runs Check within a Timeout of its own, so that a slow check neither uses up the time of the
-// request nor opens the cooldown. A caller that gave up gets its own error instead of a block.
-func (c *Client) clear(ctx context.Context, body wireRequest) error {
-	return c.clearText(ctx, payload(body))
-}
-
 // Clear runs the egress check on a text that the caller cuts before it asks. What is cut away must
 // not hide a secret that reaches across the cut, so the caller has the whole text checked first. It
 // does nothing when requests leave unchecked: without Check, and with claude_p as backend.
@@ -394,6 +391,8 @@ func (c *Client) Clear(ctx context.Context, text string) error {
 	return c.clearText(ctx, text)
 }
 
+// clearText runs Check within a Timeout of its own, so that a slow check neither uses up the time of
+// the request nor opens the cooldown. A caller that gave up gets its own error instead of a block.
 func (c *Client) clearText(ctx context.Context, text string) error {
 	limited := ctx
 
@@ -457,16 +456,12 @@ func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.T
 
 	resp, err := c.ask(ctx, body, deadline)
 	if err != nil {
-		if ctx.Err() == nil {
-			cool := c.Cooldown
-			if cool == 0 {
-				cool = 15 * time.Second
-			}
-
+		// As for the backend: a call that got no child slot says nothing about Claude.
+		if ctx.Err() == nil && !errors.Is(err, claudep.ErrSlotWait) {
 			c.Counters.failures.Add(1)
 
 			c.mu.Lock()
-			c.fallbackDownTill = time.Now().Add(cool)
+			c.fallbackDownTill = time.Now().Add(c.cooldown())
 			c.mu.Unlock()
 		}
 
@@ -479,21 +474,22 @@ func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.T
 // fail counts a failure and closes the backend for the cooldown; status says whether an HTTP
 // 4xx/5xx caused it.
 func (c *Client) fail(status bool) {
-	cool := c.Cooldown
-	if cool == 0 {
-		cool = 15 * time.Second
-	}
-
 	c.Counters.failures.Add(1)
 
 	c.mu.Lock()
-	c.downTill = time.Now().Add(cool)
+	c.downTill = time.Now().Add(c.cooldown())
 	c.downStatus = status
 	c.mu.Unlock()
 }
 
-// countFailure counts a failure without closing the backend.
-func (c *Client) countFailure() { c.Counters.failures.Add(1) }
+// cooldown is how long a failure keeps a backend closed.
+func (c *Client) cooldown() time.Duration {
+	if c.Cooldown == 0 {
+		return defaultCooldown
+	}
+
+	return c.Cooldown
+}
 
 func (c *Client) post(ctx context.Context, body wireRequest) (*wireResponse, error) {
 	if c.Timeout > 0 {
@@ -632,8 +628,9 @@ func (c *Client) cached(key string) (float64, bool) {
 		return 0, false
 	}
 
-	v := el.Value.(*verdict)
-	if time.Now().After(v.until) {
+	// The list holds verdicts only; anything else is dropped like a verdict that ran out.
+	v, ok := el.Value.(*verdict)
+	if !ok || time.Now().After(v.until) {
 		c.lru.Remove(el)
 		delete(c.verdicts, key)
 
@@ -665,6 +662,9 @@ func (c *Client) store(key string, score float64) {
 	for c.lru.Len() > keep {
 		el := c.lru.Back()
 		c.lru.Remove(el)
-		delete(c.verdicts, el.Value.(*verdict).key)
+
+		if v, ok := el.Value.(*verdict); ok {
+			delete(c.verdicts, v.key)
+		}
 	}
 }

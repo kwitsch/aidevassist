@@ -51,7 +51,7 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, opts)
 
-	t := &session{daemon: d, scope: scope}
+	t := &session{scope: scope}
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:         ToolName,
@@ -59,12 +59,12 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		InputSchema:  inputSchema(),
 		OutputSchema: outputSchema(),
-	}, t.explore)
+	}, handler(ToolName, t.rooted, d.Explore))
 
-	addDelegate(server, GateTool, gateDescription+catalog[GateTool], gateOutputSchema(), true, scope, d.Gate)
-	addDelegate(server, RankTool, rankDescription+catalog[RankTool], schemaFor[api.RankOutput]("rank output"), true, scope, d.Rank)
-	addDelegate(server, JudgeTool, judgeDescription+catalog[JudgeTool], schemaFor[api.JudgeOutput]("judge output"), true, scope, d.Judge)
-	addDelegate(server, SizeTool, sizeDescription, schemaFor[api.SizeOutput]("size output"), true, scope, d.Size)
+	addDelegate(server, GateTool, gateDescription+catalog[GateTool], gateOutputSchema(), true, t.fixed, d.Gate)
+	addDelegate(server, RankTool, rankDescription+catalog[RankTool], schemaFor[api.RankOutput]("rank output"), true, t.fixed, d.Rank)
+	addDelegate(server, JudgeTool, judgeDescription+catalog[JudgeTool], schemaFor[api.JudgeOutput]("judge output"), true, t.fixed, d.Judge)
+	addDelegate(server, SizeTool, sizeDescription, schemaFor[api.SizeOutput]("size output"), true, t.fixed, d.Size)
 
 	// Not through addDelegate: triage works on a root, and the same tree and input give the same answer.
 	mcp.AddTool(server, &mcp.Tool{
@@ -73,80 +73,71 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 		InputSchema:  schemaFor[api.TriageInput]("triage input"),
 		OutputSchema: triageOutputSchema(),
-	}, t.triage)
+	}, handler(TriageTool, t.rooted, d.Triage))
 
-	addDelegate(server, SummarizeTool, summarizeDescription, schemaFor[api.LoopOutput]("summarize output"), false, scope, d.Summarize)
-	addDelegate(server, DraftTool, draftDescription, schemaFor[api.LoopOutput]("draft output"), false, scope, d.Draft)
-	addDelegate(server, RunTaskTool, runTaskDescription, schemaFor[api.LoopOutput]("run_task output"), false, scope, d.RunTask)
+	addDelegate(server, SummarizeTool, summarizeDescription, schemaFor[api.LoopOutput]("summarize output"), false, t.fixed, d.Summarize)
+	addDelegate(server, DraftTool, draftDescription, schemaFor[api.LoopOutput]("draft output"), false, t.fixed, d.Draft)
+	addDelegate(server, RunTaskTool, runTaskDescription, schemaFor[api.LoopOutput]("run_task output"), false, t.fixed, d.RunTask)
 
 	if advise {
-		addAdvise(server, scope, d.Advise)
+		addAdvise(server, t.fixed, d.Advise)
 	}
 
 	return server
 }
 
+// session holds the scope of one session and the roots its client reported.
 type session struct {
-	daemon Daemon
-	scope  api.Scope
+	scope api.Scope
 
-	rootsOnce sync.Once
+	// rootsMu guards rootsDone and extraDirs.
+	rootsMu   sync.Mutex
+	rootsDone bool
 	extraDirs []string
 }
 
-func (s *session) explore(ctx context.Context, req *mcp.CallToolRequest, in api.ExploreInput) (*mcp.CallToolResult, api.ExploreOutput, error) {
+// fixed is the session's scope as it is.
+func (s *session) fixed(context.Context, *mcp.CallToolRequest) api.Scope { return s.scope }
+
+// rooted is the session's scope, extended by the client's roots.
+func (s *session) rooted(ctx context.Context, req *mcp.CallToolRequest) api.Scope {
 	scope := s.scope
 	scope.ExtraDirs = s.roots(ctx, req.Session)
 
-	out, err := s.daemon.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
-	if err != nil {
-		return nil, api.ExploreOutput{}, errors.New(describe(ToolName, err))
-	}
-
-	return nil, *out, nil
+	return scope
 }
 
-func (s *session) triage(ctx context.Context, req *mcp.CallToolRequest, in api.TriageInput) (*mcp.CallToolResult, api.TriageOutput, error) {
-	scope := s.scope
-	scope.ExtraDirs = s.roots(ctx, req.Session)
-
-	out, err := s.daemon.Triage(ctx, api.DelegateRequest[api.TriageInput]{Scope: scope, Input: in})
-	if err != nil {
-		return nil, api.TriageOutput{}, errors.New(describe(TriageTool, err))
-	}
-
-	if out == nil {
-		return nil, api.TriageOutput{}, errors.New(TriageTool + " failed: the daemon sent no answer")
-	}
-
-	return nil, *out, nil
-}
-
-// roots asks the client for its roots on the first call and keeps the answer. A client without the
-// capability, an error, or the protocol era from 2026-07-28 on (no standalone roots/list; the
-// multi round-trip replacement is not used) leave the scope at the project directory.
+// roots asks the client for its roots and keeps the answer. A client without the capability or the
+// protocol era from 2026-07-28 on (no standalone roots/list; the multi round-trip replacement is not
+// used) leave the scope at the project directory. So does an error, for this call only: a cancelled
+// first call must not cost the session its extra directories, so the next call asks again.
 func (s *session) roots(ctx context.Context, ss *mcp.ServerSession) []string {
-	s.rootsOnce.Do(func() {
-		if ss == nil {
-			return
-		}
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
 
-		init := ss.InitializeParams()
-		if init == nil || init.Capabilities == nil || init.Capabilities.RootsV2 == nil { //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
-			return
-		}
+	if s.rootsDone || ss == nil {
+		return s.extraDirs
+	}
 
-		res, err := ss.ListRoots(ctx, nil) //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
-		if err != nil {
-			return
-		}
+	init := ss.InitializeParams()
+	if init == nil || init.Capabilities == nil || init.Capabilities.RootsV2 == nil { //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
+		s.rootsDone = true
 
-		for _, r := range res.Roots {
-			if p := fileURIPath(r.URI); p != "" {
-				s.extraDirs = append(s.extraDirs, p)
-			}
+		return nil
+	}
+
+	res, err := ss.ListRoots(ctx, nil) //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
+	if err != nil {
+		return nil
+	}
+
+	for _, r := range res.Roots {
+		if p := fileURIPath(r.URI); p != "" {
+			s.extraDirs = append(s.extraDirs, p)
 		}
-	})
+	}
+
+	s.rootsDone = true
 
 	return s.extraDirs
 }
@@ -154,8 +145,7 @@ func (s *session) roots(ctx context.Context, ss *mcp.ServerSession) []string {
 // describe turns a client error of tool into the text of a tool error. rpc errors for an
 // unreachable daemon already carry the systemd hint.
 func describe(tool string, err error) string {
-	var rpcErr *rpc.Error
-	if errors.As(err, &rpcErr) {
+	if rpcErr, ok := errors.AsType[*rpc.Error](err); ok {
 		return fmt.Sprintf("%s failed (%s): %s", tool, rpcErr.Code, rpcErr.Message)
 	}
 
@@ -175,10 +165,7 @@ func fileURIPath(uri string) string {
 // inputSchema is inferred from the Go type; the lens kind gets an explicit enum because inference
 // does not know the constants.
 func inputSchema() *jsonschema.Schema {
-	schema, err := jsonschema.For[api.ExploreInput](nil)
-	if err != nil {
-		panic(fmt.Sprintf("explore input schema: %v", err))
-	}
+	schema := schemaFor[api.ExploreInput]("explore input")
 
 	if kind := property(schema.Properties["lenses"].Items, "kind"); kind != nil {
 		for _, k := range api.Kinds() {
@@ -190,10 +177,7 @@ func inputSchema() *jsonschema.Schema {
 }
 
 func outputSchema() *jsonschema.Schema {
-	schema, err := jsonschema.For[api.ExploreOutput](nil)
-	if err != nil {
-		panic(fmt.Sprintf("explore output schema: %v", err))
-	}
+	schema := schemaFor[api.ExploreOutput]("explore output")
 
 	lens := schema.Properties["lenses"].Items
 

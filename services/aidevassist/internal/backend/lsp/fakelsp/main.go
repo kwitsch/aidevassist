@@ -1,15 +1,18 @@
 // Command fakelsp is a scripted language server for tests. FAKE_LSP_SCRIPT names a JSON file:
 //
-//	{"results": {"<method>": <result>}, "initDelayMs": 0, "exitAfterInit": false, "childPidFile": "", "failInit": false}
+//	{"results": {"<method>": <result>}, "initDelayMs": 0, "exitAfterInit": false, "childPidFile": "", "failInit": false,
+//	 "stallAfterInit": false, "garbageOn": "<method>"}
 //
 // Every received message is appended to FAKE_LSP_LOG as one JSON line.
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
@@ -23,11 +26,26 @@ type script struct {
 	ChildPidFile  string                     `json:"childPidFile"`
 	// ProgressMs makes the server report work in progress for this long after a document is opened.
 	ProgressMs int `json:"progressMs"`
+	// StallAfterInit makes the server stop reading once it is initialized; it stays alive.
+	StallAfterInit bool `json:"stallAfterInit"`
+	// GarbageOn names a method that is answered with a broken frame; the server stays alive.
+	GarbageOn string `json:"garbageOn"`
 }
+
+// stalled stops the reading of stdin.
+var stalled atomic.Bool
 
 type stdio struct{}
 
-func (stdio) Read(p []byte) (int, error)  { return os.Stdin.Read(p) }
+func (stdio) Read(p []byte) (int, error) {
+	// Sleeping, not blocked for good: the runtime ends a process whose goroutines all wait forever.
+	for stalled.Load() {
+		time.Sleep(time.Hour)
+	}
+
+	return os.Stdin.Read(p)
+}
+
 func (stdio) Write(p []byte) (int, error) { return os.Stdout.Write(p) }
 func (stdio) Close() error                { return nil }
 
@@ -62,7 +80,17 @@ func main() {
 	conn = lsp.NewConn(stdio{}, func(method string, params json.RawMessage) (any, error) {
 		record(method, params)
 
+		if method == sc.GarbageOn {
+			_, _ = os.Stdout.WriteString("Content-Length: nope\r\n\r\n")
+
+			return nil, nil
+		}
+
 		switch method {
+		case "initialized":
+			stalled.Store(sc.StallAfterInit)
+
+			return nil, nil
 		case "initialize":
 			time.Sleep(time.Duration(sc.InitDelayMs) * time.Millisecond)
 
@@ -85,11 +113,11 @@ func main() {
 		case "textDocument/didOpen":
 			if sc.ProgressMs > 0 {
 				go func() {
-					_ = conn.Notify("$/progress", map[string]any{"token": "load", "value": map[string]string{"kind": "begin", "title": "loading"}})
+					_ = conn.Notify(context.Background(), "$/progress", map[string]any{"token": "load", "value": map[string]string{"kind": "begin", "title": "loading"}})
 
 					time.Sleep(time.Duration(sc.ProgressMs) * time.Millisecond)
 
-					_ = conn.Notify("$/progress", map[string]any{"token": "load", "value": map[string]string{"kind": "end"}})
+					_ = conn.Notify(context.Background(), "$/progress", map[string]any{"token": "load", "value": map[string]string{"kind": "end"}})
 				}()
 			}
 

@@ -124,6 +124,9 @@ func TestMissingFollowsTheBackends(t *testing.T) {
 		"the local plan mode needs embed.url": {"[decide]\nbackend = \"claude_p\"\n[explore.plan]\nmode = \"local\"\n", "embed.url"},
 		"typesafe with decide.url set":        {"[decide]\nurl = \"http://d:1\"\n", ""},
 		"external loop needs llm.url":         {"[decide]\nurl = \"http://d:1\"\nbackend = \"claude_p\"\n[loop]\nbackend = \"external\"\n", "llm.url"},
+		"external advise needs llm.url":       {"[decide]\nurl = \"http://d:1\"\n[advise]\nmode = \"brief\"\nbackend = \"external\"\n", "llm.url"},
+		"external advise that is off":         {"[decide]\nurl = \"http://d:1\"\n[advise]\nbackend = \"external\"\n", ""},
+		"external advise with llm.url set":    {"[decide]\nurl = \"http://d:1\"\n[advise]\nmode = \"full\"\nbackend = \"external\"\n[llm]\nurl = \"http://l:1\"\n", ""},
 	}
 
 	for name, c := range cases {
@@ -797,5 +800,241 @@ func TestRelativeTokenPathIsNotQuoted(t *testing.T) {
 				t.Error("a rejected value created the file")
 			}
 		})
+	}
+}
+
+// A getter of the wrong kind is a mistake of the caller: it panics and names the key.
+func TestGetterOfAnotherKindPanicsWithTheKey(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() {
+		if got, want := recover(), "config: key decide.url is string, not int64"; got != want {
+			t.Errorf("panic = %v, want %q", got, want)
+		}
+	}()
+
+	cfg.Int("decide.url")
+}
+
+// A check that wants another type than the key's kind is a mistake in the schema: an error, no panic.
+func TestCheckOfAnotherTypeIsAnError(t *testing.T) {
+	k := Key{Name: "x", Kind: KindInt, check: checked(checkURL)}
+
+	if _, err := Coerce(k, int64(1)); err == nil || err.Error() != "the check wants string, got int64" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// A NaN passes every comparison of a range check, and JSON cannot hold it or an infinity.
+func TestNonFiniteNumbersAreRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	for _, key := range []string{"gates.accept", "gates.reject", "loop.claude_p.max_budget_usd", "advise.claude_p.max_budget_usd"} {
+		for _, value := range []string{"nan", "NaN", "inf", "+Inf", "-inf"} {
+			if err := Set(path, key, value); err == nil {
+				t.Errorf("Set(%s, %s) succeeded", key, value)
+			}
+		}
+	}
+
+	_, problems, err := LoadLenient(write(t, "[gates]\naccept = nan\nreject = -inf\n"))
+	if err != nil || len(problems) != 2 || problems[0].Key != "gates.accept" || problems[1].Key != "gates.reject" {
+		t.Errorf("problems = %v, %v, want gates.accept and gates.reject", problems, err)
+	}
+}
+
+// The quoted and the nested form are one key: with both, the map order would pick the value.
+func TestKeyDefinedTwiceIsAProblem(t *testing.T) {
+	path := write(t, "\"llm.url\" = \"http://one:1\"\n[llm]\nurl = \"http://two:2\"\nmax_tokens = 5\n")
+
+	for range 20 {
+		cfg, problems, err := LoadLenient(path)
+		if err != nil || len(problems) != 1 || problems[0].Key != "llm.url" || !strings.Contains(problems[0].Err.Error(), "more than once") {
+			t.Fatalf("problems = %v, %v, want only llm.url, defined more than once", problems, err)
+		}
+
+		if cfg.IsSet("llm.url") || cfg.Int("llm.max_tokens") != 5 {
+			t.Fatalf("llm.url set = %v, llm.max_tokens = %d; want the key unset and the other one kept", cfg.IsSet("llm.url"), cfg.Int("llm.max_tokens"))
+		}
+	}
+
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "llm.url") {
+		t.Errorf("Load = %v, want an error that names llm.url", err)
+	}
+
+	// The message never holds a value, and Coerce refuses what Flatten marked: a project file is merged through both.
+	flat := Flatten(map[string]any{"loop.backend": "external", "loop": map[string]any{"backend": "claude_p"}})
+	key, _ := Lookup("loop.backend")
+
+	if _, err := Coerce(key, flat["loop.backend"]); err == nil || strings.Contains(err.Error(), "external") || strings.Contains(err.Error(), "claude_p") {
+		t.Errorf("Coerce of a key defined twice = %v, want an error without a value", err)
+	}
+
+	// `config unset`, which the installer runs for an invalid key, removes both forms.
+	if err := Unset(path, "llm.url"); err != nil {
+		t.Fatalf("Unset: %v", err)
+	}
+
+	if cfg, err := Load(path); err != nil || cfg.IsSet("llm.url") {
+		t.Errorf("after Unset: %v", err)
+	}
+}
+
+// A link whose target is gone must not start the daemon with the defaults: the restrictions of the
+// file would be lifted without a word.
+func TestDanglingLinkIsNotAMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	if err := os.Symlink(filepath.Join(dir, "gone.toml"), path); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "is a link to a file that does not exist") {
+		t.Errorf("Load of a dangling link = %v, want an error that says so", err)
+	}
+
+	if _, _, err := LoadLenient(path); err == nil {
+		t.Error("LoadLenient of a dangling link succeeded")
+	}
+
+	if err := Set(path, "decide.model", "m"); err == nil {
+		t.Error("Set through a dangling link succeeded")
+	}
+
+	if _, err := os.Readlink(path); err != nil {
+		t.Errorf("the link was replaced: %v", err)
+	}
+
+	// A link to a file is read like the file.
+	if err := os.WriteFile(filepath.Join(dir, "gone.toml"), []byte("[decide]\nmodel = \"linked\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg, err := Load(path); err != nil || cfg.String("decide.model") != "linked" {
+		t.Errorf("Load through a link: %v", err)
+	}
+}
+
+// A configuration file that is a link (dotfiles) stays one: the write goes to its target.
+func TestSetAndUnsetWriteThroughALink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "config.toml")
+	path := filepath.Join(dir, "config", "config.toml")
+
+	for _, d := range []string{filepath.Dir(target), filepath.Dir(path)} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(target, []byte("[decide]\nmodel = \"m\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A relative link, as dotfile managers write them.
+	if err := os.Symlink(filepath.Join("..", "dotfiles", "config.toml"), path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Set(path, "decide.url", "http://d:1"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	if err := Unset(path, "decide.model"); err != nil {
+		t.Fatalf("Unset: %v", err)
+	}
+
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s is no link any more: %v", path, err)
+	}
+
+	if text := fileText(t, target); !strings.Contains(text, "http://d:1") || strings.Contains(text, "model") {
+		t.Errorf("the target of the link holds:\n%s", text)
+	}
+
+	for _, d := range []string{filepath.Dir(target), filepath.Dir(path)} {
+		if entries, err := os.ReadDir(d); err != nil || len(entries) != 1 {
+			t.Errorf("%s holds %v (%v), want one entry", d, entries, err)
+		}
+	}
+
+	// A file that does not exist yet is created, with its directory.
+	fresh := filepath.Join(dir, "new", "sub", "state.json")
+	if err := WriteFileAtomic(fresh, []byte("{}")); err != nil || fileText(t, fresh) != "{}" {
+		t.Errorf("WriteFileAtomic of a new file: %v", err)
+	}
+}
+
+// exec resolves a relative path with a slash against the working directory of the child, which is
+// the explored repository: a repository could then bring its own binary.
+func TestBinaryKeysAreNamesOrAbsolutePaths(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	var keys []string
+
+	for _, k := range Keys() {
+		if strings.HasPrefix(k.Name, "explore.bin.") {
+			keys = append(keys, k.Name)
+		}
+	}
+
+	if len(keys) != 8 {
+		t.Fatalf("explore.bin keys = %q, want 8", keys)
+	}
+
+	for _, key := range keys {
+		for _, value := range []string{"", "  ", "./tool", "bin/tool", "../tool", "tool/"} {
+			if err := Set(path, key, value); err == nil || !strings.Contains(err.Error(), "command name or an absolute path") {
+				t.Errorf("Set(%s, %q) = %v, want a refusal", key, value, err)
+			}
+		}
+
+		for _, value := range []string{"tool", "/usr/bin/tool", "/opt/a b/tool"} {
+			if err := Set(path, key, value); err != nil {
+				t.Errorf("Set(%s, %q) = %v", key, value, err)
+			}
+		}
+	}
+}
+
+// An address can hold credentials (user:secret@host), and the message reaches the terminal, the
+// installer and the journal.
+func TestURLMessageDoesNotQuoteTheValue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	for _, key := range []string{"decide.url", "embed.url", "llm.url"} {
+		for _, value := range []string{"ftp://user:secret@host/x", "user:secret@host", "http://user:secret@host:port"} {
+			err := Set(path, key, value)
+			if err == nil || !strings.Contains(err.Error(), "not an http(s) URL") {
+				t.Errorf("Set(%s, %q) = %v, want a refusal", key, value, err)
+			} else if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "host") {
+				t.Errorf("the message of %s quotes the value: %v", key, err)
+			}
+		}
+	}
+
+	_, problems, err := LoadLenient(write(t, "[llm]\nurl = \"user:secret@host\"\n"))
+	if err != nil || len(problems) != 1 || strings.Contains(problems[0].Error(), "secret") {
+		t.Errorf("problems = %v, %v, want one without the value", problems, err)
+	}
+}
+
+// The local plan mode sends the task and file rows to embed.url, a recipient the project did not
+// have before: a project file needs trust for it.
+func TestLocalPlanModeIsExternal(t *testing.T) {
+	mode, _ := Lookup("explore.plan.mode")
+
+	if !mode.IsExternal("local") {
+		t.Error("explore.plan.mode = local is not external")
+	}
+
+	for _, value := range []string{"claude_p", "off"} {
+		if mode.IsExternal(value) {
+			t.Errorf("explore.plan.mode = %s is external", value)
+		}
 	}
 }

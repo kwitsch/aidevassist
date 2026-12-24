@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 var testLimits = limits{grace: 300 * time.Millisecond, output: 1 << 20, command: 100_000}
@@ -83,6 +84,38 @@ func TestRunCommand(t *testing.T) {
 	}
 }
 
+// Parameters are data: the shell does not read them as text of the command, and $0 stays the shell.
+func TestRunCommandPassesParameters(t *testing.T) {
+	var evidence bytes.Buffer
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const command = `printf '[%s]' "$0" "$#" "$@"`
+
+	res, err := runCommand(context.Background(), bash, t.TempDir(), command, time.Minute, testLimits, &evidence, "a b", ";id", "$(id)", "q'q")
+	if err != nil || res.exit == nil || *res.exit != 0 {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+
+	want := "$ " + command + "\n# \"$@\": 'a b' ';id' '$(id)' 'q'\\''q'\n[" + bash + "][4][a b][;id][$(id)][q'q]\nexit=0\n"
+	if evidence.String() != want {
+		t.Errorf("evidence = %q, want %q", evidence.String(), want)
+	}
+
+	evidence.Reset()
+
+	if _, err := runCommand(context.Background(), bash, t.TempDir(), command, time.Minute, testLimits, &evidence); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "$ " + command + "\n[" + bash + "][0]\nexit=0\n"; evidence.String() != want {
+		t.Errorf("without parameters: evidence = %q, want %q", evidence.String(), want)
+	}
+}
+
 func TestRunCommandUsesTheRoot(t *testing.T) {
 	root := t.TempDir()
 
@@ -144,6 +177,44 @@ func TestOutputKeepsALongerTail(t *testing.T) {
 
 	if got := o.text(); len(got) != 3*maxTail-1 || !strings.HasPrefix(got, "ä") || !strings.HasSuffix(got, "äx") {
 		t.Errorf("tail has %d bytes, want %d that start with a whole character", len(got), 3*maxTail-1)
+	}
+}
+
+// The end of a stream many times longer than the tail is the same for every size of the writes, and
+// no more than twice the tail is held on the way.
+func TestOutputKeepsTheEndOfALongStream(t *testing.T) {
+	const size = 64
+
+	for name, stream := range map[string]string{
+		"cut at a character":     strings.Repeat("0123456789", 500) + "END",
+		"cut inside a character": strings.Repeat("ä", 2500) + "x",
+	} {
+		want := stream[len(stream)-size:]
+		for !utf8.RuneStart(want[0]) {
+			want = want[1:]
+		}
+
+		for _, chunk := range []int{1, 7, size - 1, size, size + 1, 2*size + 1, 1000, len(stream)} {
+			o := &output{w: io.Discard, tail: size}
+
+			for rest := []byte(stream); len(rest) > 0; {
+				n := min(chunk, len(rest))
+
+				if written, err := o.Write(rest[:n]); written != n || err != nil {
+					t.Fatalf("%s, writes of %d bytes: n = %d, err = %v", name, chunk, written, err)
+				}
+
+				if len(o.end) > 2*size {
+					t.Fatalf("%s, writes of %d bytes: %d bytes are held, want at most %d", name, chunk, len(o.end), 2*size)
+				}
+
+				rest = rest[n:]
+			}
+
+			if got := o.text(); got != want {
+				t.Errorf("%s, writes of %d bytes: tail = %q, want %q", name, chunk, got, want)
+			}
+		}
 	}
 }
 
@@ -255,15 +326,7 @@ func TestRunCommandInterrupted(t *testing.T) {
 	root := t.TempDir()
 	pid := filepath.Join(root, "pid")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go func() {
-		waitForFile(pid)
-		cancel()
-	}()
-
-	res, err := runCommand(ctx, "bash", root, "echo $$ > pid; sleep 60", time.Minute, testLimits, &evidence)
+	res, err := runCommand(endAt(t, pid), "bash", root, "echo $$ > pid; sleep 60", time.Minute, testLimits, &evidence)
 	if err != nil || !res.interrupted || res.timedOut || res.exit != nil {
 		t.Errorf("result = %+v, err = %v", res, err)
 	}

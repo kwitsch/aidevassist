@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
@@ -58,8 +59,9 @@ func skipped(res rg.Result, q rg.Query) rg.Result {
 	return res
 }
 
-func newEnv(f *fakeSearch, slots int) *Env {
-	return &Env{Search: f, Slots: make(chan struct{}, slots)}
+// newEnv is an environment with one search slot.
+func newEnv(f *fakeSearch) *Env {
+	return &Env{Search: f, Slots: make(chan struct{}, 1)}
 }
 
 var params = Params{Root: "/repo", EvidenceLimit: 8, Timeout: time.Second}
@@ -67,7 +69,7 @@ var params = Params{Root: "/repo", EvidenceLimit: 8, Timeout: time.Second}
 func TestTextLensWithHits(t *testing.T) {
 	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 3}, {Path: "pkg/b.go", Line: 9}}, Total: 2}}
 
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "Run", Scope: []string{"*.go"}, At: &api.Pos{Path: "x", Line: 1}})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "Run", Scope: []string{"*.go"}, At: &api.Pos{Path: "x", Line: 1}})
 
 	if got.Status != api.LensResolved || got.Kind != api.KindText || len(got.Backends) != 1 || got.Backends[0] != "rg" {
 		t.Errorf("result = %+v", got)
@@ -86,7 +88,7 @@ func TestTextLensWithHits(t *testing.T) {
 func TestSymbolLensSearchesTheSymbolAsAWord(t *testing.T) {
 	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindSymbol, Query: "where is it used", Symbol: "Handle"})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindSymbol, Query: "where is it used", Symbol: "Handle"})
 
 	if q := f.calls[0]; q.Pattern != "Handle" || !q.Word {
 		t.Errorf("query = %+v, want the symbol as a word", q)
@@ -97,7 +99,7 @@ func TestSymbolLensSearchesTheSymbolAsAWord(t *testing.T) {
 	}
 
 	f = &fakeSearch{}
-	newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindSymbol, Query: "Handle"})
+	newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindSymbol, Query: "Handle"})
 
 	if q := f.calls[0]; q.Pattern != "Handle" || !q.Word {
 		t.Errorf("without symbol: query = %+v, want the query as a word", q)
@@ -106,7 +108,7 @@ func TestSymbolLensSearchesTheSymbolAsAWord(t *testing.T) {
 
 func TestAutoBecomesSymbolWithASymbolElseText(t *testing.T) {
 	f := &fakeSearch{}
-	env := newEnv(f, 1)
+	env := newEnv(f)
 
 	if got, _ := env.Run(context.Background(), params, api.Lens{ID: "a", Kind: api.KindAuto, Query: "q", Symbol: "S"}); got.Kind != api.KindSymbol {
 		t.Errorf("auto with symbol resolved to %s", got.Kind)
@@ -118,7 +120,7 @@ func TestAutoBecomesSymbolWithASymbolElseText(t *testing.T) {
 }
 
 func TestNoHitsIsUnresolved(t *testing.T) {
-	got, _ := newEnv(&fakeSearch{}, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "zzz"})
+	got, _ := newEnv(&fakeSearch{}).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "zzz"})
 
 	if got.Status != api.LensUnresolved || len(got.Evidence) != 0 || got.Evidence == nil || len(got.Gaps) != 1 || got.Gaps[0] != "no match" {
 		t.Errorf("result = %+v", got)
@@ -128,7 +130,7 @@ func TestNoHitsIsUnresolved(t *testing.T) {
 func TestTruncatedResultHintsToRefine(t *testing.T) {
 	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a", Line: 1}}, Total: 40, Truncated: true}}
 
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
 	if got.Status != api.LensResolved || !got.Truncated || got.Total != 40 || got.Next != "refine" {
 		t.Errorf("result = %+v", got)
@@ -138,7 +140,7 @@ func TestTruncatedResultHintsToRefine(t *testing.T) {
 func TestSearchFailureIsAnErrorWithAClippedGap(t *testing.T) {
 	f := &fakeSearch{err: errors.New(strings.Repeat("x", 500))}
 
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
 	if got.Status != api.LensError || len(got.Gaps) != 1 || len(got.Gaps[0]) > api.MaxGapLength {
 		t.Errorf("result = %+v", got)
@@ -150,7 +152,7 @@ func TestTimeoutIsAnErrorThatSaysSo(t *testing.T) {
 	p := params
 	p.Timeout = 20 * time.Millisecond
 
-	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, _ := newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
 	if got.Status != api.LensError || len(got.Gaps) != 1 || !strings.Contains(got.Gaps[0], "timeout") {
 		t.Errorf("result = %+v", got)
@@ -159,7 +161,7 @@ func TestTimeoutIsAnErrorThatSaysSo(t *testing.T) {
 
 func TestKindsWithoutABackendAreUnresolved(t *testing.T) {
 	f := &fakeSearch{}
-	env := newEnv(f, 1)
+	env := newEnv(f)
 
 	for _, k := range []api.Kind{api.KindDefinition, api.KindReferences, api.KindImplementations, api.KindCallers, api.KindCallees, api.KindImpact, api.KindOutline, api.KindConcept} {
 		got, _ := env.Run(context.Background(), params, api.Lens{ID: "l", Kind: k, Query: "q"})
@@ -177,7 +179,7 @@ func TestKindsWithoutABackendAreUnresolved(t *testing.T) {
 func TestHitsOutsideTheRootAreDroppedAndCounted(t *testing.T) {
 	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "../etc/passwd", Line: 1}, {Path: "/abs", Line: 1}, {Path: "ok.go", Line: 2}}, Total: 3}}
 
-	got, _ := newEnv(f, 1).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
 	if len(got.Evidence) != 1 || got.Evidence[0].Path != "ok.go" || got.Total != 1 {
 		t.Errorf("evidence %+v total %d", got.Evidence, got.Total)
@@ -240,7 +242,7 @@ func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
 					p.Focus[f] = true
 				}
 
-				got, _ := newEnv(&fakeSearch{res: res}, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: kind, Query: "q"})
+				got, _ := newEnv(&fakeSearch{res: res}).Run(context.Background(), p, api.Lens{ID: "l", Kind: kind, Query: "q"})
 
 				if !reflect.DeepEqual(paths(got.Evidence), c.want) || got.Total != c.total || got.Status != c.status || got.Truncated {
 					t.Errorf("evidence %v total %d status %s truncated %v, want %v %d %s", paths(got.Evidence), got.Total, got.Status, got.Truncated, c.want, c.total, c.status)
@@ -256,7 +258,7 @@ func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
 
 func TestWaitingForASlotCountsAgainstTheTimeout(t *testing.T) {
 	f := &fakeSearch{}
-	env := newEnv(f, 1)
+	env := newEnv(f)
 	env.Slots <- struct{}{} // the only slot is taken
 
 	p := params
@@ -274,7 +276,7 @@ func TestWaitingForASlotCountsAgainstTheTimeout(t *testing.T) {
 }
 
 func TestSlotIsReleased(t *testing.T) {
-	env := newEnv(&fakeSearch{}, 1)
+	env := newEnv(&fakeSearch{})
 
 	for range 3 {
 		env.Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
@@ -289,7 +291,7 @@ func TestCallerCancellationIsAnError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	got, _ := newEnv(&fakeSearch{block: true}, 1).Run(ctx, params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, _ := newEnv(&fakeSearch{block: true}).Run(ctx, params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
 	if got.Status != api.LensError {
 		t.Errorf("result = %+v", got)
@@ -314,6 +316,48 @@ func TestAPanicFailsOnlyTheLens(t *testing.T) {
 	}
 }
 
+func TestResolveTurnsAutoIntoSymbolOrText(t *testing.T) {
+	for _, c := range []struct {
+		lens api.Lens
+		want api.Kind
+	}{
+		{api.Lens{Kind: api.KindAuto, Symbol: "Run"}, api.KindSymbol},
+		{api.Lens{Kind: api.KindAuto, Query: "run"}, api.KindText},
+		{api.Lens{Kind: api.KindOutline, Symbol: "Run"}, api.KindOutline},
+		{api.Lens{Kind: api.KindText, Symbol: "Run"}, api.KindText},
+	} {
+		if got := Resolve(c.lens); got != c.want {
+			t.Errorf("Resolve(%+v) = %s, want %s", c.lens, got, c.want)
+		}
+	}
+}
+
+// A cut never splits a character: the output is JSON, which would replace the half by U+FFFD.
+func TestACutKeepsWholeCharacters(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"abc", 5, "abc"},
+		{"abcdef", 3, "abc"},
+		{"aää", 2, "a"},
+		{"aää", 3, "aä"},
+		{"a€b", 3, "a"},
+	} {
+		if got := clipTo(c.in, c.n); got != c.want {
+			t.Errorf("clipTo(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+
+	f := &fakeSearch{err: errors.New("x" + strings.Repeat("ä", 500))}
+
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	if gap := got.Gaps[0]; !utf8.ValidString(gap) || len(gap) != api.MaxGapLength-1 {
+		t.Errorf("gap of %d bytes, valid %v: %q", len(gap), utf8.ValidString(gap), gap)
+	}
+}
+
 // Tests outside the focus take no place of the hit limit, and a scope that names tests keeps them.
 func TestPlannedSearchReachesSourceBehindManyTests(t *testing.T) {
 	res := rg.Result{}
@@ -327,14 +371,14 @@ func TestPlannedSearchReachesSourceBehindManyTests(t *testing.T) {
 	p := params
 	p.Root, p.EvidenceLimit, p.Planned, p.Focus = t.TempDir(), 2, true, map[string]bool{"b.go": true}
 
-	got, _ := newEnv(&fakeSearch{res: res}, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	got, _ := newEnv(&fakeSearch{res: res}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
 	if !reflect.DeepEqual(paths(got.Evidence), []string{"z.go"}) || got.Total != 1 {
 		t.Errorf("evidence %v total %d gaps %v", paths(got.Evidence), got.Total, got.Gaps)
 	}
 
 	f := &fakeSearch{res: res}
-	got, _ = newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q", Scope: []string{"**/*_test.go"}})
+	got, _ = newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q", Scope: []string{"**/*_test.go"}})
 
 	if f.calls[0].Skip != nil || len(got.Evidence) == 0 || got.Evidence[0].Path != "a_test.go" {
 		t.Errorf("with a test scope: evidence %v gaps %v", paths(got.Evidence), got.Gaps)

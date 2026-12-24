@@ -18,7 +18,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
-// runMCP serves the explore tool to one Claude Code session over stdio. stdout carries MCP only;
+// runMCP serves the daemon's tools to one Claude Code session over stdio. stdout carries MCP only;
 // everything else goes to stderr.
 func runMCP(args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
@@ -36,9 +36,7 @@ func runMCP(args []string, stderr io.Writer) int {
 	defer stop()
 
 	if err := serveMCP(ctx, *socket, &mcp.StdioTransport{}, stderr); err != nil {
-		fmt.Fprintf(stderr, "aidevassist mcp: %v\n", err)
-
-		return exitFailure
+		return fail(stderr, "mcp", err)
 	}
 
 	return 0

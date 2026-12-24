@@ -27,11 +27,23 @@ type declarationLine struct {
 	class bool
 }
 
-// patternsOf returns the declaration patterns of a file type.
-func patternsOf(rel string) []*regexp.Regexp {
+// shellFile reports whether a file is a shell script or a bats test, by its extension.
+func shellFile(rel string) bool {
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".sh", ".bash", ".bats":
+		return true
+	}
+
+	return false
+}
+
+// patternsOf returns the declaration patterns of a file type.
+func patternsOf(rel string) []*regexp.Regexp {
+	if shellFile(rel) {
 		return []*regexp.Regexp{shellDeclaration}
+	}
+
+	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".py", ".pyi":
 		return []*regexp.Regexp{pythonDeclaration}
 	case ".go":

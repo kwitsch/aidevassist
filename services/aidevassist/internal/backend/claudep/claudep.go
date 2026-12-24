@@ -10,22 +10,25 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
 
-// EnvDepth marks a child so that its own explore calls start no further agents.
-const EnvDepth = "EXPLORE_DEPTH"
-
 const maxOutput = 1 << 20
 
 // noAdvisor keeps Claude Code from adding its own advisor, a second model without a cap, to a child.
 const noAdvisor = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
+
+// ErrSlotWait marks a call that ended while it waited for a child slot: no child ran, so the error
+// says nothing about claude. It wraps the error of the context.
+var ErrSlotWait = errors.New("waiting for a claude child")
 
 // Finding is one location the agent named.
 type Finding struct {
@@ -51,7 +54,7 @@ type Runner struct {
 // Ask runs one question with cwd = root and returns the findings. deny are patterns relative to root
 // that the child must not read, see denyArgs. The wait for a child slot and the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error) {
-	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), prompt(task, query))
+	out, err := r.run(ctx, root, append(os.Environ(), api.EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), prompt(task, query))
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +71,16 @@ func (r *Runner) readOnlyArgs() []string {
 		args = append(args, "--model", r.Model)
 	}
 
-	if r.BudgetUSD > 0 {
-		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
+	return append(args, r.budgetArgs()...)
+}
+
+// budgetArgs caps the spend of a child, if the runner has a budget.
+func (r *Runner) budgetArgs() []string {
+	if r.BudgetUSD <= 0 {
+		return nil
 	}
 
-	return args
+	return []string{"--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64)}
 }
 
 // denyArgs are the rules that keep a child's file tools away from patterns relative to its working
@@ -96,7 +104,7 @@ func denyArgs(patterns []string) []string {
 // AIDEVASSIST_DECIDE_CHILD=1 and no CLAUDECODE. Errors of the slot wait and the run keep ctx's
 // error, so callers can classify them.
 func (r *Runner) Generate(ctx context.Context, root, input string, deny []string) (string, error) {
-	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), input)
+	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), api.EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), input)
 	if err != nil {
 		return "", err
 	}
@@ -106,13 +114,9 @@ func (r *Runner) Generate(ctx context.Context, root, input string, deny []string
 
 // generated reads the result text of a claude JSON envelope.
 func generated(raw []byte) (string, error) {
-	var env envelope
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
-		return "", errors.New("claude answered something other than JSON")
-	}
-
-	if env.IsError {
-		return "", errors.New("claude reported an error" + tail(env.Result))
+	env, err := open(raw)
+	if err != nil {
+		return "", err
 	}
 
 	if strings.TrimSpace(env.Result) == "" {
@@ -123,42 +127,37 @@ func generated(raw []byte) (string, error) {
 }
 
 // run acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
+// A call that ends while it waits for the slot returns ErrSlotWait around the error of ctx.
 // On ctx.Done it kills the process group (SIGTERM, SIGKILL after r.Grace) and returns ctx.Err().
 // A non-zero exit returns "claude: <err>: <tail of stderr>".
 func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
 	release, err := r.Limit.Acquire(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("waiting for a claude child: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrSlotWait, err)
 	}
 
 	defer release()
 
 	var out, errb limited
 
-	cmd := exec.Command(r.Bin, args...)
+	cmd := proc.Command(ctx, r.Bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(env, noAdvisor)
+	cmd.Env = slices.Concat(env, []string{noAdvisor})
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	// A descendant that keeps the pipes open must not hold Wait back once the child has exited.
+	cmd.WaitDelay = time.Second
 
 	if err := proc.Start(cmd); err != nil {
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
 
-	exited := make(chan struct{})
-	waited := make(chan error, 1)
+	// exec.ErrWaitDelay means just that: the child exited cleanly and its answer is complete.
+	if err := proc.Wait(ctx, cmd, r.Grace); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+			return nil, cause
+		}
 
-	go func() { waited <- cmd.Wait(); close(exited) }()
-
-	select {
-	case err = <-waited:
-	case <-ctx.Done():
-		proc.KillGroup(cmd, exited, r.Grace)
-
-		return nil, ctx.Err()
-	}
-
-	if err != nil {
 		return nil, fmt.Errorf("claude: %w%s", err, tail(errb.String()))
 	}
 
@@ -173,19 +172,43 @@ func prompt(task, query string) string {
 		"task: " + task + "\nquestion: " + query + "\n"
 }
 
+// envelope is the answer of `claude -p --output-format json`.
 type envelope struct {
-	IsError bool   `json:"is_error"`
-	Result  string `json:"result"`
+	IsError    bool            `json:"is_error"`
+	Result     string          `json:"result"`
+	Structured json.RawMessage `json:"structured_output"`
+	ModelUsage map[string]struct {
+		CostUSD float64 `json:"costUSD"`
+	} `json:"modelUsage"`
 }
 
-func parse(raw []byte) ([]Finding, error) {
+// open reads the envelope a child printed. One that reports an error is an error.
+func open(raw []byte) (envelope, error) {
 	var env envelope
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &env); err != nil {
-		return nil, errors.New("claude answered something other than JSON")
+		return env, errors.New("claude answered something other than JSON")
 	}
 
 	if env.IsError {
-		return nil, errors.New("claude reported an error:" + tail(env.Result))
+		return env, errors.New("claude reported an error" + tail(env.Result))
+	}
+
+	return env, nil
+}
+
+// structured is the structured_output of the envelope, nil when it holds none.
+func (e envelope) structured() json.RawMessage {
+	if len(e.Structured) == 0 || string(e.Structured) == "null" {
+		return nil
+	}
+
+	return e.Structured
+}
+
+func parse(raw []byte) ([]Finding, error) {
+	env, err := open(raw)
+	if err != nil {
+		return nil, err
 	}
 
 	start, end := strings.Index(env.Result, "{"), strings.LastIndex(env.Result, "}")

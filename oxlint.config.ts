@@ -10,6 +10,7 @@ const debt = {
 } as const;
 
 const relaxedInTests = {
+  "landmines/no-explicit-return-types": "off",
   "typescript/no-unsafe-member-access": "off",
   "typescript/no-unsafe-call": "off",
   "typescript/no-unsafe-assignment": "off",
@@ -75,10 +76,6 @@ export default defineConfig({
     {
       files: ["development/scripts/test/ships.test.ts", "development/scripts/test/pins.test.ts"],
       rules: { "landmines/no-cold-start-in-test": "off" },
-    },
-    {
-      files: ["**/*.test.ts", "**/test/**"],
-      rules: { "landmines/no-explicit-return-types": "off" },
     },
     {
       files: ["development/scripts/*.ts", "development/explore-training/src/*.ts"],

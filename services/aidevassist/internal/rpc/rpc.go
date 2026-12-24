@@ -71,100 +71,79 @@ func (c *Client) Close() { c.http.CloseIdleConnections() }
 
 // Health returns the daemon's health.
 func (c *Client) Health(ctx context.Context) (*api.Health, error) {
-	var out api.Health
-
-	return &out, c.do(ctx, http.MethodGet, "/v1/health", nil, &out)
+	return call[api.Health](ctx, c, http.MethodGet, "/v1/health", nil)
 }
 
 // Status returns the daemon's status.
 func (c *Client) Status(ctx context.Context) (*api.Status, error) {
-	var out api.Status
-
-	return &out, c.do(ctx, http.MethodGet, "/v1/status", nil, &out)
+	return call[api.Status](ctx, c, http.MethodGet, "/v1/status", nil)
 }
 
 // Explore runs one explore call. Cancelling ctx cancels the call in the daemon.
 func (c *Client) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
-	var out api.ExploreOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/explore", req, &out)
+	return call[api.ExploreOutput](ctx, c, http.MethodPost, "/v1/explore", req)
 }
 
 // Gate runs the gate tool: POST /v1/delegate/gate.
 func (c *Client) Gate(ctx context.Context, req api.DelegateRequest[api.GateInput]) (*api.GateOutput, error) {
-	var out api.GateOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/gate", req, &out)
+	return call[api.GateOutput](ctx, c, http.MethodPost, "/v1/delegate/gate", req)
 }
 
 // Rank runs the rank tool: POST /v1/delegate/rank.
 func (c *Client) Rank(ctx context.Context, req api.DelegateRequest[api.RankInput]) (*api.RankOutput, error) {
-	var out api.RankOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/rank", req, &out)
+	return call[api.RankOutput](ctx, c, http.MethodPost, "/v1/delegate/rank", req)
 }
 
 // Judge runs the judge tool: POST /v1/delegate/judge.
 func (c *Client) Judge(ctx context.Context, req api.DelegateRequest[api.JudgeInput]) (*api.JudgeOutput, error) {
-	var out api.JudgeOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/judge", req, &out)
+	return call[api.JudgeOutput](ctx, c, http.MethodPost, "/v1/delegate/judge", req)
 }
 
 // Size runs the size tool: POST /v1/delegate/size.
 func (c *Client) Size(ctx context.Context, req api.DelegateRequest[api.SizeInput]) (*api.SizeOutput, error) {
-	var out api.SizeOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/size", req, &out)
+	return call[api.SizeOutput](ctx, c, http.MethodPost, "/v1/delegate/size", req)
 }
 
 // Triage runs the triage tool: POST /v1/delegate/triage.
 func (c *Client) Triage(ctx context.Context, req api.DelegateRequest[api.TriageInput]) (*api.TriageOutput, error) {
-	var out api.TriageOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/triage", req, &out)
+	return call[api.TriageOutput](ctx, c, http.MethodPost, "/v1/delegate/triage", req)
 }
 
 // Decide asks one System One question: POST /v1/decide.
 func (c *Client) Decide(ctx context.Context, req api.DelegateRequest[api.DecideInput]) (*api.DecideOutput, error) {
-	var out api.DecideOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/decide", req, &out)
+	return call[api.DecideOutput](ctx, c, http.MethodPost, "/v1/decide", req)
 }
 
 // Summarize runs the summarize tool: POST /v1/delegate/summarize.
 func (c *Client) Summarize(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
-	var out api.LoopOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/summarize", req, &out)
+	return call[api.LoopOutput](ctx, c, http.MethodPost, "/v1/delegate/summarize", req)
 }
 
 // Draft runs the draft tool: POST /v1/delegate/draft.
 func (c *Client) Draft(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
-	var out api.LoopOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/draft", req, &out)
+	return call[api.LoopOutput](ctx, c, http.MethodPost, "/v1/delegate/draft", req)
 }
 
 // RunTask runs the run_task tool: POST /v1/delegate/run_task.
 func (c *Client) RunTask(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
-	var out api.LoopOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/run_task", req, &out)
+	return call[api.LoopOutput](ctx, c, http.MethodPost, "/v1/delegate/run_task", req)
 }
 
 // Advise asks for a second opinion: POST /v1/delegate/advise.
 func (c *Client) Advise(ctx context.Context, req api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error) {
-	var out api.AdviseOutput
-
-	return &out, c.do(ctx, http.MethodPost, "/v1/delegate/advise", req, &out)
+	return call[api.AdviseOutput](ctx, c, http.MethodPost, "/v1/delegate/advise", req)
 }
 
 // Config returns the configuration of the daemon, without a project.
 func (c *Client) Config(ctx context.Context) (*api.EffectiveConfig, error) {
-	var out api.EffectiveConfig
+	return call[api.EffectiveConfig](ctx, c, http.MethodGet, "/v1/config", nil)
+}
 
-	return &out, c.do(ctx, http.MethodGet, "/v1/config", nil, &out)
+// call sends in, if any, to path and decodes the answer into a new O.
+func call[O any](ctx context.Context, c *Client, method, path string, in any) (*O, error) {
+	var out O
+
+	return &out, c.do(ctx, method, path, in, &out)
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
@@ -200,7 +179,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 		var opErr *net.OpError
 		if errors.As(err, &opErr) && opErr.Op == "dial" {
-			return fmt.Errorf("%w at %s: %v; check `systemctl --user status aidevassist.socket`", ErrUnavailable, c.socket, opErr.Err)
+			return fmt.Errorf("%w at %s: %w; check `systemctl --user status aidevassist.socket`", ErrUnavailable, c.socket, opErr.Err)
 		}
 
 		return fmt.Errorf("%s %s: %w; see `journalctl --user-unit aidevassist`", method, path, err)

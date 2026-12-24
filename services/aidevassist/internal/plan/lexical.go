@@ -32,7 +32,7 @@ var common = stems(`the an and or nor but if then than so that this these those 
 
 func stems(words string) map[string]bool {
 	out := map[string]bool{}
-	for _, w := range strings.Fields(words) {
+	for w := range strings.FieldsSeq(words) {
 		out[stem(w)] = true
 	}
 

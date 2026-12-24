@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
 )
 
 // fakeNPX writes an npx stand-in that records its arguments one per line, prints a version and exits
@@ -26,23 +32,9 @@ func fakeNPX(t *testing.T, code int) (bin, argv string) {
 	return bin, argv
 }
 
-// warmConfig writes the daemon configuration that `lsp warm` reads through XDG_CONFIG_HOME.
-func warmConfig(t *testing.T, content string) {
-	t.Helper()
-
-	dir := filepath.Join(home(t), "config", "aidevassist")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 	bin, argv := fakeNPX(t, 0)
-	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 	code, stdout, stderr := exec1(t, "lsp", "warm")
 	if code != 0 {
@@ -79,7 +71,7 @@ func TestLSPWarmMapsEveryChildFailureToOne(t *testing.T) {
 	for _, child := range []int{1, 2, 3} {
 		t.Run("child exit "+strconv.Itoa(child), func(t *testing.T) {
 			bin, _ := fakeNPX(t, child)
-			warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
+			writeConfig(t, home(t), "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 			code, _, stderr := exec1(t, "lsp", "warm")
 			if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: run "+bin) {
@@ -90,7 +82,7 @@ func TestLSPWarmMapsEveryChildFailureToOne(t *testing.T) {
 }
 
 func TestLSPWarmWithoutNPX(t *testing.T) {
-	warmConfig(t, "[explore.bin]\nnpx = \"/nonexistent/npx\"\ngo = \"/nonexistent/go\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \"/nonexistent/npx\"\ngo = \"/nonexistent/go\"\n")
 
 	code, _, stderr := exec1(t, "lsp", "warm")
 	if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: run /nonexistent/npx") {
@@ -99,7 +91,7 @@ func TestLSPWarmWithoutNPX(t *testing.T) {
 }
 
 func TestLSPWarmRejectsABrokenConfiguration(t *testing.T) {
-	warmConfig(t, "[explore.bin]\ntsls = \"x\"\n")
+	writeConfig(t, home(t), "[explore.bin]\ntsls = \"x\"\n")
 
 	code, _, stderr := exec1(t, "lsp", "warm")
 	if code != exitFailure || !strings.Contains(stderr, "aidevassist lsp warm: configuration:") || !strings.Contains(stderr, "config check") {
@@ -119,7 +111,7 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	warmConfig(t, "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+bin+"\"\ngo = \"/nonexistent/go\"\n")
 
 	project := t.TempDir()
 	t.Chdir(project)
@@ -134,8 +126,8 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 	}
 
 	got := strings.TrimSpace(string(data))
-	if real, err := filepath.EvalSymlinks(project); err == nil {
-		project = real
+	if resolved, err := filepath.EvalSymlinks(project); err == nil {
+		project = resolved
 	}
 
 	if got == project || got == "" {
@@ -150,7 +142,7 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
 	npx, _ := fakeNPX(t, 1)
 	gobin, argv := fakeNPX(t, 0)
-	warmConfig(t, "[explore.bin]\nnpx = \""+npx+"\"\ngo = \""+gobin+"\"\n")
+	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+npx+"\"\ngo = \""+gobin+"\"\n")
 
 	if code, stdout, _ := exec1(t, "lsp", "warm"); code != exitFailure || strings.Count(stdout, "failed") != 2 {
 		t.Errorf("exit %d, stdout %q; want both npx servers failed", code, stdout)
@@ -166,7 +158,10 @@ func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
 // environment, and the user learns which settings that leaves out.
 func TestLSPWarmUsesTheEnvironmentOfTheDaemon(t *testing.T) {
 	dir := t.TempDir()
-	config := "[explore.bin]\n"
+
+	var config strings.Builder
+
+	config.WriteString("[explore.bin]\n")
 
 	for _, name := range []string{"npx", "go"} {
 		bin := filepath.Join(dir, name)
@@ -174,10 +169,10 @@ func TestLSPWarmUsesTheEnvironmentOfTheDaemon(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		config += name + " = \"" + bin + "\"\n"
+		config.WriteString(name + " = \"" + bin + "\"\n")
 	}
 
-	warmConfig(t, config)
+	writeConfig(t, home(t), config.String())
 	t.Setenv("HOME", dir)
 	t.Setenv("npm_config_cache", "/hidden/npm")
 	t.Setenv("NPM_CONFIG_REGISTRY", "https://registry.example/private")
@@ -296,5 +291,59 @@ func TestHiddenSettings(t *testing.T) {
 func TestUsageOfLSPWarm(t *testing.T) {
 	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "fetch and build the language servers in the npx and Go caches the daemon uses") {
 		t.Errorf("help = %q", stdout)
+	}
+}
+
+// firstWrite closes written at the first write to it.
+type firstWrite struct {
+	once    sync.Once
+	written chan struct{}
+}
+
+func (w *firstWrite) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.written) })
+
+	return len(p), nil
+}
+
+// install.sh runs `lsp warm` under timeout(1), which sends SIGTERM once: a package script that
+// ignores it must not keep the command alive.
+func TestLSPWarmKillsAServerThatIgnoresTheSignal(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "npx")
+
+	// The background sleep inherits the ignored signal and holds the output pipe.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntrap '' TERM\necho started\nsleep 60 &\nwait\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stdout := &firstWrite{written: make(chan struct{})}
+	done := make(chan error, 1)
+
+	go func() { done <- runServer(ctx, daemon.ServerCommand{Bin: bin}, dir, stdout, io.Discard) }()
+
+	select {
+	case <-stdout.written:
+	case err := <-done:
+		t.Fatalf("the server did not start: %v", err)
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "run "+bin) {
+			t.Errorf("err = %v, want the failed command", err)
+		}
+	case <-time.After(warmStopGrace + 10*time.Second):
+		t.Fatal("lsp warm still waits for a server that ignores SIGTERM")
+	}
+
+	// After the signal no further server starts.
+	if err := runServer(ctx, daemon.ServerCommand{Bin: bin}, dir, &firstWrite{written: make(chan struct{})}, io.Discard); err == nil {
+		t.Error("a server ran after the signal")
 	}
 }

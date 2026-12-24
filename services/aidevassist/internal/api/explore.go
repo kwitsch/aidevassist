@@ -1,5 +1,7 @@
 package api
 
+import "slices"
+
 // Scope describes the session a request comes from. The wrapper and the CLI fill it in; the daemon
 // derives the allowed repository roots from it and enforces them.
 type Scope struct {
@@ -20,6 +22,15 @@ type Scope struct {
 	Client string `json:"client,omitempty"`
 	PID    int    `json:"pid,omitempty"`
 }
+
+// Environment variables the daemon sets for the agents it starts. The session wrapper reads them
+// into the Scope.
+const (
+	// EnvDepth marks a child so that its own explore calls start no further agents.
+	EnvDepth = "EXPLORE_DEPTH"
+	// EnvDecideChild marks a decision child; the daemon refuses a decision request from such a child.
+	EnvDecideChild = "AIDEVASSIST_DECIDE_CHILD"
+)
 
 // Clients of the daemon.
 const (
@@ -55,13 +66,7 @@ func Kinds() []Kind {
 
 // Valid reports whether k is a known lens kind.
 func (k Kind) Valid() bool {
-	for _, known := range Kinds() {
-		if k == known {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(Kinds(), k)
 }
 
 // LensStatus is the outcome of one lens.
@@ -126,10 +131,7 @@ type ExploreInput struct {
 }
 
 // ExploreRequest is the body of POST /v1/explore.
-type ExploreRequest struct {
-	Scope Scope        `json:"scope"`
-	Input ExploreInput `json:"input"`
-}
+type ExploreRequest = DelegateRequest[ExploreInput]
 
 // Evidence is one finding of a lens: a place in a file, never source text.
 type Evidence struct {

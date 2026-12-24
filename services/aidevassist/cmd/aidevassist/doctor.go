@@ -9,9 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/doctor"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
 const doctorUsage = "usage: aidevassist doctor [--socket <path>] [--json]"
@@ -32,9 +31,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 
 	rep, err := doctorReport(*socket)
 	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist doctor: %v\n", err)
-
-		return exitFailure
+		return fail(stderr, "doctor", err)
 	}
 
 	if *asJSON {
@@ -48,9 +45,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if err != nil {
-		fmt.Fprintf(stderr, "aidevassist doctor: %v\n", err)
-
-		return exitFailure
+		return fail(stderr, "doctor", err)
 	}
 
 	if rep.Failed() {
@@ -61,26 +56,23 @@ func runDoctor(args []string, stdout, stderr io.Writer) int {
 }
 
 func doctorReport(socket string) (doctor.Report, error) {
-	var err error
-
-	if socket == "" {
-		if socket, err = rpc.DefaultSocket(); err != nil {
-			return doctor.Report{}, err
-		}
-	}
-
-	path, err := config.DefaultPath()
+	socket, err := socketPath(socket)
 	if err != nil {
 		return doctor.Report{}, err
 	}
 
-	cfg, err := config.Load(path)
+	cfg, err := loadConfig()
 	if err != nil {
-		return doctor.Report{}, fmt.Errorf("configuration: %w (run `aidevassist config check`)", err)
+		return doctor.Report{}, err
+	}
+
+	trustPath, err := trust.DefaultPath()
+	if err != nil {
+		return doctor.Report{}, err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	return doctor.Run(ctx, doctor.Options{Socket: socket, Config: cfg}), nil
+	return doctor.Run(ctx, doctor.Options{Socket: socket, Config: cfg, TrustStore: trustPath}), nil
 }

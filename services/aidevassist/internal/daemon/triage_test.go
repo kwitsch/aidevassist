@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +105,8 @@ func TestCheckTriage(t *testing.T) {
 		{"source too long", first(func(f *api.TriageFinding) { f.Source = long(65) }), "findings[0].source"},
 		{"blank source", first(func(f *api.TriageFinding) { f.Source = " " }), "findings[0].source"},
 		{"blank file", first(func(f *api.TriageFinding) { f.File = " " }), "findings[0].file"},
+		{"longest file", first(func(f *api.TriageFinding) { f.File = strings.Repeat("a", api.MaxTriageFile) }), ""},
+		{"file too long", first(func(f *api.TriageFinding) { f.File = strings.Repeat("a", api.MaxTriageFile+1) }), "findings[0].file must have at most 4096 bytes"},
 		{"no line", first(func(f *api.TriageFinding) { f.Line = 0 }), ""},
 		{"negative line", first(func(f *api.TriageFinding) { f.Line = -1 }), "findings[0].line"},
 		{"longest title", first(func(f *api.TriageFinding) { f.Title = long(300) }), ""},
@@ -180,12 +181,9 @@ func finding(file string, line int) api.TriageFinding {
 }
 
 func TestTriageThroughTheDaemon(t *testing.T) {
-	var calls atomic.Int32
+	url, calls := typedD1(t)
 
-	srv := typedD1(t, &calls)
-	defer srv.Close()
-
-	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n", srv.URL))
+	in := start(t, d1Config(url))
 	repo := branchWithChange(t)
 	head := git(t, repo, "rev-parse", "HEAD")
 
@@ -247,12 +245,89 @@ func TestTriageThroughTheDaemon(t *testing.T) {
 		t.Errorf("%d requests to decide.url, want none", calls.Load())
 	}
 
-	state := filepath.Dir(in.logPath)
-	for _, path := range []string{
-		in.logPath, filepath.Join(state, "egress.jsonl"), filepath.Join(state, "advise.jsonl"), filepath.Join(repo, ".git", "aidevassist", "out"),
-	} {
+	for _, path := range []string{in.logPath, in.auditPath(), in.advisePath(), filepath.Join(repo, ".git", "aidevassist", "out")} {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: %v, want nothing written", path, err)
+		}
+	}
+}
+
+// A checkout is often named through a symbolic link (a linked home or projects directory). The
+// daemon works on the resolved root, so an absolute path of a finding is resolved the same way.
+func TestTriageFindsAFileNamedThroughASymlink(t *testing.T) {
+	in := start(t, "")
+	repo := branchWithChange(t)
+
+	// Since a new base the branch added line 21 of a.ts and removed a file together with its directory.
+	if err := os.Mkdir(filepath.Join(repo, "gone"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(repo, "gone", "old.ts"), "export const old = 1;\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-q", "-m", "add gone")
+	git(t, repo, "branch", "-f", "base")
+	git(t, repo, "rm", "-q", "-r", "gone")
+	writeFile(t, filepath.Join(repo, "a.ts"), numbered(20, 5)+"added\n")
+	git(t, repo, "commit", "-q", "-a", "-m", "remove gone")
+
+	link, elsewhere := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "elsewhere")
+	if err := errors.Join(os.Symlink(repo, link), os.Symlink(t.TempDir(), elsewhere)); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := []api.TriageFinding{
+		finding(filepath.Join(link, "a.ts"), 21), finding(filepath.Join(link, "b.ts"), 1),
+		finding(filepath.Join(link, "gone", "old.ts"), 1), finding(filepath.Join(elsewhere, "a.ts"), 21),
+		finding(filepath.Join(repo, "a.ts"), 21),
+	}
+	places := []string{api.WhereHunk, api.WhereOutside, api.WhereFile, api.WhereOutside, api.WhereHunk}
+
+	// The session may name its project through the link or not.
+	for _, project := range []string{link, repo} {
+		var out api.TriageOutput
+		if code := in.post(t, triagePath, delegateReq(project, api.TriageInput{Base: "base", Findings: findings}), &out); code != http.StatusOK || len(out.Findings) != len(places) {
+			t.Fatalf("project %s: %d %+v", project, code, out)
+		}
+
+		for i, got := range out.Findings {
+			if got.Where != places[i] {
+				t.Errorf("project %s: %s = %s, want %s", project, findings[i].File, got.Where, places[i])
+			}
+		}
+	}
+}
+
+// A path with thousands of directories that do not exist is answered at once: the directory that
+// exists is found without building the rest of the path again for each step.
+func TestResolveDirOfADeepMissingPath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	deep := strings.Repeat("/x", 2000) + "/a.go"
+
+	for file, want := range map[string]string{
+		link + "/a.go":        dir + "/a.go",
+		link + deep:           dir + deep,
+		"/nonexistent" + deep: "/nonexistent" + deep,
+		link + "/sub/../a.go": dir + "/a.go",
+		"relative/a.go":       "relative/a.go",
+	} {
+		start := time.Now()
+
+		if got := resolveDir(file); got != want {
+			t.Errorf("resolveDir(%.40q...) = %.60q, want %.60q", file, got, want)
+		}
+
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("resolveDir(%.40q...) took %s", file, took)
 		}
 	}
 }

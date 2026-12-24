@@ -362,3 +362,13 @@ func TestChatDefaultsAndOptionalMaxTokens(t *testing.T) {
 		}
 	}
 }
+
+// The endpoint's message is cut to 200 bytes on a character boundary: the error goes into logs and JSON.
+func TestALongErrorMessageIsCutBetweenCharacters(t *testing.T) {
+	long, _ := json.Marshal("x" + strings.Repeat("ä", 150))
+
+	got := reason([]byte(`{"error":{"message":`+string(long)+`}}`), "")
+	if want := ": x" + strings.Repeat("ä", 99); got != want {
+		t.Errorf("reason = %q (%d bytes), want %q", got, len(got), want)
+	}
+}

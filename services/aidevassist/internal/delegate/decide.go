@@ -58,22 +58,22 @@ func checkDecide(in api.DecideInput) error {
 	switch in.Type {
 	case typeNoul:
 		if len(in.Options) > 0 || len(in.Levels) > 0 {
-			return invalid("a noul question takes neither options nor levels")
+			return Invalid("a noul question takes neither options nor levels")
 		}
 	case typeChoice:
 		if len(in.Levels) > 0 {
-			return invalid("a choice question takes no levels")
+			return Invalid("a choice question takes no levels")
 		}
 
 		return checkOptions(in.Options)
 	case typeScore:
 		if len(in.Options) > 0 {
-			return invalid("a score question takes no options")
+			return Invalid("a score question takes no options")
 		}
 
 		return checkLevels("levels", in.Levels)
 	default:
-		return invalid("type must be noul, choice or score")
+		return Invalid("type must be noul, choice or score")
 	}
 
 	return nil
@@ -83,16 +83,16 @@ func checkDecide(in api.DecideInput) error {
 // at most api.MaxInstructionLength bytes; an empty description is allowed.
 func checkOptions(opts map[string]string) error {
 	if len(opts) == 0 || len(opts) > api.MaxChoiceOptions {
-		return invalid("options must hold 1 to %d entries", api.MaxChoiceOptions)
+		return Invalid("options must hold 1 to %d entries", api.MaxChoiceOptions)
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(opts)) {
 		if strings.TrimSpace(name) == "" {
-			return invalid("option names must not be blank")
+			return Invalid("option names must not be blank")
 		}
 
 		if len(opts[name]) > api.MaxInstructionLength {
-			return invalid("the description of option %q is longer than %d bytes", name, api.MaxInstructionLength)
+			return Invalid("the description of option %q is longer than %d bytes", name, api.MaxInstructionLength)
 		}
 	}
 

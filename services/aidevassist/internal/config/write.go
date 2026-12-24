@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,8 +132,14 @@ func setPath(tree map[string]any, parts []string, v any) error {
 }
 
 // WriteFileAtomic replaces path with data through a temporary file in the same directory.
-// The file gets mode 0600, a newly created directory mode 0700.
+// The file gets mode 0600, a newly created directory mode 0700. A path that is a symbolic link
+// stays one: the file it points to is replaced.
 func WriteFileAtomic(path string, data []byte) error {
+	path, err := writeTarget(path)
+	if err != nil {
+		return err
+	}
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
@@ -158,4 +166,23 @@ func WriteFileAtomic(path string, data []byte) error {
 	}
 
 	return nil
+}
+
+// writeTarget returns the file that a write to path replaces: path itself, or the file a symbolic
+// link at path resolves to. A link whose target does not exist is an error.
+func writeTarget(path string) (string, error) {
+	target, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return target, nil
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("resolve %s: %w", path, err)
+	}
+
+	if _, err := os.Lstat(path); err == nil {
+		return "", fmt.Errorf("%s is a link to a file that does not exist", path)
+	}
+
+	return path, nil
 }

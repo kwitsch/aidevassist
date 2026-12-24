@@ -46,6 +46,10 @@ updates:
       - dependencies
     commit-message:
       prefix: "chore(ci)"
+    # these updates merge without a person (dependabot-automerge.yml) and binary-release.yml can sign: a release must
+    # have been out for a week, as for the pinned tools (pin-update.sh)
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns:

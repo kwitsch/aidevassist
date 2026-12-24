@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,76 +102,42 @@ func TestFormat(t *testing.T) {
 	}
 }
 
-func TestRgLimitKey(t *testing.T) {
-	k, ok := Lookup("explore.limits.rg")
-	if !ok || k.Class != Strict || k.Default != int64(4) || k.Min != 1 || k.Max != 32 {
-		t.Errorf("explore.limits.rg = %+v, %v; want a strict key, default 4, range 1..32", k, ok)
-	}
-
-	if err := InRange(k, int64(0)); err == nil {
-		t.Error("0 must be refused")
-	}
-}
-
-func TestLanguageServerKeys(t *testing.T) {
+func TestStrictIntKeys(t *testing.T) {
 	cases := map[string]struct{ def, lo, hi int64 }{
+		"explore.limits.rg":                 {4, 1, 32},
 		"explore.limits.lsp_instances":      {6, 1, 16},
 		"explore.lsp.cold_start_timeout_ms": {60000, 1000, 600000},
 		"explore.lsp.idle_shutdown_ms":      {600000, 1000, 86400000},
 		"explore.lsp.max_open_documents":    {64, 1, 1024},
+		"explore.cbm.max_output_tokens":     {1500, 100, 20000},
+		"explore.cbm.idle_shutdown_ms":      {600000, 1000, 86400000},
+		"explore.limits.lenses_per_call":    {4, 1, 12},
+		"explore.limits.lenses_global":      {8, 1, 64},
+		"explore.limits.calls_per_conn":     {2, 1, 16},
+		"explore.limits.d1":                 {8, 1, 64},
+		"explore.concept.timeout_ms":        {90000, 5000, 600000},
 	}
 
 	for name, want := range cases {
 		k, ok := Lookup(name)
-		if !ok || k.Class != Strict || k.Default != want.def || k.Min != want.lo || k.Max != want.hi {
-			t.Errorf("%s = %+v, %v; want a strict key, default %d, range %d..%d", name, k, ok, want.def, want.lo, want.hi)
+		if !ok || k.Class != Strict || k.Kind != KindInt || k.Default != want.def || k.Min != want.lo || k.Max != want.hi {
+			t.Errorf("%s = %+v, %v; want a strict int, default %d, range %d..%d", name, k, ok, want.def, want.lo, want.hi)
 		}
+	}
+
+	rg, _ := Lookup("explore.limits.rg")
+	if err := InRange(rg, int64(0)); err == nil {
+		t.Error("explore.limits.rg: 0 must be refused")
 	}
 }
 
 func TestCBMKeys(t *testing.T) {
-	ints := map[string]struct{ def, lo, hi int64 }{
-		"explore.cbm.max_output_tokens": {1500, 100, 20000},
-		"explore.cbm.idle_shutdown_ms":  {600000, 1000, 86400000},
-	}
-
-	for name, want := range ints {
-		k, ok := Lookup(name)
-		if !ok || k.Class != Strict || k.Default != want.def || k.Min != want.lo || k.Max != want.hi {
-			t.Errorf("%s = %+v, %v; want a strict key, default %d, range %d..%d", name, k, ok, want.def, want.lo, want.hi)
-		}
-	}
-
 	if k, ok := Lookup("explore.cbm.reindex_on_stale"); !ok || k.Class != Strict || k.Kind != KindBool || k.Default != true {
 		t.Errorf("reindex_on_stale = %+v, %v; want a strict bool, default true", k, ok)
 	}
 
-	k, ok := Lookup("explore.cbm.mode")
-	if !ok || k.Class != Strict || k.Default != "mcp" || len(k.Enum) != 2 {
-		t.Fatalf("mode = %+v, %v; want a strict enum, default mcp", k, ok)
-	}
-
-	if err := InRange(k, "ssh"); err == nil && len(k.Enum) == 2 {
-		// the enum is enforced by the loader, not by InRange; only check the declared values
-		if k.Enum[0] != "mcp" || k.Enum[1] != "cli" {
-			t.Errorf("enum = %v", k.Enum)
-		}
-	}
-}
-
-func TestLimitKeys(t *testing.T) {
-	want := map[string]struct{ def, lo, hi int64 }{
-		"explore.limits.lenses_per_call": {4, 1, 12},
-		"explore.limits.lenses_global":   {8, 1, 64},
-		"explore.limits.calls_per_conn":  {2, 1, 16},
-		"explore.limits.d1":              {8, 1, 64},
-	}
-
-	for name, w := range want {
-		k, ok := Lookup(name)
-		if !ok || k.Class != Strict || k.Kind != KindInt || k.Default != w.def || k.Min != w.lo || k.Max != w.hi {
-			t.Errorf("%s = %+v, %v; want a strict int, default %d, range %d..%d", name, k, ok, w.def, w.lo, w.hi)
-		}
+	if k, ok := Lookup("explore.cbm.mode"); !ok || k.Class != Strict || k.Default != "mcp" || !slices.Equal(k.Enum, []string{"mcp", "cli"}) {
+		t.Errorf("mode = %+v, %v; want a strict enum of mcp and cli, default mcp", k, ok)
 	}
 }
 
@@ -182,13 +149,6 @@ func TestClaudePBudgetKey(t *testing.T) {
 
 	if _, err := Load(write(t, "[loop.claude_p]\nmax_budget_usd = 0\n")); err == nil {
 		t.Error("a zero budget must be refused")
-	}
-}
-
-func TestConceptTimeoutKey(t *testing.T) {
-	k, ok := Lookup("explore.concept.timeout_ms")
-	if !ok || k.Class != Strict || k.Kind != KindInt || k.Default != int64(90000) || k.Min != 5000 || k.Max != 600000 {
-		t.Fatalf("key = %+v, %v", k, ok)
 	}
 }
 

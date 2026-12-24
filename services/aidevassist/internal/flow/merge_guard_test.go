@@ -6,22 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // preparedRun is a merge call that has passed the checks and has merged nothing yet.
 func preparedRun(t *testing.T, root string, in MergeInput) *mergeRun {
 	t.Helper()
 
-	r := &mergeRun{
-		in: in, lookup: projcfg.ExecGit{Bin: "git"},
-		tree:   &tree{root: root, restored: map[string]bool{}, stray: map[string]bool{}},
-		result: &MergeResult{Status: statusMerged, Root: root, Results: []MergedEntry{}},
-	}
-	for _, e := range in.Entries {
-		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
-	}
+	r := newMergeRun(in)
+	r.result.Root, r.tree.root = root, root
 
 	if problem := r.prepare(context.Background()); problem != "" {
 		t.Fatal(problem)
@@ -35,6 +27,32 @@ func checkDetail(t *testing.T, res *MergeResult, want string) {
 
 	if !strings.Contains(res.Detail, want) {
 		t.Errorf("detail = %q, want it to contain %q", res.Detail, want)
+	}
+}
+
+func TestDiffNames(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n", "old": "o\n", "same": "s\n"})
+	shell(t, root, "echo x >> a; git mv old new; echo n > 'n l'; git add -A")
+
+	// A renamed file has both names, and a setting of the user does not bring the rename back.
+	runGit(t, root, "config", "diff.renames", "true")
+
+	names, err := diffNames(context.Background(), root, "--cached", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "names", names, []string{"a", "n l", "new", "old"})
+
+	names, err = diffNames(context.Background(), root, "--diff-filter=A", "--cached", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "added names", names, []string{"n l", "new"})
+
+	if names, err := diffNames(context.Background(), root, "missing"); err == nil || names != nil {
+		t.Errorf("an unknown commit: names = %q, err = %v, want an error", names, err)
 	}
 }
 
@@ -61,7 +79,7 @@ func TestMergeKeepsIgnoredFiles(t *testing.T) {
 			writeFile(t, root, ".git/info/exclude", ".env\n/d\n")
 			writeFile(t, root, c.local, "secret\n")
 
-			res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one)))
+			res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 			checkMerge(t, res, "failed: 1=failed")
 			checkDetail(t, res, `"`+c.local+`"`)
 			checkTask(t, root, "one", one, true)
@@ -91,7 +109,7 @@ func TestMergeWithAFileTheTargetUntracked(t *testing.T) {
 			shell(t, root, "git rm -q --cached .env; echo .env > .gitignore; git add .gitignore; "+gitCommit+"-m untrack")
 			writeFile(t, root, ".env", "secret\n")
 
-			res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one)))
+			res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 			checkMerge(t, res, c.want)
 
 			if got := readFile(t, root, ".env"); got != "secret\n" {
@@ -108,7 +126,7 @@ func TestMergeKeepsAWorktreeWithANestedOne(t *testing.T) {
 	runGit(t, root, "worktree", "add", "-q", "-b", "sub", nested)
 	writeFile(t, nested, "precious", "p\n")
 
-	res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one)))
+	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 	checkMerge(t, res, "merged: 1=merged")
 	checkCleanup(t, res.Results[0], "the worktree stays: another worktree lies inside it")
 	checkTask(t, root, "one", one, true)
@@ -127,7 +145,7 @@ func TestMergeFromInsideATaskWorktree(t *testing.T) {
 	in := mergeInput(mergeEntry(1, "one", one))
 	in.Target = "work"
 
-	res := mustMerge(t, context.Background(), nested, in)
+	res := mustMerge(context.Background(), t, nested, in)
 	checkMerge(t, res, "blocked: 1=pending")
 	checkDetail(t, res, "lies inside the worktree")
 }
@@ -139,7 +157,7 @@ func TestMergeStopsWhenTheBranchIsSwitched(t *testing.T) {
 	runGit(t, root, "branch", "other")
 	addHook(t, root, "post-merge", "git symbolic-ref HEAD refs/heads/other")
 
-	res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one), mergeEntry(2, "two", two)))
+	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one), mergeEntry(2, "two", two)))
 	checkMerge(t, res, "failed: 1=merged 2=pending")
 	checkCleanup(t, res.Results[0], "the worktree and the branch stay")
 	checkDetail(t, res, `the branch "other" is checked out, not "main"`)
@@ -220,7 +238,7 @@ func TestMergeTakesBackAMergeWithChangedFiles(t *testing.T) {
 	one := addTask(t, root, "one", map[string]string{"a": "one\n", "n": "n\n"})
 	addHook(t, root, "pre-merge-commit", "echo x >> a; echo x >> n; echo x >> b; exit 1")
 
-	res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", one)))
+	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 	checkMerge(t, res, "failed: 1=failed")
 	checkDetail(t, res, `1 entries are left, the first is "b"`)
 
@@ -239,6 +257,6 @@ func TestMergeHooksKeepTheLocaleOfTheSession(t *testing.T) {
 	t.Setenv("LC_ALL", "C.UTF-8")
 	addHook(t, root, "pre-merge-commit", `[ "$LC_ALL" = C.UTF-8 ]`)
 
-	res := mustMerge(t, context.Background(), root, mergeInput(mergeEntry(1, "one", "")))
+	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", "")))
 	checkMerge(t, res, "merged: 1=merged")
 }

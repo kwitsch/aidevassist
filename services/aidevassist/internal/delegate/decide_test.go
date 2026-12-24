@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,23 +24,23 @@ func TestDecideMapsEachType(t *testing.T) {
 		{
 			"noul",
 			api.DecideInput{State: "s", Type: "noul", Instructions: "yes?"},
-			d1.Answer{Type: "noul", Noul: ptr(0.7)},
+			d1.Answer{Type: "noul", Noul: new(0.7)},
 			d1.Question{Type: "noul", Instructions: "yes?"},
-			api.DecideOutput{Model: "m", Type: "noul", Noul: ptr(0.7)},
+			api.DecideOutput{Model: "m", Type: "noul", Noul: new(0.7)},
 		},
 		{
 			"choice",
 			api.DecideInput{State: "s", Type: "choice", Instructions: "which?", Options: map[string]string{"a": "first", "b": ""}},
-			d1.Answer{Type: "choice", Choice: ptr("a"), Confidence: ptr(0.6), Probabilities: map[string]float64{"a": 0.6, "b": 0.4}},
+			d1.Answer{Type: "choice", Choice: new("a"), Confidence: new(0.6), Probabilities: map[string]float64{"a": 0.6, "b": 0.4}},
 			d1.Question{Type: "choice", Instructions: "which?", Options: map[string]string{"a": "first", "b": ""}},
-			api.DecideOutput{Model: "m", Type: "choice", Choice: ptr("a"), Confidence: ptr(0.6), Probabilities: map[string]float64{"a": 0.6, "b": 0.4}},
+			api.DecideOutput{Model: "m", Type: "choice", Choice: new("a"), Confidence: new(0.6), Probabilities: map[string]float64{"a": 0.6, "b": 0.4}},
 		},
 		{
 			"score",
 			api.DecideInput{State: "s", Type: "score", Instructions: "how?", Levels: []string{"lo", "hi"}},
-			d1.Answer{Type: "score", Score: ptr(1.0), Confidence: ptr(0.8), Probabilities: map[string]float64{"1": 1}, Legend: map[string]string{"0": "lo", "1": "hi"}},
+			d1.Answer{Type: "score", Score: new(1.0), Confidence: new(0.8), Probabilities: map[string]float64{"1": 1}, Legend: map[string]string{"0": "lo", "1": "hi"}},
 			d1.Question{Type: "score", Instructions: "how?", Levels: []string{"lo", "hi"}},
-			api.DecideOutput{Model: "m", Type: "score", Score: ptr(1.0), Confidence: ptr(0.8), Probabilities: map[string]float64{"1": 1}, Legend: map[string]string{"0": "lo", "1": "hi"}},
+			api.DecideOutput{Model: "m", Type: "score", Score: new(1.0), Confidence: new(0.8), Probabilities: map[string]float64{"1": 1}, Legend: map[string]string{"0": "lo", "1": "hi"}},
 		},
 	}
 
@@ -73,7 +74,6 @@ func TestDecideRejectsInvalidInput(t *testing.T) {
 		return out
 	}
 
-	ten := []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 	long := strings.Repeat("d", api.MaxInstructionLength)
 
 	cases := []struct {
@@ -97,8 +97,8 @@ func TestDecideRejectsInvalidInput(t *testing.T) {
 		{"choice description over the limit", api.DecideInput{State: "s", Type: "choice", Instructions: "i", Options: map[string]string{"a": long + "x"}}, false},
 		{"choice with levels", api.DecideInput{State: "s", Type: "choice", Instructions: "i", Options: options(1), Levels: []string{"a"}}, false},
 		{"score without levels", api.DecideInput{State: "s", Type: "score", Instructions: "i"}, false},
-		{"score with ten levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: ten}, true},
-		{"score with eleven levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: append(append([]string{}, ten...), "10")}, false},
+		{"score with ten levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: tenLevels}, true},
+		{"score with eleven levels", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: append(slices.Clone(tenLevels), "10")}, false},
 		{"score with options", api.DecideInput{State: "s", Type: "score", Instructions: "i", Levels: []string{"a"}, Options: options(1)}, false},
 	}
 

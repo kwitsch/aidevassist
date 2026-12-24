@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -159,7 +161,7 @@ func TestReferencesAreSortedDedupedAndKeptInsideTheRoot(t *testing.T) {
 
 	var places []string
 	for _, e := range got.Evidence {
-		places = append(places, e.Path+":"+itoa(e.Line)+":"+e.Role)
+		places = append(places, e.Path+":"+strconv.Itoa(e.Line)+":"+e.Role)
 	}
 
 	if strings.Join(places, " ") != "a.ts:3:reference a.ts:10:reference z.ts:5:reference" || got.Total != 3 {
@@ -169,14 +171,6 @@ func TestReferencesAreSortedDedupedAndKeptInsideTheRoot(t *testing.T) {
 	if len(got.Gaps) != 1 || !strings.Contains(got.Gaps[0], "outside the root") {
 		t.Errorf("gaps = %v", got.Gaps)
 	}
-}
-
-func itoa(n int) string {
-	if n < 10 {
-		return string(rune('0' + n))
-	}
-
-	return itoa(n/10) + string(rune('0'+n%10))
 }
 
 func TestReferencesTruncateToTheEvidenceLimit(t *testing.T) {
@@ -308,6 +302,10 @@ func TestCallersAndCallees(t *testing.T) {
 
 func TestRootWithoutATypeScriptProjectIsNotAskedTheServer(t *testing.T) {
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.ts"), []byte("s()\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	prov := &fakeProvider{lang: &fakeLanguage{}}
 	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 
@@ -319,7 +317,7 @@ func TestRootWithoutATypeScriptProjectIsNotAskedTheServer(t *testing.T) {
 }
 
 func TestUnavailableServerFallsBackToTextSearchForDefinitionAndReferences(t *testing.T) {
-	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	root := tsRepo(t, map[string]string{"a.ts": "target()\n"})
 	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 
 	for _, err := range []error{lsp.ErrBusy, context.DeadlineExceeded, errors.New("spawn failed")} {
@@ -365,94 +363,207 @@ func TestEmptyAnswerIsUnresolvedAndServerErrorIsAnError(t *testing.T) {
 	}
 }
 
-// Without a language server an outline lens scans the file for declaration lines.
+// Without a language server an outline lens reads the file for its declaration lines.
 func TestOutlineFallsBackToADeclarationScan(t *testing.T) {
-	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}, {Path: "a.ts", Line: 9}}, Total: 2}}
+	root := tsRepo(t, map[string]string{"a.ts": "import x from 'y';\nexport function run() {}\n\nclass A {\n  m() {}\n}\n"})
+	search := &fakeSearch{}
 
 	got, _ := langEnv(search, &fakeProvider{err: errors.New("spawn failed")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Scope: []string{"a.ts"}})
 
-	if got.Status != api.LensPartial || len(got.Evidence) < 2 || got.Evidence[0].Role != "declaration" || got.Evidence[0].Via != "rg" {
+	want := []api.Evidence{
+		{Path: "a.ts", Line: 2, Role: "declaration", Via: "fs"},
+		{Path: "a.ts", Line: 4, Role: "declaration", Via: "fs"},
+	}
+	if got.Status != api.LensPartial || !reflect.DeepEqual(got.Evidence, want) || got.Total != 2 || got.Truncated || !slices.Equal(got.Backends, []string{"fs"}) {
 		t.Fatalf("result %+v", got)
 	}
 
-	q := search.calls[0]
-	if q.Pattern != declarationPattern || !q.Regex || len(q.Globs) != 1 || q.Globs[0] != "a.ts" || q.Word {
-		t.Errorf("query = %+v", q)
+	if len(search.calls) != 0 {
+		t.Errorf("the text search was asked: %+v", search.calls)
 	}
 
-	if len(got.Gaps) == 0 || !strings.Contains(got.Gaps[0], "language server unavailable") || !strings.Contains(got.Gaps[0], "declaration") {
+	if len(got.Gaps) != 1 || !strings.Contains(got.Gaps[0], "language server unavailable") || !strings.Contains(got.Gaps[0], "showing declaration lines") {
 		t.Errorf("gaps = %v", got.Gaps)
 	}
 }
 
+// The scan names in more what the evidence limit leaves out. It reads the one named file: a file of
+// the same name elsewhere adds nothing.
 func TestOutlineFallbackNamesWhatTheEvidenceLeavesOut(t *testing.T) {
-	var (
-		source strings.Builder
-		hits   []rg.Hit
-	)
+	var source strings.Builder
 
 	for i := 1; i <= 10; i++ {
 		fmt.Fprintf(&source, "export function run%d(a: number) {}\n", i)
-
-		hits = append(hits, rg.Hit{Path: "a.ts", Line: i})
 	}
 
+	// The local is a declaration line that declares no name.
 	source.WriteString("  const local = 1\n")
 
-	// The local is no declaration, line 40 is gone, and a glob without a slash also finds other files.
-	hits = append(hits, rg.Hit{Path: "a.ts", Line: 11}, rg.Hit{Path: "a.ts", Line: 40}, rg.Hit{Path: "sub/a.ts", Line: 1})
 	root := tsRepo(t, map[string]string{"a.ts": source.String(), "sub/a.ts": "function other() {}\n", "a.md": strings.Repeat("# type Secret = x\n", 12)})
-	search := &fakeSearch{res: rg.Result{Hits: hits, Total: 13}}
+	search := &fakeSearch{}
 	prov := &fakeProvider{err: errors.New("down")}
 
 	got, _ := langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
 
-	shown := 0
+	shown := textOf(got.Evidence, "declaration")
 
-	for _, ev := range got.Evidence {
-		if ev.Role == "declaration" {
-			shown++
-		}
-	}
-
-	if shown != 8 || got.More != "run9:9 run10:10" || got.Total != 13 || !got.Truncated || got.Next != "refine" || got.Status != api.LensPartial {
+	if len(shown) != 8 || got.More != "run9:9 run10:10" || got.Total != 11 || !got.Truncated || got.Next != "refine" || got.Status != api.LensPartial {
 		t.Errorf("result = %+v", got)
 	}
 
-	if search.calls[0].Limit <= 8 {
-		t.Errorf("the search reads %d hits, want more than the evidence shows", search.calls[0].Limit)
+	// The evidence holds locations, not names.
+	for _, ev := range shown {
+		if ev.Symbol != "" || ev.Path != "a.ts" || ev.Via != "fs" {
+			t.Errorf("evidence = %+v", ev)
+		}
+	}
+
+	if len(search.calls) != 0 {
+		t.Errorf("the text search was asked: %+v", search.calls)
 	}
 
 	// Headings are text, not names.
-	for i := range hits {
-		hits[i] = rg.Hit{Path: "a.md", Line: i + 1}
-	}
-
 	got, _ = langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.md", Line: 1}})
-	if got.More != "" || !got.Truncated {
+	if got.More != "" || !got.Truncated || got.Total != 12 {
 		t.Errorf("Markdown: result = %+v", got)
 	}
 }
 
-func TestOutlineFallbackListsMarkdownHeadings(t *testing.T) {
-	root := tsRepo(t, map[string]string{"README.md": "# a\n"})
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "README.md", Line: 1}}, Total: 1}}
+// The scan reads the one file the lens names: no other file of that name, and a name is no pattern.
+func TestOutlineFallbackReadsTheNamedFileOnly(t *testing.T) {
+	root := tsRepo(t, map[string]string{
+		"README.md":                "# root\n",
+		"docs/README.md":           "# docs\n## more\n",
+		"pages/[id].tsx":           "export function Page() {}\n",
+		"pages/i.tsx":              "export function Other() {}\nexport function More() {}\n",
+		".github/workflows/ci.yml": "name: ci\njobs:\n  build:\n",
+		"src/a.py":                 "def run():\n    pass\n",
+		"src/lib.rs":               "use std::fmt;\n\npub struct Config {\n    name: String,\n}\n\nimpl Config {\n    pub fn new() -> Self {\n        Config { name: String::new() }\n    }\n}\n",
+	})
 
-	got, _ := langEnv(search, &fakeProvider{err: errors.New("down")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, Scope: []string{"README.md"}})
-	if got.Status != api.LensPartial || search.calls[0].Pattern != headingPattern {
-		t.Fatalf("result %+v query %+v", got, search.calls[0])
+	for file, lines := range map[string][]int{
+		"README.md":                {1},
+		"pages/[id].tsx":           {1},
+		".github/workflows/ci.yml": {1, 2, 3},
+		"./src/../src/a.py":        {1},
+		"src/lib.rs":               {3, 7, 8},
+	} {
+		search := &fakeSearch{}
+
+		got, _ := langEnv(search, &fakeProvider{err: errors.New("down")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
+
+		var found []int
+
+		for _, ev := range got.Evidence {
+			if ev.Role == "declaration" {
+				found = append(found, ev.Line)
+
+				if ev.Path != filepath.Clean(file) {
+					t.Errorf("%s: evidence in %s", file, ev.Path)
+				}
+			}
+		}
+
+		if got.Status != api.LensPartial || !slices.Equal(found, lines) || got.Total != len(lines) || len(search.calls) != 0 {
+			t.Errorf("%s: lines %v, want %v; result %+v, %d searches", file, found, lines, got, len(search.calls))
+		}
 	}
+}
+
+// A scan without a declaration line says so instead of announcing lines it does not show.
+func TestOutlineFallbackWithoutEvidence(t *testing.T) {
+	root := tsRepo(t, map[string]string{"plain.md": "no heading here\n", "big.md": "# h\n" + strings.Repeat("x", maxScanned)})
+	env := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")})
+
+	got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "plain.md", Line: 1}})
+	if got.Status != api.LensUnresolved || len(got.Evidence) != 0 || !slices.Equal(got.Gaps, []string{"language server unavailable: no language server for .md files", "no declaration lines in plain.md"}) {
+		t.Errorf("no declaration: %+v", got)
+	}
+
+	for file, problem := range map[string]string{"gone.md": "cannot read gone.md: no such file or directory", "big.md": "cannot read big.md: the file is too large to scan"} {
+		got, _ = env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
+		if got.Status != api.LensError || len(got.Evidence) != 0 || len(got.Backends) != 0 || len(got.Gaps) != 2 || got.Gaps[1] != problem {
+			t.Errorf("%s: %+v", file, got)
+		}
+	}
+}
+
+// Opening a named pipe waits for a writer that never comes; the outline refuses it instead.
+func TestOutlineOfANamedPipeIsRefusedAtOnce(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.md": "# h\n"})
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")})
+	done := make(chan api.LensResult, 1)
+
+	go func() {
+		got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "pipe.md", Line: 1}})
+		done <- got
+	}()
+
+	select {
+	case got := <-done:
+		if got.Status != api.LensError || len(got.Evidence) != 0 || len(got.Gaps) != 2 || got.Gaps[1] != "cannot read pipe.md: not a regular file" {
+			t.Errorf("named pipe: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the outline of a named pipe did not return")
+	}
+}
+
+// lateProvider answers only after the time of the lens is up.
+type lateProvider struct{ after time.Duration }
+
+func (l lateProvider) Acquire(context.Context, lsp.Language, string) (Server, func(), bool, error) {
+	time.Sleep(l.after)
+
+	return nil, nil, false, errors.New("late")
+}
+
+func TestOutlineFallbackKeepsTheTimeout(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "function run() {}\n"})
+	p := langParams(root)
+	p.Timeout = 30 * time.Millisecond
+
+	got, _ := (&Env{Search: &fakeSearch{}, LSP: lateProvider{after: 60 * time.Millisecond}, Slots: make(chan struct{}, 1)}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+	if got.Status != api.LensError || len(got.Evidence) != 0 || len(got.Gaps) != 2 || got.Gaps[1] != "timeout after 30 ms" {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+func TestOutlineFallbackKeepsTheEvidenceLimit(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.md": strings.Repeat("# h\n", 20)})
+	p := langParams(root)
+	p.EvidenceLimit = 5
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.md", Line: 1}})
+	if got.Status != api.LensPartial || len(textOf(got.Evidence, "declaration")) != 5 || got.Total != 20 || !got.Truncated || got.Next != "refine" {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+// textOf returns the evidence with a role.
+func textOf(evs []api.Evidence, role string) []api.Evidence {
+	var out []api.Evidence
+
+	for _, ev := range evs {
+		if ev.Role == role {
+			out = append(out, ev)
+		}
+	}
+
+	return out
 }
 
 // A file without a language server is scanned, and no server is asked for it.
 func TestOutlineOfAFileWithoutAServerIsScanned(t *testing.T) {
-	for file, pattern := range map[string]string{"docs/x.md": headingPattern, "ci.yml": yamlPattern, "x.toml": tomlPattern, "i.bats": shellPattern, "a.py": declarationPattern} {
-		root := tsRepo(t, map[string]string{})
-		search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: file, Line: 4}}, Total: 1}}
+	for file, line := range map[string]string{"docs/x.md": "# heading", "ci.yml": "build:", "x.toml": "[table]", "i.bats": `@test "installs" {`, "a.py": "def run():"} {
+		root := tsRepo(t, map[string]string{file: "\n\n\n" + line + "\n"})
 		prov := &fakeProvider{lang: &fakeLanguage{syms: []lsp.Symbol{{Name: "<unknown>"}}}}
 
-		got, st := langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
+		got, st := langEnv(&fakeSearch{}, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
 
 		if got.Status != api.LensPartial || len(got.Evidence) == 0 || got.Evidence[0].Line != 4 || st.LSP || len(prov.asked) != 0 {
 			t.Errorf("%s: result %+v, asked %v", file, got, prov.asked)
@@ -460,8 +571,8 @@ func TestOutlineOfAFileWithoutAServerIsScanned(t *testing.T) {
 			continue
 		}
 
-		if search.calls[0].Pattern != pattern || !strings.Contains(got.Gaps[0], "no language server for "+filepath.Ext(file)) {
-			t.Errorf("%s: pattern %q, gaps %v", file, search.calls[0].Pattern, got.Gaps)
+		if !strings.Contains(got.Gaps[0], "no language server for "+filepath.Ext(file)) {
+			t.Errorf("%s: gaps %v", file, got.Gaps)
 		}
 	}
 }
@@ -513,7 +624,7 @@ func (slowProvider) Acquire(ctx context.Context, _ lsp.Language, _ string) (Serv
 }
 
 func TestAStartingServerLeavesTimeForTheTextSearch(t *testing.T) {
-	root := tsRepo(t, map[string]string{"a.ts": "run()\n"})
+	root := tsRepo(t, map[string]string{"a.ts": "function run() {}\n"})
 	p := langParams(root)
 	p.Timeout = 200 * time.Millisecond
 
@@ -554,33 +665,122 @@ func TestOutlinePatterns(t *testing.T) {
 		{"ci.yml", "      - run: x", false},
 		{"c.toml", "[explore.bin]", true},
 		{"c.toml", "rg = \"rg\"", false},
+		{"lib.rs", "pub fn run(a: i32) -> i32 {", true},
+		{"lib.rs", "pub(crate) struct Config {", true},
+		{"lib.rs", "    pub async fn get(&self) -> Reply {", true},
+		{"lib.rs", "unsafe fn raw() {", true},
+		{"lib.rs", "impl<T: Into<String>> Client<T> {", true},
+		{"lib.rs", "impl Runner for Client {", true},
+		{"lib.rs", "pub trait Runner {", true},
+		{"lib.rs", "mod tests {", true},
+		{"lib.rs", "pub enum Mode {", true},
+		{"lib.rs", "use std::fmt;", false},
+		{"lib.rs", "    run(a)", false},
+		{"lib.rs", "    implement(a);", false},
+		{"a.ts", "export async function run() {", true},
+		{"a.ts", "  publish(x);", false},
 	}
 
 	for _, c := range cases {
-		if got := regexp.MustCompile(outlinePattern(c.file)).MatchString(c.line); got != c.want {
+		if got := outlinePattern(c.file).MatchString(c.line); got != c.want {
 			t.Errorf("%s %q: match = %v, want %v", c.file, c.line, got, c.want)
 		}
 	}
 }
 
+func TestShellFile(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"install.sh": true, "lib/run.bash": true, "test/i.bats": true, "RUN.SH": true,
+		"a.go": false, "sh": false, "notes.sh.md": false, "": false,
+	} {
+		if got := shellFile(rel); got != want {
+			t.Errorf("shellFile(%q) = %v, want %v", rel, got, want)
+		}
+	}
+}
+
+// The wait for a search slot of a helper search counts as queue time like that of a text lens.
+func TestTheWaitOfAHelperSearchIsQueueTime(t *testing.T) {
+	root := tsRepo(t, map[string]string{"def.ts": "export function run() {}\n"})
+	lang := &fakeLanguage{syms: []lsp.Symbol{{Name: "run", SelChar: 16}}, locs: []lsp.Location{{Path: abs(root, "def.ts")}}}
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "def.ts", Line: 1}}, Total: 1}}
+
+	for name, prov := range map[string]Provider{"anchor": &fakeProvider{lang: lang}, "fallback": &fakeProvider{err: errors.New("down")}} {
+		env := &Env{Search: search, LSP: prov, Slots: make(chan struct{}, 1)}
+		env.Slots <- struct{}{}
+
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			<-env.Slots
+		}()
+
+		got, st := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", Symbol: "run"})
+		if len(got.Evidence) == 0 || st.QueueMs < 100 {
+			t.Errorf("%s: queued %d ms, want the wait of about 200 ms; result %+v", name, st.QueueMs, got)
+		}
+	}
+}
+
+// The scan reads a bounded number of declaration lines: the others are counted and not named.
+func TestOutlineFallbackCountsWhatLiesAfterTheScanLimit(t *testing.T) {
+	var source strings.Builder
+
+	for i := 1; i <= outlineScan+3; i++ {
+		fmt.Fprintf(&source, "function f%d() {}\n", i)
+	}
+
+	root := tsRepo(t, map[string]string{"a.ts": source.String(), "few.md": strings.Repeat("# h\n", 3)})
+	env := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")})
+
+	got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	last := fmt.Sprintf(" f%d:%d", outlineScan, outlineScan)
+	if got.Total != outlineScan+3 || !got.Truncated || got.Next != "refine" || !strings.HasPrefix(got.More, "f9:9 ") || !strings.HasSuffix(got.More, last) {
+		t.Errorf("total %d truncated %v next %q, more ends with %q", got.Total, got.Truncated, got.Next, got.More[max(0, len(got.More)-40):])
+	}
+
+	got, _ = env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "few.md", Line: 1}})
+	if got.Total != 3 || got.Truncated || got.Next != "" || got.More != "" {
+		t.Errorf("within the limits: result = %+v", got)
+	}
+}
+
+// A file that became a link to a C3 file after the lens was accepted is read, but nothing of it is
+// told: no line, no name in more and none for the token budget.
+func TestOutlineFallbackNamesNothingOfASecretFile(t *testing.T) {
+	root := tsRepo(t, map[string]string{"secrets/s.ts": strings.Repeat("export function hidden() {}\n", 12)})
+	if err := os.Symlink("secrets/s.ts", filepath.Join(root, "a.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	p := classParams(root)
+	p.verdicts, p.cuts = map[string]verdict{}, newCuts()
+	l := api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}}
+
+	got := scanDeclarations(context.Background(), p, l, emptyResult(l.ID, api.KindOutline), "language server unavailable")
+
+	if got.Status != api.LensUnresolved || len(got.Evidence) != 0 || got.More != "" || got.Total != 0 || len(p.cuts.name) != 0 || leaks(t, got, "hidden") {
+		t.Errorf("result = %+v, names %v", got, p.cuts.name)
+	}
+
+	if len(got.Gaps) != 2 || !strings.Contains(got.Gaps[1], "12 results in C3 files were dropped") {
+		t.Errorf("gaps = %v", got.Gaps)
+	}
+}
+
 // With a small budget the declarations that a scan shows but the budget cuts are named in more.
 func TestOutlineFallbackNamesWhatTheTokenBudgetCuts(t *testing.T) {
-	var (
-		source strings.Builder
-		hits   []rg.Hit
-	)
+	var source strings.Builder
 
 	for i := 1; i <= 10; i++ {
 		fmt.Fprintf(&source, "export function run%d(a: number) {}\n", i)
-
-		hits = append(hits, rg.Hit{Path: "a.ts", Line: i})
 	}
 
 	root := tsRepo(t, map[string]string{"a.ts": source.String()})
 	p := langParams(root)
-	p.TokensPerLens = 2 * evidenceTokens([]api.Evidence{{Path: "a.ts", Line: 1, Role: "declaration", Via: "rg"}})
+	p.TokensPerLens = 2 * evidenceTokens([]api.Evidence{{Path: "a.ts", Line: 1, Role: "declaration", Via: "fs"}})
 
-	got, _ := langEnv(&fakeSearch{res: rg.Result{Hits: hits, Total: 10}}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}})
 
 	if len(got.Evidence) != 2 || got.Evidence[0].Symbol != "" || !strings.HasPrefix(got.More, "run3:3 run4:4 ") {
 		t.Errorf("result = %+v", got)

@@ -17,11 +17,11 @@ Then start a new session: Claude Code learns the tools of a server when a sessio
 
 `stage` (`plan`, `stuck` or `verify`) and `question` are required; `context`, `files`, `diff` and `root` are optional. The server instructions tell the model when to call and how to treat the advice. The answer is always one of these, never a tool error for a consult that did not work out:
 
-| `status`      | Meaning                                                                                                                                        |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`          | `verdict` (`proceed`, `adjust`, `stop`) and `advice`, at most `advise.max_advice_bytes`; the file at `path` holds question and complete advice |
-| `refused`     | a rule said no and no model ran: `off`, `limit`, `busy`, `subagent`, `not_stronger`, `nested`                                                  |
-| `unavailable` | the consult failed: `timeout`, `child`, `upstream`, `egress`, `empty`                                                                          |
+| `status`      | Meaning                                                                                                                                                                                                                 |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`          | `verdict` (`proceed`, `adjust`, `stop`) and `advice`, at most `advise.max_advice_bytes`; the file at `path` holds question and complete advice (when it cannot be written, `advice` is complete and there is no `path`) |
+| `refused`     | a rule said no and no model ran: `off`, `limit`, `busy`, `subagent`, `not_stronger`, `nested`                                                                                                                           |
+| `unavailable` | the consult failed: `timeout`, `child`, `upstream`, `egress`, `empty`                                                                                                                                                   |
 
 Invalid input, a foreign root and the like stay errors, as for the other tools. `aidevassist cli advise` takes the same JSON from a shell.
 
@@ -44,15 +44,15 @@ Invalid input, a foreign root and the like stay errors, as for the other tools. 
 - **Main session only**, unless `advise.subagents` is true. Users of the built-in advisor reported that most of its calls came from subagents.
 - **`advise.max_calls` per session** (4), one at a time. A failed consult counts, because it cost something. The counters live in memory: they start again when the daemon does, and after a day.
 - **Two minutes.** Claude Code moves a longer tool call to the background, which would defeat the purpose, so a consult ends after `advise.timeout_ms` (110 s, at most 115 s). It has child slots of its own and does not wait for concept lenses or loops.
-- **A repeated call** with the same tool use id gets the stored answer.
+- **A repeated call** with the same tool use id gets the stored answer. Only a finished consult is stored: a call whose caller went away before the answer, and a `busy` refusal, are consulted when they come again.
 - **All keys are strict.** A cloned repository cannot switch the tool on or raise its limits.
-- **Secret files stay out.** A file of the class C3 in `files` is refused with `bad_request`, and C3 files are left out of the diff for every reviewer, see [data classes](daemon.md#data-classes).
+- **Secret files stay out.** A file of the class C3 in `files` is refused with `bad_request`, and C3 files are left out of git status and the diff for every reviewer, see [data classes](daemon.md#data-classes).
 
 The rules rest on what the plugin's hook reports. The fields arrive as tool arguments and are not authenticated: without the plugin a model could fill them in itself. They keep mistakes out, not an attacker with the rights of the user.
 
 ## External reviewer
 
-`advise.backend = "external"` sends the question, the context, the files and the diff to `llm.url` with `advise.external.model` (else the first of `llm.models`). It never gets the conversation: level `full` answers with `brief` there. Everything passes the egress checks of [daemon.md](daemon.md#generative-loops-and-egress), the question and context included. A consult over 1 MiB (prompt plus files), or naming a file that is missing or cannot be read as a regular file, sends nothing and is `unavailable` with `egress`. A consult whose prompt is too long for the judge (its state holds at most 100000 bytes) passes the egress checks, is not sent and goes to the Claude reviewer, with a note naming `instructions_too_long`. A block ends the consult; a failed or rejected answer goes once to a Claude reviewer, with a note. Files of the [data class](daemon.md#data-classes) C2 block an external consult when they are named (`egress`, check `class`) and are left out of its diff.
+`advise.backend = "external"` sends the question, the context, the files and the diff to `llm.url` with `advise.external.model` (else the first of `llm.models`). While advise is on with this backend, `llm.url` must be set: `config check`, the status of the daemon and `doctor` list it as missing. It never gets the conversation: level `full` answers with `brief` there. Everything passes the egress checks of [daemon.md](daemon.md#generative-loops-and-egress), the question and context included. A consult over 1 MiB (prompt plus files), or naming a file that is missing or cannot be read as a regular file, sends nothing and is `unavailable` with `egress`. A consult whose prompt is too long for the judge (its state holds at most 100000 bytes) passes the egress checks, is not sent and goes to the Claude reviewer, with a note naming `instructions_too_long`. A block ends the consult; a failed or rejected answer goes once to a Claude reviewer, with a note. Files of the [data class](daemon.md#data-classes) C2 block an external consult when they are named (`egress`, check `class`) and are left out of its git status and diff. On another working tree (`root`) the files are read from that tree, like the diff.
 
 The secret scan is gitleaks with its default rules, and it has gaps: an invented AWS secret key was found as an assignment on its own line, but not inside a sentence ("is this key fine: ..."). Do not rely on it for text you write.
 

@@ -120,9 +120,7 @@ func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
 		switch {
 		case g.DaemonBackend == BackendExternal:
 			return Decision{BackendExternal, api.SourceDaemon}
-		case !g.RequireTrust:
-			return Decision{BackendExternal, api.SourceProject}
-		case g.trusted(eff):
+		case !g.RequireTrust || g.trusted(eff):
 			return Decision{BackendExternal, api.SourceProject}
 		default:
 			if g.DaemonBackend == BackendRoute {
