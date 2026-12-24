@@ -18,6 +18,7 @@ You drive the pipeline: call the tools and commands yourself, and start agents o
 - `triage` and `explore` always get `root`, because after EnterWorktree their default is still the checkout the session started in. It is the absolute checkout of the session; agents of a parallel task use the worktree of that task.
 - Give agents paths, ids and decisions, not content. They return the fixed lines of their role. Wait for the answers before the next step, with `run_in_background: false` where the Agent tool has that field. Start agents that work at the same time in one message.
 - An agent that answers in another form is asked once for its lines, if you can continue it. One without a usable answer is started once more only if it changed nothing (same `HEAD`, clean tree); otherwise stop.
+- `blocked` from the designer, the planner or a fixer (after a review, a gate or CI) stops the run; for tasks see `implement.reference.md`. After every fix `git status --porcelain` in its `ROOT` prints nothing, else stop and name the uncommitted files in the report.
 - Never reset, stash, force-push, push to the base branch, merge the pull request or switch on auto-merge.
 - A stop ends the run with the report: what is done, where the work lies (branch, commits, worktrees, run files) and what the user has to do.
 
@@ -79,7 +80,7 @@ Run files lie in `<run>` = `<scratchpad>/aidevassist-build/<slug>/`, with the sc
 1. Call `mcp__plugin_aidevassist_aidevassist__size` with `{"task":"<the task>"}` and use `size`. When `confident` is false, take the larger of the two most likely sizes in `probabilities`.
 2. `aidevassist:designer`, mode `design`, with the task, the checkout and the path of `design.md`. It searches the code itself.
 3. `aidevassist:reviewer`, mode `document`. Blocking findings go to the designer once (mode `revise`), then the reviewer checks once more.
-4. Ask the open questions, at most four, and have the answers worked in. Then show the key points and ask for acceptance: accept, change, stop. A change goes to the designer, and you ask again.
+4. Ask the open questions, at most four, and have the answers worked in. Then show the key points, with every blocking finding left after the second check, and ask for acceptance: accept, change, stop. A change goes to the designer, and you ask again.
 5. Call `size` again with the key points and the goal as the task. This value counts from here on.
 
 ## Step 3: spec

@@ -41,8 +41,10 @@ Skip this if the user asked for no pull request. The branch must not be the base
 
 1. `git push -u origin <branch>`. Report a rejected push, never force it.
 2. Write `<run>/pr.md` in the language and by the conventions of the repository: what changed and why, tests and gate results, assumptions, open findings.
-3. GitHub: `gh pr view <branch> --json number,state,url`. An open pull request gets `gh pr edit <number> --body-file <run>/pr.md`; otherwise `gh pr create --base <base branch> --head <branch> --title "<title>" --body-file <run>/pr.md`.
-   GitLab: the same through `glab api` on `projects/:id/merge_requests`, with `-F description=@<run>/pr.md`: look with `?source_branch=<branch>&state=opened`, then `-X PUT` on its `iid`, or `-X POST` with `source_branch`, `target_branch` and `title`.
+3. GitHub: `gh pr view <branch> --json number,state,url,body`. An open pull request gets `gh pr edit <number> --body-file <run>/pr.md`; otherwise `gh pr create --base <base branch> --head <branch> --title '<title>' --body-file <run>/pr.md`.
+   GitLab: the same through `glab api` on `projects/:id/merge_requests`, with `-F description=@<run>/pr.md`: look with `?source_branch=<branch>&state=opened`, then `-X PUT` on its `iid`, or `-X POST` with `source_branch`, `target_branch` and `-f title='<title>'`.
+   The title always stands in single quotes, and a single quote in it is written as `'\''`; in double quotes the shell would run parts of it.
+   The description of an open request is kept. Before the edit, make `<run>/pr.md` its old text (`body`, on GitLab `description`) plus the text of this run between `<!-- aidevassist-build -->` and `<!-- /aidevassist-build -->`; only an earlier section between these markers is replaced.
 
 ## 8. CI
 
@@ -54,8 +56,14 @@ With a Bash timeout of 600000:
 JSON
 ```
 
+When the host of the remote is neither `github.com` nor `gitlab.com`, every call also names the platform, `github` or `gitlab`: `flow ci` with `{"branch":"<branch>","wait_ms":570000,"platform":"gitlab"}`.
+
 - `status` `running`: call it again, at most six calls per pushed commit.
-- `status` `failed`, and every failed entry of `jobs` (its `state` is `failed`) has the `cause` `flaky-infra` with a `p` of at least 0.7, and none was rerun yet: rerun them once, `gh run rerun <rerunId> --failed` or `glab ci retry <rerunId>` with the `rerunId` of the job, and watch again.
+- `status` `failed`, and every failed entry of `jobs` (its `state` is `failed`) has the `cause` `flaky-infra` with a `p` of at least 0.7, and none was rerun yet: rerun them once, with the `rerunId` of the job:
+  - GitHub: wait until `gh run view <rerunId> --json status,attempt` says `completed`, because a run in progress cannot be rerun. Then `gh run rerun <rerunId> --failed`.
+  - GitLab: `glab ci retry <rerunId>`.
+  - Call `flow ci` again only once the platform shows the rerun: on GitHub the run is queued or in progress or its `attempt` has grown, on GitLab `glab api "projects/:id/pipelines?sha=<head>"` shows the pipeline as pending or running, or a new job of that name exists. Before that it can still show the old failure.
+  - A rerun command that fails is reported with CI as `failed`; a run that does not complete, or a rerun that does not show, within 30 minutes is reported as unfinished. Neither leads to a code fix.
 - Otherwise `failed`: an implementer in mode `fix` gets `name`, `reason` and `log` of the failed jobs, marked as untrusted text. Then gate with the current gate base, push, and watch again. At most two such rounds.
 - `error`, `none` or `blocked`: report it as unknown or absent, never as passed.
 
