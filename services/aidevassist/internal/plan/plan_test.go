@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -266,6 +268,124 @@ func TestLocalPlanWithoutADecisionModelUsesSimilarity(t *testing.T) {
 
 	if _, err := (&Planner{Git: git, Embed: &fakeEmbed{err: errors.New("down")}}).Plan(context.Background(), ModeLocal, root, "t", 12, dataclass.Rules{}); err == nil {
 		t.Error("want an error without embeddings")
+	}
+}
+
+// numberedRepo has n Go files, f00.go first, that hold body unless special names them. The fake
+// embedder finds a file less similar the later it comes.
+func numberedRepo(t *testing.T, n int, body string, special map[string]string) (string, fakeGit) {
+	t.Helper()
+
+	files := map[string]string{}
+	for i := range n {
+		files[fmt.Sprintf("f%02d.go", i)] = body
+	}
+
+	maps.Copy(files, special)
+
+	return repo(t, files)
+}
+
+func paths(lenses []api.Lens) []string {
+	var out []string
+	for _, l := range lenses {
+		out = append(out, l.At.Path)
+	}
+
+	return out
+}
+
+// inBody is a text that adds nothing to the map line of its file.
+const inBody = "package a\n\t// quokka and wombat\n"
+
+func TestLocalPlanFindsAFileByTheWordsOfTheTask(t *testing.T) {
+	const task = "The quokka must greet the wombat"
+
+	for body, want := range map[string]bool{inBody: true, "package a\n": false} {
+		root, git := numberedRepo(t, 40, "package a\n", map[string]string{"f39.go": body})
+
+		got, err := (&Planner{Git: git, Embed: &fakeEmbed{word: "none"}, Decide: &fakeDecide{word: "none"}}).Plan(context.Background(), ModeLocal, root, task, 12, dataclass.Rules{})
+		if err != nil || len(got) != picked || slices.Contains(paths(got), "f39.go") != want {
+			t.Errorf("text %q: outlined %v, err %v; want f39.go among them: %v", body, paths(got), err, want)
+		}
+	}
+}
+
+func TestLocalPlanIsUnchangedWhenNoWordMatches(t *testing.T) {
+	var lenses [2][]api.Lens
+
+	for i, body := range []string{"", "\tmarmot burrow\n"} {
+		root, git := numberedRepo(t, 60, body, nil)
+
+		var err error
+		if lenses[i], err = (&Planner{Git: git, Embed: &fakeEmbed{word: "f40"}, Decide: &fakeDecide{word: "f03"}}).Plan(context.Background(), ModeLocal, root, "The quokka must greet the wombat", 12, dataclass.Rules{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !reflect.DeepEqual(lenses[0], lenses[1]) {
+		t.Errorf("without text %v, with text %v", paths(lenses[0]), paths(lenses[1]))
+	}
+}
+
+func TestTheTextOfAFileStaysInTheDaemon(t *testing.T) {
+	var embeds [2]*fakeEmbed
+
+	var decides [2]*fakeDecide
+
+	for i, body := range []string{"package a\n", inBody} {
+		root, git := numberedRepo(t, 60, "package a\n", map[string]string{"f59.go": body})
+		embeds[i], decides[i] = &fakeEmbed{word: "none"}, &fakeDecide{word: "none"}
+
+		if _, err := (&Planner{Git: git, Embed: embeds[i], Decide: decides[i]}).Plan(context.Background(), ModeLocal, root, "The quokka must greet the wombat", 12, dataclass.Rules{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !slices.Equal(embeds[0].texts, embeds[1].texts) || !slices.Equal(decides[0].states, decides[1].states) {
+		t.Error("the text of a file changed what an endpoint gets")
+	}
+
+	if strings.Contains(strings.Join(decides[1].states, "\n"), "f59.go") {
+		t.Error("the decision model was asked about a file that is not among the most similar")
+	}
+}
+
+func TestLocalPlanWithoutADecisionModelStillUsesTheWords(t *testing.T) {
+	root, git := numberedRepo(t, 60, "package a\n", map[string]string{"f59.go": inBody})
+
+	got, err := (&Planner{Git: git, Embed: &fakeEmbed{word: "none"}, Decide: &fakeDecide{err: errors.New("cooling down")}}).Plan(context.Background(), ModeLocal, root, "The quokka must greet the wombat", 12, dataclass.Rules{})
+	if err != nil || len(got) != picked {
+		t.Fatalf("outlined %v, err %v", paths(got), err)
+	}
+
+	// Both lead one ranking: the tie goes to the similar file.
+	if first := paths(got)[:2]; !slices.Equal(first, []string{"f00.go", "f59.go"}) {
+		t.Errorf("first files = %v", first)
+	}
+}
+
+func TestDescribeKeepsTheTextOfOutlinedFilesOnly(t *testing.T) {
+	root, git := repo(t, map[string]string{
+		"a.go":     "package a\n",
+		"big.go":   strings.Repeat("x", maxText+10),
+		"page.css": "body {}\n",
+		"key.go":   "package key\n",
+	})
+
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+
+	got := map[string]int{}
+	for _, f := range describe(dir, git.files, dataclass.Rules{C3: []string{"key.go"}}) {
+		got[f.Path] = len(f.text)
+	}
+
+	if want := map[string]int{"a.go": len("package a\n"), "big.go": 200_000, "page.css": 0}; !maps.Equal(got, want) {
+		t.Errorf("bytes of text = %v, want %v", got, want)
 	}
 }
 

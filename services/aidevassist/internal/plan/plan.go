@@ -1,6 +1,7 @@
 // Package plan turns a task into the lenses of an explore call. Two planners read the same map of the
 // repository (path, first comment and declared names of every source file, never code): one asks a
-// claude child for searches, the other ranks the files with the embedding and decision endpoints.
+// claude child for searches, the other ranks the files with the embedding and decision endpoints and,
+// inside the daemon, by the words of the task in their text.
 // C3 files are not in the map, and a remote endpoint gets only the path of a C2 file.
 package plan
 
@@ -32,13 +33,14 @@ const (
 const (
 	// maxFiles bounds the map a planner reads.
 	maxFiles = 800
-	// judged is how many files, best embedding first, the decision model looks at.
+	// judged is how many files, best embedding first, the decision model looks at, and how many
+	// files count in the lexical ranking.
 	judged = 48
 	// perQuestion is how many files share one decision request.
 	perQuestion = 16
 	// picked is how many files the local planner outlines.
 	picked = 10
-	// rankOffset damps the first places when two rankings are merged (reciprocal rank fusion).
+	// rankOffset damps the first places when rankings are merged (reciprocal rank fusion).
 	rankOffset = 10
 )
 
@@ -191,9 +193,9 @@ func outline(n int, file string) api.Lens {
 	return api.Lens{ID: "l" + strconv.Itoa(n), Kind: api.KindOutline, Query: "structure of " + file, At: &api.Pos{Path: file, Line: 1}}
 }
 
-// local outlines the files that rank best for the task: by the similarity of their map line, and by
-// the decision model's opinion on the most similar ones. Without the decision model the similarity
-// decides alone.
+// local outlines the files that rank best for the task: by the similarity of their map line, by the
+// decision model's opinion on the most similar ones, and by the words of the task in their text.
+// Without the decision model the other two rankings decide.
 func (p *Planner) local(ctx context.Context, files []File, task string, limit int) ([]api.Lens, error) {
 	files = slices.DeleteFunc(files, func(f File) bool { return !outlined(f.Path) })
 	if len(files) == 0 {
@@ -205,7 +207,8 @@ func (p *Planner) local(ctx context.Context, files []File, task string, limit in
 		return nil, err
 	}
 
-	files = best(files, similarity, judged)
+	all := files
+	files = best(all, similarity, judged)
 	total := make([]float64, len(files))
 
 	// files is ordered by similarity now, so the index is the place.
@@ -221,12 +224,36 @@ func (p *Planner) local(ctx context.Context, files []File, task string, limit in
 		}
 	}
 
+	files, total = addLexical(files, total, all, task)
+
 	var out []api.Lens
 	for i, f := range best(files, total, min(picked, limit)) {
 		out = append(out, outline(i+1, f.Path))
 	}
 
 	return out, nil
+}
+
+// addLexical adds the places of the lexical ranking of all files to the totals of the candidates. A
+// file it finds that is no candidate yet becomes one.
+func addLexical(files []File, total []float64, all []File, task string) ([]File, []float64) {
+	scores := lexical(all, task)
+
+	for place, i := range order(scores)[:min(judged, len(all))] {
+		if scores[i] <= 0 {
+			break
+		}
+
+		at := slices.IndexFunc(files, func(f File) bool { return f.Path == all[i].Path })
+		if at < 0 {
+			at = len(files)
+			files, total = append(files, all[i]), append(total, 0)
+		}
+
+		total[at] += 1 / float64(rankOffset+place+1)
+	}
+
+	return files, total
 }
 
 // similar scores every file by the cosine similarity of its map line to the task.
