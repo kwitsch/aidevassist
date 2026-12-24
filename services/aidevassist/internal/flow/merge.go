@@ -1,0 +1,544 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+)
+
+const maxMergeEntries = 32
+
+// The states of an entry and, besides pending, of a merge call.
+const (
+	statusMerged   = "merged"
+	statusConflict = "conflict"
+	statusFailed   = "failed"
+	statusPending  = "pending"
+)
+
+// errMoved says that a merge was not taken back, because that would mix two commits.
+var errMoved = errors.New("HEAD, the branch or an open cherry-pick or revert state has moved, so the tree was left as it is")
+
+// MergeInput is the input of merge.
+type MergeInput struct {
+	Target  string       `json:"target"`
+	Entries []MergeEntry `json:"entries"`
+}
+
+// MergeEntry is one approved task branch.
+type MergeEntry struct {
+	ID       *int   `json:"id"` // nil: missing
+	Branch   string `json:"branch"`
+	Worktree string `json:"worktree"` // empty: the worktree and the branch stay
+}
+
+// MergeResult is the output of merge. Results is never null.
+type MergeResult struct {
+	Status  string        `json:"status"` // merged, conflict, failed, blocked
+	Root    string        `json:"root"`
+	Head    string        `json:"head"` // after the call
+	Results []MergedEntry `json:"results"`
+	Detail  string        `json:"detail"`
+}
+
+// MergedEntry is the outcome of one entry.
+type MergedEntry struct {
+	ID      int      `json:"id"`
+	Status  string   `json:"status"`            // merged, conflict, failed, pending
+	Commit  string   `json:"commit,omitempty"`  // the merge commit; absent when the branch was merged before
+	Paths   []string `json:"paths,omitempty"`   // conflict
+	Cleanup *string  `json:"cleanup,omitempty"` // merged: what could not be cleaned up, else empty
+}
+
+// Check reports input a caller has to correct; nothing has run.
+func (in MergeInput) Check() error {
+	switch {
+	case in.Target == "":
+		return errors.New("target is required")
+	case strings.HasPrefix(in.Target, "-"):
+		return fmt.Errorf(`target must not start with "-", got %q`, in.Target)
+	case len(in.Entries) < 1 || len(in.Entries) > maxMergeEntries:
+		return fmt.Errorf("entries must hold 1 to %d entries, got %d", maxMergeEntries, len(in.Entries))
+	}
+
+	ids := map[int]bool{}
+
+	for i, e := range in.Entries {
+		switch {
+		case e.ID == nil:
+			return fmt.Errorf("entries[%d].id is required", i)
+		case ids[*e.ID]:
+			return fmt.Errorf("entries[%d].id must be unique, got %d again", i, *e.ID)
+		case e.Branch == "":
+			return fmt.Errorf("entries[%d].branch is required", i)
+		case strings.HasPrefix(e.Branch, "-"):
+			return fmt.Errorf(`entries[%d].branch must not start with "-", got %q`, i, e.Branch)
+		case e.Worktree != "" && !filepath.IsAbs(e.Worktree):
+			return fmt.Errorf("entries[%d].worktree must be an absolute path, got %q", i, e.Worktree)
+		}
+
+		ids[*e.ID] = true
+	}
+
+	return nil
+}
+
+// mergeRun is the state of one merge call.
+type mergeRun struct {
+	in       MergeInput
+	lookup   projcfg.ExecGit
+	tree     *tree
+	result   *MergeResult
+	headLost bool // the detail already says that HEAD could not be read
+}
+
+// Merge merges the entries in order into the target branch, which the checkout that contains dir has
+// checked out, and removes each merged worktree and its branch. It resolves nothing and stops at the
+// first conflict or failure. An error means that there is no result: no checkout, no git, or ctx ended
+// before every entry was merged; the message then names the tasks that are.
+func Merge(ctx context.Context, dir string, in MergeInput) (*MergeResult, error) {
+	r := &mergeRun{
+		in: in, lookup: projcfg.ExecGit{Bin: "git"},
+		tree:   &tree{restored: map[string]bool{}, stray: map[string]bool{}},
+		result: &MergeResult{Status: statusMerged, Results: []MergedEntry{}},
+	}
+
+	for _, e := range in.Entries {
+		r.result.Results = append(r.result.Results, MergedEntry{ID: *e.ID, Status: statusPending})
+	}
+
+	root, err := r.lookup.Toplevel(ctx, dir)
+
+	switch {
+	case ctx.Err() != nil: // a lookup that was cut off looks like a missing repository
+		return nil, errInterrupted
+	case err != nil:
+		return nil, err
+	}
+
+	r.result.Root, r.tree.root = root, root
+
+	if problem := r.prepare(ctx); problem != "" {
+		if ctx.Err() != nil {
+			return nil, errInterrupted
+		}
+
+		r.result.Status, r.result.Detail = statusBlocked, problem
+
+		return r.result, nil
+	}
+
+	for i, e := range in.Entries {
+		if ctx.Err() != nil {
+			return nil, r.interrupted()
+		}
+
+		if err := r.entry(ctx, e, &r.result.Results[i]); err != nil {
+			return nil, err
+		}
+
+		if r.result.Status != statusMerged {
+			break
+		}
+	}
+
+	r.readHead(context.WithoutCancel(ctx))
+
+	return r.result, nil
+}
+
+// prepare checks everything before the first merge. The first problem blocks the call.
+func (r *mergeRun) prepare(ctx context.Context) (problem string) {
+	head, err := r.lookup.Head(ctx, r.tree.root)
+
+	switch {
+	case err != nil:
+		return gitMessage(err)
+	case head == "":
+		return "the repository has no commit"
+	}
+
+	r.result.Head, r.tree.head = head, head
+
+	branch, err := currentBranch(ctx, r.tree.root)
+
+	switch {
+	case err != nil:
+		return gitMessage(err)
+	case branch == "":
+		return fmt.Sprintf("no branch is checked out, want %q", r.in.Target)
+	case branch != r.in.Target:
+		return fmt.Sprintf("the branch %q is checked out, not %q", branch, r.in.Target)
+	}
+
+	r.tree.branch = branch
+
+	changes, err := status(ctx, r.tree.root)
+
+	switch {
+	case err != nil:
+		return gitMessage(err)
+	case len(changes) > 0:
+		return fmt.Sprintf("the tree is not clean: %d entries, the first is %q", len(changes), changes[0].path)
+	}
+
+	// An open merge can have an empty status; taking a failed merge back would destroy it.
+	if err := r.tree.remember(ctx); err != nil {
+		return gitMessage(err)
+	}
+
+	if *r.tree.open != [3]string{} {
+		return "a merge, cherry-pick or revert is open in the checkout"
+	}
+
+	if problem := r.checkEntries(ctx); problem != "" {
+		return problem
+	}
+
+	common, err := r.lookup.CommonDir(ctx, r.tree.root)
+	if err != nil {
+		return gitMessage(err)
+	}
+
+	r.tree.strayDir = filepath.Join(common, "aidevassist", "out", "merge-stray-"+unsafeInName.ReplaceAllString(r.in.Target, "_"))
+
+	return ""
+}
+
+// checkEntries compares the entries with what git lists; no name of the input is passed to git.
+func (r *mergeRun) checkEntries(ctx context.Context) (problem string) {
+	branches, err := localBranches(ctx, r.tree.root)
+	if err != nil {
+		return gitMessage(err)
+	}
+
+	trees, err := worktrees(ctx, r.tree.root)
+	if err != nil {
+		return gitMessage(err)
+	}
+
+	seen := map[string]bool{}
+
+	for _, e := range r.in.Entries {
+		short, known := branches[e.Branch]
+
+		switch {
+		case e.Branch == r.in.Target:
+			return fmt.Sprintf("the branch %q is the target", e.Branch)
+		case seen[e.Branch]:
+			return fmt.Sprintf("the branch %q is named twice", e.Branch)
+		case !known:
+			return fmt.Sprintf("the branch %q does not exist here", e.Branch)
+		case short != e.Branch || commitPattern.MatchString(e.Branch): // git would merge the tag or commit
+			return fmt.Sprintf("the name of the branch %q is ambiguous", e.Branch)
+		}
+
+		seen[e.Branch] = true
+
+		if e.Worktree == "" {
+			continue
+		}
+
+		branch, listed := trees[resolvePath(e.Worktree)]
+
+		switch {
+		case !listed:
+			return fmt.Sprintf("git lists no worktree %q", e.Worktree)
+		case branch != e.Branch:
+			return fmt.Sprintf("the worktree %q has the branch %q checked out, not %q", e.Worktree, branch, e.Branch)
+		}
+	}
+
+	return ""
+}
+
+// entry merges one branch and cleans up after it. Only the merge itself ends with ctx, so that an
+// interruption never looks like a failure. The error is an interruption.
+func (r *mergeRun) entry(ctx context.Context, e MergeEntry, res *MergedEntry) error {
+	work := context.WithoutCancel(ctx)
+
+	before, err := r.contains(work, e.Branch)
+	if err == nil && !before {
+		err = r.tree.remember(work)
+	}
+
+	if err != nil {
+		r.fail(res, err)
+
+		return nil
+	}
+
+	if !before {
+		// The options override a configuration that would commit nothing or stage a recorded resolution.
+		_, err := git(ctx, r.tree.root, "", "merge", "--no-ff", "--no-edit", "--commit", "--no-squash", "--no-rerere-autoupdate", "--", e.Branch)
+		if err != nil {
+			if merged, stop := r.takeBack(ctx, e, res, err); !merged {
+				return stop
+			}
+		}
+
+		if !r.readCommit(work, e, res) {
+			return nil
+		}
+	}
+
+	left := r.cleanup(work, e)
+	res.Status, res.Cleanup = statusMerged, &left
+
+	return nil
+}
+
+// contains reports whether the branch is merged into HEAD.
+func (r *mergeRun) contains(ctx context.Context, branch string) (bool, error) {
+	_, err := git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", "refs/heads/"+branch, "HEAD")
+
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// takeBack brings the checkout back after a merge that ended with an error and records why it did.
+// merged means that the merge commit exists and only something after it failed, such as a post-merge
+// hook. The error is an interruption.
+func (r *mergeRun) takeBack(ctx context.Context, e MergeEntry, res *MergedEntry, mergeErr error) (merged bool, err error) {
+	work := context.WithoutCancel(ctx)
+
+	// The exit code of git is the same for a conflict and for a hook that refuses.
+	out, pathsErr := git(work, r.tree.root, "", "diff", "--name-only", "-z", "--diff-filter=U")
+	paths := slices.Compact(splitNul(out))
+	undoErr := r.undo(work)
+
+	merged, containsErr := r.contains(work, e.Branch)
+	if merged {
+		if undoErr != nil && !errors.Is(undoErr, errMoved) {
+			r.note("after the merge of task %d: %v", res.ID, undoErr)
+		}
+
+		return true, nil
+	}
+
+	if ctx.Err() != nil {
+		return false, r.interrupted(undoErr, containsErr)
+	}
+
+	if len(paths) > 0 {
+		res.Status, res.Paths, r.result.Status = statusConflict, paths, statusConflict
+	} else {
+		r.fail(res, mergeErr)
+	}
+
+	if pathsErr != nil {
+		r.note("the conflicting paths could not be read: %s", gitMessage(pathsErr))
+	}
+
+	for _, err := range []error{undoErr, containsErr} {
+		if err != nil {
+			r.note("%s", notTakenBack(err))
+		}
+	}
+
+	return false, nil
+}
+
+func notTakenBack(err error) string {
+	return "the checkout may not be as before the merge: " + err.Error()
+}
+
+// undo takes an unfinished merge back. git writes MERGE_HEAD only after the pre-merge-commit hook; a
+// merge that was cut off before cannot be aborted by git.
+func (r *mergeRun) undo(ctx context.Context) error {
+	open, err := r.tree.openOperations(ctx)
+	if err != nil {
+		return r.withLeft(ctx, err)
+	}
+
+	if open[0] != "" {
+		_, err := git(ctx, r.tree.root, "", "merge", "--abort")
+
+		return r.withLeft(ctx, err)
+	}
+
+	_, moved, err := r.tree.clean(ctx)
+
+	switch {
+	case err != nil:
+		return r.withLeft(ctx, err)
+	case moved:
+		return r.withLeft(ctx, errMoved)
+	default:
+		return nil
+	}
+}
+
+// withLeft adds to err what still differs from HEAD. It returns nil when err is nil and nothing does.
+func (r *mergeRun) withLeft(ctx context.Context, err error) error {
+	changes, statusErr := status(ctx, r.tree.root)
+
+	var left error
+
+	switch {
+	case statusErr != nil:
+		left = statusErr
+	case len(changes) > 0:
+		left = fmt.Errorf("%d entries are left, the first is %q", len(changes), changes[0].path)
+	default:
+		return err
+	}
+
+	if err == nil {
+		return left
+	}
+
+	return fmt.Errorf("%w; %w", err, left)
+}
+
+// readCommit records the merge commit. It reports false when HEAD cannot be read; the call then stops,
+// because nothing is known about the checkout any more.
+func (r *mergeRun) readCommit(ctx context.Context, e MergeEntry, res *MergedEntry) bool {
+	res.Status = statusMerged
+
+	head, err := r.lookup.Head(ctx, r.tree.root)
+	if err == nil && head != "" {
+		res.Commit, r.tree.head = head, head
+
+		return true
+	}
+
+	r.result.Status, r.headLost = statusFailed, true
+	r.note("HEAD could not be read after the merge of task %d%s", res.ID, reason(err))
+
+	left := ""
+	if e.Worktree != "" {
+		left = "the worktree and the branch stay: HEAD could not be read"
+	}
+
+	res.Cleanup = &left
+
+	return false
+}
+
+// readHead sets the head of the result after the last entry.
+func (r *mergeRun) readHead(ctx context.Context) {
+	head, err := r.lookup.Head(ctx, r.tree.root)
+	if err == nil && head != "" {
+		r.result.Head = head
+
+		return
+	}
+
+	r.result.Head, r.result.Status = "", statusFailed
+
+	if !r.headLost {
+		r.note("HEAD could not be read after the merges%s", reason(err))
+	}
+}
+
+func reason(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	return ": " + gitMessage(err)
+}
+
+// cleanup removes the worktree and the branch of a merged entry and returns why something stays.
+// Nothing is forced.
+func (r *mergeRun) cleanup(ctx context.Context, e MergeEntry) string {
+	if e.Worktree == "" {
+		return ""
+	}
+
+	path := resolvePath(e.Worktree)
+
+	trees, err := worktrees(ctx, r.tree.root)
+	if err != nil {
+		return "the worktree stays: " + gitMessage(err)
+	}
+
+	if branch, listed := trees[path]; !listed || branch != e.Branch {
+		return "the worktree stays: git does not list it for the branch any more"
+	}
+
+	// git refuses a dirty worktree itself, but not untracked files that status.showUntrackedFiles hides.
+	changes, err := status(ctx, path)
+
+	switch {
+	case err != nil:
+		return "the worktree stays: " + gitMessage(err)
+	case len(changes) > 0:
+		return fmt.Sprintf("the worktree stays: %d uncommitted entries, the first is %q", len(changes), changes[0].path)
+	}
+
+	if _, err := git(ctx, r.tree.root, "", "worktree", "remove", "--", path); err != nil {
+		return "the worktree stays: " + gitMessage(err)
+	}
+
+	if _, err := git(ctx, r.tree.root, "", "branch", "-d", "--", e.Branch); err != nil {
+		return "the branch stays: " + gitMessage(err)
+	}
+
+	return ""
+}
+
+// interrupted is the error of a call that was ended. It names the merged tasks, and the problems of
+// taking the last merge back.
+func (r *mergeRun) interrupted(problems ...error) error {
+	var ids, notes []string
+
+	for _, res := range r.result.Results {
+		if res.Status == statusMerged {
+			ids = append(ids, strconv.Itoa(res.ID))
+		}
+	}
+
+	if len(ids) > 0 {
+		notes = append(notes, "already merged: task "+strings.Join(ids, ", "))
+	}
+
+	for _, err := range problems {
+		if err != nil {
+			notes = append(notes, notTakenBack(err))
+		}
+	}
+
+	if len(notes) == 0 {
+		return errInterrupted
+	}
+
+	if len(r.tree.stray) > 0 {
+		notes = append(notes, "new files were moved to "+r.tree.strayDir)
+	}
+
+	return fmt.Errorf("%w; %s", errInterrupted, strings.Join(notes, "; "))
+}
+
+// fail ends the call with a failed entry.
+func (r *mergeRun) fail(res *MergedEntry, err error) {
+	res.Status, r.result.Status = statusFailed, statusFailed
+	r.note("%s", oneLine(fmt.Sprintf("task %d: %s", res.ID, gitMessage(err)), maxMessage))
+}
+
+// note adds to the detail.
+func (r *mergeRun) note(format string, args ...any) {
+	if r.result.Detail != "" {
+		r.result.Detail += "; "
+	}
+
+	r.result.Detail += fmt.Sprintf(format, args...)
+}
+
+// gitMessage is the message of a failed git call on one line.
+func gitMessage(err error) string {
+	return strings.TrimSuffix(oneLine(err.Error(), maxMessage), ":")
+}
