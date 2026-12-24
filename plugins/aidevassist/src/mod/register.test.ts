@@ -5,10 +5,10 @@ import { EXPLORE_HINT } from "./search.ts";
 const INSTALL = "Install or update it: https://github.com/kwitsch/aidevassist#install";
 const ok = (stdout: string, exitCode = 0, stderr = "") => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } });
 
-const startable = (on: On, version = "dev") => {
+const startable = (on: On) => {
   on("session.start", async (_$, e) => ({ cwd: e.cwd }));
   on("env.get", () => ({ value: "/home/u" }));
-  on("process.run", () => ok(JSON.stringify({ version })));
+  on("process.run", () => ok("{\"version\":\"dev\"}"));
 };
 
 type Reply = ReturnType<typeof ok> | { deny: string };
@@ -88,7 +88,7 @@ test("a session with an old binary starts and shows a hint", async ($, on) => {
 
   expect(await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true })).toEqual({ cwd: "/proj" });
   expect(runs).toEqual([["/home/u/.local/bin/aidevassist", "version", "--json"]]);
-  expect(toasts).toEqual([`the binary is 0.0.1, the plugin needs 0.2.0 or newer. ${INSTALL}`]);
+  expect(toasts).toEqual([`the binary is 0.0.1, the plugin needs 0.3.0 or newer. ${INSTALL}`]);
 });
 
 test("a session without the binary starts and shows a hint", async ($, on) => {
@@ -307,25 +307,3 @@ test("the commit check fails open when the result cannot be read", CHECKED, asyn
   expect(runs).toEqual([]);
   expect(logs).toEqual(["debug: commit check skipped: the result of the command could not be read"]);
 });
-
-const OLD_BINARY = [
-  { name: "a 0.2.0 binary is too old when the commit check is on", options: CHECKED, expected: [`the binary is 0.2.0, the plugin needs 0.3.0 or newer. ${INSTALL}`] },
-  { name: "a 0.2.0 binary is new enough without the commit check", options: {}, expected: [] },
-];
-
-for (const { name, options, expected } of OLD_BINARY) {
-  test(name, options, async ($, on) => {
-    const toasts: Array<string> = [];
-
-    startable(on, "0.2.0");
-    on("ui.toast", (_$, e) => {
-      toasts.push(e.text);
-
-      return { value: undefined };
-    });
-
-    await $.session.start({ cwd: "/proj", surface: "terminal", isInteractive: true });
-
-    expect(toasts).toEqual(expected);
-  });
-}
