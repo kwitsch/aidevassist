@@ -292,6 +292,8 @@ What the daemon cannot enforce:
 - A file whose content was copied or renamed to an unlisted path is C1.
 - A planned lens can carry a name that also occurs in a C2 file, and so reach a remote `decide.url`.
 
+Checked with Claude Code 2.1.357 on 2026-12-24, with the command line the daemon builds and one file per case: `Read` refused every C3 file. `Grep` returned no line of a C3 file. `Glob` did not list C3 files. Without the flag, the same questions returned the content.
+
 ## Generative loops and egress
 
 The generative tools `summarize`, `draft` (see [Summarize and draft](#summarize-and-draft)) and `run_task` (see [Run task](#run-task)) run through a loop that picks the backend per call, and an egress gate checks every call to a recipient other than this machine and Claude. Ensemble review is not there yet. The judge of an external answer sends the instructions and the answer to `decide.url`, or to a `claude -p` child with `decide.backend = "claude_p"` (and as its fallback), never file content; a request to a remote `decide.url` has a check of its own, see [Decision requests](#decision-requests).
