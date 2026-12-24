@@ -89,6 +89,9 @@ type Params struct {
 	DecideChild bool
 	// Planned is true when the daemon chose the lenses of the call; the relevance filter is then skipped.
 	Planned bool
+	// Focus holds the files (relative to Root, cleaned) that the outline lenses of a planned call
+	// name; a text search then leaves out tests of other files. Empty: nothing is left out.
+	Focus map[string]bool
 	// Classes are the data classes of the call.
 	Classes dataclass.Rules
 	// RemoteJudge is true when Judge runs on another machine: hits in C2 files are not sent there.
@@ -115,7 +118,7 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, St
 	start := time.Now()
 	res = e.refine(ctx, p, l, res, &stats)
 
-	res.Evidence = append(res.Evidence, companions(p.Root, textHits(res.Evidence))...)
+	res.Evidence = append(res.Evidence, companions(p.Root, p.Focus, textHits(res.Evidence))...)
 
 	res.Ms += time.Since(start).Milliseconds()
 
@@ -213,7 +216,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 
 	res.Backends = append(res.Backends, backendRG)
 
-	dropped := 0
+	dropped, unfocused := 0, 0
 
 	var secret hidden
 
@@ -228,6 +231,12 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 
 		// The search leaves C3 files out already; this is the second check.
 		if secret.drop(p, h.Path) {
+			continue
+		}
+
+		if testOutside(p.Focus, h.Path) {
+			unfocused++
+
 			continue
 		}
 
@@ -246,7 +255,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		res.Evidence = append(res.Evidence, ev)
 	}
 
-	res.Total = out.Total - dropped - secret.n
+	res.Total = out.Total - dropped - secret.n - unfocused
 	res.Truncated = out.Truncated || len(selected) < len(hits)
 
 	if dropped > 0 {
@@ -257,10 +266,14 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		res.Gaps = append(res.Gaps, clip(gap))
 	}
 
+	if gap := unfocusedGap(unfocused); gap != "" {
+		res.Gaps = append(res.Gaps, clip(gap))
+	}
+
 	switch {
 	case len(res.Evidence) > 0:
 		res.Status = api.LensResolved
-	case dropped == 0 && secret.n == 0:
+	case dropped == 0 && secret.n == 0 && unfocused == 0:
 		res.Gaps = append(res.Gaps, "no match")
 	}
 

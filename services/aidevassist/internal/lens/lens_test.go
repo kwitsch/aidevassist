@@ -165,6 +165,70 @@ func TestHitsOutsideTheRootAreDroppedAndCounted(t *testing.T) {
 	}
 }
 
+// In a planned call the hits in tests of files outside the focus make room for other hits; without a
+// focus nothing is left out.
+func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
+	const (
+		one = "1 hit in tests of files the plan does not outline is left out"
+		two = "2 hits in tests of files the plan does not outline are left out"
+	)
+
+	mixed := []string{"a.go", "a_test.go", "b.go", "b_test.go", "docs/x.md"}
+
+	cases := []struct {
+		name   string
+		hits   []string
+		focus  []string
+		limit  int
+		want   []string
+		total  int
+		status api.LensStatus
+		gaps   []string
+	}{
+		{"sibling test stays", mixed, []string{"a.go"}, 8, []string{"a.go", "a_test.go", "b.go", "docs/x.md"}, 4, api.LensResolved, []string{one}},
+		{"no focus", mixed, nil, 8, mixed, 5, api.LensResolved, []string{}},
+		{"only other tests", []string{"b_test.go", "c.test.ts"}, []string{"a.go"}, 8, []string{}, 0, api.LensUnresolved, []string{two}},
+		{"no hit at all", nil, []string{"a.go"}, 8, []string{}, 0, api.LensUnresolved, []string{"no match"}},
+		{"the focus names a test", []string{"b_test.go", "c_test.go"}, []string{"b_test.go"}, 8, []string{"b_test.go"}, 1, api.LensResolved, []string{one}},
+		{"rule before limit", []string{"x_test.go", "y.go", "z.go"}, []string{"a.go"}, 2, []string{"y.go", "z.go"}, 2, api.LensResolved, []string{one}},
+		{"documents are no tests", []string{"api.spec.md", "test_plan.md"}, []string{"a.go"}, 8, []string{"api.spec.md", "test_plan.md"}, 2, api.LensResolved, []string{}},
+	}
+
+	for _, kind := range []api.Kind{api.KindSymbol, api.KindText} {
+		for _, c := range cases {
+			t.Run(string(kind)+" "+c.name, func(t *testing.T) {
+				res := rg.Result{Total: len(c.hits)}
+				for _, h := range c.hits {
+					res.Hits = append(res.Hits, rg.Hit{Path: h, Line: 1})
+				}
+
+				p := params
+				p.Root, p.EvidenceLimit, p.Planned, p.Focus = t.TempDir(), c.limit, true, map[string]bool{}
+				touch(t, p.Root, "a.go", "b.go")
+
+				// A companion must not bring back a test that the rule left out.
+				if len(c.focus) > 0 {
+					touch(t, p.Root, "b_test.go")
+				}
+
+				for _, f := range c.focus {
+					p.Focus[f] = true
+				}
+
+				got, _ := newEnv(&fakeSearch{res: res}, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: kind, Query: "q"})
+
+				if !reflect.DeepEqual(paths(got.Evidence), c.want) || got.Total != c.total || got.Status != c.status || got.Truncated {
+					t.Errorf("evidence %v total %d status %s truncated %v, want %v %d %s", paths(got.Evidence), got.Total, got.Status, got.Truncated, c.want, c.total, c.status)
+				}
+
+				if !reflect.DeepEqual(got.Gaps, c.gaps) {
+					t.Errorf("gaps = %v, want %v", got.Gaps, c.gaps)
+				}
+			})
+		}
+	}
+}
+
 func TestWaitingForASlotCountsAgainstTheTimeout(t *testing.T) {
 	f := &fakeSearch{}
 	env := newEnv(f, 1)

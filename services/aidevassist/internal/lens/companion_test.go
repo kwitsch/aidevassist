@@ -2,6 +2,7 @@ package lens
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -41,7 +42,7 @@ func TestCompanionsFollowSourceHits(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "pkg/src/a.ts", "pkg/src/a.test.ts", "pkg/package.json", "pkg/CLAUDE.md", "pkg/README.md", "package.json")
 
-	got := companions(root, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "rg"}})
+	got := companions(root, nil, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "rg"}})
 
 	want := []string{"pkg/src/a.test.ts"}
 	if !reflect.DeepEqual(paths(got), want) {
@@ -58,7 +59,7 @@ func TestCompanionsAreSiblingTestsOnly(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "internal/x/x.go", "internal/x/x_test.go", "go.mod", "AGENTS.md")
 
-	got := paths(companions(root, []api.Evidence{{Path: "internal/x/x.go"}}))
+	got := paths(companions(root, nil, []api.Evidence{{Path: "internal/x/x.go"}}))
 	if want := []string{"internal/x/x_test.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("companions = %v, want %v", got, want)
 	}
@@ -71,9 +72,32 @@ func TestCompanionsForGoAndSkipping(t *testing.T) {
 	// x.go and y.go; the test file itself is not a source, an existing hit is not repeated.
 	hits := []api.Evidence{{Path: "internal/x/x.go"}, {Path: "internal/x/x_test.go"}, {Path: "internal/x/y.go"}}
 
-	got := paths(companions(root, hits))
+	got := paths(companions(root, nil, hits))
 	if want := []string{}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("companions = %v, want %v", got, want)
+	}
+}
+
+// With a focus only its files bring their test, also when many other files come first.
+func TestCompanionsStayInTheFocus(t *testing.T) {
+	root := t.TempDir()
+	touch(t, root, "a.go", "a_test.go", "b.go", "b_test.go", "z.go", "z_test.go")
+
+	hits := []api.Evidence{{Path: "a.go"}, {Path: "b.go"}}
+	for i := range maxCompanionSources {
+		hits = append(hits, api.Evidence{Path: fmt.Sprintf("m%d.go", i)})
+	}
+
+	hits = append(hits, api.Evidence{Path: "z.go"})
+
+	got := paths(companions(root, map[string]bool{"a.go": true, "z.go": true}, hits))
+	if want := []string{"a_test.go", "z_test.go"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("with a focus: companions = %v, want %v", got, want)
+	}
+
+	got = paths(companions(root, nil, hits[:2]))
+	if want := []string{"a_test.go", "b_test.go"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("without a focus: companions = %v, want %v", got, want)
 	}
 }
 
@@ -86,7 +110,7 @@ func TestCompanionsIgnoreSymlinksAndEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := companions(root, []api.Evidence{{Path: "p/a.ts"}, {Path: "../escape.ts"}}); len(got) != 0 {
+	if got := companions(root, nil, []api.Evidence{{Path: "p/a.ts"}, {Path: "../escape.ts"}}); len(got) != 0 {
 		t.Fatalf("companions = %v", got)
 	}
 }
@@ -102,7 +126,7 @@ func TestCompanionsAreCapped(t *testing.T) {
 		evs = append(evs, api.Evidence{Path: "s/" + n + ".ts"})
 	}
 
-	if got := companions(root, evs); len(got) != maxCompanions {
+	if got := companions(root, nil, evs); len(got) != maxCompanions {
 		t.Fatalf("got %d companions, want %d", len(got), maxCompanions)
 	}
 }

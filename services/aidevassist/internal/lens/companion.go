@@ -19,8 +19,9 @@ const (
 
 // companions returns the sibling test of each source file of the evidence: a change to a source
 // file usually touches its test, and a text search does not find it by name. Manifests and agent
-// documents are not companions. Existing evidence is not repeated.
-func companions(root string, evs []api.Evidence) []api.Evidence {
+// documents are not companions. Existing evidence is not repeated. With a focus only its files bring
+// their test.
+func companions(root string, focus map[string]bool, evs []api.Evidence) []api.Evidence {
 	have := map[string]bool{}
 	sources := []string{}
 
@@ -28,7 +29,7 @@ func companions(root string, evs []api.Evidence) []api.Evidence {
 		if !have[ev.Path] {
 			have[ev.Path] = true
 
-			if len(sources) < maxCompanionSources && filepath.IsLocal(ev.Path) {
+			if len(sources) < maxCompanionSources && filepath.IsLocal(ev.Path) && (len(focus) == 0 || focus[ev.Path]) {
 				sources = append(sources, ev.Path)
 			}
 		}
