@@ -125,7 +125,7 @@ Claude Code session A          Claude Code session B          shell / hooks
 
 Principles (in addition to Spec v1 §4):
 
-- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|unset|show`, `trust`, `cli health|explore|measure`, `flow plan_load`, `flow verify`, `flow ci`, `flow merge`, `doctor`. `mcp` is in the repository.
+- One binary. Subcommands in the repository: `version`, `daemon`, `config check|set|unset|show|edit`, `trust`, `cli health|explore|measure`, `flow plan_load`, `flow verify`, `flow ci`, `flow merge`, `doctor`. `mcp` is in the repository.
 - Wrapper and daemon come from the same binary; the wrapper of a running session can be older after an update (§7.3).
 - The daemon enforces the scope; the wrapper does not filter afterwards. It only reports the session's directories.
 - The daemon starts with the environment of the systemd unit, never with that of a session.
@@ -606,8 +606,8 @@ gitleaks = "gitleaks"
 | Required keys                              | `decide.url` (while `decide.backend` = `typesafe`), `llm.url` (while `loop.backend` = `external`, or `advise.backend` = `external` while `advise.mode` is not `off`), `embed.url` (while `explore.plan.mode` = `local`); `config check` lists missing ones, and invalid or unknown keys (exit 3)                   |
 | Settable from `.aidevassist.toml`          | `explore.tokens_per_lens`, `explore.evidence_per_lens`, `explore.timeout_ms` (clamped to min/max), `explore.concept.mode`, `explore.plan.mode` (`local` only with trust)                                                                                                                                           |
 | Read                                       | at start and on `systemctl --user reload aidevassist.service`                                                                                                                                                                                                                                                      |
-| Written                                    | `aidevassist config set <key> <value>`, removed with `aidevassist config unset <key>`; the file is rewritten and comments are lost                                                                                                                                                                                 |
-| Shown                                      | `aidevassist config show [--project <dir>] [--json]`                                                                                                                                                                                                                                                               |
+| Written                                    | `aidevassist config set <key> <value>` or, in a terminal, `aidevassist config edit`; removed with `aidevassist config unset <key>`; the file is rewritten and comments are lost                                                                                                                                    |
+| Shown                                      | `aidevassist config show [--project <dir>] [--format table\|tsv\|json]`                                                                                                                                                                                                                                            |
 
 Of these keys `explore` currently uses `explore.max_lenses`, `explore.bin.git`, `explore.bin.rg`, `explore.limits.*`, `explore.lsp.*`, `explore.bin.npx`, `explore.bin.node`, `explore.bin.go`, `explore.evidence_per_lens` and `explore.timeout_ms`.
 
