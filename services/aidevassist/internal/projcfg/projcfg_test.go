@@ -133,7 +133,7 @@ func TestProjectFileIsRejectedAsAWhole(t *testing.T) {
 		"unknown key":       {"[loop]\nbackends = \"external\"\n", "loop.backends: unknown key"},
 		"bad value":         {"[loop]\nbackend = \"cloud\"\n", "loop.backend"},
 		"wrong type":        {"[explore]\ntokens_per_lens = \"many\"\n", "explore.tokens_per_lens"},
-		"syntax":            {"[loop\n", "toml"},
+		"syntax":            {"[loop\n", "invalid TOML syntax"},
 	}
 
 	for name, c := range cases {
@@ -148,6 +148,22 @@ func TestProjectFileIsRejectedAsAWhole(t *testing.T) {
 				t.Errorf("err = %v, want a config error containing %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestProjectFileSyntaxErrorDoesNotQuoteTheFile(t *testing.T) {
+	dir := repo(t, "[loop]\nbackend = FAKE-MARKER\n")
+
+	_, err := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, dir)
+
+	var cfgErr *Error
+	if !errors.As(err, &cfgErr) || !strings.HasSuffix(err.Error(), "invalid TOML syntax at line 2 (key loop.backend)") {
+		t.Fatalf("err = %v, want a config error that names line and key", err)
+	}
+
+	// The parser quotes only the letters up to the hyphen, so one half counts as a leak too.
+	if strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), "MARKER") {
+		t.Errorf("the error quotes the file: %v", err)
 	}
 }
 
