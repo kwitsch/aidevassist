@@ -399,6 +399,8 @@ func TestTheFileChangedOnDisk(t *testing.T) {
 		"the reason of a key":       {"[explore]\nmax_lenses = 99\n", "[explore]\nmax_lenses = 98\n", "explore.max_lenses", []string{"enter"}, []string{"enter"}},
 		"an unknown key":            {"[nope]\nx = 1\n", "[decide]\nmodel = \"m\"\n", "nope.x", nil, []string{"d"}},
 		"a key under data_classes":  {"[data_classes]\nc2 = [\"a\"]\n", "[data_classes]\nc2 = [\"a\", \"b\"]\n", "data_classes.c2", []string{"d"}, []string{"y"}},
+		"a new unknown key below":   {"[data_classes]\nc2 = [\"a\"]\n", "[data_classes]\nc2 = [\"a\"]\n\"c2.x\" = 1\n", "data_classes.c2", []string{"enter", ",b"}, []string{"enter"}},
+		"a new unknown key at y":    {"[data_classes]\nc2 = [\"a\"]\n", "[data_classes]\nc2 = [\"a\"]\n\"c2.x\" = 1\n", "data_classes.c2", []string{"d"}, []string{"y"}},
 		"an unknown key with a tab": {"\"a\\tb\" = 1\n", "\n", `"a\tb"`, nil, []string{"d"}},
 	}
 
@@ -502,4 +504,25 @@ func TestTheMinimumSizeShowsTheActiveControl(t *testing.T) {
 	// A window that shrinks while the input is open.
 	wide := send(t, resize(t, goTo(t, m, "decide.model"), 120, 30), "enter", strings.Repeat("y", 90))
 	resize(t, wide, 40, 10)
+}
+
+func TestEscAfterAMoveOrToggleKeepsTheFile(t *testing.T) {
+	const file = "[advise]\nmode = \"brief\"\n"
+
+	cases := map[string]struct {
+		key  string
+		keys []string
+	}{
+		"a choice list": {"advise.mode", []string{"enter", "down", "esc"}},
+		"a checklist":   {"loop.project_may_set", []string{"enter", "space", "down", "space", "esc"}},
+	}
+
+	for name, c := range cases {
+		m, path := open(t, file)
+		m = send(t, goTo(t, m, c.key), c.keys...)
+
+		if m.mode != modeList || m.Changed() || read(t, path) != file {
+			t.Errorf("%s: mode %d, changed %v, file %q", name, m.mode, m.Changed(), read(t, path))
+		}
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -44,6 +45,7 @@ func key(name string) tea.KeyPressMsg {
 	codes := map[string]rune{
 		"enter": tea.KeyEnter, "esc": tea.KeyEscape, "up": tea.KeyUp, "down": tea.KeyDown,
 		"pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "home": tea.KeyHome, "end": tea.KeyEnd,
+		"left": tea.KeyLeft,
 	}
 
 	if code, ok := codes[name]; ok {
@@ -90,7 +92,7 @@ func resize(t *testing.T, m Model, width, height int) Model {
 	return m
 }
 
-// fits checks what holds for every view: the size, the alternate screen and no escape sequence.
+// fits checks what holds for every view: the size, the alternate screen and no control character but the line break.
 func fits(t *testing.T, m Model) {
 	t.Helper()
 
@@ -99,8 +101,8 @@ func fits(t *testing.T, m Model) {
 		t.Fatal("the view does not use the alternate screen")
 	}
 
-	if strings.Contains(v.Content, "\x1b") {
-		t.Fatalf("the view holds an escape sequence: %q", v.Content)
+	if strings.ContainsFunc(v.Content, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }) {
+		t.Fatalf("the view holds a control character: %q", v.Content)
 	}
 
 	lines := strings.Split(v.Content, "\n")
@@ -377,6 +379,71 @@ func TestShorten(t *testing.T) {
 	}{{10, "0123456789"}, {9, "0123…6789"}, {4, "01…9"}, {1, "…"}} {
 		if got := shorten("0123456789", within(c.width)); got != c.want {
 			t.Errorf("width %d: %q, want %q", c.width, got, c.want)
+		}
+	}
+}
+
+func TestControlCharactersOfTheFileAreNotShown(t *testing.T) {
+	m, _ := open(t, "[decide]\nmodel = \"a\\u001bb\"\n[data_classes]\nc2 = [\"p\\u001bq\"]\nc3 = [\"mine\"]\n\"c3.x\\u001by\" = 1\n[nope]\n\"k\\u001bl\" = 1\n")
+
+	for _, size := range [][2]int{{80, 24}, {40, 10}} {
+		walk := resize(t, m, size[0], size[1])
+
+		// send checks every view on the way.
+		for range walk.rows {
+			walk = send(t, walk, "down")
+		}
+
+		for _, r := range walk.rows {
+			send(t, goTo(t, walk, r.name), "enter")
+		}
+
+		for name, keys := range map[string][]string{
+			"data_classes.c2": {"d"}, "data_classes.c3": {"d"},
+		} {
+			asked := send(t, goTo(t, walk, name), keys...)
+			if asked.mode != modeConfirm {
+				t.Errorf("%s: mode %d", name, asked.mode)
+			}
+		}
+
+		says(t, send(t, goTo(t, walk, "data_classes.c3"), "d"), `x\x1by`)
+	}
+}
+
+// Wide characters typed in the middle of a long text widen the part the field shows, which keeps
+// its bounds because the cursor stays inside: the field has to scroll again.
+func TestWideCharactersKeepTheCursorVisible(t *testing.T) {
+	m, _ := open(t, "")
+	m = resize(t, goTo(t, m, "decide.model"), 40, 10)
+	m = send(t, m, "enter", "ctrl+u", strings.Repeat("a", 60)+"end")
+
+	for range 10 {
+		m = send(t, m, "left")
+	}
+
+	for range 30 {
+		m = send(t, m, "界")
+
+		v := m.View()
+
+		var line string
+		for l := range strings.SplitSeq(v.Content, "\n") {
+			if strings.HasPrefix(l, "> ") && strings.Contains(l, "界") {
+				line = l
+			}
+		}
+
+		if line == "" || strings.HasSuffix(line, "…") {
+			t.Fatalf("the input line is cut: %q", v.Content)
+		}
+
+		if v.Cursor == nil || v.Cursor.X >= 40 {
+			t.Fatalf("cursor = %+v", v.Cursor)
+		}
+
+		if before := ansi.Truncate(line, v.Cursor.X, ""); !strings.HasSuffix(before, "界") {
+			t.Fatalf("the cursor at %d is not behind the typed character: %q", v.Cursor.X, line)
 		}
 	}
 }

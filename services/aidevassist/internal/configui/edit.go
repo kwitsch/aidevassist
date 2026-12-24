@@ -1,7 +1,6 @@
 package configui
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -116,7 +115,8 @@ func (m Model) enterText() Model {
 		return m.toList("")
 	}
 
-	v, err := parse(r.key, text)
+	// The check of config.Set, before a question is asked or the file is touched.
+	v, err := config.CheckValue(r.key, text)
 	if err != nil {
 		m.refusal = safe(err.Error())
 
@@ -124,24 +124,6 @@ func (m Model) enterText() Model {
 	}
 
 	return m.submit(change{row: r, text: text, value: v})
-}
-
-// parse is the check of config.Set, with its error, before a question is asked or the file is touched.
-func parse(k config.Key, text string) (any, error) {
-	v, err := config.ParseValue(k, text)
-	if err == nil {
-		v, err = config.Coerce(k, v)
-	}
-
-	if err == nil {
-		err = config.InRange(k, v)
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", k.Name, err)
-	}
-
-	return v, nil
 }
 
 func (m Model) pressOptions(name string) Model {
@@ -217,7 +199,8 @@ func (m Model) submit(c change) Model {
 	return m
 }
 
-// apply writes a change unless the file no longer holds the key as the view showed it.
+// apply writes a change unless the file no longer holds the key as the view showed it, or the change
+// now needs another question.
 func (m Model) apply(c change) Model {
 	rows, err := load(m.path)
 	if err != nil {
@@ -225,7 +208,7 @@ func (m Model) apply(c change) Model {
 	}
 
 	i := slices.IndexFunc(rows, func(r row) bool { return r.name == c.row.name })
-	if i < 0 || !c.row.same(rows[i]) {
+	if i < 0 || !c.row.same(rows[i]) || !reflect.DeepEqual(m.question(c), Model{rows: rows}.question(c)) {
 		return m.refresh(rows).toList("changed on disk")
 	}
 

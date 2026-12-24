@@ -1038,3 +1038,24 @@ func TestLocalPlanModeIsExternal(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckValue(t *testing.T) {
+	k, ok := Lookup("explore.max_lenses")
+	if !ok {
+		t.Fatal("no key")
+	}
+
+	if v, err := CheckValue(k, "7"); err != nil || v != int64(7) {
+		t.Errorf("7 = %v, %v", v, err)
+	}
+
+	for value, want := range map[string]string{
+		"99":   "explore.max_lenses: 99 is outside 1..12",
+		"many": "explore.max_lenses: expected an integer",
+	} {
+		v, err := CheckValue(k, value)
+		if v != nil || err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s = %v, %v, want %q", value, v, err, want)
+		}
+	}
+}

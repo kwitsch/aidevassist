@@ -246,3 +246,46 @@ func TestConfigEditExitHints(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigEditHintsAfterAViewThatFails(t *testing.T) {
+	writeConfig(t, home(t), "")
+	withTerminal(t, terminalState{stdin: true, stdout: true, width: 80})
+	withEditor(t, errors.New("terminal gone"), toggle("egress.gitleaks")...)
+
+	code, stdout, stderr := exec1(t, "config", "edit")
+	if code != exitFailure || stdout != "Apply with: systemctl --user try-restart aidevassist.service\n" || stderr != "aidevassist config edit: terminal gone\n" {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestLastView(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	opened, err := configui.NewModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var changed tea.Model = opened
+	for _, msg := range toggle("advise.subagents") {
+		changed, _ = changed.Update(msg)
+	}
+
+	gone := errors.New("terminal gone")
+
+	if view, err := lastView(opened, changed, gone); !errors.Is(err, gone) || !view.Changed() {
+		t.Errorf("with an error: Changed() %v, %v", view.Changed(), err)
+	}
+
+	if view, err := lastView(opened, changed, nil); err != nil || !view.Changed() {
+		t.Errorf("without an error: Changed() %v, %v", view.Changed(), err)
+	}
+
+	if _, err := lastView(opened, nil, gone); !errors.Is(err, gone) {
+		t.Errorf("no model: %v", err)
+	}
+
+	if _, err := lastView(opened, nil, nil); err == nil {
+		t.Error("no model and no error passes")
+	}
+}

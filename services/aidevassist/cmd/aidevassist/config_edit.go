@@ -40,16 +40,23 @@ var terminal = func() terminalState {
 // runEditor shows the view until the user leaves it and returns its last state. Tests replace it.
 var runEditor = func(m configui.Model) (configui.Model, error) {
 	last, err := tea.NewProgram(m).Run()
-	if err != nil {
-		return m, err
-	}
 
+	return lastView(m, last, err)
+}
+
+// lastView returns the view the program ended with, also next to an error: it knows what was
+// written. Without one it returns the opened view.
+func lastView(opened configui.Model, last tea.Model, err error) (configui.Model, error) {
 	view, ok := last.(configui.Model)
-	if !ok {
-		return m, fmt.Errorf("unexpected view %T", last)
+	if ok {
+		return view, err
 	}
 
-	return view, nil
+	if err == nil {
+		err = fmt.Errorf("unexpected view %T", last)
+	}
+
+	return opened, err
 }
 
 // runConfigEdit edits the daemon configuration in the terminal. It never touches the daemon: it
@@ -78,12 +85,21 @@ func runConfigEdit(args []string, stdout, stderr io.Writer) int {
 	}
 
 	closed, err := runEditor(opened)
+
+	// What was written stays written when the view fails.
+	printApplyHints(stdout, opened, closed)
+
 	if err != nil {
 		return fail(stderr, "config edit", err)
 	}
 
+	return 0
+}
+
+// printApplyHints names the commands that apply what the view has written.
+func printApplyHints(stdout io.Writer, opened, closed configui.Model) {
 	if !closed.Changed() {
-		return 0
+		return
 	}
 
 	fmt.Fprintln(stdout, "Apply with: systemctl --user try-restart aidevassist.service")
@@ -96,6 +112,4 @@ func runConfigEdit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "systemctl --user reset-failed aidevassist.service aidevassist.socket")
 		fmt.Fprintln(stdout, "systemctl --user start aidevassist.socket")
 	}
-
-	return 0
 }
