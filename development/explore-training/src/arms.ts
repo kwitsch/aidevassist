@@ -3,8 +3,8 @@ import { askClaude, askExternal } from "./models.ts";
 import type { Answer } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
 import { reference } from "./reference.ts";
-import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Case, Exploration, Found, Lens, Truth, Usage } from "./types.ts";
+import { addUsage, NO_USAGE, NOTHING } from "./types.ts";
+import type { Case, Exploration, Found, Lens, Truth } from "./types.ts";
 import type { Daemon } from "./workspace.ts";
 
 /** What training changes: the planner prompt, the models' effort, the budget of the call and daemon settings. */
@@ -49,12 +49,6 @@ const explore = async ({ daemon, cwd, task, candidate }: Context, lenses: Array<
   lenses,
 });
 
-const add = (a: Usage, b: Usage): Usage => ({
-  claudeTokens: a.claudeTokens + b.claudeTokens,
-  costUsd: a.costUsd + b.costUsd,
-  externalTokens: a.externalTokens + b.externalTokens,
-});
-
 const merge = (a: Found, b: Found): Found => ({
   files: [...new Set([...a.files, ...b.files])],
   locations: [...a.locations, ...b.locations],
@@ -89,7 +83,7 @@ export const planned = (ask: (context: Context, prompt: string) => Promise<Answe
 
   const second = await plan(candidate.followUp, { FOUND: outlineOf(result.found) });
 
-  const usage = add(result.usage, second.usage);
+  const usage = addUsage(result.usage, second.usage);
 
   try {
     const more = await explore(context, parsePlan(second.text, candidate.maxLenses));

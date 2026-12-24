@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Usage } from "./types.ts";
 
@@ -112,12 +113,6 @@ interface ChatAnswer {
 
 const RETRIES = [2000, 10_000];
 const TRANSIENT = new Set([429, 502, 503, 504]);
-
-const sleep = async (ms: number): Promise<void> => {
-  await new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-};
 
 const required = (name: string): string => {
   const value = process.env[name];

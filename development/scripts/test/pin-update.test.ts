@@ -45,6 +45,8 @@ const GITLEAKS_DIR = "https://github.com/gitleaks/gitleaks/releases/download/v8.
 const RG_AMD64 = `${RG_DIR}/ripgrep-10.0.0-x86_64-unknown-linux-musl.tar.gz`;
 const RG_ARM64_FILE = "ripgrep-10.0.0-aarch64-unknown-linux-gnu.tar.gz";
 const RG_ARM64 = `${RG_DIR}/${RG_ARM64_FILE}`;
+const CBM_AMD64 = `${CBM_DIR}/codebase-memory-mcp-linux-amd64-portable.tar.gz`;
+const CBM_ARM64 = `${CBM_DIR}/codebase-memory-mcp-linux-arm64-portable.tar.gz`;
 
 const rgAt = (version: string) => setPin(real, "RG_VERSION", version);
 const nodeAt = (version: string) => setPin(real, "NODE_VERSION", version);
@@ -84,8 +86,8 @@ const UPDATED = [
     run: cbm,
     line: "0.9.0 0.10.0 https://github.com/DeusData/codebase-memory-mcp/releases/tag/v0.10.0\n",
     version: "0.10.0",
-    amd64: `${CBM_DIR}/codebase-memory-mcp-linux-amd64-portable.tar.gz`,
-    arm64: `${CBM_DIR}/codebase-memory-mcp-linux-arm64-portable.tar.gz`,
+    amd64: CBM_AMD64,
+    arm64: CBM_ARM64,
     sums: [`${CBM_DIR}/checksums.txt`, `${CBM_DIR}/checksums.txt`],
     first: [],
     gh: [releasesCall("DeusData/codebase-memory-mcp")],
@@ -204,6 +206,6 @@ test("the updates of two neighbouring tools merge without a conflict", () => {
 
   assert.equal(
     merged.stdout,
-    withPins(withPins(real, "RG", "10.0.0", RG_AMD64, RG_ARM64), "CBM", "0.10.0", `${CBM_DIR}/codebase-memory-mcp-linux-amd64-portable.tar.gz`, `${CBM_DIR}/codebase-memory-mcp-linux-arm64-portable.tar.gz`),
+    withPins(withPins(real, "RG", "10.0.0", RG_AMD64, RG_ARM64), "CBM", "0.10.0", CBM_AMD64, CBM_ARM64),
   );
 });

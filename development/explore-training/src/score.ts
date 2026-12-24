@@ -21,8 +21,7 @@ const hits = (found: Found, target: Target): boolean =>
  * documents, because naming the same documents for every task would raise it without any insight.
  * An exploration without a file scores 0. A change without a known declaration is scored by files.
  */
-export const score = (truth: Truth, result: Exploration): Score => {
-  const { found } = result;
+export const score = (truth: Truth, { found }: Pick<Exploration, "found">): Score => {
   const changed = new Set([...truth.core, ...truth.companion]);
   const files = [...new Set(found.files)];
   const correct = files.filter((path) => changed.has(path));

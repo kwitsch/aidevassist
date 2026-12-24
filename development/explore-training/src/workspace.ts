@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { fromExplore } from "./extract.ts";
 import { baseUrl, run } from "./models.ts";
@@ -68,9 +69,7 @@ export class Daemon {
     const child = spawn(bin, ["daemon", "--foreground", "--socket", socket], { env, stdio: "ignore" });
 
     for (let attempt = 0; attempt < START_TRIES; attempt += 1) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
+      await sleep(100);
 
       if (child.exitCode !== null) {
         throw new Error(`the daemon ended with ${child.exitCode}`);

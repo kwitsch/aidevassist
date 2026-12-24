@@ -131,8 +131,8 @@ const forkClosed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSE
 const closed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSED")] });
 const afterClosed = project().run({ releases: [release("10.1.0"), ...RELEASES], prs: [pull(BRANCH, "CLOSED")] });
 
-const closedAfterUpdate = project().run({ releases: RELEASES, prs: [pull(OLDER, "CLOSED", false, "Installer: update the rg pin to 10.0.0")] });
-const merged = project().run({ releases: RELEASES, prs: [pull(OLDER, "MERGED", false, "Installer: update the rg pin to 10.0.0")] });
+const closedAfterUpdate = project().run({ releases: RELEASES, prs: [pull(OLDER, "CLOSED", false, TITLE)] });
+const merged = project().run({ releases: RELEASES, prs: [pull(OLDER, "MERGED", false, TITLE)] });
 
 const interruptedProject = project();
 

@@ -55,7 +55,7 @@ const measure = async (arm: string, context: Context): Promise<Row> => {
     caseId: context.task.id,
     split: context.task.split,
     run: context.run,
-    score: score(context.truth, { ...result, ms: 0 }),
+    score: score(context.truth, result),
     usage: result.usage,
     ms: Date.now() - start,
     files: result.found.files.toSorted(),

@@ -262,10 +262,12 @@ tool_source() {
   SRC_FILE=${SRC_URL##*/}
 }
 
+# state_dir: the directory of the installed-tools log and the restart marker (the daemon keeps its trust store, journal and log
+# there); follows XDG_STATE_HOME.
+state_dir() { printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/aidevassist"; }
+
 # tools_log: path of the installed-tools log (one "tool<TAB>version<TAB>path[,path...]" line per tool this script installed).
-tools_log() {
-  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/aidevassist/installed-tools.tsv"
-}
+tools_log() { printf '%s\n' "$(state_dir)/installed-tools.tsv"; }
 
 # log_entry <tool>: prints "version<TAB>paths" from the tool's line in the installed-tools log, or nothing.
 # A line without exactly three non-empty fields counts as absent; lines of other tools are ignored.
@@ -310,9 +312,10 @@ write_log_entry() {
 #   otherwise update (still usable, the pin has moved on), except codebase-memory-mcp, which must match its pin (outdated).
 #   Other tools are looked up in PATH; node must reach NODE_MIN_MAJOR, codebase-memory-mcp must report its pin.
 tool_state() {
-  local major entry path out logged=()
+  local major entry path out pin logged=()
   entry=""
-  if [ -n "$(pin_version "$1")" ]; then entry=$(log_entry "$1"); fi
+  pin=$(pin_version "$1")
+  if [ -n "$pin" ]; then entry=$(log_entry "$1"); fi
   if [ -n "$entry" ]; then
     IFS=, read -r -a logged <<<"${entry#*$'\t'}"
     for path in "${logged[@]}"; do
@@ -321,7 +324,7 @@ tool_state() {
         return
       fi
     done
-    if [ "${entry%%$'\t'*}" = "$(pin_version "$1")" ]; then
+    if [ "${entry%%$'\t'*}" = "$pin" ]; then
       echo ok
     elif [ "$1" = codebase-memory-mcp ]; then
       echo outdated
@@ -375,7 +378,7 @@ preflight() {
   if [ "$INSTALL_PLUGIN" = 1 ] && [ "$(tool_state claude)" != ok ]; then
     die "$EXIT_MISSING_TOOL" "Claude Code is not installed; install it first (https://claude.com/claude-code) or run with --no-plugin"
   fi
-  systemctl --user show-environment >/dev/null 2>&1 || die "$EXIT_MISSING_TOOL" "the systemd user manager is not reachable (systemctl --user)"
+  user_manager_reachable || die "$EXIT_MISSING_TOOL" "the systemd user manager is not reachable (systemctl --user)"
 }
 
 # tool_targets <tool>: the absolute paths the tool occupies once installed, one per line.
@@ -544,7 +547,7 @@ resolve_version() {
   else
     [[ $VERSION =~ $tag_re ]] || die "$EXIT_USAGE" "--version needs a release tag like v1.2.3 or latest, got '$VERSION'"
   fi
-  INSTALLED_VERSION=$(binary_version "$HOME/.local/bin/aidevassist")
+  INSTALLED_VERSION=$(binary_version "$(binary_path)")
   log "Release: aidevassist $VERSION${INSTALLED_VERSION:+ (installed: $INSTALLED_VERSION)}"
 }
 
@@ -750,11 +753,7 @@ install_tools() {
 }
 
 # restart_marker: path of the file that says a daemon restart is due. It lies next to the installed-tools log.
-restart_marker() {
-  local log
-  log=$(tools_log)
-  printf '%s\n' "${log%/*}/restart-pending"
-}
+restart_marker() { printf '%s\n' "$(state_dir)/restart-pending"; }
 
 # mark_restart: records that the running daemon has to be restarted. Called before each change that needs it, so that a run that stops
 # after the change leaves the restart to the next run (start_units removes the file). A failure ends the installation (exit 1).
@@ -802,7 +801,7 @@ user_systemctl() {
 # a file changed; start_units activates them after the configuration. The units line of the installed-tools log is written last and only
 # when its value changes.
 install_units() {
-  local dir unit verb changed=0 sums paths result=unchanged i=0
+  local dir unit verb changed=0 sums paths result=unchanged i=-1
   dir=$(units_dir)
   mkdir -p "$dir"
   for unit in aidevassist.socket aidevassist.service; do
@@ -814,7 +813,7 @@ install_units() {
     verb=installed
     if [ -e "$dir/$unit" ] || [ -L "$dir/$unit" ]; then verb=updated; fi
     # ask again only when the file changed since check_units approved it
-    if [ "$(unit_state "$dir/$unit")" != "${APPROVED_UNIT_STATE[i-1]:-}" ]; then check_unit "$unit" $((i - 1)); fi
+    if [ "$(unit_state "$dir/$unit")" != "${APPROVED_UNIT_STATE[i]:-}" ]; then check_unit "$unit" "$i"; fi
     cp "$DL_DIR/release/units/$unit" "$dir/.$unit.new"
     mark_restart
     mv -fT "$dir/.$unit.new" "$dir/$unit"
@@ -855,8 +854,8 @@ start_units() {
 # config_snapshot: prints the full `config show` output (key TAB value TAB source TAB class TAB note per line); a failure ends the
 # installation, the message of the binary stays on the terminal.
 config_snapshot() {
-  local bin="$HOME/.local/bin/aidevassist" out
-  out=$("$bin" config show </dev/null) || die "$EXIT_FAILED" "aidevassist config show failed (see the message above)"
+  local out
+  out=$("$(binary_path)" config show </dev/null) || die "$EXIT_FAILED" "aidevassist config show failed (see the message above)"
   printf '%s\n' "$out"
 }
 
@@ -879,9 +878,8 @@ config_entry() {
 
 # config_set_raw <key> <value>: an unconditional `config set`, with a restart marked first; CONFIG_ERROR holds the message of a failed call.
 config_set_raw() {
-  local bin="$HOME/.local/bin/aidevassist"
   mark_restart
-  CONFIG_ERROR=$("$bin" config set "$1" "$2" </dev/null 2>&1) || return 1
+  CONFIG_ERROR=$("$(binary_path)" config set "$1" "$2" </dev/null 2>&1) || return 1
 }
 
 # config_put <key> <value>: like config_set_raw, but a key that is explicit in the file with an equal value is left alone.
@@ -920,8 +918,8 @@ config_value_given() {
 # config_check: runs `config check --format tsv` and stores its findings in CHECK_OUT, one line each: "invalid TAB key TAB reason" or
 # "missing TAB key TAB default TAB prompt". Exit 0 (none) and 3 (some) are answers, any other code is a step failure.
 config_check() {
-  local bin="$HOME/.local/bin/aidevassist" rc=0
-  CHECK_OUT=$("$bin" config check --format tsv </dev/null) || rc=$?
+  local rc=0
+  CHECK_OUT=$("$(binary_path)" config check --format tsv </dev/null) || rc=$?
   case $rc in
   0 | 3) ;;
   *) die "$EXIT_FAILED" "aidevassist config check failed (exit $rc)" ;;
@@ -932,7 +930,7 @@ config_check() {
 # that value; the others are listed and removed after one question (--yes removes without asking, but never a data_classes key: it exits 3). A declined removal, or no terminal
 # without --yes, exits 3 and removes nothing. Only keys `config check` calls invalid are removed.
 configure_repair() {
-  local bin="$HOME/.local/bin/aidevassist" line key rest i hint keys=() reasons=()
+  local line key rest i hint keys=() reasons=()
   config_check
   while IFS= read -r line; do
     case $line in invalid$'\t'*) ;; *) continue ;; esac
@@ -970,7 +968,7 @@ configure_repair() {
     die "$EXIT_CONFIG" "the daemon does not start with these keys: ${keys[*]}; repair them with aidevassist config set or aidevassist config unset"
   for key in "${keys[@]}"; do
     mark_restart
-    CONFIG_ERROR=$("$bin" config unset "$key" </dev/null 2>&1) || die "$EXIT_FAILED" "config unset $key failed: $CONFIG_ERROR"
+    CONFIG_ERROR=$("$(binary_path)" config unset "$key" </dev/null 2>&1) || die "$EXIT_FAILED" "config unset $key failed: $CONFIG_ERROR"
     CONFIG_CHANGED=1
     log "  removed $key"
   done
@@ -1004,7 +1002,7 @@ configure_tools() {
     path=$(command -v "$cmd" 2>/dev/null) || continue
     case $path in /*) ;; *) continue ;; esac
     [ -x "$path" ] || continue
-    config_put "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
+    config_set_raw "$key" "$path" || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
   done
 }
 
@@ -1101,7 +1099,7 @@ configure() {
 # no such subcommand (skipped); any other failure, including the 300 s timeout (124), only warns. It never fails the installation.
 # npx is a script with `#!/usr/bin/env node`, and this script's PATH lacks ~/.local/bin, so it runs with it prepended.
 warm_lsp() {
-  local bin="$HOME/.local/bin/aidevassist" rc=0
+  local bin rc=0
   if [ "$INSTALL_PLUGIN" != 1 ] ||
     { [ ! -x "$HOME/.local/bin/npx" ] && ! command -v npx >/dev/null 2>&1; } ||
     ! config_entry explore.bin.npx; then
@@ -1109,6 +1107,7 @@ warm_lsp() {
     return 0
   fi
   log "Language servers: warming their caches (up to 5 minutes)"
+  bin=$(binary_path)
   PATH="$HOME/.local/bin:$PATH" timeout 300 "$bin" lsp warm </dev/null || rc=$?
   case $rc in
   0)
@@ -1136,7 +1135,8 @@ print_summary() {
 # verify: the last step. Prints the installed version, requires the daemon to answer on its socket within 10 s (socket activation
 # starts it with this call), shows `doctor` for information, then prints the PATH hint, the per-step summary and the next steps.
 verify() {
-  local bin="$HOME/.local/bin/aidevassist" v err nl=$'\n' no_path=0
+  local bin v err nl=$'\n' no_path=0
+  bin=$(binary_path)
   v=$(binary_version "$bin")
   [ -n "$v" ] || die "$EXIT_FAILED" "the installed aidevassist does not report a version"
   log "aidevassist $v"
@@ -1148,7 +1148,7 @@ verify() {
   print_summary
   log ""
   log "Next steps:"
-  if [ "$INSTALL_PLUGIN" = 1 ] && [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
+  if [ "$PLUGIN_ACTION" != skip ]; then log "  - Restart Claude Code to load the plugin"; fi
   log "  - Run claude and log in if you have not done so yet"
   if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
 }
@@ -1164,7 +1164,7 @@ drop_log_entry() {
   mv -f "$tmp" "$log"
 }
 
-# user_manager_reachable: the systemd user manager answers (the probe of preflight, here non-fatal).
+# user_manager_reachable: the systemd user manager answers.
 user_manager_reachable() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
@@ -1239,14 +1239,8 @@ purge_path_ok() {
   esac
 }
 
-# purge_config_dir / purge_state_dir: the daemon's configuration directory and the directory of the installed-tools log (trust
-# store, journal and log live there); both follow XDG_CONFIG_HOME and XDG_STATE_HOME.
+# purge_config_dir: the daemon's configuration directory; follows XDG_CONFIG_HOME.
 purge_config_dir() { printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/aidevassist"; }
-purge_state_dir() {
-  local log
-  log=$(tools_log)
-  printf '%s\n' "${log%/*}"
-}
 
 # plan_purge: adds the existing logged tool paths and the existing configuration and state directories to the plan. A logged path
 # outside the install places and a relative directory are left alone with a warning.
@@ -1261,7 +1255,7 @@ plan_purge() {
     fi
     if [ -e "$path" ] || [ -L "$path" ]; then RM_TOOLS+=("$path"); fi
   done <<<"$logged"
-  for dir in "$(purge_config_dir)" "$(purge_state_dir)"; do
+  for dir in "$(purge_config_dir)" "$(state_dir)"; do
     case $dir in
     /?*) ;;
     *)
@@ -1301,7 +1295,7 @@ purge() {
   done
   if [ ${#RM_TOOLS[@]} -gt 0 ]; then record_step tools removed; else record_step tools absent; fi
   remove_dir config "$(purge_config_dir)"
-  remove_dir state "$(purge_state_dir)"
+  remove_dir state "$(state_dir)"
 }
 
 # plan_uninstall: fills the RM_* globals from what exists on disk; writes nothing.

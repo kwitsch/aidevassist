@@ -77,11 +77,8 @@ show-environment | daemon-reload) ;;
   rm -f -- "$S/socket.enabled"
   stop_daemon
   ;;
-"is-active aidevassist.service")
-  running
-  ;;
 # the foreground daemon stands for the socket: a listening socket is a running daemon
-"is-active aidevassist.socket")
+"is-active aidevassist.service" | "is-active aidevassist.socket")
   running
   ;;
 "reset-failed aidevassist.service aidevassist.socket") ;;

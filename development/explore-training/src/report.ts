@@ -12,18 +12,8 @@ const deviation = (values: ReadonlyArray<number>): number => {
   return Math.sqrt(values.reduce((sum, value) => sum + (value - average) ** 2, 0) / (values.length - 1));
 };
 
-const groups = <T>(items: ReadonlyArray<T>, key: (item: T) => string): Map<string, Array<T>> => {
-  const map = new Map<string, Array<T>>();
-
-  for (const item of items) {
-    map.set(key(item), [...(map.get(key(item)) ?? []), item]);
-  }
-
-  return map;
-};
-
 /** The total of every run over all its cases, so that runs can be compared with each other. */
-export const runTotals = (rows: ReadonlyArray<Row>): Array<number> => [...groups(rows, (row) => String(row.run)).values()].map((run) => mean(run.map((row) => row.score.total)));
+export const runTotals = (rows: ReadonlyArray<Row>): Array<number> => [...Map.groupBy(rows, (row) => row.run).values()].map((run) => mean(run.map((row) => row.score.total)));
 
 const fixed = (value: number, digits = 2): string => value.toFixed(digits);
 
@@ -55,7 +45,7 @@ const line = ([arm, all]: [string, Array<Row>]): string => {
 export const summary = (rows: ReadonlyArray<Row>): string => {
   const head = "| arm | runs | failed | total | core recall | precision | targets | all files recall | files | output tokens | Claude tokens | USD | external tokens | seconds |";
 
-  return [head, head.replaceAll(/[^|]+/g, " --- "), ...[...groups(rows, (row) => row.arm)].map((entry) => line(entry))].join("\n");
+  return [head, head.replaceAll(/[^|]+/g, " --- "), ...[...Map.groupBy(rows, (row) => row.arm)].map((entry) => line(entry))].join("\n");
 };
 
 export interface Comparison {
@@ -81,7 +71,7 @@ const verdictOf = (difference: number, low: number, high: number) => {
 
 /** Compares two sets of rows case by case with a paired bootstrap over the cases (fixed seed). */
 export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): Comparison => {
-  const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...groups(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
+  const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...Map.groupBy(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
   const old = perCase(before);
 
   const differences = [...perCase(after)].flatMap(([id, total]) => {
@@ -108,5 +98,7 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): 
   const low = means[Math.floor(RESAMPLES * 0.05)] ?? 0;
   const high = means[Math.floor(RESAMPLES * 0.95)] ?? 0;
 
-  return { difference: mean(differences), low, high, verdict: verdictOf(mean(differences), low, high) };
+  const difference = mean(differences);
+
+  return { difference, low, high, verdict: verdictOf(difference, low, high) };
 };
