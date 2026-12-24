@@ -20,11 +20,12 @@ const triagePath = "/v1/delegate/triage"
 
 func TestWhereOf(t *testing.T) {
 	changes := map[string][]projcfg.LineRange{
-		"a.go":     {{First: 10, Last: 12}, {First: 40, Last: 40}},
-		"two.go":   {{First: 10, Last: 10}, {First: 12, Last: 12}},
-		"gap.go":   {{First: 6, Last: 5}}, // lines were removed between 5 and 6
-		"bin.dat":  nil,
-		"dir/b.go": {{First: 1, Last: 1}},
+		"a.go":       {{First: 10, Last: 12}, {First: 40, Last: 40}},
+		"two.go":     {{First: 10, Last: 10}, {First: 12, Last: 12}},
+		"gap.go":     {{First: 6, Last: 5}}, // lines were removed between 5 and 6
+		"bin.dat":    nil,
+		"dir/b.go":   {{First: 1, Last: 1}},
+		"vendor/sub": nil, // a bumped submodule
 	}
 
 	for _, tc := range []struct {
@@ -50,6 +51,9 @@ func TestWhereOf(t *testing.T) {
 		{"no line", "a.go", 0, api.WhereFile},
 		{"changed without ranges", "bin.dat", 1, api.WhereFile},
 		{"unchanged file", "same.go", 1, api.WhereOutside},
+		{"file in a changed submodule", "vendor/sub/x.go", 10, api.WhereFile},
+		{"deep in a changed submodule", "/repo/vendor/sub/pkg/x.go", 0, api.WhereFile},
+		{"sibling of a changed submodule", "vendor/other.go", 1, api.WhereOutside},
 		{"parent directory", "../a.go", 10, api.WhereOutside},
 		{"empty name", "", 1, api.WhereOutside},
 		{"absolute inside", "/repo/dir/b.go", 1, api.WhereHunk},

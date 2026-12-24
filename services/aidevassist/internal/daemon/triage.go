@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -149,9 +150,12 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 		return api.WhereOutside
 	}
 
-	lines, changed := changes[filepath.ToSlash(filepath.Clean(file))]
+	name := filepath.ToSlash(filepath.Clean(file))
+	lines, changed := changes[name]
 
 	switch {
+	case !changed && belowChanged(changes, name):
+		return api.WhereFile
 	case !changed:
 		return api.WhereOutside
 	case f.Line == 0:
@@ -173,4 +177,16 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 	default:
 		return api.WhereFile
 	}
+}
+
+// belowChanged says whether a parent directory of name is a changed path. That is a submodule with
+// another commit: git names it alone, not the files the commit changed in it.
+func belowChanged(changes map[string][]projcfg.LineRange, name string) bool {
+	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+		if _, changed := changes[dir]; changed {
+			return true
+		}
+	}
+
+	return false
 }
