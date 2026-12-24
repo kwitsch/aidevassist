@@ -171,10 +171,8 @@ func (r *mergeRun) prepare(ctx context.Context) (problem string) {
 	switch {
 	case err != nil:
 		return gitMessage(err)
-	case branch == "":
-		return fmt.Sprintf("no branch is checked out, want %q", r.in.Target)
 	case branch != r.in.Target:
-		return fmt.Sprintf("the branch %q is checked out, not %q", branch, r.in.Target)
+		return wrongBranch(branch, r.in.Target)
 	}
 
 	r.tree.branch = branch
@@ -185,7 +183,7 @@ func (r *mergeRun) prepare(ctx context.Context) (problem string) {
 	case err != nil:
 		return gitMessage(err)
 	case len(changes) > 0:
-		return fmt.Sprintf("the tree is not clean: %d entries, the first is %q", len(changes), changes[0].path)
+		return notClean(changes)
 	}
 
 	// An open merge can have an empty status; taking a failed merge back would destroy it.
