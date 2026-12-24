@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
@@ -121,6 +122,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		}
 
 		lenses = planned.Lenses
+		params.Planned = true
+		params.Focus = outlinedFiles(lenses)
 		// A plan names whole files; it needs more room than a pointed question.
 		params.EvidenceLimit = max(params.EvidenceLimit, plannedEvidence)
 		params.TokensPerLens = budgetValue(budget.TokensPerLens, max(params.TokensPerLens, plannedTokens), int(tokensKey.Min), int(tokensKey.Max))
@@ -225,6 +228,23 @@ func (d *Daemon) plan(ctx context.Context, state *loadedConfig, mode, root strin
 	}
 
 	return &api.Plan{Mode: mode, Lenses: lenses, Ms: time.Since(start).Milliseconds()}, nil
+}
+
+// outlinedFiles are the files the outline lenses name.
+func outlinedFiles(lenses []api.Lens) map[string]bool {
+	files := map[string]bool{}
+
+	for _, l := range lenses {
+		if l.Kind != api.KindOutline {
+			continue
+		}
+
+		if file, ok := anchor.OutlineFile(l); ok {
+			files[filepath.Clean(file)] = true
+		}
+	}
+
+	return files
 }
 
 // prepareIndex makes sure the code graph knows the root and says how that went. A graph that is

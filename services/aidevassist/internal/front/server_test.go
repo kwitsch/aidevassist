@@ -266,6 +266,10 @@ func TestToolListing(t *testing.T) {
 		}
 	}
 
+	if !strings.Contains(string(out), `"more":{"description":"Further declarations of an outlined file`) {
+		t.Errorf("output schema lacks the field more: %s", out)
+	}
+
 	descriptions := map[string]string{
 		GateTool:  "Ask the decision model a yes/no question about a text and get accept, reject or uncertain, using the daemon's gate thresholds.",
 		RankTool:  "Order up to 64 short items by how well each meets a criterion, scored by the decision model.",

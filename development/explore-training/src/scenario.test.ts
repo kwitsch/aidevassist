@@ -5,13 +5,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, test } from "vitest";
 
-import { pickRandom, planned, wordLenses } from "./arms.ts";
-import { frequentFiles, readCases, runPlan } from "./main.ts";
+import { ARMS, dumpName, dumpOf, pickRandom, planned, replayed, wordLenses } from "./arms.ts";
+import { frequentFiles, inTurn, readCases, runPlan } from "./main.ts";
 import { baseUrl } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
+import { nextPlan, planOf } from "./replay-planner.ts";
 import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
-import type { Case, Truth } from "./types.ts";
-import { gitIn, toml } from "./workspace.ts";
+import { NO_USAGE, NOTHING } from "./types.ts";
+import type { Case, Lens, Truth } from "./types.ts";
+import { gitIn, markRun, replayStub, toml } from "./workspace.ts";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-training-"));
 
@@ -145,6 +147,79 @@ test("the flags of a run are checked before anything starts", () => {
   }
 });
 
+test("a dump keeps the plan of a run, and the arm replay lets the daemon plan again", async () => {
+  const folder = mkdtempSync(path.join(tmp, "dump-"));
+  const lenses: Array<Lens> = [{ id: "l1", kind: "outline", query: "structure of a.go", at: { path: "a.go", line: 1 } }];
+  const truth: Truth = { tracked: ["a.go", "b.go"], core: ["a.go"], companion: [], targets: [] };
+  const answer = JSON.stringify({ plan: { lenses }, lenses: [] });
+
+  writeFileSync(path.join(folder, dumpName("tool", "c", 2)), dumpOf(truth, { found: { ...NOTHING, text: answer }, usage: NO_USAGE }));
+
+  writeFileSync(path.join(folder, dumpName("claude_p", "d", 1)), dumpOf(truth, { found: { ...NOTHING, text: "{}" }, usage: NO_USAGE, lenses }));
+
+  writeFileSync(path.join(folder, dumpName("tool", "e", 1)), dumpOf(truth, { found: NOTHING, usage: NO_USAGE, error: "failed" }));
+
+  expect(readFileSync(path.join(folder, dumpName("tool", "c", 2)), "utf8")).not.toContain("b.go");
+  expect(replayed(folder, "c", 2)).toEqual(lenses);
+  expect(replayed(folder, "d", 1)).toEqual(lenses);
+  expect(() => replayed(folder, "c", 1)).toThrow("no dump of c run 1");
+  expect(() => replayed(folder, "e", 1)).toThrow("holds no plan");
+
+  const asked: Array<Array<Lens>> = [];
+
+  const daemon = {
+    explore: async (_cwd: string, _task: string, given: Array<Lens>) => {
+      asked.push(given);
+
+      return await Promise.resolve(NOTHING);
+    },
+  };
+
+  const candidate = { template: "", maxLenses: 12, files: "paths" as const, claude_p: { model: "m" }, external: { reasoningEffort: "low" }, budget: {}, config: {} };
+  const context = { task: { id: "c", split: "train" as const, base: "", change: "", task: "t" }, truth, cwd: "", daemon, frequent: [], run: 2 };
+
+  await ARMS["replay"]?.({ ...context, candidate: { ...candidate, replay: folder } });
+
+  expect(asked).toEqual([[]]);
+
+  await expect(ARMS["replay"]?.({ ...context, candidate })).rejects.toThrow("needs `replay`");
+});
+
+test("a stored plan is given to the daemon as the answer of its planner, run by run", () => {
+  const folder = mkdtempSync(path.join(tmp, "replay-"));
+  const state = path.join(folder, "state");
+  const truth: Truth = { tracked: [], core: ["a.go"], companion: [], targets: [] };
+  const cases: Array<Case> = [{ id: "pr-1", split: "train", base: "", change: "", task: "Fix the retry" }, { id: "pr-2", split: "train", base: "", change: "", task: "Fix the retry of the client" }];
+
+  const plans: Array<Array<Lens>> = [
+    [{ id: "l1", kind: "outline", query: "structure of a.go", at: { path: "a.go", line: 1 } }, { id: "l2", kind: "symbol", query: "Run", symbol: "Run", scope: ["a/**"] }],
+    [{ id: "l1", kind: "text", query: "retry_ms" }],
+  ];
+
+  for (const [index, lenses] of plans.entries()) {
+    writeFileSync(path.join(folder, dumpName("tool", "pr-2", index + 1)), dumpOf(truth, { found: { ...NOTHING, text: JSON.stringify({ plan: { lenses }, lenses: [] }) }, usage: NO_USAGE }));
+  }
+
+  expect(planOf(plans[0] ?? [])).toEqual({ lenses: [{ kind: "outline", target: "a.go" }, { kind: "symbol", target: "Run", scope: ["a/**"] }] });
+
+  const prompt = "Task:\nFix the retry of the client\n\nThe repository";
+
+  expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no run of pr-2 is marked");
+
+  markRun(state, "pr-2", 2);
+  expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
+  expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
+  markRun(state, "pr-2", 1);
+  expect(nextPlan(prompt, cases, folder, state)).toEqual(planOf(plans[0] ?? []));
+  markRun(state, "pr-2", 3);
+  expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no dump of pr-2 run 3");
+  expect(() => nextPlan("Task:\nsomething else", cases, folder, state)).toThrow("no case");
+});
+
+test("a replay puts the stored planner in the place of claude", () => {
+  expect(replayStub("/usr/bin/node", "/x/replay-planner.ts")).toBe("#!/bin/sh\nexec '/usr/bin/node' '/x/replay-planner.ts'\n");
+});
+
 test("settings of the candidate go into the daemon configuration", () => {
   expect(toml({ "explore.evidence_per_lens": 16 }, "http://h/v1")).toBe("explore.evidence_per_lens = 16\ndecide.url = \"http://h\"\n");
   expect(toml({}, undefined, "http://e/v1")).toBe("decide.backend = \"claude_p\"\nembed.url = \"http://e/v1\"\n");
@@ -194,4 +269,29 @@ test("both splits hold cases and every id is unique", () => {
   expect(new Set(cases.map(({ id }) => id)).size).toBe(cases.length);
   expect(cases.filter(({ split }) => split === "train").length).toBeGreaterThanOrEqual(8);
   expect(cases.filter(({ split }) => split === "holdout").length).toBeGreaterThanOrEqual(5);
+});
+
+test("a replay does not pick between the dumps of two arms", () => {
+  const folder = mkdtempSync(path.join(tmp, "two-arms-"));
+
+  for (const arm of ["claude_p", "tool"]) {
+    writeFileSync(path.join(folder, dumpName(arm, "c", 1)), "{}");
+  }
+
+  expect(() => replayed(folder, "c", 1)).toThrow("claude_p-c-1.json, tool-c-1.json");
+});
+
+test("jobs with the same key run one after the other", async () => {
+  const log: Array<string> = [];
+
+  const jobs = inTurn(["a1", "b1", "a2"], (item) => item.charAt(0), async (item) => {
+    log.push(`start ${item}`);
+    await Promise.resolve();
+    log.push(`end ${item}`);
+  });
+
+  await Promise.all(jobs.map(async (job) => await job()));
+
+  expect(jobs).toHaveLength(2);
+  expect(log.indexOf("end a1")).toBeLessThan(log.indexOf("start a2"));
 });

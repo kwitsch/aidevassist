@@ -36,12 +36,32 @@ export const fromReport = (tracked: ReadonlyArray<string>, text: string): Found 
     }
   }
 
-  return { files: [...files], locations, text };
+  return { files: [...files], locations, text, prose: true };
 };
 
 interface ExploreOutput {
-  lenses: Array<{ evidence: Array<Evidence> }>;
+  lenses: Array<{ evidence: Array<Evidence>; more?: string }>;
 }
+
+const namesOf = ({ lenses }: ExploreOutput): Record<string, string> => {
+  const names: Record<string, string> = {};
+
+  const add = (path: string | undefined, text: string | undefined): void => {
+    if (path !== undefined && text !== undefined) {
+      names[path] = `${names[path] ?? ""} ${text}`;
+    }
+  };
+
+  for (const { evidence, more } of lenses) {
+    for (const { path, symbol } of evidence) {
+      add(path, symbol);
+    }
+
+    add(evidence[0]?.path, more);
+  }
+
+  return names;
+};
 
 /** Reads the answer of `aidevassist cli explore`. */
 export const fromExplore = (json: string): Found => {
@@ -54,5 +74,30 @@ export const fromExplore = (json: string): Found => {
     locations: evidence.filter(({ line }) => line > 0).map(({ path, line, endLine }) => ({ path, start: line, end: endLine ?? line })),
     evidence,
     text: json,
+    names: namesOf(output),
   };
 };
+
+const mergeNames = (a: Found["names"], b: Found["names"]): Found["names"] => {
+  if (a === undefined && b === undefined) {
+    return undefined;
+  }
+
+  const names = { ...a };
+
+  for (const [path, text] of Object.entries(b ?? {})) {
+    names[path] = names[path] === undefined ? text : `${names[path]} ${text}`;
+  }
+
+  return names;
+};
+
+/** What two rounds of explore found together; a name still counts only for its own file. */
+export const merge = (a: Found, b: Found): Found => ({
+  files: [...new Set([...a.files, ...b.files])],
+  locations: [...a.locations, ...b.locations],
+  evidence: [...a.evidence ?? [], ...b.evidence ?? []],
+  text: `${a.text}\n${b.text}`,
+  names: mergeNames(a.names, b.names),
+  answers: [...a.answers ?? [a.text], ...b.answers ?? [b.text]],
+});

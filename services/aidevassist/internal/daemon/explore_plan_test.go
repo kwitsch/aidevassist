@@ -18,7 +18,14 @@ import (
 func planningClaude(t *testing.T, exit int) (bin, logf string) {
 	t.Helper()
 
-	answer := `{"is_error":false,"result":"","structured_output":{"lenses":[{"kind":"outline","target":"keep.go"},{"kind":"text","target":"needle"}]}}`
+	return claudeWithPlan(t, exit, `{"kind":"outline","target":"keep.go"},{"kind":"text","target":"needle"}`)
+}
+
+// claudeWithPlan is a claude stand-in that logs a run and answers a plan with the lenses.
+func claudeWithPlan(t *testing.T, exit int, lenses string) (bin, logf string) {
+	t.Helper()
+
+	answer := `{"is_error":false,"result":"","structured_output":{"lenses":[` + lenses + `]}}`
 
 	return scriptedClaude(t, fmt.Sprintf("#!/bin/sh\ncat >> LOG\nprintf '%%s' '%s'\nexit %d\n", answer, exit))
 }
@@ -72,6 +79,64 @@ func TestExploreWithLensesPlansNothing(t *testing.T) {
 
 	if _, err := os.Stat(logf); err == nil {
 		t.Error("claude was started for a call with lenses")
+	}
+}
+
+func TestExploreFiltersOnlyLensesOfTheCaller(t *testing.T) {
+	url, calls := fakeD1(t)
+
+	bin, _ := planningClaude(t, 0)
+	in := start(t, fmt.Sprintf("[decide]\nurl = %q\n[explore.bin]\nclaude = %q\ngo = \"/nonexistent/go\"\n", url, bin))
+
+	repo := planRepo(t)
+	writeFile(t, filepath.Join(repo, "noise.txt"), "needle\n")
+	git(t, repo, "add", ".")
+
+	out := exploreOK(t, in, taskOnly(repo))
+	planned := out.Lenses[1]
+
+	if planned.Kind != api.KindText || planned.Filtered || len(planned.Evidence) != 2 || len(planned.Gaps) != 0 || calls.Load() != 0 {
+		t.Fatalf("planned lens = %+v, %d decision requests, want both hits and no request", planned, calls.Load())
+	}
+
+	named := taskOnly(repo)
+	named.Input.Lenses = out.Plan.Lenses
+
+	l := exploreOK(t, in, named).Lenses[1]
+	if !l.Filtered || len(l.Evidence) != 1 || l.Evidence[0].Path != "keep.go" || calls.Load() != 1 {
+		t.Errorf("named lens = %+v, %d decision requests, want only keep.go after one request", l, calls.Load())
+	}
+}
+
+func TestExploreLeavesOutTestsOutsideThePlan(t *testing.T) {
+	bin, _ := claudeWithPlan(t, 0, `{"kind":"outline","target":"keep.go"},{"kind":"symbol","target":"needle"}`)
+	// No decision model answers, so the filter keeps every hit of the lenses the caller names.
+	in := start(t, fmt.Sprintf("[decide]\nurl = \"http://127.0.0.1:1\"\n[explore.bin]\nclaude = %q\ngo = \"/nonexistent/go\"\n", bin))
+
+	repo := planRepo(t)
+	writeFile(t, filepath.Join(repo, "keep_test.go"), "package keep\n\n// needle\n")
+	writeFile(t, filepath.Join(repo, "other_test.go"), "package keep\n\n// needle\n")
+	git(t, repo, "add", ".")
+
+	files := func(l api.LensResult) string {
+		var out []string
+		for _, ev := range l.Evidence {
+			out = append(out, ev.Path)
+		}
+
+		return strings.Join(out, " ")
+	}
+
+	out := exploreOK(t, in, taskOnly(repo))
+
+	l := out.Lenses[1]
+	if files(l) != "keep.go keep_test.go" || l.Total != 2 || len(l.Gaps) != 1 || l.Gaps[0] != "1 hit in tests of files the plan does not outline is left out" {
+		t.Errorf("planned lens = %+v, want no hit in other_test.go and a gap", l)
+	}
+
+	l = exploreOK(t, in, request(repo, "", out.Plan.Lenses...)).Lenses[1]
+	if files(l) != "keep.go keep_test.go other_test.go" || l.Total != 3 || strings.Contains(strings.Join(l.Gaps, " "), "does not outline") {
+		t.Errorf("named lens = %+v, want all three hits and no gap about the plan", l)
 	}
 }
 

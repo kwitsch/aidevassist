@@ -1,3 +1,7 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+import { merge } from "./extract.ts";
 import { describe } from "./map.ts";
 import { askClaude, askExternal } from "./models.ts";
 import type { Answer } from "./models.ts";
@@ -20,20 +24,22 @@ export interface Candidate {
   budget: { tokensPerLens?: number; timeoutMs?: number };
   /** Daemon settings by their dotted key, for example explore.evidence_per_lens. */
   config: Record<string, string | number | boolean>;
+  /** Folder of dumps (`--dump`): the daemon of the arm `replay` plans with their plans in place of claude, to compare two binaries on equal plans. */
+  replay?: string;
 }
 
 export interface Context {
   task: Case;
   truth: Truth;
   cwd: string;
-  daemon: Pick<Daemon, "explore">;
+  daemon: Pick<Daemon, "explore"> & Partial<Pick<Daemon, "markRun">>;
   candidate: Candidate;
   /** Changed source files of the other training cases, most often changed first. */
   frequent: Array<string>;
   run: number;
 }
 
-type Result = Omit<Exploration, "ms">;
+export type Result = Omit<Exploration, "ms">;
 
 type Arm = (context: Context) => Promise<Result>;
 
@@ -47,12 +53,6 @@ const explore = async ({ daemon, cwd, task, candidate }: Context, lenses: Array<
   found: await daemon.explore(cwd, task.task, lenses, candidate.budget),
   usage,
   lenses,
-});
-
-const merge = (a: Found, b: Found): Found => ({
-  files: [...new Set([...a.files, ...b.files])],
-  locations: [...a.locations, ...b.locations],
-  text: `${a.text}\n${b.text}`,
 });
 
 /**
@@ -121,11 +121,73 @@ export const pickRandom = (files: ReadonlyArray<string>, count: number, seed: st
   return files.toSorted((a, b) => weight(a) - weight(b)).slice(0, count);
 };
 
+/** The file name of the dump of one run. */
+export const dumpName = (arm: string, id: string, run: number): string => `${arm}-${id}-${run}.json`;
+
+/**
+ * What `--dump` keeps of one run: the solution without the file list, the plan and what is needed to
+ * score the answer again. A prose report also keeps the places resolved in it, two rounds keep their
+ * answers one by one.
+ */
+export interface Dump {
+  truth: Pick<Truth, "core" | "companion" | "targets">;
+  lenses?: Array<Lens>;
+  error?: string;
+  answer: string;
+  answers?: Array<string>;
+  report?: Pick<Found, "files" | "locations">;
+}
+
+export const dumpOf = ({ core, companion, targets }: Truth, { found, lenses, error }: Result): string => {
+  const report = found.prose === true ? { files: found.files, locations: found.locations } : undefined;
+  const dump: Dump = { truth: { core, companion, targets }, lenses, error, answer: found.text, answers: found.answers, report };
+
+  return JSON.stringify(dump);
+};
+
+/** The lenses an earlier run planned for this case and run, read from its dump. */
+export const replayed = (folder: string, id: string, run: number): Array<Lens> => {
+  const files = readdirSync(folder).filter((name) => name.endsWith(`-${id}-${run}.json`));
+  const [file] = files;
+
+  if (file === undefined) {
+    throw new Error(`no dump of ${id} run ${run} in ${folder}`);
+  }
+
+  if (files.length > 1) {
+    throw new Error(`more than one dump of ${id} run ${run} in ${folder}: ${files.toSorted().join(", ")}`);
+  }
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a dump this package wrote
+  const dump = JSON.parse(readFileSync(path.join(folder, file), "utf8")) as Dump;
+  const first = dump.report === undefined ? dump.answers?.[0] ?? dump.answer : "";
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the daemon's documented output
+  const answer = (first === "" ? {} : JSON.parse(first)) as { plan?: { lenses: Array<Lens> } };
+  const lenses = answer.plan?.lenses ?? dump.lenses;
+
+  if (lenses === undefined || lenses.length === 0) {
+    throw new Error(`the dump ${file} holds no plan`);
+  }
+
+  return lenses;
+};
+
+const tool: Arm = async ({ daemon, cwd, task }) => ({ found: await daemon.explore(cwd, task.task, [], {}), usage: NO_USAGE });
+
 export const ARMS: Record<string, Arm> = {
   reference: async ({ task, truth, cwd }) => await reference(task, truth, cwd),
   claude_p: planned(async ({ cwd, candidate }, prompt) => await askClaude({ cwd, prompt, ...candidate.claude_p, timeoutMs: PLAN_TIMEOUT_MS })),
   external: planned(async ({ candidate }, prompt) => await askExternal({ prompt, ...candidate.external, timeoutMs: PLAN_TIMEOUT_MS })),
-  tool: async ({ daemon, cwd, task }) => ({ found: await daemon.explore(cwd, task.task, [], {}), usage: NO_USAGE }),
+  tool,
+  replay: async (context) => {
+    if (context.candidate.replay === undefined) {
+      throw new Error("the arm replay needs `replay` in the candidate: the folder of an earlier --dump");
+    }
+
+    context.daemon.markRun?.(context.task.id, context.run);
+
+    return await tool(context);
+  },
   oracle: async (context) => await explore(context, context.truth.core.slice(0, context.candidate.maxLenses).map((path, index) => outline(path, index))),
   words: async (context) => await explore(context, wordLenses(context.task.task, context.candidate.maxLenses)),
   frequent: async (context) => await explore(context, context.frequent.filter((path) => context.truth.tracked.includes(path)).slice(0, CONTROL_FILES).map((path, index) => outline(path, index))),

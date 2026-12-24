@@ -65,38 +65,220 @@
     },
     {
       "id": "pr-20",
-      "split": "holdout",
+      "split": "train",
       "base": "c0e46b5f9bcb7d39322f15e2b8539df94dd279d3",
       "change": "f9aff4220060e3a30654edd83da55e742e9aca61",
       "task": "explore finds far fewer of the files that matter than our explorer agents do. One noisy file uses up the whole result budget of a search, the test next to a source file and the package manifest are never mentioned, and listing the structure of a file fails when no language server is available. Fix these three gaps."
     },
     {
       "id": "pr-32",
-      "split": "holdout",
+      "split": "train",
       "base": "ff51ef4a42f2c622324721385165dfa7ca69d565",
       "change": "e055c97cff3f0917929ac8b788d9b1451b855f47",
       "task": "The TypeScript language server has to be installed globally by hand. Start it through npx with configurable package versions instead, drop the setting for the global binary, and add a command that fills the npx cache ahead of time so that the first explore call does not have to download it."
     },
     {
       "id": "pr-34",
-      "split": "holdout",
+      "split": "train",
       "base": "a07f57d1aa652eac6e5ede05ea5f5ae6b99c2c5f",
       "change": "66b58e2d02b32e8b327363957c45ed26d03ccf66",
       "task": "The decision model should also work without our own server: let a short-lived claude -p child without tools answer the same questions, either always or only when the server returns an error. Answers must be checked as strictly as the server's and never made up, and such a child must not be able to trigger further decisions itself."
     },
     {
       "id": "pr-38",
-      "split": "holdout",
+      "split": "train",
       "base": "1785311f51058d4efa00129a2f95bd15a36b150f",
       "change": "08ac9e1ee42ddc28b182684fb59c264600855950",
       "task": "Add a run_task tool next to summarize and draft, available everywhere they are. In the Claude mode the daemon must not start a child for it but hand the task back so that the calling session runs it as a subagent; with the external model it works like the other two and never edits the working tree."
     },
     {
       "id": "pr-42",
-      "split": "holdout",
+      "split": "train",
       "base": "6cfcb1b43cce8d2480ad9c8249772c7bd9dac5ab",
       "change": "b6f672a80ee59463eb006e7c1e5fe47084f56a8b",
       "task": "One request that the decision server refuses blocks all other sessions for 15 seconds, and the error only shows a status number. A refused request must not lock out others, and the caller should see the server's reason, but our log must not contain it. Server addresses ending in /v1 should work for both the decision model and the LLM, and ranking 64 items must not run into the default timeout."
+    },
+    {
+      "id": "pr-51",
+      "split": "train",
+      "base": "fab0474c83e4b78c424b5cbda82ae42c7d7dbff2",
+      "change": "1f800f5ed04493d70ac0948c85c6e1a17a54f6a2",
+      "task": "Please close the small gaps in the daemon's tools: a rank criterion with line breaks, or a file name with control characters given to summarize, draft or run_task, can forge extra lines in what the model reads, so such input should be rejected. File names a caller passed must not show up in the daemon's logged git errors, a daemon reply that carries neither a result nor an error should produce a tool error instead of crashing the session, and run_task should tell the subagent not to call run_task again. Also, the command we suggest for reading the daemon's logs, both in error messages and in the installer, shows nothing on machines that keep the journal only in memory, such as a default Raspberry Pi OS, so suggest one that works there too."
+    },
+    {
+      "id": "pr-52",
+      "split": "holdout",
+      "base": "1f800f5ed04493d70ac0948c85c6e1a17a54f6a2",
+      "change": "a4da92f32e8687ac97ac1ed32ad2a206a4cbede7",
+      "task": "The language servers use far too much memory, partly because npx stays running next to every server and the TypeScript server downloads type packages on its own, and they hang on start without network even though the npx cache is already filled. Start them without npx staying around, from the cache without asking the registry (only lsp warm should fetch newer versions), with that type download turned off, and keep the default TypeScript language server on a fixed major version like the other servers. The status should report the memory of each server including all its child processes, and doctor should tell me without network access whether the TypeScript and shell servers are already cached."
+    },
+    {
+      "id": "pr-56",
+      "split": "train",
+      "base": "b7a691dc005f893513690a0f783e194846652098",
+      "change": "7718ab0d81a08bbda03ef908138fa4ab4ae8a802",
+      "task": "Exploring an untrusted repository can currently run its code, because npx looks up the language servers from inside that repository and obeys its npm settings, so the repository can choose where the server package is downloaded from. No repository, and no other user of the machine, may influence which language server gets fetched and started, whether by the daemon, lsp warm or doctor. It is fine that a language server installed inside the repository is then no longer used, but the repository's own TypeScript should still be used as documented."
+    },
+    {
+      "id": "pr-58",
+      "split": "holdout",
+      "base": "8c4f090f4ccbaccce614b8cca6f505b903b60fc1",
+      "change": "74453f227a47211c038a91b01f578748a4e00ea5",
+      "task": "After files are edited, moved, added or deleted, explore keeps giving answers from the old state for Go and shell code until the daemon is stopped, so every question should reflect the current files. The TypeScript language server is also slow and memory hungry and answers too early on large projects, so replace it with the native language server of TypeScript 7, and drop the settings that only made sense for the old one. It should no longer run the TypeScript installed inside the repository or download type packages on its own."
+    },
+    {
+      "id": "pr-59",
+      "split": "train",
+      "base": "74453f227a47211c038a91b01f578748a4e00ea5",
+      "change": "1f29fdf6b21d5dd7e6b86f27fc3aea64384cabd1",
+      "task": "The read-only Claude runs behind summarize, draft and the other delegated work load the settings of the repository they are reading, so a hook in a cloned repository gets executed without anyone having trusted it. They must not load any settings files. Claude Code can also attach its own advisor, a second model without a cost cap, to such headless runs, so switch that off for every Claude run the daemon starts."
+    },
+    {
+      "id": "pr-60",
+      "split": "holdout",
+      "base": "1f29fdf6b21d5dd7e6b86f27fc3aea64384cabd1",
+      "change": "f8d0e0ff877bb19fe3f2ffcefbe362d987948dfc",
+      "task": "Claude Code's built-in advisor is going away, so I want an advise tool that gives a session a second opinion from a stronger model, either from a short question with the optional diff and read access to the repository, or with the whole conversation, falling back to the former when that is not possible. Because every consult costs quota, it must be off and hidden by default, a cloned repository must not be able to enable it, and the daemon has to limit it: a few calls per session one at a time, main session only, a reviewer stronger than the caller, and an answer before Claude Code moves the call to the background. A refused or failed consult should be a normal answer and not a tool error. I also want the option to use the external LLM as reviewer under the existing egress checks with Claude as fallback, plus support for it on the command line, in doctor, as a hook that tells the daemon about the calling session, and in a log of consults and their cost that contains no texts."
+    },
+    {
+      "id": "pr-61",
+      "split": "train",
+      "base": "f8d0e0ff877bb19fe3f2ffcefbe362d987948dfc",
+      "change": "d65d52ab518709e50ebe8bf28c7fa593d9e17a09",
+      "task": "When a session uses advise through the Claude Code plugin, the daemon cannot tell who is asking, so it cannot limit the calls per session, turn away subagents, make sure the reviewer is stronger than the caller, or fork the session for level full. Let the plugin tell the daemon which session and model ask, and whether the call comes from a subagent, without affecting any other tool. Users with a binary too old for this should get the usual hint to update at the start of a session."
+    },
+    {
+      "id": "pr-62",
+      "split": "holdout",
+      "base": "d65d52ab518709e50ebe8bf28c7fa593d9e17a09",
+      "change": "31f37fa235c8efb5dd953527beef606c55950bf8",
+      "task": "Our decision model may run on another machine, but unlike the external LLM, what we send to it is never checked for secrets or recorded. Text from the caller and from the repository should pass the same secret scan and get an audit line before it leaves this host, with a daemon setting for it that can be auto (check only when the endpoint is not loopback, the default), on or off. A blocked request must send nothing, start no Claude fallback and never reveal the secret, while explore should still return its hits and say they were not filtered. The check must not make parallel requests much slower or miss a secret in large or binary-looking input, and doctor should say whether it is active."
+    },
+    {
+      "id": "pr-64",
+      "split": "train",
+      "base": "b0b718f48035d6a3fe41bf76dacdcdfbd0daeae8",
+      "change": "97b76a4c862a787d99c0fabfa9b3263833c7a1d2",
+      "task": "When summarize, draft or run_task start a Claude child, nothing limits how large the named files are, so a child may be told to read anything, while the external LLM backend already has a limit. Apply the same 1 MiB limit on prompt plus named files to both backends and reject an oversized, missing or unreadable file up front as a bad request, before anything is started, sent or logged, with a message that says why but never shows file content. A run_task that is only handed back to the calling session can stay unlimited, and an advise consult that is refused this way should say so and give the reason."
+    },
+    {
+      "id": "pr-65",
+      "split": "holdout",
+      "base": "97b76a4c862a787d99c0fabfa9b3263833c7a1d2",
+      "change": "ea591e67f292cdd4f23a705bddc3024fe6ac0ae9",
+      "task": "When run_task hands a task back to the session, the subagent doing it sometimes calls run_task again with the very same task, which wastes a round trip or even triggers a second external call. Telling it not to is not enough, so please enforce it: for half an hour, refuse the identical task (same instructions and files) from the same session in the same repository, tell the caller to do the work itself, and send nothing anywhere for the refused call. A different task, session or repository, and tasks that were not handed back, must work as before."
+    },
+    {
+      "id": "pr-67",
+      "split": "train",
+      "base": "7e8c1deb06b129a8c641eefb3579077f8b02f60a",
+      "change": "bf0e5726e9924c09d90d0bbb223f34eb3f596120",
+      "task": "The installer should cope with the rough spots around updates and removal. When the existing configuration has keys that are invalid or no longer known, for example one a newer version dropped, it should not get stuck: the user needs a way to see and remove such keys, and the installer should name them and offer to remove them (doing it on its own only when told to assume yes), never touching valid settings. An update should write the configuration before restarting a running daemon exactly once, a later run should revive a service socket that was given up after repeated failures, and uninstalling must not silently treat a failed plugin query as \"plugin not installed\" or abort on a dangling socket link."
+    },
+    {
+      "id": "pr-68",
+      "split": "holdout",
+      "base": "bf0e5726e9924c09d90d0bbb223f34eb3f596120",
+      "change": "f9f72848754ca5d1641bf745ee5a3a2b2eac6bca",
+      "task": "Some corner cases of our decisions behave badly. When Claude is the decision backend, gate, judge and decide silently cut very long texts, so please refuse them with a clear error naming the limit, and never let Claude judge a shortened text as a fallback either. The daemon log must not contain parts of my input when a decision fails, only what kind of failure it was. And if the instructions for an external LLM task are so long that its answer could never be judged, do not send it at all, but continue as if judging had failed and say why."
+    },
+    {
+      "id": "pr-69",
+      "split": "train",
+      "base": "f9f72848754ca5d1641bf745ee5a3a2b2eac6bca",
+      "change": "af0e34347b54f2703bfed9498a4dcf14f4f84738",
+      "task": "When a session works from an implementation plan in the build-task format, a model has to copy the plan's data by hand and a script recomputes the order of work, which is slow and error-prone. I want a single session command that takes the absolute path of a plan and returns one JSON object with its constraints, toolchain, tasks, the waves in which the tasks can run, and findings from structural checks of the plan. A plan with a blocking problem must be reported as invalid, while bad input or an unreadable plan should fail with a distinct exit code. It has to be deterministic and work without the daemon or any model, and it must not write anything."
+    },
+    {
+      "id": "pr-71",
+      "split": "holdout",
+      "base": "21d986426cb4580cf77229d78b9d2a55936717df",
+      "change": "53eb256030447c7f7ba8805560821c3224e67c7e",
+      "task": "Every caller of gate, rank and judge writes its own question, criterion or rubric, so wording and thresholds differ from call to call and nothing can be tested against a real decision model. Ship a fixed set of tested, named questions with the program that I can ask for by name instead of writing my own, for things like whether an answer is complete, whether a commit message matches its diff, how relevant items are to a task, or how faithful a summary is. Each answer should say which entry was used and which version of it, and an entry may make the configured acceptance thresholds stricter but never looser, while projects and the daemon configuration cannot add or change entries. The tool descriptions should name the available entries, and I want to be able to list them on the command line without a running daemon."
+    },
+    {
+      "id": "pr-72",
+      "split": "train",
+      "base": "53eb256030447c7f7ba8805560821c3224e67c7e",
+      "change": "e9908704848909b97ff33be959d9bfc1be70d55f",
+      "task": "When a project's settings file sets values that need trust and I have not trusted it, the daemon silently ignores them, and an agent working in that project never learns this from its tool results. Tell the session once, in the answer of whichever tool it calls first, which settings are being ignored and that I can approve the file with the trust command. Do not repeat it in later answers of that session unless the file changes, and never include any value or other text from the file."
+    },
+    {
+      "id": "pr-73",
+      "split": "holdout",
+      "base": "e9908704848909b97ff33be959d9bfc1be70d55f",
+      "change": "bcd1bd9136149f8cd0b4fd4e388adfd89cd9dfe7",
+      "task": "I want to be able to set loop.backend to route, so that summarize, draft and run_task hand the work straight back to my Claude session without starting a generative process or sending anything to an external LLM. Because this is the most cautious choice, a project should be allowed to select it without trust, while a project must not move away from it to the external LLM unless it is trusted. As the operator I also want to be able to make it final, and the tool descriptions, the configuration output and doctor should tell which backend is in effect."
+    },
+    {
+      "id": "pr-74",
+      "split": "train",
+      "base": "bcd1bd9136149f8cd0b4fd4e388adfd89cd9dfe7",
+      "change": "2d595ff57a444f63476efcc03a1772b5f7f2cdd3",
+      "task": "Claude often runs several broad searches where a single explore call would answer the question, so the plugin should point this out once per session, at the first broad search or when an exploring subagent starts. I also want an optional check, off by default, that looks at each commit Claude makes and tells Claude when the commit message does not match the changes, using the existing gate for that. Both are advice only: nothing may be blocked, delayed or rewritten, and a failing check must stay quiet without leaking the commit message or the diff into logs."
+    },
+    {
+      "id": "pr-75",
+      "split": "holdout",
+      "base": "2d595ff57a444f63476efcc03a1772b5f7f2cdd3",
+      "change": "7a4561f03729452cdaac072cc59fdfa1116383e0",
+      "task": "Verifying a branch currently takes a model-driven gate, but I want a verify command next to the other flow session commands that does it in one call without any model or daemon. Given a JSON request, it should confirm that the named branch is checked out and clean, run setup, tests, lint, format and coverage for the changed lines using a toolchain taken from a plan or supplied by me, and report green, red, blocked or dry run as JSON. Whatever those commands change must be undone afterwards so the working tree is left as it was, and if a command moves HEAD the run has to stop without restoring anything."
+    },
+    {
+      "id": "pr-76",
+      "split": "train",
+      "base": "7a4561f03729452cdaac072cc59fdfa1116383e0",
+      "change": "b44ce77542a61f7298c8f31f0c57e982e3a13e78",
+      "task": "When I have changed some code, I want to ask explore what my change affects without first working out which symbols I touched and asking about each one. Let an impact question take just a branch, tag or commit such as main, and report the callers of everything changed since my work diverged from it, including committed, staged, unstaged and new untracked changes. The answer should look like any other explore evidence and stay within the usual time and size limits, and it must say clearly what it left out or could only determine approximately instead of giving a wrong or silently incomplete result. A value that is not a plain reference must be rejected safely."
+    },
+    {
+      "id": "pr-77",
+      "split": "holdout",
+      "base": "b44ce77542a61f7298c8f31f0c57e982e3a13e78",
+      "change": "fcd6324e551b29e79bfed31f625a06ba5b356a1b",
+      "task": "Sessions, scripts and agents keep needing to know how large a task is (S, M, L or XL) or how complex a single plan step is (trivial, standard or complex), and each of them words that question differently. Offer a read-only size tool, both to sessions and on the command line, where the daemon asks the decision model with one fixed wording and returns the chosen answer, the probability of every option, whether it is confident, and whether an overly long input had to be shortened. It should follow the same limits, error reporting and protection against sending secrets as the existing decision tools such as gate, and it must report an error rather than make up a size."
+    },
+    {
+      "id": "pr-78",
+      "split": "train",
+      "base": "fcd6324e551b29e79bfed31f625a06ba5b356a1b",
+      "change": "d160bad753237edca2b1c7b9d15f7e4fd70bf3fd",
+      "task": "Running lsp warm uses everything set in my shell, but the daemon starts its language servers with a minimal environment, so with a custom npm or Go cache I warm a cache the daemon never reads. Make lsp warm download with the same environment the daemon uses, and tell me up front which of my npm, Go and proxy settings will be ignored and where to set them instead, without printing their values. doctor should also report for each language server whether it is already cached for the daemon, warning with a hint when it is not, quickly and without downloading anything. Running doctor should also not send a request to the decision model or fail because of its verdict."
+    },
+    {
+      "id": "pr-79",
+      "split": "holdout",
+      "base": "d160bad753237edca2b1c7b9d15f7e4fd70bf3fd",
+      "change": "b876fd000323580df08b2ff942e1f880065235c7",
+      "task": "I cannot tell how often the code graph cache and the decision verdict cache actually save work, and the cached share in the measurements is always zero. Show the hits and misses of both caches in the daemon status and in the journal entry of every explore call, as plain numbers that record nothing about paths or queries, and drop the useless cached values. The numbers in the status should count since the daemon started and must not reset when the configuration is reloaded. cli measure should report hits, misses and hit rate for both caches, as JSON by default and optionally as a table."
+    },
+    {
+      "id": "pr-80",
+      "split": "train",
+      "base": "b876fd000323580df08b2ff942e1f880065235c7",
+      "change": "76034ae4063d7ab1e569322bc0f1c69554c2fceb",
+      "task": "The daemon hands file content to external models, remote decision and embedding endpoints and Claude child sessions without any per-file rule. I want to mark paths in the daemon configuration or in a repository as confidential (only this machine and Claude may see them) or as secret (no daemon tool sends or prints their content), with environment files and private keys secret by default and everything unlisted treated as before. A project may add marks without being trusted but must never remove one set for the daemon. Every tool that reads, searches or forwards files, including explore, summarize, run_task and advise, has to obey these marks, refusing or leaving out what the recipient may not get."
+    },
+    {
+      "id": "pr-81",
+      "split": "holdout",
+      "base": "76034ae4063d7ab1e569322bc0f1c69554c2fceb",
+      "change": "8136486645b35ed1761085d088aa0e121ea38507",
+      "task": "To learn how CI went after a push, a session or workflow agent has to sleep, poll several platform commands and copy logs by hand. Add a command flow ci that takes a branch and, in one call, waits a limited time and returns one compact JSON answer on the CI of its pushed head commit on GitHub or GitLab, saying whether it passed, failed, is still running, has no checks or could not be determined. For failed jobs it should give the reason, the id needed for a rerun, the end of the log and, if wanted, an advisory guess at the cause, and it must never report success while further jobs may still appear. The command only reads and never reruns, cancels or changes anything on the platform."
+    },
+    {
+      "id": "pr-84",
+      "split": "train",
+      "base": "50eaa5f1c930033c2685198df29ff33c7054726c",
+      "change": "a59073cc9025de01cf319ff5a11cfc4ce26f027e",
+      "task": "The plugin connects Claude to the tools but shows neither me nor Claude how to use them together, so please add a guided way to check the installation and change the main settings on request, a way to answer a question about the code with one explore call and then read only the places it returns, and a small read-only helper agent that does the same outside the main conversation. Errors about a broken user or project configuration or a bad token file must never show a token, quote the file's text or reveal the token file's path, wherever they appear, including doctor and the daemon log, but should still say which line and setting is wrong or why the token file was rejected. That guided help must never ask for or print a token, and the plugin should require a binary new enough to guarantee this, as one single minimum version for everything it does."
+    },
+    {
+      "id": "pr-86",
+      "split": "holdout",
+      "base": "c3792366873fcae229cc7bad1d42ed1d265349b1",
+      "change": "9635860164516a93c138c78ad2b39199405362ed",
+      "task": "When a build-task run has approved the task branches of one wave, merging them currently takes a whole agent, so I want a session command, flow merge, that does it in a single shell call and reports the outcome for each task as one JSON result. It should check all preconditions before changing anything, merge the branches into the checked-out target branch in the given order with a merge commit each, and then remove each merged worktree and its branch. At the first conflict or failure it must stop and leave the checkout clean, and it must never resolve conflicts, push, switch branches, force a removal or delete, or lose uncommitted work."
     }
   ]
 }

@@ -33,7 +33,30 @@ func (f *fakeSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) 
 		return rg.Result{}, ctx.Err()
 	}
 
-	return f.res, f.err
+	return skipped(f.res, q), f.err
+}
+
+// skipped applies Query.Skip and then the limit of a query with one, as the rg backend does.
+func skipped(res rg.Result, q rg.Query) rg.Result {
+	if q.Skip == nil {
+		return res
+	}
+
+	hits := res.Hits
+	res.Hits = nil
+
+	for _, h := range hits {
+		switch {
+		case q.Skip(h.Path):
+			res.Skipped++
+		case len(res.Hits) < q.Limit:
+			res.Hits = append(res.Hits, h)
+		default:
+			res.Truncated = true
+		}
+	}
+
+	return res
 }
 
 // newEnv is an environment with one search slot.
@@ -167,6 +190,72 @@ func TestHitsOutsideTheRootAreDroppedAndCounted(t *testing.T) {
 	}
 }
 
+// In a planned call the hits in tests of files outside the focus make room for other hits; without a
+// focus nothing is left out.
+func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
+	const (
+		one = "1 hit in tests of files the plan does not outline is left out"
+		two = "2 hits in tests of files the plan does not outline are left out"
+	)
+
+	mixed := []string{"a.go", "a_test.go", "b.go", "b_test.go", "docs/x.md"}
+	testLike := []string{"config.test.toml", "openapi.spec.json", "openapi.spec.yaml", "test_helpers.go", "test_server.go"}
+
+	cases := []struct {
+		name   string
+		hits   []string
+		focus  []string
+		limit  int
+		want   []string
+		total  int
+		status api.LensStatus
+		gaps   []string
+	}{
+		{"sibling test stays", mixed, []string{"a.go"}, 8, []string{"a.go", "a_test.go", "b.go", "docs/x.md"}, 4, api.LensResolved, []string{one}},
+		{"no focus", mixed, nil, 8, mixed, 5, api.LensResolved, []string{}},
+		{"only other tests", []string{"b_test.go", "c.test.ts"}, []string{"a.go"}, 8, []string{}, 0, api.LensUnresolved, []string{two}},
+		{"no hit at all", nil, []string{"a.go"}, 8, []string{}, 0, api.LensUnresolved, []string{"no match"}},
+		{"the focus names a test", []string{"b_test.go", "c_test.go"}, []string{"b_test.go"}, 8, []string{"b_test.go"}, 1, api.LensResolved, []string{one}},
+		{"rule before limit", []string{"x_test.go", "y.go", "z.go"}, []string{"a.go"}, 2, []string{"y.go", "z.go"}, 2, api.LensResolved, []string{one}},
+		{"documents are no tests", []string{"api.spec.md", "test_plan.md"}, []string{"a.go"}, 8, []string{"api.spec.md", "test_plan.md"}, 2, api.LensResolved, []string{}},
+		{"source files with a test-like name are no tests", testLike, []string{"a.go"}, 8, testLike, 5, api.LensResolved, []string{}},
+	}
+
+	for _, kind := range []api.Kind{api.KindSymbol, api.KindText} {
+		for _, c := range cases {
+			t.Run(string(kind)+" "+c.name, func(t *testing.T) {
+				res := rg.Result{Total: len(c.hits)}
+				for _, h := range c.hits {
+					res.Hits = append(res.Hits, rg.Hit{Path: h, Line: 1})
+				}
+
+				p := params
+				p.Root, p.EvidenceLimit, p.Planned, p.Focus = t.TempDir(), c.limit, true, map[string]bool{}
+				touch(t, p.Root, "a.go", "b.go")
+
+				// A companion must not bring back a test that the rule left out.
+				if len(c.focus) > 0 {
+					touch(t, p.Root, "b_test.go")
+				}
+
+				for _, f := range c.focus {
+					p.Focus[f] = true
+				}
+
+				got, _ := newEnv(&fakeSearch{res: res}).Run(context.Background(), p, api.Lens{ID: "l", Kind: kind, Query: "q"})
+
+				if !reflect.DeepEqual(paths(got.Evidence), c.want) || got.Total != c.total || got.Status != c.status || got.Truncated {
+					t.Errorf("evidence %v total %d status %s truncated %v, want %v %d %s", paths(got.Evidence), got.Total, got.Status, got.Truncated, c.want, c.total, c.status)
+				}
+
+				if !reflect.DeepEqual(got.Gaps, c.gaps) {
+					t.Errorf("gaps = %v, want %v", got.Gaps, c.gaps)
+				}
+			})
+		}
+	}
+}
+
 func TestWaitingForASlotCountsAgainstTheTimeout(t *testing.T) {
 	f := &fakeSearch{}
 	env := newEnv(f)
@@ -266,5 +355,32 @@ func TestACutKeepsWholeCharacters(t *testing.T) {
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 	if gap := got.Gaps[0]; !utf8.ValidString(gap) || len(gap) != api.MaxGapLength-1 {
 		t.Errorf("gap of %d bytes, valid %v: %q", len(gap), utf8.ValidString(gap), gap)
+	}
+}
+
+// Tests outside the focus take no place of the hit limit, and a scope that names tests keeps them.
+func TestPlannedSearchReachesSourceBehindManyTests(t *testing.T) {
+	res := rg.Result{}
+	for i := range 3 * spreadFactor {
+		res.Hits = append(res.Hits, rg.Hit{Path: "a_test.go", Line: i + 1})
+	}
+
+	res.Hits = append(res.Hits, rg.Hit{Path: "z.go", Line: 1})
+	res.Total = len(res.Hits)
+
+	p := params
+	p.Root, p.EvidenceLimit, p.Planned, p.Focus = t.TempDir(), 2, true, map[string]bool{"b.go": true}
+
+	got, _ := newEnv(&fakeSearch{res: res}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+
+	if !reflect.DeepEqual(paths(got.Evidence), []string{"z.go"}) || got.Total != 1 {
+		t.Errorf("evidence %v total %d gaps %v", paths(got.Evidence), got.Total, got.Gaps)
+	}
+
+	f := &fakeSearch{res: res}
+	got, _ = newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q", Scope: []string{"**/*_test.go"}})
+
+	if f.calls[0].Skip != nil || len(got.Evidence) == 0 || got.Evidence[0].Path != "a_test.go" {
+		t.Errorf("with a test scope: evidence %v gaps %v", paths(got.Evidence), got.Gaps)
 	}
 }

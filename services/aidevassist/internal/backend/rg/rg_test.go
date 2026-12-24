@@ -323,3 +323,16 @@ func TestSearchThatRgDidNotFinishIsAnError(t *testing.T) {
 		}
 	}
 }
+
+func TestSkippedFilesTakeNoPlaceOfTheLimit(t *testing.T) {
+	root := fixture(t, map[string]string{"a_test.go": "Run\nRun\nRun\n", "z.go": "Run\n"})
+
+	got, err := s.Search(context.Background(), Query{Root: root, Pattern: "Run", Limit: 1, Skip: func(rel string) bool { return rel == "a_test.go" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(paths(got.Hits), []string{"z.go:1"}) || got.Total != 4 || got.Skipped != 3 || got.Truncated {
+		t.Errorf("result = %+v", got)
+	}
+}

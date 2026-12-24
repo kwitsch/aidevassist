@@ -17,6 +17,8 @@ const (
 	maxSummary = 140
 	// maxSource is how much of a file is read for its names.
 	maxSource = 512 << 10
+	// maxText is how much of a file the lexical ranking reads.
+	maxText = 200_000
 )
 
 // File is one line of the repository map.
@@ -28,6 +30,9 @@ type File struct {
 	Names []string
 	// Confidential is true for a file of class C2: a remote endpoint gets its path only.
 	Confidential bool
+	// text is the start of the file for the lexical ranking. It is never part of the map line and
+	// reaches no endpoint; it is empty for a file the local planner cannot outline.
+	text string
 }
 
 func (f File) String() string {
@@ -58,7 +63,9 @@ func (f File) row(remote bool) string {
 	return f.String()
 }
 
-// companion matches tests, documents and manifests: explore adds them to the file they belong to.
+// companion matches the tests, documents and manifests the map leaves out. Of these, explore adds
+// only the test next to a file that a text search hits, in a plan with outlines only next to an
+// outlined one; a lens has to ask for the others.
 var companion = regexp.MustCompile(`(^|/)(AGENTS|CLAUDE|README|LICENSE)(\.md)?$|\.(md|markdown|txt|lock|sum|svg|png|ico|snap)$|_test\.go$|\.(test|spec)\.\w+$|\.bats$|(^|/)(test|tests|testdata|__tests__)/|(^|/)(package\.json|package-lock\.json|go\.mod|pnpm-lock\.yaml|pnpm-workspace\.yaml)$`)
 
 // declarations find the top-level names of Go, TypeScript, JavaScript, Python, Rust and shell.
@@ -87,6 +94,10 @@ func describe(root *os.Root, files []string, rules dataclass.Rules) []File {
 		f := File{Path: name, Confidential: class == dataclass.C2}
 		if source, ok := read(root, name); ok {
 			f.Summary, f.Names = summary(source), names(source)
+
+			if outlined(name) {
+				f.text = source[:min(len(source), maxText)]
+			}
 		}
 
 		out = append(out, f)
