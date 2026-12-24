@@ -11,7 +11,7 @@
       "targetRecall": 1,
       "targetRange": 1,
       "files": 10,
-      "outputTokens": 7558,
+      "outputTokens": 7478,
       "total": 0.55
     },
     "usage": {
@@ -23,9 +23,9 @@
     "files": [
       "services/aidevassist/cmd/aidevassist/cli.go",
       "services/aidevassist/internal/api/explore.go",
-      "services/aidevassist/internal/backend/cbm/service.go",
       "services/aidevassist/internal/backend/d1/d1.go",
       "services/aidevassist/internal/daemon/explore.go",
+      "services/aidevassist/internal/daemon/server.go",
       "services/aidevassist/internal/front/server.go",
       "services/aidevassist/internal/lens/filter.go",
       "services/aidevassist/internal/lens/graph.go",
@@ -45,7 +45,7 @@
       "targetRecall": 1,
       "targetRange": 1,
       "files": 9,
-      "outputTokens": 6951,
+      "outputTokens": 6952,
       "total": 0.86
     },
     "usage": {
@@ -78,7 +78,7 @@
       "targetRecall": 1,
       "targetRange": 1,
       "files": 10,
-      "outputTokens": 8841,
+      "outputTokens": 8842,
       "total": 0.6888888888888889
     },
     "usage": {
@@ -174,14 +174,14 @@
     "split": "train",
     "run": 1,
     "score": {
-      "coreRecall": 0.5,
-      "recall": 0.2,
-      "precision": 0.1,
-      "targetRecall": 0.8571428571428571,
-      "targetRange": 0.14285714285714285,
+      "coreRecall": 1,
+      "recall": 0.4,
+      "precision": 0.2,
+      "targetRecall": 1,
+      "targetRange": 0.2857142857142857,
       "files": 10,
-      "outputTokens": 7177,
-      "total": 0.45158730158730165
+      "outputTokens": 7582,
+      "total": 0.6888888888888889
     },
     "usage": {
       "claudeTokens": 0,
@@ -192,14 +192,14 @@
     "files": [
       "install/install.sh",
       "plugins/aidevassist/tsdown.config.ts",
+      "services/aidevassist/cmd/aidevassist/config.go",
       "services/aidevassist/cmd/aidevassist/main.go",
       "services/aidevassist/internal/backend/claudep/claudep.go",
-      "services/aidevassist/internal/backend/lsp/pos.go",
       "services/aidevassist/internal/config/schema.go",
-      "services/aidevassist/internal/daemon/listener.go",
       "services/aidevassist/internal/daemon/server.go",
       "services/aidevassist/internal/doctor/doctor.go",
-      "services/aidevassist/internal/lens/graph.go"
+      "services/aidevassist/internal/lens/graph.go",
+      "services/aidevassist/internal/projcfg/projcfg.go"
     ]
   },
   {
@@ -214,7 +214,7 @@
       "targetRecall": 0.6666666666666666,
       "targetRange": 0.6666666666666666,
       "files": 10,
-      "outputTokens": 7700,
+      "outputTokens": 7701,
       "total": 0.611764705882353
     },
     "usage": {
@@ -310,14 +310,14 @@
     "split": "train",
     "run": 1,
     "score": {
-      "coreRecall": 0.625,
-      "recall": 0.29411764705882354,
-      "precision": 0.5,
+      "coreRecall": 0.5,
+      "recall": 0.23529411764705882,
+      "precision": 0.4,
       "targetRecall": 0.625,
       "targetRange": 0.625,
       "files": 10,
-      "outputTokens": 6546,
-      "total": 0.6041666666666666
+      "outputTokens": 7283,
+      "total": 0.5208333333333334
     },
     "usage": {
       "claudeTokens": 0,
@@ -327,13 +327,13 @@
     "ms": 0,
     "files": [
       "services/aidevassist/cmd/aidevassist/cli.go",
-      "services/aidevassist/cmd/aidevassist/main.go",
       "services/aidevassist/cmd/aidevassist/mcp.go",
       "services/aidevassist/internal/api/api.go",
       "services/aidevassist/internal/api/explore.go",
       "services/aidevassist/internal/backend/d1/claude.go",
       "services/aidevassist/internal/backend/d1/d1.go",
       "services/aidevassist/internal/backend/d1/shape.go",
+      "services/aidevassist/internal/config/schema.go",
       "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/lens/filter.go"
     ]
@@ -350,7 +350,7 @@
       "targetRecall": 0.8888888888888888,
       "targetRange": 0.8888888888888888,
       "files": 10,
-      "outputTokens": 6150,
+      "outputTokens": 6224,
       "total": 0.7992753623188407
     },
     "usage": {
@@ -365,11 +365,11 @@
       "services/aidevassist/internal/api/delegate.go",
       "services/aidevassist/internal/backend/claudep/claudep.go",
       "services/aidevassist/internal/backend/d1/claude.go",
+      "services/aidevassist/internal/daemon/delegate.go",
       "services/aidevassist/internal/daemon/loop.go",
       "services/aidevassist/internal/front/delegate.go",
       "services/aidevassist/internal/front/server.go",
-      "services/aidevassist/internal/loop/loop.go",
-      "services/aidevassist/internal/proc/proc.go"
+      "services/aidevassist/internal/loop/loop.go"
     ]
   },
   {
@@ -418,7 +418,7 @@
       "targetRecall": 0.8888888888888888,
       "targetRange": 0.8888888888888888,
       "files": 10,
-      "outputTokens": 8570,
+      "outputTokens": 9365,
       "total": 0.6705128205128206
     },
     "usage": {
@@ -430,9 +430,9 @@
     "files": [
       "services/aidevassist/internal/api/delegate.go",
       "services/aidevassist/internal/backend/d1/d1.go",
+      "services/aidevassist/internal/backend/lsp/pool.go",
       "services/aidevassist/internal/daemon/delegate.go",
       "services/aidevassist/internal/daemon/loop.go",
-      "services/aidevassist/internal/daemon/scope.go",
       "services/aidevassist/internal/daemon/server.go",
       "services/aidevassist/internal/egress/egress.go",
       "services/aidevassist/internal/llm/llm.go",
@@ -452,7 +452,7 @@
       "targetRecall": 1,
       "targetRange": 1,
       "files": 10,
-      "outputTokens": 8166,
+      "outputTokens": 7659,
       "total": 0.6888888888888889
     },
     "usage": {
@@ -465,13 +465,13 @@
       "services/aidevassist/internal/backend/d1/d1.go",
       "services/aidevassist/internal/backend/lsp/jsonrpc.go",
       "services/aidevassist/internal/backend/lsp/pool.go",
+      "services/aidevassist/internal/daemon/delegate.go",
       "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/daemon/loop.go",
       "services/aidevassist/internal/lens/filter.go",
       "services/aidevassist/internal/lens/graph.go",
       "services/aidevassist/internal/llm/llm.go",
-      "services/aidevassist/internal/loop/loop.go",
-      "services/aidevassist/internal/sched/sched.go"
+      "services/aidevassist/internal/loop/loop.go"
     ]
   },
   {
@@ -486,7 +486,7 @@
       "targetRecall": 0.6,
       "targetRange": 0.4,
       "files": 10,
-      "outputTokens": 8519,
+      "outputTokens": 8520,
       "total": 0.48882352941176466
     },
     "usage": {
@@ -588,7 +588,7 @@
       "targetRecall": 0,
       "targetRange": 0,
       "files": 10,
-      "outputTokens": 6014,
+      "outputTokens": 5984,
       "total": 0
     },
     "usage": {
@@ -598,7 +598,7 @@
     },
     "ms": 0,
     "files": [
-      "services/aidevassist/cmd/aidevassist/mcp.go",
+      "services/aidevassist/cmd/aidevassist/hook.go",
       "services/aidevassist/internal/advise/advise.go",
       "services/aidevassist/internal/advise/model.go",
       "services/aidevassist/internal/advise/prompt.go",
@@ -622,7 +622,7 @@
       "targetRecall": 0.8,
       "targetRange": 0.8,
       "files": 10,
-      "outputTokens": 9467,
+      "outputTokens": 9032,
       "total": 0.5581818181818181
     },
     "usage": {
@@ -633,10 +633,10 @@
     "ms": 0,
     "files": [
       "development/explore-training/src/models.ts",
+      "services/aidevassist/internal/advise/prompt.go",
       "services/aidevassist/internal/api/advise.go",
       "services/aidevassist/internal/api/delegate.go",
       "services/aidevassist/internal/backend/claudep/claudep.go",
-      "services/aidevassist/internal/daemon/advise.go",
       "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/egress/egress.go",
       "services/aidevassist/internal/egress/payload.go",
@@ -690,7 +690,7 @@
       "targetRecall": 1,
       "targetRange": 1,
       "files": 10,
-      "outputTokens": 7688,
+      "outputTokens": 7689,
       "total": 0.49444444444444446
     },
     "usage": {
@@ -724,7 +724,7 @@
       "targetRecall": 0.11764705882352941,
       "targetRange": 0.11764705882352941,
       "files": 10,
-      "outputTokens": 7555,
+      "outputTokens": 7556,
       "total": 0.11138107416879794
     },
     "usage": {
@@ -758,7 +758,7 @@
       "targetRecall": 0,
       "targetRange": 0,
       "files": 9,
-      "outputTokens": 7577,
+      "outputTokens": 6965,
       "total": 0
     },
     "usage": {
@@ -769,10 +769,10 @@
     "ms": 0,
     "files": [
       "plugins/aidevassist/tsdown.config.ts",
+      "policy/fixtures/commit-message-matches-diff.toml",
       "services/aidevassist/internal/advise/advise.go",
       "services/aidevassist/internal/api/advise.go",
       "services/aidevassist/internal/api/delegate.go",
-      "services/aidevassist/internal/daemon/advise.go",
       "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/front/advise.go",
       "services/aidevassist/internal/loop/loop.go",
@@ -791,7 +791,7 @@
       "targetRecall": 0.25,
       "targetRange": 0.25,
       "files": 9,
-      "outputTokens": 8497,
+      "outputTokens": 8498,
       "total": 0.31637931034482764
     },
     "usage": {
@@ -824,7 +824,7 @@
       "targetRecall": 0.9,
       "targetRange": 0.9,
       "files": 10,
-      "outputTokens": 7919,
+      "outputTokens": 7920,
       "total": 0.681764705882353
     },
     "usage": {
@@ -858,7 +858,7 @@
       "targetRecall": 0.18181818181818182,
       "targetRange": 0.1590909090909091,
       "files": 10,
-      "outputTokens": 8289,
+      "outputTokens": 8381,
       "total": 0.2688311688311688
     },
     "usage": {
@@ -868,7 +868,6 @@
     },
     "ms": 0,
     "files": [
-      "services/aidevassist/internal/backend/claudep/claudep.go",
       "services/aidevassist/internal/config/schema.go",
       "services/aidevassist/internal/daemon/delegate.go",
       "services/aidevassist/internal/daemon/explore.go",
@@ -876,6 +875,7 @@
       "services/aidevassist/internal/egress/egress.go",
       "services/aidevassist/internal/egress/gitleaks.go",
       "services/aidevassist/internal/front/server.go",
+      "services/aidevassist/internal/loop/loop.go",
       "services/aidevassist/internal/projcfg/projcfg.go",
       "services/aidevassist/internal/trust/trust.go"
     ]
@@ -892,7 +892,7 @@
       "targetRecall": 0,
       "targetRange": 0,
       "files": 10,
-      "outputTokens": 8596,
+      "outputTokens": 9435,
       "total": 0
     },
     "usage": {
@@ -910,8 +910,8 @@
       "services/aidevassist/internal/backend/claudep/claudep.go",
       "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/doctor/doctor.go",
-      "services/aidevassist/internal/front/advise.go",
-      "services/aidevassist/internal/loop/loop.go"
+      "services/aidevassist/internal/loop/loop.go",
+      "services/aidevassist/internal/plan/plan.go"
     ]
   },
   {
@@ -926,7 +926,7 @@
       "targetRecall": 0.8,
       "targetRange": 0.8,
       "files": 10,
-      "outputTokens": 6892,
+      "outputTokens": 6958,
       "total": 0.5900000000000001
     },
     "usage": {
@@ -937,11 +937,11 @@
     "ms": 0,
     "files": [
       "services/aidevassist/cmd/aidevassist/lsp.go",
-      "services/aidevassist/internal/api/api.go",
       "services/aidevassist/internal/backend/lsp/client.go",
       "services/aidevassist/internal/backend/lsp/language.go",
       "services/aidevassist/internal/backend/lsp/pool.go",
       "services/aidevassist/internal/daemon/langserver.go",
+      "services/aidevassist/internal/daemon/server.go",
       "services/aidevassist/internal/daemon/tsserver.go",
       "services/aidevassist/internal/lens/graph.go",
       "services/aidevassist/internal/lens/lang.go",
@@ -960,7 +960,7 @@
       "targetRecall": 0.3333333333333333,
       "targetRange": 0.3333333333333333,
       "files": 10,
-      "outputTokens": 7216,
+      "outputTokens": 8249,
       "total": 0.2842105263157894
     },
     "usage": {
@@ -972,7 +972,7 @@
     "files": [
       "development/explore-training/src/reference.ts",
       "development/explore-training/src/workspace.ts",
-      "services/aidevassist/cmd/aidevassist/lsp.go",
+      "services/aidevassist/internal/api/explore.go",
       "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/daemon/langserver.go",
       "services/aidevassist/internal/daemon/server.go",
@@ -994,7 +994,7 @@
       "targetRecall": 0.21739130434782608,
       "targetRange": 0.21739130434782608,
       "files": 10,
-      "outputTokens": 10473,
+      "outputTokens": 10474,
       "total": 0.23457223001402525
     },
     "usage": {
@@ -1056,14 +1056,14 @@
     "split": "holdout",
     "run": 1,
     "score": {
-      "coreRecall": 0.2,
-      "recall": 0.1,
-      "precision": 0.1,
-      "targetRecall": 0.25,
-      "targetRange": 0.25,
+      "coreRecall": 0,
+      "recall": 0,
+      "precision": 0,
+      "targetRecall": 0,
+      "targetRange": 0,
       "files": 10,
-      "outputTokens": 8449,
-      "total": 0.19166666666666665
+      "outputTokens": 8453,
+      "total": 0
     },
     "usage": {
       "claudeTokens": 0,
@@ -1077,7 +1077,7 @@
       "services/aidevassist/internal/api/delegate.go",
       "services/aidevassist/internal/daemon/advise.go",
       "services/aidevassist/internal/daemon/delegate.go",
-      "services/aidevassist/internal/daemon/loop.go",
+      "services/aidevassist/internal/daemon/scope.go",
       "services/aidevassist/internal/egress/egress.go",
       "services/aidevassist/internal/egress/text.go",
       "services/aidevassist/internal/loop/loop.go",
@@ -1090,14 +1090,14 @@
     "split": "holdout",
     "run": 1,
     "score": {
-      "coreRecall": 0.6666666666666666,
-      "recall": 0.3333333333333333,
-      "precision": 0.6,
-      "targetRecall": 0.8666666666666667,
-      "targetRange": 0.8666666666666667,
+      "coreRecall": 0.5555555555555556,
+      "recall": 0.2777777777777778,
+      "precision": 0.5,
+      "targetRecall": 0.8,
+      "targetRange": 0.8,
       "files": 10,
-      "outputTokens": 8279,
-      "total": 0.7165217391304348
+      "outputTokens": 8059,
+      "total": 0.6204347826086957
     },
     "usage": {
       "claudeTokens": 0,
@@ -1106,15 +1106,15 @@
     },
     "ms": 0,
     "files": [
+      "services/aidevassist/internal/advise/prompt.go",
       "services/aidevassist/internal/api/delegate.go",
-      "services/aidevassist/internal/backend/d1/claude.go",
       "services/aidevassist/internal/backend/d1/d1.go",
       "services/aidevassist/internal/daemon/delegate.go",
+      "services/aidevassist/internal/daemon/explore.go",
       "services/aidevassist/internal/daemon/journal.go",
       "services/aidevassist/internal/delegate/delegate.go",
       "services/aidevassist/internal/egress/egress.go",
       "services/aidevassist/internal/lens/filter.go",
-      "services/aidevassist/internal/llm/llm.go",
       "services/aidevassist/internal/loop/loop.go"
     ]
   },
@@ -1130,7 +1130,7 @@
       "targetRecall": 0.7692307692307693,
       "targetRange": 0.7692307692307693,
       "files": 10,
-      "outputTokens": 7375,
+      "outputTokens": 7376,
       "total": 0.48076923076923084
     },
     "usage": {
@@ -1194,12 +1194,12 @@
     "score": {
       "coreRecall": 0.75,
       "recall": 0.23076923076923078,
-      "precision": 0.3333333333333333,
+      "precision": 0.375,
       "targetRecall": 1,
       "targetRange": 1,
-      "files": 9,
-      "outputTokens": 6052,
-      "total": 0.7200000000000001
+      "files": 8,
+      "outputTokens": 5549,
+      "total": 0.7375
     },
     "usage": {
       "claudeTokens": 0,
@@ -1212,7 +1212,6 @@
       "plugins/aidevassist/src/mod/commit.ts",
       "services/aidevassist/cmd/aidevassist/flow.go",
       "services/aidevassist/cmd/aidevassist/main.go",
-      "services/aidevassist/internal/delegate/delegate.go",
       "services/aidevassist/internal/egress/check.go",
       "services/aidevassist/internal/egress/text.go",
       "services/aidevassist/internal/flow/plan.go",
@@ -1231,7 +1230,7 @@
       "targetRecall": 0.5,
       "targetRange": 0.5,
       "files": 10,
-      "outputTokens": 8597,
+      "outputTokens": 8596,
       "total": 0.39137931034482754
     },
     "usage": {
@@ -1265,7 +1264,7 @@
       "targetRecall": 0.6666666666666666,
       "targetRange": 0.6666666666666666,
       "files": 10,
-      "outputTokens": 10504,
+      "outputTokens": 10505,
       "total": 0.6516129032258065
     },
     "usage": {
@@ -1331,7 +1330,7 @@
       "targetRecall": 1,
       "targetRange": 1,
       "files": 8,
-      "outputTokens": 8078,
+      "outputTokens": 7660,
       "total": 0.8833333333333334
     },
     "usage": {
@@ -1341,10 +1340,10 @@
     },
     "ms": 0,
     "files": [
+      "plugins/aidevassist/src/mod/commit.ts",
       "services/aidevassist/cmd/aidevassist/flow.go",
       "services/aidevassist/cmd/aidevassist/main.go",
       "services/aidevassist/internal/flow/ci.go",
-      "services/aidevassist/internal/flow/ci_platform.go",
       "services/aidevassist/internal/flow/command.go",
       "services/aidevassist/internal/flow/plan.go",
       "services/aidevassist/internal/flow/tree.go",

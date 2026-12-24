@@ -72,11 +72,14 @@ The first candidate (file names only, 8 hits per lens) had 0.43 with `claude_p` 
 
 Since the plan moved into the daemon (`explore.plan.mode`, see [explore.md](explore.md)), a call needs only the task. All 14 cases, rows in `results/tool-claude_p.json` and `results/tool-local.json`:
 
-| Planner                | Runs | Total       | Train | Holdout | Core recall | Precision | Seconds | Claude                      |
-| ---------------------- | ---- | ----------- | ----- | ------- | ----------- | --------- | ------- | --------------------------- |
-| workflow (`reference`) | 1    | 0.75        | 0.73  | 0.78    | 1.00        | 0.29      | 101     | 1,690,000 tokens            |
-| `tool`, `claude_p`     | 3    | 0.72 ± 0.02 | 0.69  | 0.76    | 0.91        | 0.42      | 11      | one short call, not counted |
-| `tool`, `local`        | 1    | 0.51        | 0.54  | 0.47    | 0.70        | 0.27      | 8       | none                        |
+| Planner                 | Cases   | Total before | Total after | Core recall  | Precision    | Targets      | All files recall | Seconds      |
+| ----------------------- | ------- | ------------ | ----------- | ------------ | ------------ | ------------ | ---------------- | ------------ |
+| `claude_p`, equal plans | train   | 0.64         | 0.70        | 0.77 to 0.78 | 0.41 to 0.46 | 0.71 to 0.83 | 0.51 to 0.51     |              |
+| `claude_p`, equal plans | holdout | 0.61         | 0.70        | 0.65 to 0.73 | 0.49 to 0.54 | 0.63 to 0.79 | 0.40 to 0.44     |              |
+| `claude_p`, new plans   | train   | 0.64         | 0.69        | 0.77 to 0.77 | 0.41 to 0.46 | 0.71 to 0.82 | 0.51 to 0.48     | 11.4 to 8.2  |
+| `claude_p`, new plans   | holdout | 0.61         | 0.68        | 0.65 to 0.71 | 0.49 to 0.53 | 0.63 to 0.76 | 0.40 to 0.41     | 13.4 to 10.1 |
+| `local`                 | train   | 0.40         | 0.50        | 0.54 to 0.61 | 0.22 to 0.26 | 0.47 to 0.67 | 0.22 to 0.25     |              |
+| `local`                 | holdout | 0.43         | 0.52        | 0.43 to 0.50 | 0.36 to 0.40 | 0.51 to 0.64 | 0.17 to 0.19     |              |
 
 - The daemon reaches what the harness promised.
 - `local` uses only the embedding and the decision endpoint. It is clearly better than the controls (0.32) and close to the external planner, without a model that writes text. It finds the place of a behavior well and the layers around it badly.
@@ -96,7 +99,7 @@ Where the answer of a planned call lost, measured on stored answers: an outline 
 | `local`                 | train   | 0.40         | 0.50        | 0.54 to 0.59 | 0.22 to 0.26 | 0.47 to 0.66 | 0.22 to 0.25     |             |
 | `local`                 | holdout | 0.43         | 0.54        | 0.43 to 0.52 | 0.36 to 0.41 | 0.51 to 0.67 | 0.17 to 0.20     |             |
 
-Every row is `better` (`compare`, 90 % interval above 0); the holdout was measured once, after the code was finished. The answers grew by about 400 to 600 tokens.
+Every row is `better` (`compare`, 90 % interval above 0). The holdout was measured when the code was finished, and once more after the review changed details of two rules; the first measurement gave 0.69 and 0.54 with new plans. With new plans the runs differ, so all files recall on train is within the noise of its value before. The answers grew by about 100 to 600 tokens, those of `local` by about 1,300.
 
 | Change                                                                             | How it was measured   | Result                                                                                                                                      | Kept                   |
 | ---------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
