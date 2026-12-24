@@ -91,7 +91,7 @@ func parseRemote(raw string) (host, path string, ok bool) {
 		host, path = m[1], m[2]
 	}
 
-	path = strings.TrimSuffix(strings.TrimPrefix(path, "/"), ".git")
+	path = strings.TrimSuffix(strings.TrimRight(strings.TrimPrefix(path, "/"), "/"), ".git")
 
 	// A segment . or .. would address another API path.
 	dots := func(segment string) bool { return segment == "." || segment == ".." }

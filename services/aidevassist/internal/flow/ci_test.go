@@ -174,6 +174,8 @@ func TestParseRemote(t *testing.T) {
 		{"git@gitlab.com:group/sub/repo.git", "gitlab.com", "group/sub/repo"},
 		{"https://github.com/owner/a..b", "github.com", "owner/a..b"},
 		{"https://github.com/owner/.github.git", "github.com", "owner/.github"},
+		{"https://github.com/owner/repo/", "github.com", "owner/repo"},
+		{"https://github.com/owner/repo.git/", "github.com", "owner/repo"},
 	} {
 		if host, path, ok := parseRemote(c.raw); !ok || host != c.host || path != c.path {
 			t.Errorf("%s: host = %q, path = %q, ok = %v", c.raw, host, path, ok)
@@ -183,7 +185,7 @@ func TestParseRemote(t *testing.T) {
 	for _, raw := range []string{
 		"", "/srv/repo.git", "../owner/repo", "file:///srv/owner/repo", "https:///owner/repo",
 		"https://github.com/repo", "git@github.com:repo.git",
-		"https://github.com/owner/re po", "https://github.com/owner/repo%3Fx", "https://github.com/owner/repo/",
+		"https://github.com/owner/re po", "https://github.com/owner/repo%3Fx",
 		"https://github.com/%zz/repo", "https://[broken/owner/repo",
 		"https://github.com/../owner/repo", "https://github.com/owner/../repo", "https://github.com/owner/..",
 		"https://github.com/./owner/repo", "https://github.com/owner/./repo", "https://github.com/owner/.",
