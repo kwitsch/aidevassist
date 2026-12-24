@@ -141,23 +141,26 @@ func ciHere(in flow.CIInput) (*flow.CIResult, error) {
 	ctx, stop := interruptContext()
 	defer stop()
 
-	return flow.CI(ctx, dir, in, decideHere)
+	return flow.CI(ctx, dir, in, decideIn(dir))
 }
 
-// decideHere asks the daemon one question, as `aidevassist cli decide` does.
-func decideHere(ctx context.Context, in api.DecideInput) (*api.DecideOutput, error) {
-	scope, err := cliScope("")
-	if err != nil {
-		return nil, err
-	}
+// decideIn asks the daemon one question about the project in dir, as `aidevassist cli decide
+// --project` does.
+func decideIn(dir string) flow.Decide {
+	return func(ctx context.Context, in api.DecideInput) (*api.DecideOutput, error) {
+		scope, err := cliScope(dir)
+		if err != nil {
+			return nil, err
+		}
 
-	c, err := client("")
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
+		c, err := client("")
+		if err != nil {
+			return nil, err
+		}
+		defer c.Close()
 
-	return c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: in})
+		return c.Decide(ctx, api.DelegateRequest[api.DecideInput]{Scope: scope, Input: in})
+	}
 }
 
 // interruptContext ends with the first signal that interrupts a run.

@@ -483,9 +483,9 @@ func cutLog(text string, github bool, lines int) (log, reason string) {
 		return text, reason
 	}
 
-	// Begin at a line start when there is one, else at a whole character.
+	// Begin at a line start when that keeps at least half of the limit, else at a whole character.
 	from := len(text) - maxJobLog
-	if i := strings.IndexByte(text[from-1:], '\n'); i >= 0 {
+	if i := strings.IndexByte(text[from-1:], '\n'); i >= 0 && len(text)-(from+i) >= maxJobLog/2 {
 		from += i
 	}
 

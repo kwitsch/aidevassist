@@ -55,9 +55,11 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 		}
 	}
 
-	// ls-remote is the only subcommand that logs in.
-	if args[0] == "ls-remote" {
-		env = append(env, loginEnv()...)
+	switch args[0] {
+	case "ls-remote": // the only subcommand that logs in
+		env = slices.Concat(env, loginEnv(), configEnv(), networkEnv())
+	case "config", "remote": // they read the remote, which the session's configuration can rewrite
+		env = append(env, configEnv()...)
 	}
 
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
@@ -109,6 +111,35 @@ func loginEnv() []string {
 	}
 
 	return env
+}
+
+// configEnv puts back where the session takes git configuration from, credential helpers and
+// insteadOf included.
+func configEnv() []string {
+	return sessionEnv(func(name string) bool {
+		switch name {
+		case "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
+			return true
+		}
+
+		return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
+	})
+}
+
+// networkEnv puts back how the session reaches a remote.
+func networkEnv() []string {
+	return sessionEnv(func(name string) bool {
+		return strings.HasPrefix(name, "GIT_SSL_") || strings.HasPrefix(name, "GIT_PROXY_")
+	})
+}
+
+// sessionEnv returns the variables of the session whose names keep accepts.
+func sessionEnv(keep func(name string) bool) []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+
+		return !keep(name)
+	})
 }
 
 // exitCode returns the exit code err carries, or -1 when the program did not end by itself.

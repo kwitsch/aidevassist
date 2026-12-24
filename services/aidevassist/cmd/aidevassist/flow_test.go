@@ -373,7 +373,12 @@ func ciCheckout(t *testing.T) string {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS"} {
+	for _, v := range os.Environ() {
+		name, _, _ := strings.Cut(v, "=")
+		if !strings.HasPrefix(name, "GIT_") {
+			continue
+		}
+
 		t.Setenv(name, "") // restores the old value after the test
 
 		if err := os.Unsetenv(name); err != nil {
@@ -522,6 +527,8 @@ echo '{"is_error":false,"result":"","structured_output":{"answers":{"q0":{"type"
 	}
 
 	t.Setenv("AIDEVASSIST_SOCKET", startDaemonWith(t, fmt.Sprintf("[decide]\nbackend = \"claude_p\"\ntimeout_ms = 30000\n[explore.bin]\nclaude = %q\n", bin)))
+	// The question is about the checkout that ci works on, not about the project of the session.
+	t.Setenv("CLAUDE_PROJECT_DIR", t.TempDir())
 
 	if out := run(t); out.Jobs[0].Cause != "code-caused" || out.Jobs[0].P == nil || *out.Jobs[0].P != 0.8 || out.Detail != "" {
 		t.Errorf("with a daemon: output = %+v", out)

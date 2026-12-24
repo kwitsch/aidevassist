@@ -695,8 +695,10 @@ func pushedRepo(t *testing.T, url string) (root, bare string) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS"} {
-		unsetenv(t, name)
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
+			unsetenv(t, name)
+		}
 	}
 
 	root = newRepo(t, map[string]string{"a": "a\n"})
@@ -1122,6 +1124,7 @@ func TestCutLog(t *testing.T) {
 		{"bytes, from the next line", strings.Repeat("a", 10) + "\n" + strings.Repeat("b", 15_990), false, 50, strings.Repeat("b", 15_990), ""},
 		{"bytes, at a line start", "x\n" + strings.Repeat("b", 16_000), false, 50, strings.Repeat("b", 16_000), ""},
 		{"bytes, inside a character of one line", strings.Repeat("ä", 8000) + "x", false, 50, strings.Repeat("ä", 7999) + "x", ""},
+		{"bytes, a long line before the end", strings.Repeat("a", 20_000) + "\nerr", false, 50, strings.Repeat("a", 15_996) + "\nerr", ""},
 		{"exactly the limit", strings.Repeat("a", 16_000), false, 50, strings.Repeat("a", 16_000), ""},
 		{"long reason", marker + strings.Repeat("r", 400), true, 50, marker + strings.Repeat("r", 400), strings.Repeat("r", 300)},
 	}
