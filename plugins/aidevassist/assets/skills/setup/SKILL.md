@@ -21,26 +21,28 @@ Call the binary as `"$HOME/.local/bin/aidevassist"`, the path the plugin uses.
    - `invalid`: the daemon does not start with this key. Report it with its reason and stop, unless the request corrects it.
    - Exit 1: the file cannot be read or is not valid TOML. The user corrects the named line in an editor. Stop.
 3. `doctor`. Report `fail` and `warn` lines with the fix they name and sum up the rest in one line; `skip` is not an error.
-4. If the socket is missing: `systemctl --user enable --now aidevassist.socket`. After failed starts, first run `systemctl --user reset-failed aidevassist.service aidevassist.socket`.
+4. If `systemctl --user is-active aidevassist.socket` does not report `active`, or `doctor` fails on `socket` or `health` (the socket file stays after systemd stops the unit): run `systemctl --user reset-failed aidevassist.service aidevassist.socket` and ignore its failure, then `systemctl --user enable --now aidevassist.socket`, and repeat `doctor`.
 
 ## Main keys
 
 `config show` prints key, value and source. Report these keys:
 
-| Key                                       | Meaning                                                                                                                                                                                                                       |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `decide.backend`                          | who scores hits and answers gates: `typesafe` (the endpoint `decide.url`) or `claude_p` (a small Claude model)                                                                                                                |
-| `decide.url`, `decide.token_file`         | decision endpoint, and the file with its token if it needs one                                                                                                                                                                |
-| `loop.backend`                            | who runs `summarize`, `draft` and `run_task`: `claude_p` (Claude), `external`, which sends the task and the named files to `llm.url`, or `route` (no model: the session does the work itself)                                 |
-| `llm.url`, `llm.models`, `llm.token_file` | external model endpoint, its models (comma-separated), and the file with its token                                                                                                                                            |
-| `data_classes.c2`, `data_classes.c3`      | paths (patterns, comma-separated) whose content goes to this machine and Claude only (c2), or is never sent or shown (c3). A new value replaces the list; `config unset` lifts the restriction, so name that before you do it |
-| `advise.mode`                             | second opinion from a stronger model: `off` (default), `brief` (it reads the repository itself) or `full` (it gets the whole conversation, which can cost far more)                                                           |
+| Key                                       | Meaning                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decide.backend`                          | who scores hits and answers gates: `typesafe` (the endpoint `decide.url`) or `claude_p` (a small Claude model)                                                                                                                                                                          |
+| `decide.url`, `decide.token_file`         | decision endpoint, and the file with its token if it needs one                                                                                                                                                                                                                          |
+| `loop.backend`                            | who runs `summarize`, `draft` and `run_task`: `claude_p` (Claude), `external`, which sends the task and the named files to `llm.url`, or `route` (no model: the session does the work itself)                                                                                           |
+| `llm.url`, `llm.models`, `llm.token_file` | external model endpoint, its models (comma-separated), and the file with its token                                                                                                                                                                                                      |
+| `data_classes.c2`, `data_classes.c3`      | paths (patterns, comma-separated) whose content goes to this machine and Claude only (c2), or is never sent or shown (c3). A new value replaces the list, so follow "Change". `config unset` empties c2 and returns c3 to its built-in list of secret files; name that before you do it |
+| `advise.mode`                             | second opinion from a stronger model: `off` (default), `brief` (it reads the repository itself) or `full` (it gets the whole conversation, which can cost far more)                                                                                                                     |
 
 If `advise.mode` is `off`, offer `brief` in one sentence and say that every call costs quota.
 
 ## Change
 
-1. `config set <key> <value>` or `config unset <key>`. Both rewrite the file; comments in it are lost.
+Before you set `data_classes.c2` or `data_classes.c3`: show the current list from `config show`, name each pattern that the new value would drop, and offer the value that keeps the current patterns and adds the new ones. c3 starts with a built-in list that protects secret files such as `.env`, `*.pem` and SSH keys. Set a value that drops patterns only after the user confirmed it.
+
+1. `config set <key> '<value>'` or `config unset <key>`. The value always goes in single quotes, so that the shell does not expand a pattern into file names. Both rewrite the file; comments in it are lost. After `config set`, compare the stored value in `config show` with the request (not for `*.token_file`).
 2. `systemctl --user try-reload-or-restart aidevassist.service`
 3. Repeat steps 2 to 4 of "Check" and report the result.
 4. After a change of `advise.mode`, say that it takes effect in a new Claude Code session.
