@@ -1,6 +1,6 @@
-# Draft spec: session command `merge`
+# Spec: session command `merge`
 
-As of: 2026-12-23 · Status: draft, not implemented · Kind: session command (`aidevassist flow merge`) · Context: [build-task-tools.md](../build-task-tools.md)
+As of: 2026-12-24 · Status: implemented (`services/aidevassist/internal/flow`) · Kind: session command (`aidevassist flow merge`) · Context: [build-task-tools.md](../build-task-tools.md)
 
 Merges the task branches of one wave into the work branch, in a given order, removes their worktrees and stops at the first conflict. It resolves nothing.
 
@@ -20,26 +20,35 @@ In taskflow 4.0.3 a wave with more than one task runs its implementers in isolat
 echo '{"target":"feature/x","entries":[{"id":1,"branch":"worktree-a","worktree":"/abs/a"},{"id":2,"branch":"worktree-b","worktree":"/abs/b"}]}' | aidevassist flow merge
 ```
 
-The working directory of the call is the checkout that has the target branch checked out. That may be the main checkout or a linked worktree.
+The working directory of the call is the checkout that has the target branch checked out. That may be the main checkout or a linked worktree. Do not edit that checkout during the call: a merge that is cut off is taken back by restoring its files.
 
-| Field                | Type    | Required | Meaning                                                      |
-| -------------------- | ------- | -------- | ------------------------------------------------------------ |
-| `target`             | string  | yes      | the work branch                                              |
-| `entries`            | array   | yes      | 1 to 32 approved task branches, merged in this order         |
-| `entries[].id`       | integer | yes      | the task id, unique                                          |
-| `entries[].branch`   | string  | yes      | the task branch                                              |
-| `entries[].worktree` | string  | no       | absolute path of its worktree; without it nothing is removed |
+| Field                | Type    | Required | Meaning                                                                                |
+| -------------------- | ------- | -------- | -------------------------------------------------------------------------------------- |
+| `target`             | string  | yes      | the work branch; it does not start with `-`                                            |
+| `entries`            | array   | yes      | 1 to 32 approved task branches, merged in this order                                   |
+| `entries[].id`       | integer | yes      | the task id, unique                                                                    |
+| `entries[].branch`   | string  | yes      | the task branch; it does not start with `-`                                            |
+| `entries[].worktree` | string  | no       | absolute path of its worktree; without it nothing is removed, and the branch stays too |
 
 Unknown fields are refused.
 
 ## Procedure
 
-1. **Checks, before anything is merged.** `git branch --show-current` prints `target`. `git status --porcelain` prints nothing. Every `branch` is a local branch, different from `target` and named only once. Every `worktree` is listed by `git worktree list --porcelain` with exactly that branch. One failed check makes the whole call `blocked`.
-2. **Per entry, in order:** `git merge --no-ff <branch>` with git's default message.
-   - Merged: `git worktree remove <worktree>` first, then `git branch -d <branch>`; git refuses to delete a branch that is still checked out in a worktree. A cleanup command that fails is reported in `cleanup` and is not a failure of the merge. Nothing is forced: a worktree with uncommitted files stays.
+1. **Checks, before anything is merged.** The first failed check makes the whole call `blocked`:
+   - the repository has a commit and `target` is checked out;
+   - the checkout has no changed and no untracked file, and no open merge, cherry-pick or revert, which can exist with an empty `git status`;
+   - every `branch` is a local branch, different from `target` and named only once. A name that a tag shares, or that looks like a full commit id, is ambiguous and refused, because git would merge the other one;
+   - every `worktree` is listed by `git worktree list` with exactly that branch. Symbolic links in the path are resolved.
+2. **Per entry, in order:** `git merge --no-ff` with git's default message. Hooks run. `--commit`, `--no-squash` and `--no-rerere-autoupdate` override a configuration that would leave nothing committed or hide a conflict.
+   - Merged: `git worktree remove` first, then `git branch -d`; git refuses to delete a branch that is still checked out in a worktree. A cleanup that fails is reported in `cleanup` and is not a failure of the merge. Nothing is forced: a worktree with uncommitted or untracked files stays, and its branch with it. Files that git ignores are deleted with the worktree.
    - Already merged (the branch is an ancestor of `HEAD`): counted as `merged` without a new commit; the cleanup runs.
-   - Conflict: the conflicting paths are read (`git diff --name-only --diff-filter=U`), `git merge --abort` runs, and the call ends. Later entries stay `pending`; their branches and worktrees are left as they are.
-   - Any other failure of the merge (a hook that refuses, a missing identity): `git merge --abort` when a merge is in progress, the entry is `failed` with git's message, and the call ends.
+   - Conflict: the unmerged paths are read, the merge is taken back, and the call ends. Later entries stay `pending`; their branches and worktrees are left as they are.
+   - Any other failure of the merge (a hook that refuses, a missing identity): the merge is taken back, the entry is `failed` with git's message in `detail`, and the call ends.
+   - The merge commit exists and only something after it failed, such as a `post-merge` hook: the entry is `merged`.
+   - `HEAD` cannot be read after a merge: the entry stays `merged` without `commit`, nothing is removed, and the call ends as `failed`.
+3. **Taking a merge back.** `git merge --abort` when git recorded the merge (`MERGE_HEAD`). A merge that was cut off earlier, for example during a `pre-merge-commit` hook, cannot be aborted by git; its tracked files are then restored from the commit before the merge, and its new files are moved to `<git common dir>/aidevassist/out/merge-stray-<target>`, as [verify](verify.md) does. When a hook changed more files, or moved `HEAD` or the branch, `detail` says what is left.
+
+A merge and the removal of a worktree may each take 30 minutes; every other git call has the usual two.
 
 ## Output
 
@@ -57,46 +66,73 @@ Unknown fields are refused.
 }
 ```
 
-| Field     | Meaning                                                                                           |
-| --------- | ------------------------------------------------------------------------------------------------- |
-| `status`  | `merged` (every entry), `conflict`, `failed` or `blocked` (nothing was merged; `detail` says why) |
-| `head`    | `HEAD` of the target branch after the call                                                        |
-| `results` | one entry per input entry: `merged`, `conflict`, `failed` or `pending`                            |
+| Field               | Meaning                                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `status`            | `merged` (every entry), `conflict`, `failed` or `blocked` (nothing was merged; `detail` says why)                    |
+| `root`              | the top directory of the checkout                                                                                    |
+| `head`              | `HEAD` of the target branch after the call                                                                           |
+| `results`           | one entry per input entry: `merged`, `conflict`, `failed` or `pending`                                               |
+| `results[].commit`  | the merge commit; absent for a branch that was merged before, and when `HEAD` could not be read, which `detail` says |
+| `results[].paths`   | the files in conflict                                                                                                |
+| `results[].cleanup` | only on merged entries: why the worktree or the branch stays, else empty                                             |
+| `detail`            | why the call is `blocked` or `failed`, and what is left of a merge that could not be taken back completely           |
 
 For taskflow a conflict means that the wave analysis missed a dependency: a defect of the plan, which ends the run. The command reports it and does nothing about it.
 
 ## Failures
 
-| Case                                                       | Result                                         |
-| ---------------------------------------------------------- | ---------------------------------------------- |
-| Invalid JSON, no entries, a duplicate id, an unknown field | exit 2, a message on stderr, nothing on stdout |
-| Not a git checkout                                         | exit 1                                         |
-| Everything else                                            | exit 0; the caller reads `status`              |
-| The command is interrupted during a merge                  | `git merge --abort`, exit 1                    |
+| Case                                                                                                                                     | Result                                                                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Invalid JSON, an unknown field, a missing field, no or more than 32 entries, a duplicate id, a name with a leading dash, a relative path | exit 2, a message on stderr, nothing on stdout                                               |
+| Not a git checkout, no git                                                                                                               | exit 1, nothing on stdout                                                                    |
+| The command is interrupted (`SIGINT`, `SIGTERM`, `SIGHUP`)                                                                               | the running merge is taken back, exit 1; the message names the tasks that are already merged |
+| The interruption comes after the last merge                                                                                              | the result, as without it                                                                    |
+| Everything else                                                                                                                          | exit 0; the caller reads `status`                                                            |
+
+After an interruption the caller leaves out the entries that were merged: their branches are gone, so a call that names them again is `blocked`.
 
 ## Security
 
 - The command never pushes, never switches a branch, never resets, never forces a removal or a delete, and never edits a file to resolve a conflict.
-- Branch names and paths are passed as single arguments after `--` where git allows it; a name that starts with a dash is refused. Nothing reaches a shell.
+- Branch names and paths are passed as single arguments after `--`; a name that starts with a dash is refused. The checks compare names with the lists of git, so revision syntax is no branch. Nothing reaches a shell.
 - A worktree is removed only when git lists it for the branch of its entry. A path that is merely a directory is never touched.
-- Merging runs the repository's git hooks, as it does today when the agent merges.
+- Merging runs the repository's git hooks, as it does when an agent merges, with the git configuration and identity (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`) of the session. No other git call of the command runs a hook.
 
 ## Tests
 
-Unit tests come first, in `internal/flow`, against temporary git repositories:
+Unit tests in `internal/flow` run against temporary git repositories and worktrees:
 
 - two branches that merge cleanly, in the given order, with worktrees removed and branches deleted;
-- a conflict in the second of three: the first is merged, the tree is clean again, the third is untouched;
+- a conflict in the second of three, also with a recorded resolution: the first is merged, the tree is clean again, the third is untouched;
 - a branch that is already merged;
-- every `blocked` case: wrong branch, dirty tree, unknown branch, a worktree path of another branch, a path git does not list;
-- a worktree with uncommitted files: merged, cleanup reported, nothing lost;
-- a `pre-merge-commit` hook that refuses.
+- every `blocked` case;
+- a worktree with uncommitted or hidden untracked files: merged, cleanup reported, nothing lost;
+- hooks that refuse, change files or move `HEAD`; a missing identity;
+- an interruption before and after git recorded the merge, and after the commit.
 
-Live test: two worktrees of this repository with one commit each, merged from a Claude Code session through the Bash tool, once clean and once with a conflict.
+Live test: two worktrees of a clone of this repository with one commit each, merged from a Claude Code session through the Bash tool, once clean and once with a conflict.
 
-## Open questions
+## Decisions
 
-| #   | Question                                                                                                                                                                                                                                       |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | A linked worktree and the git directory lie outside the working directory of the call. Whether the Bash sandbox lets the command remove and write there has to be checked in a live session; the merger agent does the same through Bash today |
-| 2   | Should the wave be checked against the plan (`plan_load`'s `sha256` and waves), so that only branches of the current wave can be merged? Left out: the caller knows the wave                                                                   |
+| #   | Question                                                                                                              | Decision                                                                                                                                                           |
+| --- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | Does the Bash sandbox let the command write to a linked worktree and the git directory outside its working directory? | Needs no special handling: a denied write shows up as `failed` or in `cleanup`. The check in a sandboxed session is an open item in the [handover](../handover.md) |
+| 2   | Is the wave checked against the plan?                                                                                 | No; the caller knows the wave                                                                                                                                      |
+| 3   | Which git calls run hooks                                                                                             | `git merge` only, not its abort or any other call                                                                                                                  |
+| 4   | Identity                                                                                                              | From the git configuration or `GIT_AUTHOR_*` and `GIT_COMMITTER_*` of the session; the command invents none                                                        |
+| 5   | Not a git checkout                                                                                                    | Exit 1, as `ci`, although `verify` answers `blocked`                                                                                                               |
+| 6   | Bad input or `blocked`                                                                                                | What the input alone shows is exit 2. A branch named twice or equal to the target is `blocked`, because it belongs to the checks                                   |
+| 7   | An entry without `worktree`                                                                                           | Keeps its branch as well                                                                                                                                           |
+| 8   | A worktree that stays                                                                                                 | Keeps its branch; `git branch -d` is not tried                                                                                                                     |
+| 9   | Untracked files in a worktree                                                                                         | Looked for whatever `status.showUntrackedFiles` hides                                                                                                              |
+| 10  | Ambiguous names                                                                                                       | `blocked`; the full ref name would change git's default message                                                                                                    |
+| 11  | An open merge, cherry-pick or revert in the target checkout                                                           | `blocked`, even with an empty status                                                                                                                               |
+| 12  | What a conflict is                                                                                                    | Unmerged paths, not git's exit code. Recorded resolutions of `rerere` are not staged                                                                               |
+| 13  | A merge cut off before git recorded it                                                                                | Taken back with the tree cleaning of `verify`; new files are moved, not deleted                                                                                    |
+| 14  | An interruption                                                                                                       | Lets a running cleanup finish, names the merged tasks on stderr, and does not discard the result when every entry is merged                                        |
+| 15  | A merge whose commit exists                                                                                           | Counts as merged even when a `post-merge` hook spoiled git's exit                                                                                                  |
+| 16  | Output                                                                                                                | `commit` is absent for a branch that was merged before, `cleanup` is present only on merged entries, git's message is in `detail`                                  |
+| 17  | Time limit                                                                                                            | 30 minutes for a merge and for a removal; no input field                                                                                                           |
+| 18  | Which calls a signal ends                                                                                             | Only `git merge` itself, so that an interruption never turns an entry into `failed` with exit 0                                                                    |
+| 19  | A merge that cannot be taken back because `HEAD`, the branch or an open state has moved                               | Reported with what is left, unless the merge commit exists                                                                                                         |
+| 20  | `HEAD` cannot be read after a merge                                                                                   | The entry stays `merged`, the call stops as `failed` and says so, later entries stay `pending`                                                                     |
