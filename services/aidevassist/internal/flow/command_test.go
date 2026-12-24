@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -127,6 +129,46 @@ func TestOutputTailStartsWithAWholeCharacter(t *testing.T) {
 
 	if got := o.text(); !strings.HasPrefix(got, "ä") || !strings.HasSuffix(got, "äx") || len(got) > maxTail {
 		t.Errorf("tail has %d bytes and starts with %q", len(got), got[:2])
+	}
+}
+
+func TestOutputKeepsALongerTail(t *testing.T) {
+	o := &output{w: io.Discard, tail: 3 * maxTail}
+
+	// One byte more than whole characters, so that the kept end begins inside of one.
+	for _, text := range []string{strings.Repeat("ä", 2*maxTail), "x"} {
+		if n, err := o.Write([]byte(text)); n != len(text) || err != nil {
+			t.Errorf("n = %d, err = %v", n, err)
+		}
+	}
+
+	if got := o.text(); len(got) != 3*maxTail-1 || !strings.HasPrefix(got, "ä") || !strings.HasSuffix(got, "äx") {
+		t.Errorf("tail has %d bytes, want %d that start with a whole character", len(got), 3*maxTail-1)
+	}
+}
+
+func TestWaitKeepsAStderrOfTheCaller(t *testing.T) {
+	const script = "echo out; echo err >&2"
+
+	var stdout, stderr, merged bytes.Buffer
+
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Stderr = &stderr
+
+	if res := wait(context.Background(), cmd, &stdout, time.Minute, testLimits.grace); res.exit == nil || *res.exit != 0 {
+		t.Fatalf("result = %+v, want exit code 0", res)
+	}
+
+	if stdout.String() != "out\n" || stderr.String() != "err\n" {
+		t.Errorf("stdout = %q, stderr = %q, want them apart", stdout.String(), stderr.String())
+	}
+
+	if res := wait(context.Background(), exec.Command("sh", "-c", script), &merged, time.Minute, testLimits.grace); res.exit == nil || *res.exit != 0 {
+		t.Fatalf("result = %+v, want exit code 0", res)
+	}
+
+	if merged.String() != "out\nerr\n" {
+		t.Errorf("output = %q, want one stream", merged.String())
 	}
 }
 
