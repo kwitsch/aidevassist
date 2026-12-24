@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
 func find(t *testing.T, r Report, name string) Check {
@@ -120,23 +122,24 @@ func TestCBMContract(t *testing.T) {
 	}
 }
 
-// runAgainstDaemon runs all checks against a daemon with the given config.toml.
-func runAgainstDaemon(t *testing.T, text string) Report {
+// startDaemon serves a daemon with the given config.toml and returns its socket and the paths of
+// its configuration file and its trust store.
+func startDaemon(t *testing.T, text string) (sock, configPath, trustStore string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	sock := filepath.Join(dir, "r", "daemon.sock")
+	sock = filepath.Join(dir, "r", "daemon.sock")
 
 	if err := os.Mkdir(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	daemonConfig := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(daemonConfig, []byte(text), 0o600); err != nil {
+	configPath, trustStore = filepath.Join(dir, "config.toml"), filepath.Join(dir, "trust.json")
+	if err := os.WriteFile(configPath, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	d, err := daemon.New(daemon.Options{ConfigPath: daemonConfig, TrustPath: filepath.Join(dir, "trust.json")})
+	d, err := daemon.New(daemon.Options{ConfigPath: configPath, TrustPath: trustStore})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +156,21 @@ func runAgainstDaemon(t *testing.T, text string) Report {
 
 	t.Cleanup(func() { stop(); <-done })
 
+	return sock, configPath, trustStore
+}
+
+// runAgainstDaemon runs all checks against a daemon with the given config.toml, which is also the
+// file of the CLI, as on an installed machine.
+func runAgainstDaemon(t *testing.T, text string) Report {
+	t.Helper()
+
 	cbmBin, _ := cbmtest.Binary(t, map[string]any{})
-	cfg := loadTestConfig(t, "[explore.bin]\ncbm = \""+cbmBin+"\"\n")
+	sock, configPath, trustStore := startDaemon(t, text+"[explore.bin]\ncbm = \""+cbmBin+"\"\n")
+
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	rg, _ := exec.LookPath("rg")
 	if rg == "" {
@@ -164,7 +180,7 @@ func runAgainstDaemon(t *testing.T, text string) Report {
 	cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	return Run(cctx, Options{Socket: sock, Config: cfg})
+	return Run(cctx, Options{Socket: sock, Config: cfg, TrustStore: trustStore})
 }
 
 func TestRunAgainstDaemon(t *testing.T) {
@@ -641,7 +657,13 @@ func helloModule(t *testing.T, goVersion string) (cfg *config.Config, modcache s
 		t.Fatal(err)
 	}
 
-	return loadTestConfig(t, "[explore.lsp.go]\npackage = \"example.com/hello@v1.0.0\"\n"), modcache
+	// An absolute path, as the installer writes it: a bare name is a warning.
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return loadTestConfig(t, "[explore.lsp.go]\npackage = \"example.com/hello@v1.0.0\"\n[explore.bin]\ngo = \""+goBin+"\"\n"), modcache
 }
 
 // checkWithRealGo has its own limit: CI runs with the race detector and a cold build cache.
@@ -741,5 +763,267 @@ func TestLoopCheck(t *testing.T) {
 	want := Check{"loop", OK, "backend route: summarize, draft and run_task hand the work back to the session"}
 	if got := checkLoop(cfg); got != want {
 		t.Errorf("route: %+v, want %+v", got, want)
+	}
+}
+
+// git runs the real git for a test, with nothing of the caller's environment but PATH.
+func git(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	cmd := exec.Command("git", args...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1"}
+
+	out, err := cmd.CombinedOutput()
+
+	return strings.TrimSpace(string(out)), err
+}
+
+// wantFixtureCommit fails unless dir is a repository of its own whose only commit is the fixture.
+func wantFixtureCommit(t *testing.T, dir string) {
+	t.Helper()
+
+	if out, err := git(t, "--git-dir", filepath.Join(dir, ".git"), "log", "--format=%s"); err != nil || out != "fixture" {
+		t.Errorf("commits of the fixture = %q, %v; want the one named fixture", out, err)
+	}
+}
+
+func fixtureDir(t *testing.T) string {
+	t.Helper()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+
+	return t.TempDir()
+}
+
+// With GIT_DIR exported, a git that inherits the environment would commit the fixture into the
+// repository of the caller.
+func TestFixtureDoesNotFollowGitDirOfTheCaller(t *testing.T) {
+	dir, own := fixtureDir(t), t.TempDir()
+
+	if out, err := git(t, "init", "-q", own); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+
+	t.Setenv("GIT_DIR", filepath.Join(own, ".git"))
+
+	if err := prepareFixture(context.Background(), "git", dir); err != nil {
+		t.Errorf("prepareFixture: %v", err)
+	}
+
+	if out, err := git(t, "--git-dir", filepath.Join(own, ".git"), "log", "--format=%s", "--all"); out != "" {
+		t.Errorf("the repository of the caller got commits: %q, %v", out, err)
+	}
+
+	if out, err := git(t, "--git-dir", filepath.Join(own, ".git"), "ls-files", "--cached"); out != "" || err != nil {
+		t.Errorf("the index of the caller holds %q, %v", out, err)
+	}
+
+	wantFixtureCommit(t, dir)
+}
+
+// Signed commits, a hooks directory or a template with hooks are settings of the user: they must not
+// turn a healthy installation into a failed check.
+func TestFixtureIgnoresTheGitConfigurationOfTheUser(t *testing.T) {
+	dir, home := fixtureDir(t), t.TempDir()
+
+	failing := "#!/bin/sh\necho hook-ran >&2\nexit 1\n"
+	writeTestFile(t, filepath.Join(home, "hooks", "pre-commit"), failing, 0o700)
+	writeTestFile(t, filepath.Join(home, "template", "hooks", "pre-commit"), failing, 0o700)
+	writeTestFile(t, filepath.Join(home, ".gitconfig"), "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent/gpg\n"+
+		"[core]\n\thooksPath = "+filepath.Join(home, "hooks")+"\n[init]\n\ttemplateDir = "+filepath.Join(home, "template")+"\n", 0o600)
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("GIT_TEMPLATE_DIR", filepath.Join(home, "template"))
+
+	if err := prepareFixture(context.Background(), "git", dir); err != nil {
+		t.Fatalf("prepareFixture: %v", err)
+	}
+
+	wantFixtureCommit(t, dir)
+
+	if entries, err := os.ReadDir(filepath.Join(dir, ".git", "hooks")); err == nil && len(entries) > 0 {
+		t.Errorf("the fixture got hooks from a template: %v", entries)
+	}
+}
+
+// The fixture is made with the git of explore.bin.git, the one the daemon runs.
+func TestFixtureUsesTheConfiguredGit(t *testing.T) {
+	dir, log := fixtureDir(t), filepath.Join(t.TempDir(), "log")
+
+	installed, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wrapper := filepath.Join(t.TempDir(), "configured-git")
+	writeTestFile(t, wrapper, "#!/bin/sh\n{ echo \"args=$*\"; env; } >>'"+log+"'\nexec '"+installed+"' \"$@\"\n", 0o700)
+
+	t.Setenv("GIT_AUTHOR_NAME", "hidden-setting")
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "hidden-setting"))
+
+	if err := prepareFixture(context.Background(), wrapper, dir); err != nil {
+		t.Fatalf("prepareFixture: %v", err)
+	}
+
+	lines := readLines(t, log)
+	if n := len(slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return !strings.HasPrefix(l, "args=") })); n != 3 {
+		t.Errorf("the configured git ran %d times, want 3: %q", n, lines)
+	}
+
+	if i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "hidden-setting") }); i >= 0 {
+		t.Errorf("git sees %q", lines[i])
+	}
+
+	if err := prepareFixture(context.Background(), "/nonexistent/git", t.TempDir()); err == nil || !strings.Contains(err.Error(), "prepare the fixture") {
+		t.Errorf("a missing git: %v", err)
+	}
+}
+
+// The unit runs the daemon with its own PATH: what this shell finds for a bare name says nothing
+// about what the daemon starts.
+func TestBareBinaryNameIsAWarning(t *testing.T) {
+	cbmBin, _ := cbmtest.Binary(t, map[string]any{})
+	dir := filepath.Dir(cbmBin)
+
+	writeTestFile(t, filepath.Join(dir, "tool"), "#!/bin/sh\necho 'tool 1.2.3'\n", 0o700)
+	writeTestFile(t, filepath.Join(dir, "go"), "#!/bin/sh\necho 'go version go9.9'\n", 0o700)
+	writeTestFile(t, filepath.Join(dir, "npx"), "#!/bin/sh\necho /cache/bin/server\n", 0o700)
+
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := context.Background()
+	npx := loadTestConfig(t, "[explore.bin]\nnpx = \"npx\"\n")
+
+	cases := map[string]struct {
+		got           Check
+		key, okDetail string
+	}{
+		"binary":          {checkBinary(ctx, "bin.tool", "tool"), "explore.bin.tool", filepath.Join(dir, "tool") + ": tool 1.2.3"},
+		"go":              {checkGo(ctx, "go"), "explore.bin.go", filepath.Join(dir, "go") + ": go version go9.9"},
+		"cbm":             {checkCBM(ctx, "cbm", t.TempDir()), "explore.bin.cbm", "all required ones present"},
+		"language server": {checkServerCache(ctx, npx, lsp.Shell), "explore.bin.npx", "starts without the network: /cache/bin/server"},
+	}
+
+	for name, c := range cases {
+		if c.got.Status != Warn || !strings.Contains(c.got.Detail, c.okDetail) || !strings.Contains(c.got.Detail, c.key+" ") || !strings.Contains(c.got.Detail, "the daemon resolves it with its own PATH") {
+			t.Errorf("%s: %+v, want a warning with %q that names %s and the PATH of the daemon", name, c.got, c.okDetail, c.key)
+		}
+	}
+
+	// A bare name that this shell does not find either stays what it was.
+	if c := checkBinary(ctx, "bin.tool", "definitely-not-installed-bin"); c.Status != Fail {
+		t.Errorf("missing binary: %+v", c)
+	}
+
+	if c := checkGo(ctx, "definitely-not-installed-bin"); c.Status != Skip {
+		t.Errorf("missing go: %+v", c)
+	}
+
+	// An absolute path, as the installer writes it, is ok.
+	if c := checkBinary(ctx, "bin.tool", filepath.Join(dir, "tool")); c != (Check{"bin.tool", OK, filepath.Join(dir, "tool") + ": tool 1.2.3"}) {
+		t.Errorf("absolute path: %+v", c)
+	}
+}
+
+// The unit does not see XDG_CONFIG_HOME and XDG_STATE_HOME of a shell: `config set` and `trust` then
+// write files the daemon never reads.
+func TestStatusComparesThePathsWithTheDaemon(t *testing.T) {
+	sock, configPath, trustStore := startDaemon(t, "[decide]\nurl = \"http://127.0.0.1:1\"\n")
+	ctx := context.Background()
+
+	client := rpc.New(sock)
+	defer client.Close()
+
+	if c := checkStatus(ctx, client, configPath, trustStore); c.Status != OK || !strings.Contains(c.Detail, configPath) {
+		t.Errorf("the same paths: %+v", c)
+	}
+
+	// A caller that does not know its trust store compares the configuration alone.
+	if c := checkStatus(ctx, client, configPath, ""); c.Status != OK {
+		t.Errorf("without a trust store: %+v", c)
+	}
+
+	other := filepath.Join(t.TempDir(), "elsewhere")
+
+	for name, paths := range map[string][2]string{
+		"configuration": {filepath.Join(other, "config.toml"), trustStore},
+		"trust store":   {configPath, filepath.Join(other, "trust.json")},
+	} {
+		c := checkStatus(ctx, client, paths[0], paths[1])
+		if c.Status != Fail || !strings.Contains(c.Detail, other) || !strings.Contains(c.Detail, filepath.Dir(configPath)) || !strings.Contains(c.Detail, "XDG_") {
+			t.Errorf("another %s: %+v, want a failure that names both paths", name, c)
+		}
+	}
+}
+
+// hangingDaemon is a socket that accepts connections and never answers.
+func hangingDaemon(t *testing.T) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "r")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := filepath.Join(dir, "daemon.sock")
+
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(sock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var conns []net.Conn
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			conns = append(conns, conn)
+		}
+	}()
+
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+
+		for _, conn := range conns {
+			conn.Close()
+		}
+	})
+
+	return sock
+}
+
+// A daemon that does not answer costs its own checks their time, not the checks after them.
+func TestSlowDaemonDoesNotFailTheLaterChecks(t *testing.T) {
+	cbmBin, _ := cbmtest.Binary(t, map[string]any{})
+	cfg := loadTestConfig(t, "[explore.bin]\ncbm = \""+cbmBin+"\"\n")
+
+	r := run(context.Background(), Options{Socket: hangingDaemon(t), Config: cfg}, 500*time.Millisecond)
+
+	for _, name := range []string{"health", "status", "explore"} {
+		if c := find(t, r, name); c.Status != Fail {
+			t.Errorf("%s: %+v, want a failure", name, c)
+		}
+	}
+
+	for _, name := range []string{"bin.cbm", "cbm contract"} {
+		if c := find(t, r, name); c.Status != OK {
+			t.Errorf("%s after a daemon that did not answer: %+v", name, c)
+		}
 	}
 }

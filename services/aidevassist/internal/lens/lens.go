@@ -94,6 +94,8 @@ type Params struct {
 
 	// secrets collects the results that finishEvidence drops as C3, with absolute paths; nil: not wanted.
 	secrets *[]api.Evidence
+	// waited collects the time the helper searches of the lens waited for a search slot.
+	waited *time.Duration
 	// verdicts caches resultClass for one lens.
 	verdicts map[string]verdict
 }
@@ -116,7 +118,7 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, St
 	start := time.Now()
 	res = e.refine(ctx, p, l, res, &stats)
 
-	res.Evidence = append(res.Evidence, companions(p.Root, textHits(res.Evidence))...)
+	res.Evidence = append(res.Evidence, companions(p, textHits(res.Evidence))...)
 
 	res.Ms += time.Since(start).Milliseconds()
 
@@ -137,9 +139,13 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	kind := Resolve(l)
 	res := emptyResult(l.ID, kind)
 
+	var waited time.Duration
+
+	p.waited = &waited
+
 	finish := func(queueMs int64) (api.LensResult, Stats) {
 		res.Ms = time.Since(start).Milliseconds()
-		stats.QueueMs = queueMs
+		stats.QueueMs = queueMs + waited.Milliseconds()
 
 		return res, stats
 	}

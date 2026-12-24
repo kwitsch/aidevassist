@@ -2,6 +2,8 @@ package flow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -117,6 +119,7 @@ func tools(setup []string, test, lint, format, coverage string) *Toolchain {
 
 func TestPlanSteps(t *testing.T) {
 	all := tools([]string{"s1", "s2"}, "t", "l", "f <files>", "c")
+	st := func(check, command, script string, args ...string) step { return step{check, command, script, args} }
 
 	cases := []struct {
 		name    string
@@ -125,16 +128,16 @@ func TestPlanSteps(t *testing.T) {
 		changed []string
 		want    []step
 	}{
-		{"baseline", all, false, nil, []step{{"setup", "s1", "s1"}, {"setup", "s2", "s2"}, {"test", "t", "t"}, {"lint", "l", "l"}, {"format", "f <files>", ""}}},
+		{"baseline", all, false, nil, []step{st("setup", "s1", "s1"), st("setup", "s2", "s2"), st("test", "t", "t"), st("lint", "l", "l"), st("format", "f <files>", "")}},
 		{"final", all, true, []string{"a", "b"}, []step{
-			{"setup", "s1", "s1"}, {"setup", "s2", "s2"}, {"test", "t", "t"}, {"lint", "l", "l"}, {"format", "f <files>", "f 'a' 'b'"}, {"coverage", "c", "c"},
+			st("setup", "s1", "s1"), st("setup", "s2", "s2"), st("test", "t", "t"), st("lint", "l", "l"), st("format", "f <files>", `f "$@"`, "a", "b"), st("coverage", "c", "c"),
 		}},
 		{"final without changed files", all, true, []string{}, []step{
-			{"setup", "s1", "s1"}, {"setup", "s2", "s2"}, {"test", "t", "t"}, {"lint", "l", "l"}, {"format", "f <files>", ""}, {"coverage", "c", "c"},
+			st("setup", "s1", "s1"), st("setup", "s2", "s2"), st("test", "t", "t"), st("lint", "l", "l"), st("format", "f <files>", ""), st("coverage", "c", "c"),
 		}},
-		{"baseline of none", tools(nil, "", "", "", ""), false, nil, []step{{"setup", "", ""}, {"test", "", ""}, {"lint", "", ""}, {"format", "", ""}}},
-		{"final of none", tools(nil, "", "", "", ""), true, []string{"a"}, []step{{"setup", "", ""}, {"test", "", ""}, {"lint", "", ""}, {"format", "", ""}, {"coverage", "", ""}}},
-		{"coverage without a test", tools(nil, "", "", "", "c"), true, []string{"a"}, []step{{"setup", "", ""}, {"test", "", ""}, {"lint", "", ""}, {"format", "", ""}, {"coverage", "c", ""}}},
+		{"baseline of none", tools(nil, "", "", "", ""), false, nil, []step{st("setup", "", ""), st("test", "", ""), st("lint", "", ""), st("format", "", "")}},
+		{"final of none", tools(nil, "", "", "", ""), true, []string{"a"}, []step{st("setup", "", ""), st("test", "", ""), st("lint", "", ""), st("format", "", ""), st("coverage", "", "")}},
+		{"coverage without a test", tools(nil, "", "", "", "c"), true, []string{"a"}, []step{st("setup", "", ""), st("test", "", ""), st("lint", "", ""), st("format", "", ""), st("coverage", "c", "")}},
 	}
 
 	for _, c := range cases {
@@ -144,26 +147,65 @@ func TestPlanSteps(t *testing.T) {
 	}
 }
 
-func TestFormatScripts(t *testing.T) {
+func TestFormatSteps(t *testing.T) {
+	const script = `f "$@"`
+
 	cases := []struct {
 		name, command string
 		files         []string
 		limit         int
-		want          []string
+		script        string
+		want          [][]string // the files of each run
 	}{
-		{"no placeholder", "f .", []string{"a", "b"}, 1, []string{"f ."}},
-		{"quoting", "f <files>", []string{"a b", "q'q", "-x", "n\nl", "<files>"}, 1000, []string{`f 'a b' 'q'\''q' './-x' 'n` + "\n" + `l' '<files>'`}},
-		{"exactly the limit", "f <files>", []string{"a", "b", "c"}, len("f 'a' 'b'"), []string{"f 'a' 'b'", "f 'c'"}},
-		{"one byte less", "f <files>", []string{"a", "b"}, len("f 'a' 'b'") - 1, []string{"f 'a'", "f 'b'"}},
-		{"at least one file", "f <files>", []string{"long", "b"}, 1, []string{"f 'long'", "f 'b'"}},
-		{"placeholder twice", "f <files> && g <files>", []string{"a", "b"}, len("f 'a' && g 'a'"), []string{"f 'a' && g 'a'", "f 'b' && g 'b'"}},
+		{"no placeholder", "f .", []string{"a", "b"}, 1, "f .", [][]string{nil}},
+		{
+			"names are parameters, not text", "f <files>", []string{"a b", "q'q", "-x", "n\nl", "<files>", "n;echo INJECTED >&2;", "$(id)"}, 1000, script,
+			[][]string{{"a b", "q'q", "./-x", "n\nl", "<files>", "n;echo INJECTED >&2;", "$(id)"}},
+		},
+		{"exactly the limit", "f <files>", []string{"a", "b", "c"}, len(script + " a b"), script, [][]string{{"a", "b"}, {"c"}}},
+		{"one byte less", "f <files>", []string{"a", "b"}, len(script+" a b") - 1, script, [][]string{{"a"}, {"b"}}},
+		{"the dot of a dash counts", "f <files>", []string{"a", "-b"}, len(script+" a ./-b") - 1, script, [][]string{{"a"}, {"./-b"}}},
+		{"at least one file", "f <files>", []string{"long", "b"}, 1, script, [][]string{{"long"}, {"b"}}},
+		{"placeholder twice", "f <files> && g <files>", []string{"a", "b"}, 1000, `f "$@" && g "$@"`, [][]string{{"a", "b"}}},
 	}
 
 	for _, c := range cases {
-		if got := formatScripts(c.command, c.files, c.limit); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: scripts = %q, want %q", c.name, got, c.want)
+		var want []step
+		for _, files := range c.want {
+			want = append(want, step{checkFormat, c.command, c.script, files})
+		}
+
+		if got := formatSteps(c.command, c.files, c.limit); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: steps = %q, want %q", c.name, got, want)
 		}
 	}
+}
+
+// The names of two runs differ whenever the branches or the labels do, also when their readable
+// parts are the same.
+func TestOutName(t *testing.T) {
+	if got := outName("main", "l"); got != "main-l-"+sha("main\x00l") {
+		t.Errorf("name = %q, want the readable names and the start of the SHA-256 of both", got)
+	}
+
+	for _, c := range [][2][]string{
+		{{"feature/x", "final"}, {"feature_x", "final"}},
+		{{"a", "b-c"}, {"a-b", "c"}},
+		{{"feature/x"}, {"feature_x"}},
+		{{"a-b"}, {"a", "b"}},
+	} {
+		one, other := outName(c[0]...), outName(c[1]...)
+		if one == other || one[:len(one)-8] != other[:len(other)-8] || unsafeInName.MatchString(one) {
+			t.Errorf("names of %q and %q = %q and %q, want the same readable part and another hash", c[0], c[1], one, other)
+		}
+	}
+}
+
+// sha is the start of the SHA-256 of text, as outName appends it.
+func sha(text string) string {
+	sum := sha256.Sum256([]byte(text))
+
+	return hex.EncodeToString(sum[:4])
 }
 
 func TestPlaceholderQuoted(t *testing.T) {
@@ -186,6 +228,15 @@ func TestPlaceholderQuoted(t *testing.T) {
 		{`f 'it'\''s' <files>`, false},
 		{"f 'no placeholder'", false},
 		{"f 'unclosed <files>", true},
+		{`f $'<files>'`, true},
+		{`f $'a\'b <files>'`, true},
+		{`f $'a\'b' <files>`, false},
+		{`f "$'" <files> "'"`, false},
+		{`f \<files>`, true},
+		{`f "\<files>"`, true},
+		{`f $'\<files>'`, true},
+		{`f \\<files>`, false},
+		{`f <files>\`, false},
 	}
 
 	for _, c := range cases {
@@ -328,7 +379,7 @@ func TestVerifyGreen(t *testing.T) {
 
 	out := filepath.Join(root, ".git", "aidevassist", "out")
 	if res.Mode != "baseline" || res.Root != root || res.Head != runGit(t, root, "rev-parse", "HEAD") || res.Base != "" || res.Coverage != nil ||
-		res.Result != filepath.Join(out, "verify-main-l.json") || res.Evidence != filepath.Join(out, "verify-main-l.txt") {
+		res.Result != filepath.Join(out, "verify-"+outName("main", "l")+".json") || res.Evidence != filepath.Join(out, "verify-"+outName("main", "l")+".txt") {
 		t.Errorf("result = %+v", res)
 	}
 
@@ -536,7 +587,7 @@ func TestVerifyCleansTheTree(t *testing.T) {
 			}
 
 			for _, name := range c.stray {
-				if !exists(filepath.Join(filepath.Dir(res.Result), "stray-main-l", name)) {
+				if !exists(filepath.Join(filepath.Dir(res.Result), "stray-"+outName("main", "l"), name)) {
 					t.Errorf("the stray file %q is gone", name)
 				}
 			}
@@ -568,7 +619,7 @@ func TestVerifyOutInTheCheckout(t *testing.T) {
 	checkSummary(t, res, "green setup=pass test=pass lint=skipped format=skipped")
 	checkClean(t, root)
 
-	if res.Result != filepath.Join(root, "out", "verify-main-l.json") || !exists(res.Evidence) || !exists(filepath.Join(root, "out", "stray-main-l", "n")) {
+	if res.Result != filepath.Join(root, "out", "verify-"+outName("main", "l")+".json") || !exists(res.Evidence) || !exists(filepath.Join(root, "out", "stray-"+outName("main", "l"), "n")) {
 		t.Errorf("result = %+v", res)
 	}
 
@@ -580,7 +631,7 @@ func TestVerifyOutInTheCheckout(t *testing.T) {
 	checkList(t, "stray", res.Stray, []string{"n"})
 	checkClean(t, root)
 
-	if !strings.HasSuffix(readFile(t, "/", res.Evidence), "\nend\nexit=0\n") || !exists(filepath.Join(root, "out", "stray-main-l", "n")) {
+	if !strings.HasSuffix(readFile(t, "/", res.Evidence), "\nend\nexit=0\n") || !exists(filepath.Join(root, "out", "stray-"+outName("main", "l"), "n")) {
 		t.Error("the evidence file or the stray directory did not stay in place")
 	}
 }
@@ -595,15 +646,40 @@ func TestVerifyFileNames(t *testing.T) {
 	res := mustVerify(t, linked, in)
 
 	out := filepath.Join(root, ".git", "aidevassist", "out")
-	if res.Status != "green" || res.Result != filepath.Join(out, "verify-feature_x-l.json") || !exists(filepath.Join(out, "stray-feature_x-l", "n")) {
+	if res.Status != "green" || res.Result != filepath.Join(out, "verify-feature_x-l-"+sha("feature/x\x00l")+".json") || !exists(filepath.Join(out, "stray-"+outName("feature/x", "l"), "n")) {
 		t.Errorf("result = %+v", res)
 	}
 
 	// A later run removes what this one left.
 	in.Toolchain = tools(nil, "true", "", "", "")
 
-	if mustVerify(t, linked, in); exists(filepath.Join(out, "stray-feature_x-l")) {
+	if mustVerify(t, linked, in); exists(filepath.Join(out, "stray-"+outName("feature/x", "l"))) {
 		t.Error("the stray directory of the earlier run is still there")
+	}
+
+	// A branch or label whose readable name is the same has files of its own.
+	in.Toolchain = tools(nil, "echo n > n", "", "", "")
+	first := mustVerify(t, linked, in)
+
+	other := filepath.Join(t.TempDir(), "other")
+	runGit(t, root, "worktree", "add", "-q", "-b", "feature_x", other)
+
+	in.Branch = "feature_x"
+	second := mustVerify(t, other, in)
+
+	if first.Result == second.Result || first.Evidence == second.Evidence || !exists(first.Result) || !exists(first.Evidence) {
+		t.Errorf("results %q and %q, want two files", first.Result, second.Result)
+	}
+
+	for _, res := range []*VerifyResult{first, second} {
+		if got := readFile(t, "/", res.Result); !strings.Contains(got, `"result":"`+res.Result+`"`) {
+			t.Errorf("%s holds another run: %s", res.Result, got)
+		}
+	}
+
+	strays, err := filepath.Glob(filepath.Join(out, "stray-feature_x-l*", "n"))
+	if err != nil || len(strays) != 2 {
+		t.Errorf("stray files = %q, err = %v, want one per branch", strays, err)
 	}
 }
 
@@ -709,8 +785,9 @@ func TestVerifyFormat(t *testing.T) {
 		t.Errorf("arguments = %q", got)
 	}
 
-	if res.Checks[3].Command != command || !strings.Contains(readFile(t, "/", res.Evidence), "'./-dash'") {
-		t.Errorf("check = %+v, want the template there and the names in the evidence file", res.Checks[3])
+	want := "# format: " + command + "\n\n$ printf '%s\\0' \"$@\" >> " + log + "\n# \"$@\": './-dash' 'b c' 'n\nl' 'q'\\''q'\nexit=0\n"
+	if got := readFile(t, "/", res.Evidence); res.Checks[3].Command != command || got != want {
+		t.Errorf("check = %+v, evidence = %q, want the template there and %q here", res.Checks[3], got, want)
 	}
 
 	lim := testLimits
@@ -722,6 +799,58 @@ func TestVerifyFormat(t *testing.T) {
 	head := runGit(t, root, "rev-parse", "HEAD")
 	res = mustVerify(t, root, finalInput(tools(nil, "", "", "false", ""), head))
 	checkSummary(t, res, "green setup=skipped test=skipped lint=skipped format=skipped coverage=skipped")
+}
+
+// A file name is data: it never runs as text of the format command. Each of these commands took the
+// name apart before, and the part between its quotes ran.
+func TestVerifyFormatNeverRunsAFileName(t *testing.T) {
+	for _, c := range []struct{ name, format, file string }{
+		{"in an ANSI-C string", `echo $'it\'s <files>'`, "n;echo INJECTED > injected;"},
+		{"after a backslash", `echo \<files>`, "a;echo INJECTED > injected;'b"},
+		{"after a backslash in double quotes", `echo "\<files>"`, `x";echo INJECTED > injected;"y`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := newRepo(t, map[string]string{"a": "a\n"})
+			base := runGit(t, root, "rev-parse", "HEAD")
+			writeFile(t, root, c.file, "x\n")
+			runGit(t, root, "add", "-A")
+			runGit(t, root, "commit", "-q", "-m", "x")
+
+			res := mustVerify(t, root, finalInput(tools(nil, "", "", c.format, ""), base))
+			if res.Status != "blocked" || !strings.Contains(res.Detail, "inside quotes or after a backslash") {
+				t.Errorf("status = %q, detail = %q, want the command refused", res.Status, res.Detail)
+			}
+
+			if len(res.Stray) > 0 || exists(filepath.Join(root, "injected")) {
+				t.Errorf("the file name ran as a command: stray = %q", res.Stray)
+			}
+
+			// The same name is one argument of a command that has the placeholder where it belongs.
+			log := filepath.Join(t.TempDir(), "log")
+			res = mustVerify(t, root, finalInput(tools(nil, "", "", `printf '%s\0' <files> >> `+log, ""), base))
+			checkSummary(t, res, "green setup=skipped test=skipped lint=skipped format=pass coverage=skipped")
+
+			if got := readFile(t, "/", log); got != c.file+"\x00" || len(res.Stray) > 0 {
+				t.Errorf("arguments = %q, stray = %q, want the name alone", got, res.Stray)
+			}
+		})
+	}
+}
+
+// A command that leaves a directory behind finds the tree of the second run as that of the first.
+func TestVerifyTwiceWithANewDirectory(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	in := baselineInput(tools(nil, "mkdir gen && echo g > gen/g", "", "", ""))
+
+	for run := range 2 {
+		res := mustVerify(t, root, in)
+		checkSummary(t, res, "green setup=skipped test=pass lint=skipped format=skipped")
+		checkList(t, "stray", res.Stray, []string{"gen/g"})
+
+		if exists(filepath.Join(root, "gen")) {
+			t.Errorf("run %d left the directory behind", run)
+		}
+	}
 }
 
 func TestVerifyCoverage(t *testing.T) {

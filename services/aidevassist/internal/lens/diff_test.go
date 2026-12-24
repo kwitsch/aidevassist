@@ -864,3 +864,12 @@ func TestImpactOfADiffCountsEveryGraphLookup(t *testing.T) {
 		})
 	}
 }
+
+// The file type follows from the extension in any case, as for the declaration patterns.
+func TestHasDeclarationsIgnoresTheCaseOfTheExtension(t *testing.T) {
+	for rel, want := range map[string]bool{"a.py": true, "A.PY": true, "stubs/B.Pyi": true, "T.BATS": true, "a.go": true, "NOTES.MD": false, "py": false} {
+		if got := hasDeclarations(rel); got != want {
+			t.Errorf("hasDeclarations(%q) = %v, want %v", rel, got, want)
+		}
+	}
+}

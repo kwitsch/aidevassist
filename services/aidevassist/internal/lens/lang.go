@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -70,18 +72,29 @@ func hasTSProject(root string) bool {
 	return false
 }
 
-// searchSlot runs a text search under a slot, for backends that need one as a helper.
+// searchSlot runs a text search under a slot, for backends that need one as a helper. The wait for
+// the slot is added to waited, the queue time of the lens; nil counts nothing.
 type searchSlot struct {
-	e    *Env
-	used bool
+	e      *Env
+	waited *time.Duration
+	used   bool
 }
 
 func (s *searchSlot) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
+	queued := time.Now()
+
 	select {
 	case s.e.Slots <- struct{}{}:
 		defer func() { <-s.e.Slots }()
 	case <-ctx.Done():
-		return rg.Result{}, ctx.Err()
+	}
+
+	if s.waited != nil {
+		*s.waited += time.Since(queued)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return rg.Result{}, err
 	}
 
 	s.used = true
@@ -93,7 +106,7 @@ func (s *searchSlot) Search(ctx context.Context, q rg.Query) (rg.Result, error) 
 // names or its symbol is found in. Without a usable server a text search answers.
 func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats) (out api.LensResult) {
 	langs := &languages{prov: e.LSP, root: p.Root}
-	helper := &searchSlot{e: e}
+	helper := &searchSlot{e: e, waited: p.waited}
 
 	defer func() {
 		st.LSP, st.Cold = st.LSP || langs.used(), st.Cold || langs.cold
@@ -333,7 +346,7 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	name := anchor.Name(l)
 
 	if kind == api.KindOutline {
-		return e.scanDeclarations(ctx, p, l, res, why)
+		return scanDeclarations(ctx, p, l, res, why)
 	}
 
 	if (kind != api.KindDefinition && kind != api.KindReferences) || name == "" {
@@ -352,7 +365,7 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 // why says so. showing names what the hits are, role and symbol go into their evidence. The answer
 // is partial at best.
 func (e *Env) textAnswer(ctx context.Context, p Params, res api.LensResult, q rg.Query, why, showing, role, symbol string) api.LensResult {
-	helper := &searchSlot{e: e}
+	helper := &searchSlot{e: e, waited: p.waited}
 
 	out, err := helper.Search(ctx, q)
 	if err != nil {
@@ -384,42 +397,43 @@ func (e *Env) textAnswer(ctx context.Context, p Params, res api.LensResult, q rg
 	return res
 }
 
-// declarationPattern matches the lines that declare a top-level or member name in TypeScript,
-// JavaScript, Go and Python, close enough for an outline without a language server.
-const declarationPattern = `^\s*(export\s+)?(default\s+)?(declare\s+)?(async\s+)?(abstract\s+)?(function\*?|class|interface|type|enum|const|let|var|func|def)\s+\(?\w`
-
-// headingPattern matches Markdown headings, the outline of a document.
-const headingPattern = `^#{1,6}\s+\S`
-
-// Patterns of the other file types: functions of a shell script (and bats tests), the first two
-// levels of a YAML file, the tables of a TOML file.
-const (
-	shellPattern = `^\s*(function\s+[\w:-]+|[\w:-]+\s*\(\))|^@test\s`
-	yamlPattern  = `^(  )?[\w"'.-]+:`
-	tomlPattern  = `^\s*\[`
+// The patterns of an outline without a language server.
+var (
+	// declarationLines declare a top-level or member name in TypeScript, JavaScript, Go, Python and
+	// Rust, close enough for an outline.
+	declarationLines = regexp.MustCompile(`^\s*(pub(\([^)]*\))?\s+)?(export\s+)?(default\s+)?(declare\s+)?(async\s+)?(abstract\s+)?(unsafe\s+)?` +
+		`((function\*?|class|interface|type|enum|const|let|var|func|def|fn|struct|trait|mod)\s+\(?\w|impl[\s<])`)
+	// headingLines are Markdown headings, the outline of a document.
+	headingLines = regexp.MustCompile(`^#{1,6}\s+\S`)
+	// The other file types: functions of a shell script (and bats tests), the first two levels of a
+	// YAML file, the tables of a TOML file.
+	shellLines = regexp.MustCompile(`^\s*(function\s+[\w:-]+|[\w:-]+\s*\(\))|^@test\s`)
+	yamlLines  = regexp.MustCompile(`^(  )?[\w"'.-]+:`)
+	tomlLines  = regexp.MustCompile(`^\s*\[`)
 )
 
 // outlinePattern is the pattern that lists the declarations of a file by its extension.
-func outlinePattern(rel string) string {
+func outlinePattern(rel string) *regexp.Regexp {
 	if shellFile(rel) {
-		return shellPattern
+		return shellLines
 	}
 
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".md", ".markdown":
-		return headingPattern
+		return headingLines
 	case ".yml", ".yaml":
-		return yamlPattern
+		return yamlLines
 	case ".toml":
-		return tomlPattern
+		return tomlLines
 	}
 
-	return declarationPattern
+	return declarationLines
 }
 
-// scanDeclarations answers an outline lens with the declaration lines (headings of a Markdown file) of the file. It lists
-// locations without names; the answer is partial.
-func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res api.LensResult, why string) api.LensResult {
+// scanDeclarations answers an outline lens with the declaration lines (headings of a Markdown file)
+// of the file, which it reads itself: a search would take the name for a pattern. It lists locations
+// without names; the answer is partial.
+func scanDeclarations(ctx context.Context, p Params, l api.Lens, res api.LensResult, why string) api.LensResult {
 	rel, ok := anchor.OutlineFile(l)
 	if !ok || !filepath.IsLocal(rel) {
 		res.Status = api.LensError
@@ -428,9 +442,50 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 		return res
 	}
 
-	q := rg.Query{Root: p.Root, Pattern: outlinePattern(rel), Regex: true, Globs: []string{rel}, Limit: p.EvidenceLimit}
+	if err := ctx.Err(); err != nil {
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why), clip(reason(err, p.Timeout)))
 
-	return e.textAnswer(ctx, p, res, q, why, "declaration lines", "declaration", "")
+		return res
+	}
+
+	rel = filepath.Clean(rel)
+
+	lines, err := readLines(p.Root, rel)
+	if err != nil {
+		if inner, ok := errors.AsType[*fs.PathError](err); ok {
+			err = inner.Err
+		}
+
+		res.Status = api.LensError
+		res.Gaps = append(res.Gaps, clip(why), clip("cannot read "+rel+": "+err.Error()))
+
+		return res
+	}
+
+	var found []api.Evidence
+
+	pattern := outlinePattern(rel)
+
+	for i, line := range lines {
+		if pattern.MatchString(line) {
+			found = append(found, api.Evidence{Path: filepath.Join(p.Root, rel), Line: i + 1, Role: "declaration", Via: backendFS})
+		}
+	}
+
+	if len(found) > 0 {
+		why += "; showing declaration lines"
+	}
+
+	res.Backends = append(res.Backends, backendFS)
+	res.Gaps = append(res.Gaps, clip(why))
+
+	res = finishEvidence(res, p, found, "no declaration lines in "+rel, keepOrder)
+	if res.Status == api.LensResolved {
+		res.Status = api.LensPartial
+	}
+
+	return res
 }
 
 func shortCause(err error, timeout time.Duration) string {

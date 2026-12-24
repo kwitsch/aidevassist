@@ -111,8 +111,9 @@ func TestSizeRejectsInvalidInput(t *testing.T) {
 		{"eight subsystems", api.SizeInput{Task: "t", Subsystems: slices.Repeat([]string{"a"}, 8)}, ""},
 		{"nine subsystems", api.SizeInput{Task: "t", Subsystems: slices.Repeat([]string{"a"}, 9)}, "subsystems must hold at most 8 entries"},
 		{"blank subsystem", api.SizeInput{Task: "t", Subsystems: []string{"a", " "}}, "subsystems[1] must not be blank"},
-		{"line feed", api.SizeInput{Task: "t", Subsystems: []string{"a\nb"}}, "subsystems[0] must not contain line breaks"},
-		{"carriage return", api.SizeInput{Task: "t", Subsystems: []string{"a\rb"}}, "subsystems[0] must not contain line breaks"},
+		{"line feed", api.SizeInput{Task: "t", Subsystems: []string{"a\nb"}}, "subsystems[0] must not contain line breaks or control characters"},
+		{"carriage return", api.SizeInput{Task: "t", Subsystems: []string{"a\rb"}}, "subsystems[0] must not contain line breaks or control characters"},
+		{"paragraph separator", api.SizeInput{Task: "t", Subsystems: []string{"a\u2029b"}}, "subsystems[0] must not contain line breaks or control characters"},
 		{"300 bytes", api.SizeInput{Task: "t", Subsystems: []string{strings.Repeat("s", 300)}}, ""},
 		{"301 bytes", api.SizeInput{Task: "t", Subsystems: []string{strings.Repeat("s", 301)}}, "subsystems[0] is longer than 300 bytes"},
 	}

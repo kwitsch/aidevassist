@@ -171,8 +171,8 @@ func (g ExecGit) mergeBase(ctx context.Context, dir, commit, head string) (strin
 		return "", ErrNoMergeBase
 	}
 
-	// HEAD on an unborn branch fails with another exit code. Head hides a killed process, so the
-	// context is asked again: a timeout is no missing merge base.
+	// HEAD on an unborn branch fails with another exit code. A Head that was stopped or killed is an
+	// error, and the context is asked again: a timeout is no missing merge base.
 	current, headErr := g.Head(ctx, dir)
 
 	switch {

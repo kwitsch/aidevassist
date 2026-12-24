@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -375,5 +380,108 @@ func TestReadLimited(t *testing.T) {
 
 	if _, err := readLimited(iotest.ErrReader(errors.New("broken"))); err == nil || err.Error() != "read the input: broken" {
 		t.Errorf("unreadable: err = %v", err)
+	}
+}
+
+// A field the tool does not know would be dropped without a word: a misspelt "lenses" lets the daemon
+// plan lenses of its own. No daemon runs here: the input is refused before the call.
+func TestCLIRefusesUnknownFieldsAndDataAfterTheInput(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "none.sock")
+
+	t.Setenv("CLAUDE_PROJECT_DIR", gitRepo(t, ""))
+
+	cases := map[string]struct{ tool, in, want string }{
+		"unknown field":            {"explore", `{"task":"t","lense":[{"id":"l1","kind":"text","query":"a"}]}`, `unknown field "lense"`},
+		"unknown field of a lens":  {"explore", `{"task":"t","lenses":[{"id":"l1","kind":"text","query":"a","quary":"b"}]}`, `unknown field "quary"`},
+		"unknown field of a gate":  {"gate", `{"question":"q","text":"t","catalogue":"c"}`, `unknown field "catalogue"`},
+		"a second object":          {"explore", oneLens + oneLens, "data after the JSON object"},
+		"text after the object":    {"gate", `{"question":"q","text":"t"} x`, "data after the JSON object"},
+		"an object that is closed": {"gate", `{"question":"q","text":"t"}}`, "data after the JSON object"},
+	}
+
+	for name, c := range cases {
+		withStdin(t, c.in)
+
+		code, stdout, stderr := exec1(t, "cli", c.tool, "--socket", socket)
+		if code != exitFailure || stdout != "" || !strings.Contains(stderr, c.want) || strings.Contains(stderr, "daemon not reachable") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit %d and %q", name, code, stdout, stderr, exitFailure, c.want)
+		}
+	}
+
+	// White space after the object is no data: the input passes and the call reaches for the daemon.
+	withStdin(t, oneLens+"\n \n")
+
+	if code, _, stderr := exec1(t, "cli", "explore", "--socket", socket); code != exitFailure || !strings.Contains(stderr, "daemon not reachable") {
+		t.Errorf("white space after the object: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// Typed without a pipe, the command waits for its input on the terminal. Ctrl-C must end it there:
+// a handler that is installed before the read would swallow the signal while the read goes on.
+func TestCLIWaitingForItsInputEndsWithASignal(t *testing.T) {
+	const child = "AIDEVASSIST_TEST_CLI_WAITS_FOR_INPUT"
+
+	if os.Getenv(child) != "" {
+		fmt.Fprintln(os.Stderr, "started")
+		os.Exit(run([]string{"cli", "explore", "--socket", "/nonexistent/daemon.sock"}, os.Stdout, os.Stderr))
+	}
+
+	if signal.Ignored(syscall.SIGINT) {
+		t.Skip("SIGINT is ignored in this process, and a child inherits that")
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCLIWaitingForItsInputEndsWithASignal$")
+	cmd.Env = append(os.Environ(), child+"=1")
+
+	// The write end stays open and unused, like a terminal nobody types on.
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+
+	// An os.Pipe and not StderrPipe: Wait may then run while the test still reads.
+	stderr, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd.Stderr = w
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = w.Close()
+
+	var (
+		waitErr error
+		exited  = make(chan struct{})
+	)
+
+	go func() { waitErr = cmd.Wait(); close(exited) }()
+
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-exited
+		_ = stderr.Close()
+	})
+
+	if line, err := bufio.NewReader(stderr).ReadString('\n'); err != nil || line != "started\n" {
+		t.Fatalf("the child did not start: %q, %v", line, err)
+	}
+
+	// Time for the command to parse its flags and to block in the read.
+	time.Sleep(300 * time.Millisecond)
+
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-exited:
+		if exit, ok := errors.AsType[*exec.ExitError](waitErr); !ok || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGINT {
+			t.Errorf("the command ended with %v, want the end by SIGINT", waitErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the command still waits for its input 5 s after SIGINT")
 	}
 }

@@ -42,8 +42,61 @@ func TestSummarizeCountsCallsErrorsAndWarmShare(t *testing.T) {
 func TestSummarizeLatencyPercentiles(t *testing.T) {
 	r, _ := Summarize(strings.NewReader(journal), Baseline{})
 
-	if r.P50Ms != 100 || r.P95Ms != 1000 || r.P95QueueMs != 50 {
+	// The refused call of 10 ms is left out: 100, 200 and 1000 ms remain.
+	if r.P50Ms != 200 || r.P95Ms != 1000 || r.P95QueueMs != 50 {
 		t.Errorf("p50 %d p95 %d queue p95 %d", r.P50Ms, r.P95Ms, r.P95QueueMs)
+	}
+}
+
+// A refused call ends in a millisecond; it must not pull the latency of the answered calls down.
+func TestSummarizeLatencyIsOfAnsweredCalls(t *testing.T) {
+	lines := strings.Repeat(`{"ms":2000}`+"\n", 10) + strings.Repeat(`{"ms":1,"error":"scope"}`+"\n", 10)
+
+	r, err := Summarize(strings.NewReader(lines), Baseline{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if r.Calls != 20 || r.Errors != 10 || r.P50Ms != 2000 || r.P95Ms != 2000 {
+		t.Errorf("calls %d, errors %d, p50 %d, p95 %d; want 20, 10 and 2000 for both", r.Calls, r.Errors, r.P50Ms, r.P95Ms)
+	}
+}
+
+// One line longer than the limit is skipped like any other line that is no entry; the lines around
+// it still count.
+func TestSummarizeSkipsAnOverlongLine(t *testing.T) {
+	long := `{"ms":7,"error":"` + strings.Repeat("x", maxLine) + `"}`
+
+	for name, lines := range map[string]string{
+		"in the middle": `{"ms":100}` + "\n" + long + "\n" + `{"ms":300}` + "\n",
+		"at the end":    `{"ms":100}` + "\n" + `{"ms":300}` + "\n" + long,
+	} {
+		r, err := Summarize(strings.NewReader(lines), Baseline{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if r.Calls != 2 || r.Errors != 0 || r.Skipped != 1 || r.P95Ms != 300 {
+			t.Errorf("%s: calls %d, errors %d, skipped %d, p95 %d; want 2, 0, 1, 300", name, r.Calls, r.Errors, r.Skipped, r.P95Ms)
+		}
+	}
+
+	// A line of exactly the limit is read.
+	atLimit := `{"ms":7,"error":"` + strings.Repeat("x", maxLine-len(`{"ms":7,"error":""}`)) + `"}`
+	if r, err := Summarize(strings.NewReader(atLimit+"\n"), Baseline{}); err != nil || r.Calls != 1 || r.Skipped != 0 {
+		t.Errorf("at the limit: %+v, %v", r, err)
+	}
+}
+
+var errRead = errors.New("read failed")
+
+type brokenReader struct{}
+
+func (brokenReader) Read([]byte) (int, error) { return 0, errRead }
+
+func TestSummarizeReturnsTheReadError(t *testing.T) {
+	if _, err := Summarize(brokenReader{}, Baseline{}); !errors.Is(err, errRead) {
+		t.Errorf("err = %v, want the read error", err)
 	}
 }
 

@@ -277,3 +277,49 @@ func TestScanLimitAfterRgExitedIsNotAnError(t *testing.T) {
 		t.Errorf("hits %d total %d truncated %v; want 3, %d, true", len(res.Hits), res.Total, res.Truncated, maxScan)
 	}
 }
+
+// rg exits with 2 when it could not read a file, although it searched the others to the end.
+func TestUnreadableFileDoesNotFailASearch(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+
+	root := fixture(t, map[string]string{"a.txt": "hello\n", "b.txt": "secret\n"})
+	if err := os.Chmod(filepath.Join(root, "b.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.Search(context.Background(), Query{Root: root, Pattern: "nowhere", Limit: 10})
+	if err != nil || res.Total != 0 {
+		t.Errorf("no match: res = %+v, err = %v; want an empty result", res, err)
+	}
+
+	res, err = s.Search(context.Background(), Query{Root: root, Pattern: "hello", Limit: 10})
+	if err != nil || !slices.Equal(paths(res.Hits), []string{"a.txt:1"}) {
+		t.Errorf("match: res = %+v, err = %v; want a.txt:1", res, err)
+	}
+}
+
+// A search that rg did not finish is no result, with or without matches so far.
+func TestSearchThatRgDidNotFinishIsAnError(t *testing.T) {
+	match := `{"type":"match","data":{"path":{"text":"a.txt"},"line_number":1}}`
+
+	for name, tc := range map[string]struct{ script, want string }{
+		"killed after a match":    {"echo '" + match + "'; kill -KILL $$", "signal: killed"},
+		"killed without a match":  {"kill -KILL $$", "signal: killed"},
+		"failed with a message":   {"echo 'regex parse error' >&2; exit 2", "exit status 2: regex parse error"},
+		"ended without a summary": {"echo '" + match + "'", "summary"},
+	} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "rg")
+
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := (Searcher{Bin: bin}).Search(context.Background(), Query{Root: dir, Pattern: "x", Limit: 3})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: res = %+v, err = %v; want an error with %q", name, res, err, tc.want)
+		}
+	}
+}

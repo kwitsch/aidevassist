@@ -368,21 +368,87 @@ func TestMergeKeepsADirtyWorktree(t *testing.T) {
 	}
 }
 
-func TestMergeReportsABranchThatStays(t *testing.T) {
+// git branch -d compares a branch that has an upstream with the upstream, not with the target that
+// contains it: a task branch that was created from a remote branch would stay for ever.
+func TestMergeDeletesABranchWithAnUpstream(t *testing.T) {
+	root := mergeRepo(t, map[string]string{"a": "a\n"})
+	runGit(t, root, "config", "remote.origin.url", filepath.Join(t.TempDir(), "missing"))
+	runGit(t, root, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	runGit(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+	path := filepath.Join(resolvePath(t.TempDir()), "wt")
+	runGit(t, root, "worktree", "add", "-q", "-b", "x/one", path, "origin/main")
+	writeFile(t, path, "one", "1\n")
+	runGit(t, path, "add", "-A")
+	runGit(t, path, "commit", "-q", "-m", "one")
+
+	if got := runGit(t, root, "config", "branch.x/one.merge"); got != "refs/heads/main" {
+		t.Fatalf("upstream of the task branch = %q, want one", got)
+	}
+
+	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "x/one", path)))
+	checkMerge(t, res, "merged: 1=merged")
+	checkCleanup(t, res.Results[0], "")
+	checkTask(t, root, "x/one", path, false)
+
+	if got := runGit(t, root, "config", "--local", "--list"); strings.Contains(got, "branch.x/one.") {
+		t.Errorf("configuration = %q, want none of the deleted branch", got)
+	}
+
+	if got := runGit(t, root, "rev-parse", "refs/remotes/origin/main"); got == res.Head {
+		t.Error("the upstream must stay where it was")
+	}
+}
+
+// The section of a branch whose name starts with the name of the deleted one and a dot is not its own.
+func TestMergeKeepsTheConfigurationOfOtherBranches(t *testing.T) {
 	root := mergeRepo(t, map[string]string{"a": "a\n"})
 	one := addTask(t, root, "one", map[string]string{"one": "1\n"})
-
-	// git deletes a branch with an upstream only when it is merged there.
-	runGit(t, root, "branch", "old")
-	runGit(t, root, "branch", "-q", "--set-upstream-to=old", "one")
+	runGit(t, root, "branch", "one.more")
+	runGit(t, root, "config", "branch.one.more.remote", "origin")
 
 	res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
 	checkMerge(t, res, "merged: 1=merged")
-	checkCleanup(t, res.Results[0], "the branch stays: ")
+	checkCleanup(t, res.Results[0], "")
+	checkTask(t, root, "one", one, false)
 
-	if exists(one) || runGit(t, root, "branch", "--list", "one") == "" {
-		t.Error("want the worktree gone and the branch kept")
+	if got := runGit(t, root, "config", "branch.one.more.remote"); got != "origin" {
+		t.Errorf("configuration of the other branch = %q, want it kept", got)
 	}
+}
+
+func TestMergeReportsABranchThatStays(t *testing.T) {
+	t.Run("commits the target does not have", func(t *testing.T) {
+		root := mergeRepo(t, map[string]string{"a": "a\n"})
+		one := addTask(t, root, "one", map[string]string{"one": "1\n"})
+
+		// The branch goes on after its merge; the worktree is clean, so it is removed.
+		addHook(t, root, "post-merge", "env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_PREFIX git -C '"+one+"' commit -q --allow-empty -m late")
+
+		res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
+		checkMerge(t, res, "merged: 1=merged")
+		checkCleanup(t, res.Results[0], "the branch stays: it has commits that the target does not contain")
+
+		if exists(one) || runGit(t, root, "log", "-1", "--format=%s", "refs/heads/one") != "late" {
+			t.Error("want the worktree gone and the branch kept with its last commit")
+		}
+	})
+
+	t.Run("checked out in another worktree", func(t *testing.T) {
+		root := mergeRepo(t, map[string]string{"a": "a\n"})
+		one := addTask(t, root, "one", map[string]string{"one": "1\n"})
+
+		second := filepath.Join(resolvePath(t.TempDir()), "second")
+		runGit(t, root, "worktree", "add", "-q", "--force", second, "one")
+
+		res := mustMerge(context.Background(), t, root, mergeInput(mergeEntry(1, "one", one)))
+		checkMerge(t, res, "merged: 1=merged")
+		checkCleanup(t, res.Results[0], fmt.Sprintf("the branch stays: the worktree %q has it checked out", second))
+
+		if exists(one) || runGit(t, second, "rev-parse", "HEAD") != runGit(t, root, "rev-parse", "one") {
+			t.Error("want the named worktree gone and the branch kept for the other one")
+		}
+	})
 }
 
 func TestMergeWithoutAWorktree(t *testing.T) {
@@ -578,9 +644,17 @@ func TestMergeInterrupted(t *testing.T) {
 				}
 
 				// Without MERGE_HEAD the new file is moved, not deleted.
-				stray := filepath.Join(root, ".git", "aidevassist", "out", "merge-stray-main")
-				if got, want := exists(filepath.Join(stray, "n")), hook == "pre-merge-commit"; got != want {
-					t.Errorf("stray file exists = %v, want %v", got, want)
+				stray := filepath.Join(root, ".git", "aidevassist", "out", "merge-stray-"+outName("main"))
+				moved := hook == "pre-merge-commit"
+
+				if got := exists(filepath.Join(stray, "n")); got != moved {
+					t.Errorf("stray file exists = %v, want %v", got, moved)
+				}
+
+				// Files that left the checkout are named, also when nothing else is to be said.
+				moves := ""
+				if moved {
+					moves = "; new files were moved to " + stray
 				}
 
 				base := "HEAD"
@@ -588,15 +662,11 @@ func TestMergeInterrupted(t *testing.T) {
 				if second {
 					base = "HEAD~1"
 
-					if !strings.HasPrefix(err.Error(), "interrupted; already merged: task 1") || strings.Contains(err.Error(), "task 1, 2") {
-						t.Errorf("err = %v, want it to name task 1 only", err)
+					if err.Error() != "interrupted; already merged: task 1"+moves {
+						t.Errorf("err = %v, want it to name task 1 only and the moved files: %q", err, moves)
 					}
-
-					if got, want := strings.Contains(err.Error(), stray), hook == "pre-merge-commit"; got != want {
-						t.Errorf("err = %v, names the stray directory = %v, want %v", err, got, want)
-					}
-				} else if err.Error() != "interrupted" {
-					t.Errorf("err = %v, want only the interruption", err)
+				} else if err.Error() != "interrupted"+moves {
+					t.Errorf("err = %v, want only the interruption and the moved files: %q", err, moves)
 				}
 
 				if got := runGit(t, root, "rev-parse", base); got != start {

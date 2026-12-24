@@ -305,7 +305,7 @@ func (o *leftOut) gaps(p Params) []string {
 // hasDeclarations reports whether a file type has symbols that a language server or the declaration
 // scan can name.
 func hasDeclarations(rel string) bool {
-	switch filepath.Ext(rel) {
+	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".py", ".pyi", ".bats":
 		return true
 	}
@@ -578,7 +578,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 
 // searchSymbols looks for mentions of the symbols the graph does not know.
 func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHits, res *api.LensResult) {
-	helper := &searchSlot{e: e}
+	helper := &searchSlot{e: e, waited: p.waited}
 
 	for i, s := range h.unknown {
 		out, err := rg.Result{}, ctx.Err()

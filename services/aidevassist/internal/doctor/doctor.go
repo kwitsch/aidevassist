@@ -20,6 +20,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
@@ -55,11 +56,14 @@ func (r Report) Failed() bool {
 type Options struct {
 	Socket string
 	Config *config.Config
+	// TrustStore is the trust store this CLI writes; empty means it is not compared with the daemon's.
+	TrustStore string
 }
 
 // binaries are the configured child processes, in the order of the report.
 var binaries = []string{"git", "rg", "cbm", "npx", "node", "claude", "gitleaks"}
 
+// checkTimeout bounds one check.
 const checkTimeout = 20 * time.Second
 
 // cacheTimeout bounds all language server checks together. An answer from a warm cache takes a
@@ -68,45 +72,50 @@ const cacheTimeout = 5 * time.Second
 
 // Run executes all checks. It never starts a daemon.
 func Run(ctx context.Context, o Options) Report {
+	return run(ctx, o, checkTimeout)
+}
+
+// run is Run with the given limit for every check. Each check gets the limit for itself: a daemon
+// or a binary that does not answer costs its own check the time, not the checks after it.
+func run(ctx context.Context, o Options, limit time.Duration) Report {
 	var r Report
 
-	add := func(c Check) { r.Checks = append(r.Checks, c) }
+	add := func(checks ...Check) { r.Checks = append(r.Checks, checks...) }
+	timed := func(check func(context.Context) Check) {
+		cctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+
+		add(check(cctx))
+	}
 
 	sock := checkSocket(o.Socket)
 	add(sock)
 
-	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-
-	_, statErr := os.Stat(o.Socket)
-	up := statErr == nil
 	client := rpc.New(o.Socket)
-
 	defer client.Close()
 
-	if up {
-		add(checkHealth(cctx, client))
-		add(checkStatus(cctx, client))
-		add(checkExplore(cctx, client))
+	if _, err := os.Stat(o.Socket); err == nil {
+		timed(func(cctx context.Context) Check { return checkHealth(cctx, client) })
+		timed(func(cctx context.Context) Check { return checkStatus(cctx, client, o.Config.Path(), o.TrustStore) })
+		timed(func(cctx context.Context) Check {
+			return checkExplore(cctx, client, o.Config.String("explore.bin.git"))
+		})
 	} else {
-		add(Check{"health", Fail, "daemon not reachable: " + sock.Detail})
-		add(Check{"status", Skip, "needs the daemon"})
-		add(Check{"explore", Skip, "needs the daemon"})
+		add(Check{"health", Fail, "daemon not reachable: " + sock.Detail}, Check{"status", Skip, "needs the daemon"}, Check{"explore", Skip, "needs the daemon"})
 	}
 
 	for _, key := range binaries {
-		add(checkBinary(cctx, "bin."+key, o.Config.String("explore.bin."+key)))
+		timed(func(cctx context.Context) Check {
+			return checkBinary(cctx, "bin."+key, o.Config.String("explore.bin."+key))
+		})
 	}
 
-	add(checkGo(cctx, o.Config.String("explore.bin.go")))
-	for _, c := range checkServerCaches(cctx, o.Config) {
-		add(c)
-	}
-
-	add(checkLoop(o.Config))
-	add(checkAdvise(o.Config))
-	add(checkDecideEgress(o.Config))
-	add(checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir()))
+	timed(func(cctx context.Context) Check { return checkGo(cctx, o.Config.String("explore.bin.go")) })
+	add(checkServerCaches(ctx, o.Config)...)
+	add(checkLoop(o.Config), checkAdvise(o.Config), checkDecideEgress(o.Config))
+	timed(func(cctx context.Context) Check {
+		return checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir())
+	})
 
 	return r
 }
@@ -142,10 +151,27 @@ func checkHealth(ctx context.Context, c *rpc.Client) Check {
 	return Check{"health", OK, fmt.Sprintf("version %s, build %s, protocol %d, up %ds", h.Version, h.Build, h.Protocol, h.UptimeS)}
 }
 
-func checkStatus(ctx context.Context, c *rpc.Client) Check {
+// checkStatus asks the daemon for its status and compares the files it reads with configPath and
+// trustStore, the files this CLI writes (an empty one is not compared). They differ when the shell
+// sets XDG_CONFIG_HOME or XDG_STATE_HOME, which the unit does not see.
+func checkStatus(ctx context.Context, c *rpc.Client, configPath, trustStore string) Check {
 	s, err := c.Status(ctx)
 	if err != nil {
 		return Check{"status", Fail, err.Error()}
+	}
+
+	var differ []string
+
+	if configPath != "" && configPath != s.ConfigPath {
+		differ = append(differ, fmt.Sprintf("the daemon reads the configuration %s, `aidevassist config set` in this shell writes %s", s.ConfigPath, configPath))
+	}
+
+	if trustStore != "" && trustStore != s.TrustStore {
+		differ = append(differ, fmt.Sprintf("the daemon reads the trust store %s, `aidevassist trust` in this shell writes %s", s.TrustStore, trustStore))
+	}
+
+	if len(differ) > 0 {
+		return Check{"status", Fail, strings.Join(differ, "; ") + "; XDG_CONFIG_HOME or XDG_STATE_HOME of this shell differ from those of the daemon"}
 	}
 
 	if len(s.MissingKeys) > 0 {
@@ -156,7 +182,7 @@ func checkStatus(ctx context.Context, c *rpc.Client) Check {
 }
 
 // checkExplore runs a text lens on a throwaway repository: the whole path from socket to rg.
-func checkExplore(ctx context.Context, c *rpc.Client) Check {
+func checkExplore(ctx context.Context, c *rpc.Client, git string) Check {
 	dir, err := os.MkdirTemp("", "aidevassist-doctor-")
 	if err != nil {
 		return Check{"explore", Fail, err.Error()}
@@ -167,17 +193,8 @@ func checkExplore(ctx context.Context, c *rpc.Client) Check {
 		return Check{"explore", Fail, err.Error()}
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "fixture.txt"), []byte("doctorFixtureNeedle\n"), 0o600); err != nil {
+	if err := prepareFixture(ctx, git, dir); err != nil {
 		return Check{"explore", Fail, err.Error()}
-	}
-
-	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=d", "-c", "user.email=d@d", "add", "."}, {"-c", "user.name=d", "-c", "user.email=d@d", "commit", "-qm", "fixture"}} {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
-
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return Check{"explore", Fail, fmt.Sprintf("prepare the fixture: git %s: %v: %s", args[len(args)-1], err, strings.TrimSpace(string(out)))}
-		}
 	}
 
 	scope := api.Scope{ProjectDir: dir, Client: api.ClientCLI, PID: os.Getpid()}
@@ -197,7 +214,51 @@ func checkExplore(ctx context.Context, c *rpc.Client) Check {
 	return Check{"explore", OK, "the text search found the fixture"}
 }
 
-// checkBinary resolves bin and prints the first line of `bin --version`.
+// prepareFixture makes dir a repository with one committed file that holds the needle. It runs git,
+// the binary of explore.bin.git, with nothing of the caller: a fixed environment, so that GIT_DIR
+// cannot send the commit into another repository, and no global or system configuration, signing,
+// hooks or template, which could make the commit fail.
+func prepareFixture(ctx context.Context, git, dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, "fixture.txt"), []byte("doctorFixtureNeedle\n"), 0o600); err != nil {
+		return err
+	}
+
+	template, err := os.MkdirTemp("", "aidevassist-doctor-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(template) }()
+
+	fixed := []string{"-c", "user.name=d", "-c", "user.email=d@d", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}
+
+	for _, args := range [][]string{{"init", "-q", "--template=" + template}, {"add", "."}, {"commit", "-qm", "fixture"}} {
+		cmd := exec.CommandContext(ctx, git, append(slices.Clone(fixed), args...)...)
+		cmd.Dir = dir
+		cmd.Env = proc.Env("GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("prepare the fixture: git %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	return nil
+}
+
+// daemonPath turns the ok of a check that ran bin, the value of key, into a warning when bin is not
+// an absolute path: this shell found it with its PATH, and the unit gives the daemon another one.
+func daemonPath(c Check, key, bin string) Check {
+	if c.Status != OK || filepath.IsAbs(bin) {
+		return c
+	}
+
+	c.Status = Warn
+	c.Detail += "; " + key + " is the bare name " + bin + " and the daemon resolves it with its own PATH, so it may start another program or none: set an absolute path with `aidevassist config set " + key + " <path>`"
+
+	return c
+}
+
+// checkBinary resolves bin, the value of the key explore.<name>, and prints the first line of
+// `bin --version`.
 func checkBinary(ctx context.Context, name, bin string) Check {
 	path, err := exec.LookPath(bin)
 	if err != nil {
@@ -211,7 +272,7 @@ func checkBinary(ctx context.Context, name, bin string) Check {
 
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 
-	return Check{name, OK, path + ": " + strings.TrimSuffix(line, "\r")}
+	return daemonPath(Check{name, OK, path + ": " + strings.TrimSuffix(line, "\r")}, "explore."+name, bin)
 }
 
 // checkGo reports the optional Go toolchain: gopls needs it, everything else works without.
@@ -226,7 +287,7 @@ func checkGo(ctx context.Context, bin string) Check {
 		return Check{"bin.go", Warn, path + " is present but `go version` failed"}
 	}
 
-	return Check{"bin.go", OK, path + ": " + strings.TrimSpace(string(out))}
+	return daemonPath(Check{"bin.go", OK, path + ": " + strings.TrimSpace(string(out))}, "explore.bin.go", bin)
 }
 
 // checkServerCaches runs checkServerCache for every language at once, in the order of the report.
@@ -265,8 +326,10 @@ func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language
 		err         error
 	)
 
+	key := "explore.bin.npx"
+
 	if lang == lsp.Go {
-		cache = "Go cache"
+		cache, key = "Go cache", "explore.bin.go"
 		line, err = goVersionOffline(ctx, server)
 	} else {
 		cache = "npx cache"
@@ -279,10 +342,10 @@ func checkServerCache(ctx context.Context, cfg *config.Config, lang lsp.Language
 	case err != nil:
 		return Check{name, Warn, "not completely in the " + cache + ", so the first explore call downloads it; run `aidevassist lsp warm`"}
 	case lang == lsp.Go:
-		return Check{name, OK, "in the Go cache: " + line + "; go run still asks the module proxy at every start, so gopls does not start without the network"}
+		return daemonPath(Check{name, OK, "in the Go cache: " + line + "; go run still asks the module proxy at every start, so gopls does not start without the network"}, key, server.Bin)
 	}
 
-	return Check{name, OK, "starts without the network: " + line}
+	return daemonPath(Check{name, OK, "starts without the network: " + line}, key, server.Bin)
 }
 
 // goVersionOffline runs the version command of the Go server with nothing but the module cache to
@@ -456,5 +519,5 @@ func checkCBM(ctx context.Context, bin, root string) Check {
 		return Check{"cbm contract", Fail, "tools missing: " + strings.Join(missing, ", ")}
 	}
 
-	return Check{"cbm contract", OK, fmt.Sprintf("%d tools, all required ones present", len(tools))}
+	return daemonPath(Check{"cbm contract", OK, fmt.Sprintf("%d tools, all required ones present", len(tools))}, "explore.bin.cbm", bin)
 }

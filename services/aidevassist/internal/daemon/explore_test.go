@@ -16,7 +16,7 @@ import (
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -302,6 +302,53 @@ func TestExploreInvalidBaseFailsAlone(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(repo, "x")); !os.IsNotExist(err) {
 		t.Errorf("a base created a file (%v)", err)
+	}
+}
+
+// A lens id of any length must not reach the answer or the journal: escaped as JSON, one journal
+// line would otherwise grow past what cli measure reads.
+func TestExploreClipsTheIDOfAnInvalidLens(t *testing.T) {
+	in := start(t, "")
+	repo := repoWithCommit(t)
+	long := strings.Repeat("<", 4*api.MaxIDLength)
+
+	out := exploreOK(t, in, request(repo, "", api.Lens{ID: long, Kind: api.KindText, Query: "q"}, textLensOf("fine", "const a")))
+
+	if res := out.Lenses[0]; res.ID != long[:api.MaxIDLength] || res.Status != api.LensError {
+		t.Errorf("lens = %+v, want an error with the id cut to %d bytes", res, api.MaxIDLength)
+	}
+
+	if res := out.Lenses[1]; res.ID != "fine" || res.Status != api.LensResolved {
+		t.Errorf("fine = %+v, want it untouched", res)
+	}
+
+	entries := logLines(t, in.logPath)
+	if len(entries) != 1 {
+		t.Fatalf("%d journal lines, want 1", len(entries))
+	}
+
+	lenses, _ := entries[0]["lenses"].([]any)
+	if first, _ := lenses[0].(map[string]any); first["id"] != long[:api.MaxIDLength] {
+		t.Errorf("journal id = %v, want it cut to %d bytes", first["id"], api.MaxIDLength)
+	}
+}
+
+func TestClipCutsOnACharacterBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		s    string
+		n    int
+		want string
+	}{
+		{"abc", 3, "abc"},
+		{"abcd", 3, "abc"},
+		{"aäb", 3, "aä"},
+		{"aäb", 2, "a"},
+		{"a€b", 3, "a"},
+		{"€", 2, ""},
+	} {
+		if got := clip(tc.s, tc.n); got != tc.want {
+			t.Errorf("clip(%q, %d) = %q, want %q", tc.s, tc.n, got, tc.want)
+		}
 	}
 }
 

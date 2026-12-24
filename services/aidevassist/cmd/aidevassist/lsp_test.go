@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
 )
 
 // fakeNPX writes an npx stand-in that records its arguments one per line, prints a version and exits
@@ -285,5 +291,59 @@ func TestHiddenSettings(t *testing.T) {
 func TestUsageOfLSPWarm(t *testing.T) {
 	if _, stdout, _ := exec1(t, "help"); !strings.Contains(stdout, "fetch and build the language servers in the npx and Go caches the daemon uses") {
 		t.Errorf("help = %q", stdout)
+	}
+}
+
+// firstWrite closes written at the first write to it.
+type firstWrite struct {
+	once    sync.Once
+	written chan struct{}
+}
+
+func (w *firstWrite) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.written) })
+
+	return len(p), nil
+}
+
+// install.sh runs `lsp warm` under timeout(1), which sends SIGTERM once: a package script that
+// ignores it must not keep the command alive.
+func TestLSPWarmKillsAServerThatIgnoresTheSignal(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "npx")
+
+	// The background sleep inherits the ignored signal and holds the output pipe.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ntrap '' TERM\necho started\nsleep 60 &\nwait\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stdout := &firstWrite{written: make(chan struct{})}
+	done := make(chan error, 1)
+
+	go func() { done <- runServer(ctx, daemon.ServerCommand{Bin: bin}, dir, stdout, io.Discard) }()
+
+	select {
+	case <-stdout.written:
+	case err := <-done:
+		t.Fatalf("the server did not start: %v", err)
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "run "+bin) {
+			t.Errorf("err = %v, want the failed command", err)
+		}
+	case <-time.After(warmStopGrace + 10*time.Second):
+		t.Fatal("lsp warm still waits for a server that ignores SIGTERM")
+	}
+
+	// After the signal no further server starts.
+	if err := runServer(ctx, daemon.ServerCommand{Bin: bin}, dir, &firstWrite{written: make(chan struct{})}, io.Discard); err == nil {
+		t.Error("a server ran after the signal")
 	}
 }

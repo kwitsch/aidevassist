@@ -164,6 +164,91 @@ func TestExecGitRepoFailsClosedOnAnUnexpectedNumberOfLines(t *testing.T) {
 	}
 }
 
+// fakeGit writes a git stand-in that runs script.
+func fakeGit(t *testing.T, script string) ExecGit {
+	t.Helper()
+
+	bin := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return ExecGit{Bin: bin}
+}
+
+// A git that was stopped or killed has said nothing about the repository: the answer is neither
+// "not a git repository" nor "a repository without commits".
+func TestExecGitAStoppedGitIsNeitherNoRepositoryNorNoCommit(t *testing.T) {
+	dir := t.TempDir()
+
+	calls := map[string]func(context.Context, ExecGit) error{
+		"Repo": func(ctx context.Context, g ExecGit) error {
+			_, _, err := g.Repo(ctx, dir)
+
+			return err
+		},
+		"Toplevel": func(ctx context.Context, g ExecGit) error {
+			_, err := g.Toplevel(ctx, dir)
+
+			return err
+		},
+		"CommonDir": func(ctx context.Context, g ExecGit) error {
+			_, err := g.CommonDir(ctx, dir)
+
+			return err
+		},
+		"Head": func(ctx context.Context, g ExecGit) error {
+			_, err := g.Head(ctx, dir)
+
+			return err
+		},
+	}
+
+	for name, call := range calls {
+		t.Run(name+" past the deadline", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+
+			if err := call(ctx, fakeGit(t, "exec sleep 30")); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNotRepo) {
+				t.Errorf("err = %v, want the deadline of the context", err)
+			}
+		})
+
+		t.Run(name+" canceled", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer time.AfterFunc(100*time.Millisecond, cancel).Stop()
+			defer cancel()
+
+			if err := call(ctx, fakeGit(t, "exec sleep 30")); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotRepo) {
+				t.Errorf("err = %v, want the cancellation of the context", err)
+			}
+		})
+
+		t.Run(name+" killed", func(t *testing.T) {
+			if err := call(context.Background(), fakeGit(t, "kill -KILL $$")); err == nil || errors.Is(err, ErrNotRepo) {
+				t.Errorf("err = %v, want an error other than ErrNotRepo", err)
+			}
+		})
+	}
+
+	// An exit status is an answer of git.
+	if _, _, err := fakeGit(t, "exit 128").Repo(context.Background(), dir); !errors.Is(err, ErrNotRepo) {
+		t.Errorf("exit 128: %v, want ErrNotRepo", err)
+	}
+
+	if head, err := fakeGit(t, "exit 1").Head(context.Background(), dir); head != "" || err != nil {
+		t.Errorf("exit 1: Head = %q, %v; want no commit and no error", head, err)
+	}
+}
+
+// The limit of a single git call ends it like the deadline of a caller.
+func TestExecGitRunNamesItsOwnTimeout(t *testing.T) {
+	_, err := fakeGit(t, "exec sleep 30").runFor(context.Background(), 100*time.Millisecond, t.TempDir(), "rev-parse", "--show-toplevel")
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "rev-parse --show-toplevel") {
+		t.Errorf("err = %v, want a deadline error that names the call", err)
+	}
+}
+
 func TestSplitNUL(t *testing.T) {
 	for out, want := range map[string][]string{
 		"":                       {},

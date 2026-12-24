@@ -102,15 +102,19 @@ type Service struct {
 	cache map[string]Result
 	order []string
 	fresh map[string]freshness
-	locks map[string]*sync.Mutex
+	locks map[string]chan struct{}
 	// hits and misses count the questions answered with and without the cache.
 	hits, misses int64
 }
 
+// freshness is the tree state for which this process last built the index or found it fresh.
 type freshness struct {
 	key string
-	gap string
+	// indexedAt is the build time of that index: an index with a later one was rebuilt from outside.
+	indexedAt time.Time
 }
+
+const staleGap = "code graph index is stale: the working tree changed after it was built"
 
 // ProjectName is the CBM project name of a root: the absolute path with `/` turned into `-`.
 func ProjectName(root string) string {
@@ -146,7 +150,8 @@ func (s *Service) count(hit bool) {
 
 // Prepare makes sure the root is indexed and not stale, building the index when Reindex allows it.
 // It answers a gap when the index is stale and rebuilding is off, and ErrNotIndexed when there is
-// no index and building is off. The check runs once per root and working tree state.
+// no index and building is off. The check runs once per root and working tree state, and on every
+// call while the index is stale.
 func (s *Service) Prepare(ctx context.Context, root string) (string, error) {
 	stamp, err := s.Stamper.Stamp(ctx, root)
 	if err != nil {
@@ -198,7 +203,10 @@ func (s *Service) Trace(ctx context.Context, root string, r Request) (res Result
 	}
 
 	if gap != "" {
+		// Not kept: a rebuild of the index from outside ends the gap and leaves the stamp as it is.
 		res.Gaps = append(res.Gaps, gap)
+
+		return res, nil
 	}
 
 	s.store(key, res)
@@ -240,33 +248,45 @@ func (s *Service) store(key string, res Result) {
 	s.cache[key] = res
 }
 
-func (s *Service) rootLock(root string) *sync.Mutex {
+// lockRoot serializes the freshness checks of a root. The lock is a channel with one slot, so that a
+// call waiting behind another call's reindex gives up when its ctx ends.
+func (s *Service) lockRoot(ctx context.Context, root string) (unlock func(), err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.locks == nil {
-		s.locks = map[string]*sync.Mutex{}
+		s.locks = map[string]chan struct{}{}
 	}
 
 	if s.locks[root] == nil {
-		s.locks[root] = &sync.Mutex{}
+		s.locks[root] = make(chan struct{}, 1)
 	}
 
-	return s.locks[root]
-}
-
-// ensureFresh makes sure the index matches the stamp, or says why not. One check per root and stamp.
-func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project string, st Stamp) (string, error) {
-	l := s.rootLock(root)
-	l.Lock()
-	defer l.Unlock()
-
-	s.mu.Lock()
-	f, ok := s.fresh[root]
+	l := s.locks[root]
 	s.mu.Unlock()
 
-	if ok && f.key == st.Key {
-		return f.gap, nil
+	select {
+	case l <- struct{}{}:
+		return func() { <-l }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// ensureFresh makes sure the index matches the stamp, or says why not. One check per root and stamp;
+// a stale index that is not rebuilt is not remembered, so every call looks at it again.
+func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project string, st Stamp) (string, error) {
+	unlock, err := s.lockRoot(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+
+	s.mu.Lock()
+	f, known := s.fresh[root]
+	s.mu.Unlock()
+
+	if known && f.key == st.Key {
+		return "", nil
 	}
 
 	var status struct {
@@ -274,7 +294,8 @@ func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project strin
 		IndexedAt string `json:"indexed_at"`
 	}
 
-	gap := ""
+	var at time.Time
+
 	needIndex := false
 
 	switch err := s.call(ctx, c, "index_status", map[string]any{"project": project, "format": "json"}, &status); {
@@ -287,13 +308,20 @@ func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project strin
 	case err != nil:
 		return "", err
 	default:
-		at, perr := time.Parse(time.RFC3339, status.IndexedAt)
-		if status.Status != "ready" || perr != nil || at.Before(st.Newest) {
-			if s.Reindex {
-				needIndex = true
-			} else {
-				gap = "code graph index is stale: the working tree changed after it was built"
+		var perr error
+
+		at, perr = time.Parse(time.RFC3339, status.IndexedAt)
+		// The times do not show a tree that went back: a switch to an older commit, a stash, a checkout
+		// of a file. The index this process built or confirmed for another tree state is therefore
+		// stale for this one, unless it was rebuilt since; without such a record the times decide.
+		moved := known && !at.After(f.indexedAt)
+
+		if status.Status != "ready" || perr != nil || at.Before(st.Newest) || moved {
+			if !s.Reindex {
+				return staleGap, nil
 			}
+
+			needIndex = true
 		}
 	}
 
@@ -301,6 +329,9 @@ func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project strin
 		if err := s.call(ctx, c, "index_repository", map[string]any{"repo_path": root, "mode": "fast"}, nil); err != nil {
 			return "", fmt.Errorf("reindex: %w", err)
 		}
+
+		// Not before the build time of the new index, which the answer does not name.
+		at = time.Now()
 	}
 
 	s.mu.Lock()
@@ -308,10 +339,10 @@ func (s *Service) ensureFresh(ctx context.Context, c Caller, root, project strin
 		s.fresh = map[string]freshness{}
 	}
 
-	s.fresh[root] = freshness{key: st.Key, gap: gap}
+	s.fresh[root] = freshness{key: st.Key, indexedAt: at}
 	s.mu.Unlock()
 
-	return gap, nil
+	return "", nil
 }
 
 type table struct {
@@ -394,10 +425,15 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 
 	for _, nd := range all {
 		h, err := s.locate(ctx, c, project, nd)
-		if err != nil {
+		if errors.Is(err, ErrNotFound) {
 			missing++
 
 			continue
+		}
+
+		// A lookup that failed says nothing about the symbol; the answer would be cut short and cached.
+		if err != nil {
+			return res, err
 		}
 
 		res.Hits = append(res.Hits, h)
@@ -613,6 +649,10 @@ func (s *Service) locate(ctx context.Context, c Caller, project string, n node) 
 func (s *Service) call(ctx context.Context, c Caller, tool string, args map[string]any, out any) error {
 	raw, err := c.Call(ctx, tool, args)
 	if err != nil {
+		if text, ok := errors.AsType[toolError](err); ok {
+			return toolFailure(tool, string(text))
+		}
+
 		return fmt.Errorf("cbm %s: %w", tool, err)
 	}
 
@@ -621,14 +661,7 @@ func (s *Service) call(ctx context.Context, c Caller, tool string, args map[stri
 	}
 
 	if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-		switch {
-		case strings.Contains(e.Error, "project not found"):
-			return fmt.Errorf("%w: %s", ErrNotIndexed, e.Error)
-		case strings.Contains(e.Error, "not found"):
-			return fmt.Errorf("%w: %s", ErrNotFound, e.Error)
-		}
-
-		return fmt.Errorf("cbm %s: %s", tool, e.Error)
+		return toolFailure(tool, e.Error)
 	}
 
 	if out == nil {
@@ -640,4 +673,18 @@ func (s *Service) call(ctx context.Context, c Caller, tool string, args map[stri
 	}
 
 	return nil
+}
+
+// toolFailure turns the error text of a tool into an error. CBM answers an unknown project with
+// "project not found or not indexed", trace_path an unknown name with "function not found" and
+// get_code_snippet with "symbol not found"; any other text, "not found" or not, is a failed tool.
+func toolFailure(tool, text string) error {
+	switch {
+	case strings.Contains(text, "project not found"):
+		return fmt.Errorf("%w: %s", ErrNotIndexed, text)
+	case strings.Contains(text, "function not found"), strings.Contains(text, "symbol not found"):
+		return fmt.Errorf("%w: %s", ErrNotFound, text)
+	}
+
+	return fmt.Errorf("cbm %s: %s", tool, text)
 }

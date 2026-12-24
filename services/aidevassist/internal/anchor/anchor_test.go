@@ -238,3 +238,38 @@ func TestSourceReadsEachFileOnce(t *testing.T) {
 		}
 	}
 }
+
+// The text search ignores case for a lower-case name, so a hit can hold another spelling only.
+func TestAHitWithoutTheNameIsNoCandidate(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": "func Run() {}\n", "b.go": "\tx := run\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"})
+	if err != nil || got.Path != filepath.Join(root, "b.go") || got.Line != 0 || got.Char != 6 || len(gaps) != 1 {
+		t.Errorf("got %+v, gaps %v, err %v; want the hit that holds run", got, gaps, err)
+	}
+
+	search.res = rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}
+
+	if got, _, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"}); err == nil || !strings.Contains(err.Error(), "run was not found") {
+		t.Errorf("got %+v, err %v; want a not-found error", got, err)
+	}
+}
+
+// Without an outline entry the anchor is a text hit; a language server must be able to read its file.
+func TestTheTextAnchorPrefersAFileALanguageServerReads(t *testing.T) {
+	root := repo(t, map[string]string{"AGENTS.md": "call handler here\n", "z.go": "\tx := handler()\n"})
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "AGENTS.md", Line: 1}, {Path: "z.go", Line: 1}}, Total: 2}}
+
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
+	if err != nil || got.Path != filepath.Join(root, "z.go") || got.Char != 6 || len(gaps) != 1 || !strings.Contains(gaps[0], "text search") {
+		t.Errorf("got %+v, gaps %v, err %v; want the hit in z.go", got, gaps, err)
+	}
+
+	search.res = rg.Result{Hits: []rg.Hit{{Path: "AGENTS.md", Line: 1}}, Total: 1}
+
+	got, _, err = (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
+	if err != nil || got.Path != filepath.Join(root, "AGENTS.md") || got.Char != 5 {
+		t.Errorf("got %+v, err %v; want the only hit", got, err)
+	}
+}

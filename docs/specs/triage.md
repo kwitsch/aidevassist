@@ -53,8 +53,8 @@ The body follows the rules of the other delegate tools: `{scope, input}`, at mos
 - Where lines were only removed, no line at `HEAD` was changed: the lines next to the removed ones are `near`, never `hunk`.
 - A path that changed without lines at `HEAD` is `file`: a deleted, binary or empty file, a mode change, a submodule and both names of a pure rename. Of a file that was moved and edited, only the edited lines are ranges.
 - A path below a changed submodule is `file`, whether or not the new commit changed it: the diff of the branch names only the submodule.
-- An absolute path inside the root is made relative; one outside the root is `outside`.
-- Paths are compared by name and no file is opened. A path relative to a directory other than the root, or an absolute path through a symbolic link, therefore gives `outside` although the file may have changed.
+- An absolute path inside the root is made relative; one outside the root is `outside`. The symbolic links in the directory of an absolute path are resolved first, as those of the root are, so a checkout named through a link is found; the last element stays as it is, and directories that no longer exist are taken by name.
+- Paths are compared by name and no file is opened. A path relative to a directory other than the root therefore gives `outside` although the file may have changed.
 - Lines count at `HEAD`. With `clean: false` a reviewer may have counted lines of the working tree; the tool corrects nothing.
 
 ## Output

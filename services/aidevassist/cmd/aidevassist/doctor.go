@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/doctor"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
 
 const doctorUsage = "usage: aidevassist doctor [--socket <path>] [--json]"
@@ -65,8 +66,13 @@ func doctorReport(socket string) (doctor.Report, error) {
 		return doctor.Report{}, err
 	}
 
+	trustPath, err := trust.DefaultPath()
+	if err != nil {
+		return doctor.Report{}, err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	return doctor.Run(ctx, doctor.Options{Socket: socket, Config: cfg}), nil
+	return doctor.Run(ctx, doctor.Options{Socket: socket, Config: cfg, TrustStore: trustPath}), nil
 }

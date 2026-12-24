@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -168,10 +169,6 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return Anchor{}, nil, err
 	}
 
-	if len(res.Hits) == 0 {
-		return Anchor{}, nil, fmt.Errorf("symbol %s was not found", name)
-	}
-
 	decl := declaration(name)
 	src := source{root: root}
 
@@ -179,7 +176,17 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 
 	for _, h := range res.Hits {
 		text := src.line(h.Path, h.Line)
+
+		// The search ignores case for a lower-case name: a line with another spelling only is no hit.
+		if wordIndex(text, name) < 0 {
+			continue
+		}
+
 		cands = append(cands, candidate{rel: h.Path, line: h.Line, text: text, decl: decl.MatchString(text)})
+	}
+
+	if len(cands) == 0 {
+		return Anchor{}, nil, fmt.Errorf("symbol %s was not found", name)
 	}
 
 	// Declaration-like lines first, order otherwise kept (rg sorts by path).
@@ -250,11 +257,15 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return found[0], gaps, nil
 	}
 
-	c := ordered[0]
-	path := filepath.Join(root, c.rel)
-	col := max(wordIndex(c.text, name), 0)
+	// The first hit in a file a language server reads; the first of all when there is none.
+	c := ordered[max(slices.IndexFunc(ordered, func(c candidate) bool {
+		_, ok := lsp.LanguageOf(c.rel)
 
-	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, col)}, append(note, "anchor from text search: no outline entry named "+name), nil
+		return ok
+	}), 0)]
+	path := filepath.Join(root, c.rel)
+
+	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, wordIndex(c.text, name))}, append(note, "anchor from text search: no outline entry named "+name), nil
 }
 
 func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {

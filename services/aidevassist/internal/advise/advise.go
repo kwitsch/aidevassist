@@ -9,6 +9,8 @@ import (
 	"errors"
 	"log"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -286,8 +288,13 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 	first, cancel := context.WithTimeout(ctx, a.Timeout*6/10)
 	defer cancel()
 
+	// The loop and the egress gate read the files below the home of their configuration. The consult
+	// is about the working tree of the call, like the diff, so that tree stands in for it.
+	eff := *c.Eff
+	eff.Home = c.Root
+
 	// Subagent: the loop must not start a child of its own in place of the external model.
-	out, err := a.External.Run(first, c.Eff, loop.Request{Prompt: prompt(c.In, backendExternal, changes), Files: c.In.Files, Subagent: true})
+	out, err := a.External.Run(first, &eff, loop.Request{Prompt: prompt(c.In, backendExternal, changes), Files: c.In.Files, Subagent: true})
 
 	res := &Result{Out: api.AdviseOutput{Level: api.LevelBrief, Backend: backendExternal, Notes: notes}}
 
@@ -319,13 +326,14 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 }
 
 // changes returns the text about uncommitted work for the prompt, empty when it was not asked for.
-// Files of class floor and stricter are left out of the diff, and the heading says so.
+// Files of class floor and stricter are left out of the status and the diff, and the headings say so.
 func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (text string, notes []string) {
 	if !c.In.Diff {
 		return "", nil
 	}
 
-	exclude := projcfg.Rules(c.Eff).Restricted(floor)
+	rules := projcfg.Rules(c.Eff)
+	exclude := rules.Restricted(floor)
 
 	status, diff, err := a.Git.Changes(ctx, c.Root, exclude)
 	if err != nil {
@@ -339,7 +347,7 @@ func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (t
 		notes = append(notes, "the diff was cut in the middle for the reviewer")
 	}
 
-	heading := "git diff HEAD"
+	without := ""
 
 	if len(exclude) > 0 {
 		left := "C3"
@@ -347,10 +355,74 @@ func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (t
 			left = "C2 and C3"
 		}
 
-		heading += " (without files of class " + left + ")"
+		without = " (without files of class " + left + ")"
+		status = visibleStatus(status, rules, c.Root, floor)
 	}
 
-	return "git status --porcelain:\n" + status + "\n\n" + heading + ":\n" + cut, notes
+	return "git status --porcelain" + without + ":\n" + status + "\n\n" + "git diff HEAD" + without + ":\n" + cut, notes
+}
+
+// visibleStatus returns the lines of a porcelain status whose paths are all below class floor: the
+// status holds the names of the changed files. A line that cannot be read is left out.
+func visibleStatus(status string, rules dataclass.Rules, root string, floor dataclass.Class) string {
+	var kept []string
+
+	for line := range strings.SplitSeq(status, "\n") {
+		paths, ok := statusPaths(line)
+		if !ok {
+			continue
+		}
+
+		if !slices.ContainsFunc(paths, func(p string) bool {
+			class, _ := rules.OfResolved(root, p)
+
+			return class >= floor
+		}) {
+			kept = append(kept, line)
+		}
+	}
+
+	return strings.Join(kept, "\n")
+}
+
+// statusPaths returns the paths of one line of git status --porcelain: "XY path" or, for a rename
+// or copy, "XY from -> to". Git quotes a path with a space or a special character like a C string.
+func statusPaths(line string) (paths []string, ok bool) {
+	if len(line) < 4 || line[2] != ' ' {
+		return nil, false
+	}
+
+	for rest := line[3:]; ; {
+		var (
+			name string
+			more bool
+		)
+
+		if strings.HasPrefix(rest, `"`) {
+			quoted, err := strconv.QuotedPrefix(rest)
+			if err != nil {
+				return nil, false
+			}
+
+			if name, err = strconv.Unquote(quoted); err != nil {
+				return nil, false
+			}
+
+			if rest = rest[len(quoted):]; rest != "" {
+				if rest, more = strings.CutPrefix(rest, " -> "); !more {
+					return nil, false
+				}
+			}
+		} else {
+			name, rest, more = strings.Cut(rest, " -> ")
+		}
+
+		paths = append(paths, name)
+
+		if !more {
+			return paths, true
+		}
+	}
 }
 
 func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {

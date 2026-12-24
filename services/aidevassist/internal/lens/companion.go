@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 const (
@@ -26,7 +27,10 @@ var (
 // test of a source file, then the manifest and the agent docs of the package that owns it. A
 // change touches them as often as the hit itself, and a text search cannot find them by name.
 // Existing evidence is not repeated; tests come before owners so that the cap keeps breadth.
-func companions(root string, evs []api.Evidence) []api.Evidence {
+// A companion in a C3 file is left out like every other result there.
+func companions(p Params, evs []api.Evidence) []api.Evidence {
+	root := p.Root
+
 	have := map[string]bool{}
 	sources := []string{}
 
@@ -44,6 +48,10 @@ func companions(root string, evs []api.Evidence) []api.Evidence {
 
 	add := func(rel, note string) {
 		if len(out) >= maxCompanions || have[rel] || !regularFile(root, rel) {
+			return
+		}
+
+		if class, _ := p.resultClass(rel); class == dataclass.C3 {
 			return
 		}
 
@@ -75,13 +83,13 @@ func companions(root string, evs []api.Evidence) []api.Evidence {
 	return out
 }
 
-// textHits are the evidence of a plain text search; language server and code graph answers are
-// exact and bring no companions.
+// textHits are the evidence of a plain text search or of a scan for declaration lines; language
+// server and code graph answers are exact and bring no companions.
 func textHits(evs []api.Evidence) []api.Evidence {
 	var out []api.Evidence
 
 	for _, ev := range evs {
-		if ev.Via == backendRG {
+		if ev.Via == backendRG || ev.Via == backendFS {
 			out = append(out, ev)
 		}
 	}

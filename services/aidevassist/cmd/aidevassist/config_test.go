@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 )
 
 // home points the configuration and state directories of the commands at a temporary directory.
@@ -145,7 +146,7 @@ func TestConfigCheckReportsBrokenFiles(t *testing.T) {
 	cases := map[string]struct{ file, want string }{
 		"an invalid needed key is invalid and missing": {
 			"[decide]\nurl = \"nope\"\n",
-			"invalid\tdecide.url\t\"nope\" is not an http(s) URL\n" + missingURL,
+			"invalid\tdecide.url\tnot an http(s) URL\n" + missingURL,
 		},
 		"an invalid optional key and an unknown key": {
 			"[decide]\nurl = \"http://d:1\"\ntimeout_ms = 1\n[s1]\nurl = \"http://x:1\"\n",
@@ -153,7 +154,7 @@ func TestConfigCheckReportsBrokenFiles(t *testing.T) {
 		},
 		"an invalid decide.url that is not needed": {
 			"[decide]\nbackend = \"claude_p\"\nurl = \"nope\"\n",
-			"invalid\tdecide.url\t\"nope\" is not an http(s) URL\n",
+			"invalid\tdecide.url\tnot an http(s) URL\n",
 		},
 		"an unknown key with a tab and a newline": {
 			"\"a\\tb\\nc\" = 1\n[decide]\nurl = \"http://d:1\"\n",
@@ -485,4 +486,159 @@ func TestConfigurationErrorsHoldNoToken(t *testing.T) {
 
 		noMarker(t, "config set", stdout+stderr)
 	})
+}
+
+// An approval must be withdrawable when something is wrong, which is when it matters: with a project
+// file the daemon rejects, and with a daemon configuration that does not load.
+func TestTrustRevokeNeedsNoValidConfiguration(t *testing.T) {
+	dir := home(t)
+	repo := gitRepo(t, "[loop]\nbackend = \"external\"\n")
+	file := filepath.Join(repo, ".aidevassist.toml")
+
+	approve := func() {
+		t.Helper()
+
+		writeConfig(t, dir, "")
+
+		if err := os.WriteFile(file, []byte("[loop]\nbackend = \"external\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		withTTY(t, "y\n", nil)
+		mustRun(t, "trust", repo)
+
+		if out := mustRun(t, "trust", "--list"); strings.Count(out, "\n") != 1 {
+			t.Fatalf("trust --list after the approval = %q", out)
+		}
+	}
+
+	broken := map[string]func(){
+		"a rejected project file": func() {
+			if err := os.WriteFile(file, []byte("[decide]\nmodel = \"other\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an unknown key in the daemon configuration": func() { writeConfig(t, dir, "[s1]\nurl = \"http://x:1\"\n") },
+		"a daemon configuration that is no TOML":     func() { writeConfig(t, dir, "[decide\n") },
+	}
+
+	for name, breakIt := range broken {
+		approve()
+		breakIt()
+
+		code, stdout, stderr := exec1(t, "trust", "--revoke", repo)
+		if code != 0 || !strings.Contains(stdout, "Approval for ") || !strings.Contains(stdout, " withdrawn.") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want the approval withdrawn", name, code, stdout, stderr)
+		}
+
+		if out := mustRun(t, "trust", "--list"); out != "" {
+			t.Errorf("%s: trust --list after the revoke = %q", name, out)
+		}
+
+		if out := mustRun(t, "trust", "--revoke", repo); !strings.Contains(out, "No approval for ") {
+			t.Errorf("%s: a second revoke = %q", name, out)
+		}
+	}
+
+	// Granting still needs both to be valid.
+	if code, _, _ := exec1(t, "trust", repo); code != exitFailure {
+		t.Errorf("trust with a broken configuration: exit %d, want %d", code, exitFailure)
+	}
+
+	if code, _, stderr := exec1(t, "trust", "--revoke", t.TempDir()); code != exitFailure || !strings.Contains(stderr, "not a git repository") {
+		t.Errorf("revoke outside a repository: exit %d, stderr %q", code, stderr)
+	}
+}
+
+// The daemon of this test reads the files of its own directory, the CLI those of XDG_CONFIG_HOME and
+// XDG_STATE_HOME: doctor must say so, because `config set` and `trust` then write past the daemon.
+func TestDoctorComparesItsPathsWithTheDaemon(t *testing.T) {
+	dir := home(t)
+	socket := startDaemonWith(t, "[decide]\nurl = \"http://127.0.0.1:1\"\n")
+
+	var out, errOut strings.Builder
+
+	if code := runDoctor([]string{"--socket", socket, "--json"}, &out, &errOut); code != exitFailure {
+		t.Errorf("exit %d, want %d; %s", code, exitFailure, errOut.String())
+	}
+
+	var rep struct {
+		Checks []struct{ Name, Status, Detail string }
+	}
+	if err := json.Unmarshal([]byte(out.String()), &rep); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range rep.Checks {
+		if c.Name != "status" {
+			continue
+		}
+
+		for _, path := range []string{
+			filepath.Join(dir, "config", "aidevassist", "config.toml"), filepath.Join(dir, "state", "aidevassist", "trust.json"),
+			filepath.Join(filepath.Dir(socket), "config.toml"), filepath.Join(filepath.Dir(socket), "trust.json"),
+		} {
+			if c.Status != "fail" || !strings.Contains(c.Detail, path) {
+				t.Errorf("status = %+v, want a failure that names %s", c, path)
+			}
+		}
+
+		return
+	}
+
+	t.Errorf("no status check in %+v", rep.Checks)
+}
+
+// planMode returns value and source of explore.plan.mode as `config show --project` prints them.
+func planMode(t *testing.T, repo string) string {
+	t.Helper()
+
+	for line := range strings.SplitSeq(mustRun(t, "config", "show", "--project", repo), "\n") {
+		if fields := strings.Split(line, "\t"); fields[0] == "explore.plan.mode" {
+			return fields[1] + " " + fields[2]
+		}
+	}
+
+	t.Fatal("no explore.plan.mode line")
+
+	return ""
+}
+
+// The local plan mode sends the task and the file map to embed.url: a project file gets it only
+// with an approval, and the dialog names that endpoint.
+func TestLocalPlanModeOfAProjectNeedsTrust(t *testing.T) {
+	home(t)
+	repo := gitRepo(t, "[explore.plan]\nmode = \"local\"\n")
+
+	if got := planMode(t, repo); got != "claude_p project-untrusted" {
+		t.Errorf("before the approval: %s", got)
+	}
+
+	withTTY(t, "y\n", nil)
+
+	out := mustRun(t, "trust", repo)
+	if !strings.Contains(out, "explore.plan.mode = local") || !strings.Contains(out, "Target endpoint (embed.url): http://127.0.0.1:8081/v1") || strings.Contains(out, "llm.url") {
+		t.Errorf("approval dialog: %q, want the key and embed.url as its endpoint", out)
+	}
+
+	if got := planMode(t, repo); got != "local project" {
+		t.Errorf("after the approval: %s", got)
+	}
+
+	// A mode that sends nothing new needs no approval.
+	off := gitRepo(t, "[explore.plan]\nmode = \"off\"\n")
+	if got := planMode(t, off); got != "off project" {
+		t.Errorf("mode off: %s", got)
+	}
+}
+
+// The approval dialog names the endpoint of every key it lists: a key with an external value and no
+// entry here would be approved without its recipient.
+func TestEveryExternalKeyHasItsEndpoint(t *testing.T) {
+	for _, k := range config.Keys() {
+		target, ok := config.Lookup(endpointOf[k.Name])
+		if len(k.External) > 0 && (!ok || target.Class != config.Strict) {
+			t.Errorf("%s has external values and no strict endpoint key in endpointOf", k.Name)
+		}
+	}
 }

@@ -42,7 +42,7 @@ curl -sS http://127.0.0.1:8080/v1/systemone -H 'Content-Type: application/json' 
 ### Embeddings
 
 - `POST <embed.url without a trailing /v1>/v1/embeddings`, body `{"model": <embed.model, default "nomic-embed-text-v1.5">, "input": ["...", ...]}`, at most 64 texts per request, each cut at 4000 bytes (the server must accept that length in one batch). No `Authorization` header, ever: the endpoint must not require a token.
-- Answer: status 200, `{"data":[{"index":0,"embedding":[...]}]}`, one non-empty vector per text, all of the same length; without `index` the order of the answer counts. No retry; the whole call (all batches) has 30 s. Redirects are followed, on 307 and 308 with the request body sent again, so the endpoint must not redirect to another host.
+- Answer: status 200, `{"data":[{"index":0,"embedding":[...]}]}`, one non-empty vector per text, all of the same length; without `index` the order of the answer counts. No retry; the whole call (all batches) has 30 s. Redirects are not followed: a redirect is a failed status.
 
 ```bash
 curl -sS http://127.0.0.1:8081/v1/embeddings -H 'Content-Type: application/json' \
@@ -176,5 +176,5 @@ echo '{"instructions":"say what this file is for","files":["README.md"]}' | aide
 - Tokens only in files: `decide.token_file`, `llm.token_file`, absolute path, mode 600 (the daemon refuses group or other access, and an empty file), read on every request. No token goes into a configuration value or onto a command line ([Token files](#token-files)).
 - `decide.egress`: `auto` (default) scans with `gitleaks` and audits requests unless the host of `decide.url` is `localhost`, in 127.0.0.0/8 or `::1`; set `on` when a local service forwards requests to another machine; `off` never checks. No effect with `claude_p`. See [decision requests](daemon.md#decision-requests).
 - `llm.url` is treated as external whatever its address: it receives file contents and passes the egress checks ([egress](daemon.md#generative-loops-and-egress)).
-- `embed.url` passes no egress check and leaves no audit line: it receives the task text and, per source file, path, first comment sentence and declared names. Keep it on loopback, and do not let it redirect to another host (redirects are followed).
+- `embed.url` passes no egress check and leaves no audit line: it receives the task text and, per source file, path, first comment sentence and declared names. Keep it on loopback; a redirect is not followed.
 - Files listed in `data_classes.c3` reach no endpoint. Files in `data_classes.c2` reach no remote `decide.url` or `embed.url` except a path in a planner row, and no `llm.url`; a lens name taken from such a file can still reach a remote `decide.url`. See [data classes](daemon.md#data-classes).

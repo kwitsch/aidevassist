@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,6 +156,8 @@ type sessionOptions struct {
 	advise  bool
 	catalog map[string]string
 	roots   []string
+	// receive wraps the handler of the client for requests of the server; nil leaves it as it is.
+	receive mcp.Middleware
 }
 
 // openSession serves d to a client on an in-memory transport and returns the client side.
@@ -171,6 +174,10 @@ func openSession(t *testing.T, d Daemon, o sessionOptions) *mcp.ClientSession {
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	for _, r := range o.roots {
 		client.AddRoots(&mcp.Root{URI: r}) //nolint:staticcheck // the wrapper reads roots from clients of the older protocol era
+	}
+
+	if o.receive != nil {
+		client.AddReceivingMiddleware(o.receive)
 	}
 
 	var opts *mcp.ClientSessionOptions
@@ -429,6 +436,51 @@ func TestRootsBecomeExtraDirsOnce(t *testing.T) {
 		if got := slices.Sorted(slices.Values(r.Scope.ExtraDirs)); strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("request %d ExtraDirs = %v, want %v", i, r.Scope.ExtraDirs, want)
 		}
+	}
+}
+
+// A first roots/list that fails, as with a cancelled call, must not leave the session without the
+// client's directories for good.
+func TestRootsAreAskedAgainAfterAFailedAnswer(t *testing.T) {
+	var asked atomic.Int32
+
+	failFirst := func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "roots/list" && asked.Add(1) == 1 {
+				return nil, errors.New("not now")
+			}
+
+			return next(ctx, method, req)
+		}
+	}
+
+	d := &fakeDaemon{out: sampleOutput()}
+	s := openSession(t, d, sessionOptions{scope: api.Scope{ProjectDir: "/repo"}, version: legacyProtocol, roots: []string{"file:///work/a"}, receive: failFirst})
+
+	for range 3 {
+		if res := callTool(t, s, ToolName, validArgs); res.IsError {
+			t.Fatalf("tool error: %+v", res.Content)
+		}
+	}
+
+	reqs := d.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("want 3 requests, got %d", len(reqs))
+	}
+
+	if dirs := reqs[0].Scope.ExtraDirs; len(dirs) != 0 {
+		t.Errorf("ExtraDirs of the call whose roots/list failed = %v, want none", dirs)
+	}
+
+	for i, r := range reqs[1:] {
+		if !slices.Equal(r.Scope.ExtraDirs, []string{"/work/a"}) {
+			t.Errorf("ExtraDirs of call %d = %v, want /work/a", i+2, r.Scope.ExtraDirs)
+		}
+	}
+
+	// The successful answer is kept: the third call does not ask again.
+	if n := asked.Load(); n != 2 {
+		t.Errorf("roots/list was asked %d times, want 2", n)
 	}
 }
 

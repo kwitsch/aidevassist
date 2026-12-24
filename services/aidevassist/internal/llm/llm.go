@@ -319,7 +319,7 @@ func reason(data []byte, token string) string {
 		msg = strings.ReplaceAll(msg, token, "<token>")
 	}
 	if len(msg) > 200 {
-		msg = msg[:200]
+		msg = strings.ToValidUTF8(msg[:200], "")
 	}
 
 	return ": " + msg

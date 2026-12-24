@@ -44,9 +44,11 @@ const (
 	// maxShared bounds the texts of one shared run, and with it the single scans after a finding.
 	maxShared = 8
 	// maxSharedBytes bounds the gitleaks input of one run, prefix and separators included. gitleaks
-	// reads stdin in chunks of about 100,000 bytes and misses a secret that lies across the end of a
-	// chunk. A shared run stays inside one chunk, so that sharing never moves a secret onto such a
-	// cut; a larger input is scanned in windows of this size.
+	// asks its stdin for 100,000 bytes at a time, ends the chunk at the first blank line behind what
+	// one read returned (after 25,000 more bytes at the latest) and misses a secret that lies across
+	// the end of a chunk. Only a read that returns the whole input keeps a run inside one chunk, so
+	// runGitleaks hands gitleaks a regular file, never a pipe. Then sharing never moves a secret onto
+	// such a cut; a larger input is scanned in windows of this size.
 	maxSharedBytes = 90_000
 	// textGap keeps the end of one text and the start of the next from matching one rule together.
 	textGap = "\n\n\n\n\n\n\n\n"

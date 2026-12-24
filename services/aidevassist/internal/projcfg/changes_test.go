@@ -251,6 +251,13 @@ func TestChangedLinesReportsAnEndedContextAsSuch(t *testing.T) {
 	if _, _, err := (ExecGit{Bin: bin}).ChangedLines(ctx, t.TempDir(), "main"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("timeout: %v, want context.DeadlineExceeded", err)
 	}
+
+	// A git that is killed while it looks whether HEAD is unborn has not said so either.
+	killed := fakeGit(t, "case \"$*\" in\n*merge-base*) exit 128 ;;\n*\"--quiet HEAD\") kill -KILL $$ ;;\nesac\necho abc")
+
+	if _, _, err := killed.ChangedLines(context.Background(), t.TempDir(), "main"); err == nil || errors.Is(err, ErrNoMergeBase) {
+		t.Errorf("killed: %v, want an error other than ErrNoMergeBase", err)
+	}
 }
 
 func wantCommitted(t *testing.T, dir, base string, want map[string][]LineRange) {

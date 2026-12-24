@@ -97,7 +97,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		RemoteJudge:    cfg.DecideRemote(),
 	}
 
-	conn := connOf(ctx)
+	conn := sessionKey(ctx, req.Scope)
 
 	env := state.lenses
 	if effString(eff, "explore.concept.mode") != "claude_p" {
@@ -279,14 +279,15 @@ func budgetValue(call, configured, lo, hi int) int {
 	return min(max(configured, lo), hi)
 }
 
-// invalidResult is the result of a lens that cannot be run.
+// invalidResult is the result of a lens that cannot be run. The id is the caller's, of any length:
+// it is cut so that the answer and the journal line stay small.
 func invalidResult(l api.Lens, problem string) api.LensResult {
 	kind := l.Kind
 	if kind == api.KindAuto || !kind.Valid() {
 		kind = api.KindText
 	}
 
-	return api.LensResult{ID: l.ID, Kind: kind, Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(problem, api.MaxGapLength)}}
+	return api.LensResult{ID: clip(l.ID, api.MaxIDLength), Kind: kind, Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(problem, api.MaxGapLength)}}
 }
 
 // checkCall validates what makes the whole call unusable. Problems of a single lens do not fail
@@ -365,9 +366,10 @@ func localPath(p string) bool {
 	return p != "" && filepath.IsLocal(p)
 }
 
+// clip cuts s to at most n bytes and never inside a character.
 func clip(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return strings.ToValidUTF8(s[:n], "")
 	}
 
 	return s

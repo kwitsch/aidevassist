@@ -3,6 +3,8 @@ package flow
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,8 +148,9 @@ const filesPlaceholder = "<files>"
 // step is one command of a run, or a check that has none.
 type step struct {
 	check   string
-	command string // as the toolchain has it
-	script  string // what bash runs; empty: the check is skipped
+	command string   // as the toolchain has it
+	script  string   // what bash runs; empty: the check is skipped
+	args    []string // its positional parameters: the files of a format command
 }
 
 // resolveToolchain returns the commands of the plan or the caller, or why they cannot be used.
@@ -196,18 +199,22 @@ func resolveToolchain(in VerifyInput) (tc Toolchain, problem string) {
 	}
 
 	if problem == "" && tc.Format != nil && placeholderQuoted(*tc.Format) {
-		problem = "the format command has " + filesPlaceholder + " inside quotes, where a file name would not stay one argument; put it outside the quotes"
+		problem = "the format command has " + filesPlaceholder + " inside quotes or after a backslash, where the file names would not arrive as one argument each; put it outside the quotes"
 	}
 
 	return tc, problem
 }
 
-// placeholderQuoted reports whether a placeholder of command stands inside single or double quotes.
-// formatScripts puts each name there in single quotes of its own, which end the quotes around it:
-// a name would be split, or its text would run as a command. It reads quotes as bash does, without
-// command substitutions: a placeholder in one that stands inside double quotes counts as quoted.
+// ansiQuote is the state of placeholderQuoted inside $'...', where a backslash escapes the quote.
+const ansiQuote = '$'
+
+// placeholderQuoted reports whether a placeholder of command stands inside quotes ('...', "..." or
+// $'...') or after a backslash. formatSteps puts "$@" there, which the shell expands to the file
+// names only outside of them: elsewhere it is literal text, or its quotes end the ones around it. It
+// reads quotes as bash does, without command substitutions: a placeholder in one that stands inside
+// double quotes counts as quoted.
 func placeholderQuoted(command string) bool {
-	var quote byte // 0 outside quotes, else the quote character
+	var quote byte // 0 outside quotes, else the quote character or ansiQuote
 
 	for i := 0; i < len(command); i++ {
 		if quote != 0 && strings.HasPrefix(command[i:], filesPlaceholder) {
@@ -220,11 +227,22 @@ func placeholderQuoted(command string) bool {
 				quote = 0
 			}
 		case c == '\\':
+			if strings.HasPrefix(command[i+1:], filesPlaceholder) {
+				return true
+			}
+
 			i++ // the next byte is literal
 		case quote == '"':
 			if c == '"' {
 				quote = 0
 			}
+		case quote == ansiQuote:
+			if c == '\'' {
+				quote = 0
+			}
+		case c == '$' && strings.HasPrefix(command[i+1:], "'"):
+			quote = ansiQuote
+			i++
 		case c == '\'' || c == '"':
 			quote = c
 		}
@@ -238,7 +256,7 @@ func planSteps(tc Toolchain, final bool, changed []string, limit int) []step {
 	var steps []step
 
 	for _, command := range tc.Setup {
-		steps = append(steps, step{checkSetup, command, command})
+		steps = append(steps, step{check: checkSetup, command: command, script: command})
 	}
 
 	if len(tc.Setup) == 0 {
@@ -263,9 +281,7 @@ func planSteps(tc Toolchain, final bool, changed []string, limit int) []step {
 	add(checkLint, tc.Lint, true)
 
 	if tc.Format != nil && final && len(changed) > 0 {
-		for _, script := range formatScripts(*tc.Format, changed, limit) {
-			steps = append(steps, step{checkFormat, *tc.Format, script})
-		}
+		steps = append(steps, formatSteps(*tc.Format, changed, limit)...)
 	} else {
 		add(checkFormat, tc.Format, false)
 	}
@@ -277,48 +293,38 @@ func planSteps(tc Toolchain, final bool, changed []string, limit int) []step {
 	return steps
 }
 
-// formatScripts puts the files into the format command. A command gets as many files as fit into
-// limit bytes, but at least one.
-func formatScripts(command string, files []string, limit int) []string {
-	places := strings.Count(command, filesPlaceholder)
-	if places == 0 {
-		return []string{command}
+// formatSteps are the runs of the format command on files, which are not empty. A file name never
+// becomes text of the script: the placeholder becomes "$@", and each run gets files as positional
+// parameters, as many as fit with the script into limit bytes, but at least one. A name that starts
+// with "-" gets "./" in front, so that no tool takes it for an option.
+func formatSteps(command string, files []string, limit int) []step {
+	if !strings.Contains(command, filesPlaceholder) {
+		return []step{{check: checkFormat, command: command, script: command}}
 	}
 
+	script := strings.ReplaceAll(command, filesPlaceholder, `"$@"`)
+
 	var (
-		scripts []string
-		list    string
+		steps []step
+		args  []string
+		size  = len(script)
 	)
 
 	for _, file := range files {
-		quoted := shellQuote(file)
-
-		if list == "" {
-			list = quoted
-
-			continue
+		if strings.HasPrefix(file, "-") {
+			file = "./" + file
 		}
 
-		if len(command)+places*(len(list)+1+len(quoted)-len(filesPlaceholder)) > limit {
-			scripts = append(scripts, strings.ReplaceAll(command, filesPlaceholder, list))
-			list = quoted
-
-			continue
+		if len(args) > 0 && size+1+len(file) > limit {
+			steps = append(steps, step{checkFormat, command, script, args})
+			args, size = nil, len(script)
 		}
 
-		list += " " + quoted
+		args = append(args, file)
+		size += 1 + len(file)
 	}
 
-	return append(scripts, strings.ReplaceAll(command, filesPlaceholder, list))
-}
-
-// shellQuote quotes path as one argument that no tool takes for an option.
-func shellQuote(path string) string {
-	if strings.HasPrefix(path, "-") {
-		path = "./" + path
-	}
-
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	return append(steps, step{checkFormat, command, script, args})
 }
 
 const (
@@ -467,7 +473,7 @@ func (r *run) prepareOut(ctx context.Context, lookup projcfg.ExecGit) (problem s
 		return failed(err)
 	}
 
-	name := unsafeInName.ReplaceAllString(r.in.Branch, "_") + "-" + r.in.Label
+	name := outName(r.in.Branch, r.in.Label)
 	result := filepath.Join(resolved, "verify-"+name+".json")
 	evidence := filepath.Join(resolved, "verify-"+name+".txt")
 	stray := filepath.Join(resolved, "stray-"+name)
@@ -499,6 +505,16 @@ func (r *run) prepareOut(ctx context.Context, lookup projcfg.ExecGit) (problem s
 	r.result.Result, r.evidencePath, r.tree.strayDir = result, evidence, stray
 
 	return "", nil
+}
+
+// outName is the part that the names of a branch, or of a branch and a label, have in the names of
+// the files of a run. The out directory belongs to all worktrees, and the readable part is the same
+// for "feature/x" and "feature_x" or for ("a", "b-c") and ("a-b", "c"), so the start of a hash of the
+// exact names follows it: one run never removes the files of another.
+func outName(names ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(names, "\x00")))
+
+	return unsafeInName.ReplaceAllString(strings.Join(names, "-"), "_") + "-" + hex.EncodeToString(sum[:4])
 }
 
 // outDir is where the session commands write by default, next to the out files of the daemon.
@@ -680,7 +696,7 @@ func (r *run) runStep(ctx context.Context, s step) (stopped bool, err error) {
 		return false, err
 	}
 
-	res, runErr := runCommand(ctx, r.bash, r.tree.root, s.script, time.Duration(timeout)*time.Millisecond, r.lim, r.evidence)
+	res, runErr := runCommand(ctx, r.bash, r.tree.root, s.script, time.Duration(timeout)*time.Millisecond, r.lim, r.evidence, s.args...)
 
 	// Before the tree is cleaned: a report git does not ignore is a stray.
 	if s.check == checkCoverage {

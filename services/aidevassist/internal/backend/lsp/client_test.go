@@ -520,6 +520,81 @@ func TestOutputReturnsTheLastLine(t *testing.T) {
 	}
 }
 
+// A locate command that is ended with its context gets the default grace to clean up, as a server does.
+func TestOutputGivesTheCommandTheDefaultGraceToEnd(t *testing.T) {
+	dir := t.TempDir()
+	ready, marker := filepath.Join(dir, "ready"), filepath.Join(dir, "cleaned")
+	script := "trap 'sleep 0.3; echo yes >" + marker + "; exit 0' TERM; echo yes >" + ready + "; sleep 60 & wait"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := lsp.Output(ctx, lsp.Spec{Bin: "sh", Args: []string{"-c", script}})
+		done <- err
+	}()
+
+	// The command is ended once it can tell: its trap is set.
+	waitUntil(t, func() bool {
+		_, err := os.Stat(ready)
+
+		return err == nil
+	})
+	cancel()
+
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Output = %v, want the cancellation", err)
+	}
+
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the command was killed without a grace: %v", err)
+	}
+}
+
+// A server that no longer reads its input must hold neither a request beyond its context nor Stop.
+func TestServerThatStoppedReadingHoldsNeitherRequestsNorStop(t *testing.T) {
+	c, root, _ := startFake(t, map[string]any{"stallAfterInit": true}, nil)
+
+	// More than a pipe takes: the message cannot be written while the server does not read.
+	big := filepath.Join(root, "big.ts")
+	write(t, big, strings.Repeat("export const x = 1;\n", 20000))
+
+	within := func(what string, limit time.Duration, fn func()) {
+		t.Helper()
+
+		done := make(chan struct{})
+
+		go func() { fn(); close(done) }()
+
+		select {
+		case <-done:
+		case <-time.After(limit):
+			t.Fatalf("%s is held by a server that does not read", what)
+		}
+	}
+
+	for _, path := range []string{big, filepath.Join(root, "a.ts")} {
+		within("a request", 3*time.Second, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+
+			if _, err := c.DocumentSymbols(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("DocumentSymbols(%s) = %v, want the deadline", filepath.Base(path), err)
+			}
+		})
+	}
+
+	within("Stop", 8*time.Second, c.Stop)
+
+	select {
+	case <-c.Done():
+	default:
+		t.Error("Stop left the server running")
+	}
+}
+
 func waitUntil(t *testing.T, ok func() bool) {
 	t.Helper()
 

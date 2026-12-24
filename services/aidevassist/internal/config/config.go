@@ -143,10 +143,16 @@ func displayKey(name string) string {
 	return name
 }
 
+// readTree reads the configuration file. Only a missing directory entry is "no file": a link whose
+// target does not exist is an error, so that the daemon never falls back to the defaults for it.
 func readTree(path string) (map[string]any, error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]any{}, nil
+		return nil, fmt.Errorf("read configuration: %s is a link to a file that does not exist", path)
 	}
 
 	if err != nil {
@@ -183,7 +189,12 @@ func ParseTOML(data []byte) (map[string]any, error) {
 	return nil, fmt.Errorf("invalid TOML syntax at line %d", syntax.Position.Line)
 }
 
-// Flatten turns nested TOML tables into dotted keys.
+// twice is the value Flatten gives a dotted name that the file defines more than once. Coerce
+// refuses it, so the key is reported and none of its values applies.
+type twice struct{}
+
+// Flatten turns nested TOML tables into dotted keys. A name that the file defines more than once,
+// in the quoted form ("llm.url" = ...) and in the nested one, gets a value that Coerce refuses.
 func Flatten(tree map[string]any) map[string]any {
 	flat := map[string]any{}
 	flatten("", tree, flat)
@@ -197,6 +208,10 @@ func flatten(prefix string, tree, flat map[string]any) {
 			flatten(prefix+name+".", sub, flat)
 
 			continue
+		}
+
+		if _, ok := flat[prefix+name]; ok {
+			v = twice{}
 		}
 
 		flat[prefix+name] = v
@@ -265,7 +280,8 @@ func (c *Config) Bool(name string) bool { return typed[bool](c, name) }
 func (c *Config) Strings(name string) []string { return typed[[]string](c, name) }
 
 // Missing returns the keys that must be set explicitly and are not: the required keys (decide.url
-// only while decide.backend is typesafe) llm.url once loop.backend selects the external endpoint, and embed.url for the local plan mode.
+// only while decide.backend is typesafe), llm.url once loop.backend or an advise that is switched on
+// selects the external endpoint, and embed.url for the local plan mode.
 func (c *Config) Missing() []Key {
 	var missing []Key
 
@@ -284,9 +300,10 @@ func (c *Config) needs(k Key) bool {
 	case "decide.url":
 		return c.String("decide.backend") == backendTypesafe
 	case "embed.url":
-		return c.String("explore.plan.mode") == "local"
+		return c.String("explore.plan.mode") == planLocal
 	case "llm.url":
-		return c.String("loop.backend") == backendExternal
+		return c.String("loop.backend") == backendExternal ||
+			(c.String("advise.backend") == backendExternal && c.String("advise.mode") != "off")
 	}
 
 	return k.Required

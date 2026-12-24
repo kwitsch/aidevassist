@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,7 +191,7 @@ func TestCLITriageThroughTheDaemon(t *testing.T) {
 func TestCLIDelegateUnknownToolIsAUsageError(t *testing.T) {
 	withStdin(t, "{}")
 
-	_, err := cliDelegate(context.Background(), "nonsense", filepath.Join(t.TempDir(), "none.sock"), t.TempDir(), "-")
+	_, err := cliDelegate("nonsense", filepath.Join(t.TempDir(), "none.sock"), t.TempDir(), "-")
 	if err == nil || !strings.Contains(err.Error(), "unknown delegate tool nonsense") || !strings.Contains(err.Error(), "usage:") {
 		t.Errorf("err = %v, want a usage error", err)
 	}

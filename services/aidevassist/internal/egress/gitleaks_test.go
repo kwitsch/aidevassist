@@ -23,9 +23,10 @@ func shQuote(s string) string {
 }
 
 // fakeGitleaks writes a gitleaks stand-in into its own directory: it records its working directory,
-// its arguments and GITLEAKS_CONFIG (file log) and its stdin (file stdin), exits 3 when a stdin
-// line without the inline marker gitleaks:allow holds secretMarker (like gitleaks, it honors the
-// marker) and otherwise runs body.
+// its arguments, GITLEAKS_CONFIG, whether its stdin is a regular file and the names in its working
+// directory (file log) and its stdin (file stdin), exits 3 when a stdin line without the inline
+// marker gitleaks:allow holds secretMarker (like gitleaks, it honors the marker) and otherwise runs
+// body.
 func fakeGitleaks(t *testing.T, body string) (bin, dir string) {
 	t.Helper()
 
@@ -33,7 +34,8 @@ func fakeGitleaks(t *testing.T, body string) (bin, dir string) {
 	bin = filepath.Join(dir, "gitleaks")
 	in := filepath.Join(dir, "stdin")
 	script := "#!/bin/sh\n" +
-		"{ echo \"cwd=$(pwd)\"; echo \"args=$*\"; echo \"config=${GITLEAKS_CONFIG-unset}\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
+		"if [ -f /dev/stdin ]; then kind=file; else kind=other; fi\n" +
+		"{ echo \"cwd=$(pwd)\"; echo \"args=$*\"; echo \"config=${GITLEAKS_CONFIG-unset}\"; echo \"stdin=$kind\"; echo \"files=$(ls -A)\"; } > " + shQuote(filepath.Join(dir, "log")) + "\n" +
 		"cat > " + shQuote(in) + "\n" +
 		"grep -v 'gitleaks:allow' " + shQuote(in) + " | grep -q " + secretMarker + " && exit 3\n" +
 		body + "\n"
@@ -96,6 +98,26 @@ func TestGateScanSecretsRunsGitleaksOverStdinInAPrivateDirectory(t *testing.T) {
 
 	if _, err := os.Stat(cwd); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("working directory %s left behind (%v)", cwd, err)
+	}
+}
+
+// gitleaks ends a chunk at the first blank line after one read of its stdin, and a pipe returns a
+// read of at most its buffer (64 KiB on most kernels): a private key with a blank line behind that
+// offset would lie across two chunks and pass. One read of a regular file returns the whole window.
+func TestGateScanSecretsGivesGitleaksARegularFileAsStdin(t *testing.T) {
+	bin, dir := fakeGitleaks(t, "exit 0")
+
+	if b := (&Gate{Gitleaks: bin}).scanSecrets(context.Background(), "summarize", nil); b != nil {
+		t.Fatalf("clean payload blocked: %+v", b)
+	}
+
+	if kind := gitleaksLog(t, dir, "stdin"); kind != "file" {
+		t.Errorf("stdin of gitleaks is %q, want a regular file", kind)
+	}
+
+	// The file holds the payload: it has no name while gitleaks reads it.
+	if files := gitleaksLog(t, dir, "files"); files != "" {
+		t.Errorf("the working directory of gitleaks holds %q, want it empty", files)
 	}
 }
 
@@ -234,4 +256,66 @@ func TestGateScanSecretsScansALargeInputInWindows(t *testing.T) {
 		cancel()
 		wantBlocked(t, g.scanSecrets(ctx, clean, nil), "secrets", "gitleaks failed")
 	})
+}
+
+// fakeKey is an armored private key block of n bytes without key material, on request with the blank
+// line of a PGP block or an encrypted PEM block. Its ends are assembled at run time so that no
+// scanner flags this source file.
+func fakeKey(n int, blank bool) string {
+	const line = "no key material, a filler line of the armored block for tests 0123\n"
+
+	head, foot := "-----BEGIN PGP PRIVATE"+" KEY BLOCK-----\n", "-----END PGP PRIVATE"+" KEY BLOCK-----\n"
+	if blank {
+		head += "Version: none\n\n"
+	}
+
+	fill := n - len(head) - len(foot)
+
+	return head + strings.Repeat(line, fill/len(line)+1)[:fill-1] + "\n" + foot
+}
+
+// gitleaks reports a private key only when its header and its footer lie in one input, and two
+// windows share windowOverlap bytes only: a longer block across a window end must not pass.
+func TestGateScanSecretsBlocksAKeyThatNoWindowHoldsWhole(t *testing.T) {
+	const n = 200_000
+
+	cut := maxSharedBytes - len(gitleaksPrefix)
+	long, short := fakeKey(12_000, false), fakeKey(2_000, false)
+	header, footer, _ := strings.Cut(short, "\n")
+	footer = footer[strings.LastIndex(footer[:len(footer)-1], "\n")+1:]
+	across := liveText(n, cut-9_000, long)
+
+	cases := map[string]struct {
+		text  string
+		files []File
+		block bool
+	}{
+		"a long block across a window end":      {text: across, block: true},
+		"in lower case":                         {text: strings.ToLower(across), block: true},
+		"in a file":                             {text: "summarize", files: []File{{Path: "k.txt", Data: []byte(across)}}, block: true},
+		"the header and the footer far apart":   {text: liveText(n, 10_000, header) + liveText(n, 10_000, footer), block: true},
+		"a long block inside one window":        {text: liveText(n, 20_000, long)},
+		"a short block across a window end":     {text: liveText(n, cut-1_000, short)},
+		"a header without a footer":             {text: liveText(n, cut-9_000, header)},
+		"a footer in front of the header":       {text: liveText(n, 10_000, footer) + liveText(n, 10_000, header)},
+		"a long block in a text of one window":  {text: liveText(50_000, 20_000, long)},
+		"a block that ends with the one window": {text: liveText(cut-1, cut-1-len(long), long)},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			g, _, _ := countingGitleaks(t, "exit 0")
+
+			b := g.scanSecrets(context.Background(), c.text, c.files)
+			if !c.block {
+				if b != nil {
+					t.Fatalf("blocked: %+v, want the verdict of gitleaks", b)
+				}
+
+				return
+			}
+
+			wantBlocked(t, b, "secrets", reasonSecret)
+		})
+	}
 }

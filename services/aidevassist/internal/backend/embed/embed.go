@@ -21,6 +21,10 @@ const (
 	maxText = 4000
 )
 
+// noRedirect follows no redirect: it would send the texts to a host that the egress decision did not
+// look at. The redirect itself comes back as the answer, a status that is not 200.
+var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // Client talks to one endpoint.
 type Client struct {
 	// URL is the base URL (`embed.url`), with or without a trailing /v1.
@@ -77,7 +81,7 @@ func (c *Client) post(ctx context.Context, texts []string) ([][]float64, error) 
 
 	req.Header.Set("Content-Type", "application/json")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := noRedirect.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("embedding endpoint: %w", err)
 	}

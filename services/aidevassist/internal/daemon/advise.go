@@ -137,10 +137,10 @@ func (d *Daemon) advise(ctx context.Context, state *loadedConfig, eff *api.Effec
 		session = scope.SessionID
 	}
 
-	// Without any session id the connection of the wrapper stands for the session.
+	// Without any session id the process of the wrapper stands for the session, else its connection.
 	key := any(session)
 	if session == "" {
-		key = connOf(ctx)
+		key = sessionKey(ctx, scope)
 	}
 
 	res := state.advisor.Run(ctx, d.advice, advise.Call{Session: key, Nested: nested, Eff: eff, Root: root, In: in})
@@ -152,12 +152,22 @@ func (d *Daemon) advise(ctx context.Context, state *loadedConfig, eff *api.Effec
 		path, err := writeOut(eff.CommonDir, "advise", adviceFile(in, res))
 		if err != nil {
 			log.Printf("advise: out file: %v", err)
+
+			// No file holds the rest of cut advice: the answer carries all of it, without the note
+			// about the cut, which Run puts last.
+			if res.Out.Advice != res.Full {
+				res.Out.Advice, res.Out.Notes = res.Full, res.Out.Notes[:len(res.Out.Notes)-1]
+			}
 		} else {
 			res.Out.Path = path
 		}
 	}
 
-	d.advice.Store(in.ToolUseID, res.Out)
+	// Only a finished consult is an answer to repeat. A caller that gave up gets its consult when it
+	// sends the call again, and so does one that met a consult of its session still running.
+	if ctx.Err() == nil && res.Out.Reason != api.AdviseBusy {
+		d.advice.Store(in.ToolUseID, res.Out)
+	}
 
 	entry := adviseEntry{
 		Time: time.Now().UTC().Format(time.RFC3339), Session: session, Root: root, Stage: in.Stage, Mode: state.advisor.Mode,

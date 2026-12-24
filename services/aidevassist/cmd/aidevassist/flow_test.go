@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -368,8 +370,9 @@ func TestFlowVerifyBrokenStreams(t *testing.T) {
 		t.Errorf("broken stdout: exit code = %d, stderr = %q", code, stderr.String())
 	}
 
-	if _, err := os.Stat(filepath.Join(root, ".git", "aidevassist", "out", "verify-main-l.json")); err != nil {
-		t.Errorf("the result file must exist: %v", err)
+	// The name ends in a hash of the branch and the label.
+	if files, err := filepath.Glob(filepath.Join(root, ".git", "aidevassist", "out", "verify-main-l-*.json")); err != nil || len(files) != 1 {
+		t.Errorf("result files = %q, err = %v, want one", files, err)
 	}
 
 	stderr.Reset()
@@ -811,9 +814,18 @@ func TestFlowMergeSignal(t *testing.T) {
 
 	withStdin(t, mergeInput("main", "clean", clean))
 
+	// The merge was cut off before git recorded it, so the file of the branch was moved out of the
+	// checkout: the message says where to.
+	sum := sha256.Sum256([]byte("main"))
+	stray := filepath.Join(root, ".git", "aidevassist", "out", "merge-stray-main-"+hex.EncodeToString(sum[:4]))
+
 	code, stdout, stderr := exec1(t, "flow", "merge")
-	if code != exitFailure || stdout != "" || stderr != "aidevassist flow merge: interrupted\n" {
+	if code != exitFailure || stdout != "" || stderr != "aidevassist flow merge: interrupted; new files were moved to "+stray+"\n" {
 		t.Errorf("exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	if entries, err := os.ReadDir(stray); err != nil || len(entries) != 1 {
+		t.Errorf("stray directory = %v, err = %v, want the one file of the branch", entries, err)
 	}
 
 	if got := gitHere(t, "status", "--porcelain"); got != "" {

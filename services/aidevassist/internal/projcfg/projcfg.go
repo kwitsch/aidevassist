@@ -15,14 +15,21 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
-const maxFileSize = 64 << 10
+const (
+	maxFileSize = 64 << 10
+	// maxKeyName bounds the bytes of a key name in a problem.
+	maxKeyName = 200
+)
 
 // Trust answers whether a project file is approved.
 type Trust interface {
@@ -86,15 +93,17 @@ func projectFile(cfg *config.Config, home string) string {
 }
 
 // readTree returns the raw bytes and the flattened keys of the project file in home. A missing file
-// is fs.ErrNotExist; every other problem is an *Error.
+// is fs.ErrNotExist; every other problem is an *Error. Only a missing directory entry is a missing
+// file: a link whose target does not exist is a problem, so that the data classes of the tree are
+// never dropped for it.
 func readTree(cfg *config.Config, home string) (data []byte, flat map[string]any, err error) {
 	file := projectFile(cfg, home)
 
-	data, err = readInside(home, file)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, fs.ErrNotExist
 	}
 
+	data, err = readInside(home, file)
 	if err != nil {
 		return nil, nil, &Error{File: file, Problems: []string{err.Error()}}
 	}
@@ -152,10 +161,6 @@ func AddRoot(eff *api.EffectiveConfig, cfg *config.Config, root string) error {
 
 // readInside reads file after checking that it resolves to a regular file below home.
 func readInside(home, file string) ([]byte, error) {
-	if _, err := os.Lstat(file); err != nil {
-		return nil, err
-	}
-
 	resolved, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the file: %w", err)
@@ -209,7 +214,33 @@ func (m *merger) apply(flat map[string]any) {
 }
 
 func (m *merger) reject(name, reason string) {
-	m.problems = append(m.problems, name+": "+reason)
+	m.problems = append(m.problems, displayKey(name)+": "+reason)
+}
+
+// displayKey is a key name for a problem, which a terminal prints: cut to maxKeyName bytes and, like
+// the names in the problems of the daemon configuration, quoted by strconv.Quote when it holds what
+// is not printable, a control character or a line separator for one.
+func displayKey(name string) string {
+	cut := len(name) > maxKeyName
+	if cut {
+		end := maxKeyName
+		// A character that the cut divides goes as a whole.
+		for end > 0 && !utf8.RuneStart(name[end]) {
+			end--
+		}
+
+		name = name[:end]
+	}
+
+	if !utf8.ValidString(name) || strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		name = strconv.Quote(name)
+	}
+
+	if cut {
+		name += "..."
+	}
+
+	return name
 }
 
 func (m *merger) merge(k config.Key, raw any) {

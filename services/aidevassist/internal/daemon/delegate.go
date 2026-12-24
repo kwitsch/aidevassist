@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -131,7 +132,7 @@ func (d *Daemon) admitDelegate(ctx context.Context, tool string, scope api.Scope
 		return nil, nil, nil, err
 	}
 
-	release, err := d.calls.Acquire(ctx, connOf(ctx))
+	release, err := d.calls.Acquire(ctx, sessionKey(ctx, scope))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -164,15 +165,32 @@ func classify(err error) (status int, code string) {
 // of explore and of the configuration endpoint. A refused scope and an internal error are logged.
 func writeAdmitError(w http.ResponseWriter, tool string, scope api.Scope, err error) {
 	status, code := classify(err)
+	message := err.Error()
 
 	switch code {
 	case api.CodeScope:
 		log.Printf("%s: %v (client %s, pid %d)", tool, err, scope.Client, scope.PID)
 	case api.CodeInternal:
 		log.Printf("%s: %v", tool, err)
+	case api.CodeConfig:
+		if cfgErr, ok := errors.AsType[*projcfg.Error](err); ok {
+			message = rejectedFile(cfgErr)
+		}
 	}
 
-	writeError(w, status, code, err.Error())
+	writeError(w, status, code, message)
+}
+
+// rejectedFile is what a caller learns about a rejected project file: where it is, how much is wrong
+// with it and which command lists that. The problems themselves name keys and values of the file,
+// which a cloned repository chooses, and the wrapper hands the answer to a model.
+func rejectedFile(e *projcfg.Error) string {
+	problems := "problems"
+	if len(e.Problems) == 1 {
+		problems = "problem"
+	}
+
+	return fmt.Sprintf("%s: the project file is rejected with %d %s; run `aidevassist config show --project .` in that repository to see what is wrong", e.File, len(e.Problems), problems)
 }
 
 func (d *Daemon) gate(ctx context.Context, state *loadedConfig, in api.GateInput) (*api.GateOutput, error) {

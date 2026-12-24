@@ -278,7 +278,7 @@ func (c *Client) initialize(ctx context.Context) error {
 		return fmt.Errorf("initialize %s: %w", c.spec.Bin, err)
 	}
 
-	return c.conn.Notify("initialized", struct{}{})
+	return c.conn.Notify(ctx, "initialized", struct{}{})
 }
 
 // PID is the process id of the server.
@@ -295,15 +295,30 @@ func (c *Client) OpenDocuments() int {
 	return len(c.docs)
 }
 
+// dead reports whether the server can answer no more: its process is gone, or its connection ended,
+// which a broken frame does without ending the process.
+func (c *Client) dead() bool {
+	select {
+	case <-c.exited:
+		return true
+	case <-c.conn.Done():
+		return true
+	default:
+		return false
+	}
+}
+
 // Stop shuts the server down: shutdown and exit, then SIGTERM and SIGKILL to its process group.
 func (c *Client) Stop() {
 	c.stopOnce.Do(func() {
 		select {
 		case <-c.exited:
 		default:
+			// The timeout bounds the whole exchange, the writing included: a server that no longer reads
+			// must not keep Stop from the signals.
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			if err := c.conn.Call(ctx, "shutdown", nil, nil); err == nil {
-				_ = c.conn.Notify("exit", nil)
+				_ = c.conn.Notify(ctx, "exit", nil)
 
 				// A server that was asked to exit gets a moment to do so before the signals.
 				select {
@@ -365,7 +380,7 @@ func (c *Client) ready(ctx context.Context) {
 }
 
 // sync makes the server's copy of path match the file on disk.
-func (c *Client) sync(path string) error {
+func (c *Client) sync(ctx context.Context, path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -392,13 +407,13 @@ func (c *Client) sync(path string) error {
 		d.version++
 		d.mtime, d.size, d.used = info.ModTime(), info.Size(), time.Now()
 
-		return c.conn.Notify("textDocument/didChange", map[string]any{
+		return c.conn.Notify(ctx, "textDocument/didChange", map[string]any{
 			"textDocument":   map[string]any{"uri": uri, "version": d.version},
 			"contentChanges": []any{map[string]string{"text": string(text)}},
 		})
 	}
 
-	c.evict()
+	c.evict(ctx)
 
 	c.docs[path] = &doc{version: 1, mtime: info.ModTime(), size: info.Size(), used: time.Now()}
 
@@ -406,13 +421,13 @@ func (c *Client) sync(path string) error {
 	c.opened = time.Now()
 	c.pmu.Unlock()
 
-	return c.conn.Notify("textDocument/didOpen", map[string]any{
+	return c.conn.Notify(ctx, "textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{"uri": uri, "languageId": languageID(path), "version": 1, "text": string(text)},
 	})
 }
 
 // evict closes the least recently used documents until there is room for one more. c.mu is held.
-func (c *Client) evict() {
+func (c *Client) evict(ctx context.Context) {
 	for len(c.docs) >= c.spec.MaxOpenDocs {
 		var oldest string
 
@@ -423,7 +438,7 @@ func (c *Client) evict() {
 		}
 
 		delete(c.docs, oldest)
-		_ = c.conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(oldest)}})
+		_ = c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(oldest)}})
 	}
 }
 
@@ -455,7 +470,7 @@ func (c *Client) at(path string, line, char int) map[string]any {
 func (c *Client) locations(ctx context.Context, method string, pos Position, extra map[string]any) ([]Location, error) {
 	c.refresh(ctx)
 
-	if err := c.sync(pos.Path); err != nil {
+	if err := c.sync(ctx, pos.Path); err != nil {
 		return nil, err
 	}
 
@@ -539,7 +554,7 @@ type docSymbol struct {
 
 // DocumentSymbols returns the outline of a file, parents before children.
 func (c *Client) DocumentSymbols(ctx context.Context, path string) ([]Symbol, error) {
-	if err := c.sync(path); err != nil {
+	if err := c.sync(ctx, path); err != nil {
 		return nil, err
 	}
 
@@ -598,7 +613,7 @@ func (c *Client) Outgoing(ctx context.Context, pos Position) ([]Call, error) {
 func (c *Client) calls(ctx context.Context, pos Position, method, end string) ([]Call, error) {
 	c.refresh(ctx)
 
-	if err := c.sync(pos.Path); err != nil {
+	if err := c.sync(ctx, pos.Path); err != nil {
 		return nil, err
 	}
 

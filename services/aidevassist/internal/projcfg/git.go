@@ -63,11 +63,12 @@ func (g ExecGit) Repo(ctx context.Context, dir string) (top, common string, err 
 }
 
 // Head returns the commit that HEAD of the working tree containing dir points to. It is empty in a
-// repository without commits.
+// repository without commits: git says so with an exit status. A git that was stopped or killed is
+// an error.
 func (g ExecGit) Head(ctx context.Context, dir string) (string, error) {
 	out, err := g.run(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
 
-	if _, ok := errors.AsType[*exec.ExitError](err); ok {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 {
 		return "", nil
 	}
 
@@ -196,6 +197,8 @@ func (g ExecGit) run(ctx context.Context, dir string, args ...string) (string, e
 
 // runFor executes git in dir with the given timeout and returns its output without trailing newlines.
 // Its error leaves out the arguments after "--": they are file names of a caller, and errors are logged.
+// A git that the timeout or the caller's context stopped fails with the error of the context, not
+// with the exit status of a killed process.
 func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -210,17 +213,22 @@ func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, 
 			args = args[:i]
 		}
 
+		if stopped := ctx.Err(); stopped != nil {
+			err = stopped
+		}
+
 		return "", fmt.Errorf("run %s %s: %w", g.Bin, strings.Join(args, " "), err)
 	}
 
 	return strings.TrimRight(string(out), "\n"), nil
 }
 
-// revParse returns what git rev-parse prints for args. A git that exits with an error means that dir
-// is in no repository.
+// revParse returns what git rev-parse prints for args. A git that exits with an error status means
+// that dir is in no repository. A git that was stopped or killed (exit code -1) has not answered:
+// that is an error of its own.
 func (g ExecGit) revParse(ctx context.Context, dir string, args ...string) (string, error) {
 	out, err := g.run(ctx, dir, append([]string{"rev-parse"}, args...)...)
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() > 0 {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, strings.TrimSpace(string(exit.Stderr)))
 	}
 

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
@@ -117,13 +118,18 @@ func checkLine(field, s string, limit int) error {
 }
 
 // checkOneLine refuses line breaks: they would let a criterion or an item forge further "i<k>:"
-// lines of the state.
+// lines of the state. A model can read any control character and the Unicode line and paragraph
+// separators as a line break, so all of them are refused; a tab is not one.
 func checkOneLine(field, s string) error {
-	if strings.ContainsAny(s, "\r\n") {
-		return Invalid("%s must not contain line breaks", field)
+	if strings.ContainsFunc(s, breaksLine) {
+		return Invalid("%s must not contain line breaks or control characters", field)
 	}
 
 	return nil
+}
+
+func breaksLine(r rune) bool {
+	return r != '\t' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029')
 }
 
 // rankState states the criterion once and lists every item as a line "i<k>: <item>"; every line,

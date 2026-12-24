@@ -250,6 +250,52 @@ func TestTriageThroughTheDaemon(t *testing.T) {
 	}
 }
 
+// A checkout is often named through a symbolic link (a linked home or projects directory). The
+// daemon works on the resolved root, so an absolute path of a finding is resolved the same way.
+func TestTriageFindsAFileNamedThroughASymlink(t *testing.T) {
+	in := start(t, "")
+	repo := branchWithChange(t)
+
+	// Since a new base the branch added line 21 of a.ts and removed a file together with its directory.
+	if err := os.Mkdir(filepath.Join(repo, "gone"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(repo, "gone", "old.ts"), "export const old = 1;\n")
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-q", "-m", "add gone")
+	git(t, repo, "branch", "-f", "base")
+	git(t, repo, "rm", "-q", "-r", "gone")
+	writeFile(t, filepath.Join(repo, "a.ts"), numbered(20, 5)+"added\n")
+	git(t, repo, "commit", "-q", "-a", "-m", "remove gone")
+
+	link, elsewhere := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "elsewhere")
+	if err := errors.Join(os.Symlink(repo, link), os.Symlink(t.TempDir(), elsewhere)); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := []api.TriageFinding{
+		finding(filepath.Join(link, "a.ts"), 21), finding(filepath.Join(link, "b.ts"), 1),
+		finding(filepath.Join(link, "gone", "old.ts"), 1), finding(filepath.Join(elsewhere, "a.ts"), 21),
+		finding(filepath.Join(repo, "a.ts"), 21),
+	}
+	places := []string{api.WhereHunk, api.WhereOutside, api.WhereFile, api.WhereOutside, api.WhereHunk}
+
+	// The session may name its project through the link or not.
+	for _, project := range []string{link, repo} {
+		var out api.TriageOutput
+		if code := in.post(t, triagePath, delegateReq(project, api.TriageInput{Base: "base", Findings: findings}), &out); code != http.StatusOK || len(out.Findings) != len(places) {
+			t.Fatalf("project %s: %d %+v", project, code, out)
+		}
+
+		for i, got := range out.Findings {
+			if got.Where != places[i] {
+				t.Errorf("project %s: %s = %s, want %s", project, findings[i].File, got.Where, places[i])
+			}
+		}
+	}
+}
+
 func TestTriageRoot(t *testing.T) {
 	in := start(t, "")
 	repo, foreign := branchWithChange(t), repoWithCommit(t)

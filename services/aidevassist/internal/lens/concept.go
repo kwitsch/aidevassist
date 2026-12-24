@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
@@ -99,9 +100,10 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 	return res
 }
 
+// clipTo cuts s to at most n bytes, between two characters.
 func clipTo(s string, n int) string {
 	if len(s) > n {
-		return s[:n]
+		return strings.ToValidUTF8(s[:n], "")
 	}
 
 	return s

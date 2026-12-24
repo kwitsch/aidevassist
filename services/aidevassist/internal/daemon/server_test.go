@@ -329,6 +329,36 @@ func TestReloadReplacesTheConfiguration(t *testing.T) {
 	in.waitConfig(t, "decide.url", "http://newer:1")
 }
 
+// Calls that started before a reload still run their searches; with a second set of slots twice
+// explore.limits.rg searches would run at once.
+func TestReloadKeepsTheSearchSlots(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeFile(t, path, "[explore.limits]\nrg = 3\n")
+
+	d, err := New(Options{ConfigPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before := d.state.Load()
+	if cap(before.lenses.Slots) != 3 {
+		t.Fatalf("%d search slots, want 3", cap(before.lenses.Slots))
+	}
+
+	// Like the other limits, the number of slots is read at start: a reload does not resize it.
+	writeFile(t, path, "[explore.limits]\nrg = 5\n")
+	d.reload()
+
+	after := d.state.Load()
+	if after == before || after.cfg.Int("explore.limits.rg") != 5 {
+		t.Fatal("the reload did not replace the configuration")
+	}
+
+	if after.lenses.Slots != before.lenses.Slots {
+		t.Error("the reload made new search slots: old and new calls no longer share the limit")
+	}
+}
+
 func TestIdleExit(t *testing.T) {
 	in := start(t, "[daemon]\nidle_exit_ms = 400\n")
 

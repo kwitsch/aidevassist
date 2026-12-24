@@ -48,7 +48,8 @@ type Conn struct {
 	r       *bufio.Reader
 	handler Handler
 
-	wmu sync.Mutex
+	// wlock is held by the one writer: a channel with one slot, so that waiting for it can end.
+	wlock chan struct{}
 
 	mu      sync.Mutex
 	next    int64
@@ -60,7 +61,7 @@ type Conn struct {
 // NewConn starts reading from rwc. handler may be nil: every request is then answered with "method
 // not found" and notifications are dropped.
 func NewConn(rwc io.ReadWriteCloser, handler Handler) *Conn {
-	c := &Conn{rwc: rwc, r: bufio.NewReader(rwc), handler: handler, pending: map[int64]chan reply{}, done: make(chan struct{})}
+	c := &Conn{rwc: rwc, r: bufio.NewReader(rwc), handler: handler, wlock: make(chan struct{}, 1), pending: map[int64]chan reply{}, done: make(chan struct{})}
 
 	go c.readLoop()
 
@@ -105,6 +106,11 @@ func (c *Conn) fail(err error) {
 
 // Call sends a request and waits for the answer. Cancelling ctx returns at once and tells the peer.
 func (c *Conn) Call(ctx context.Context, method string, params, result any) error {
+	raw, err := marshal(params)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+
 	ch := make(chan reply, 1)
 
 	c.mu.Lock()
@@ -120,7 +126,7 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 	c.pending[id] = ch
 	c.mu.Unlock()
 
-	if err := c.send(message{ID: rawID(id), Method: method, Params: marshal(params)}); err != nil {
+	if err := c.send(ctx, message{ID: rawID(id), Method: method, Params: raw}); err != nil {
 		c.forget(id)
 
 		return fmt.Errorf("%s: %w", method, err)
@@ -141,7 +147,9 @@ func (c *Conn) Call(ctx context.Context, method string, params, result any) erro
 		return nil
 	case <-ctx.Done():
 		c.forget(id)
-		_ = c.Notify("$/cancelRequest", map[string]int64{"id": id})
+
+		// Not waited for: the caller returns at once, also when the peer has stopped reading.
+		go func() { _ = c.Notify(context.WithoutCancel(ctx), "$/cancelRequest", map[string]int64{"id": id}) }()
 
 		return fmt.Errorf("%s: %w", method, ctx.Err())
 	}
@@ -153,9 +161,14 @@ func (c *Conn) forget(id int64) {
 	c.mu.Unlock()
 }
 
-// Notify sends a notification.
-func (c *Conn) Notify(method string, params any) error {
-	return c.send(message{Method: method, Params: marshal(params)})
+// Notify sends a notification. It gives up when ctx ends before the peer has read it.
+func (c *Conn) Notify(ctx context.Context, method string, params any) error {
+	raw, err := marshal(params)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+
+	return c.send(ctx, message{Method: method, Params: raw})
 }
 
 func rawID(id int64) *json.RawMessage {
@@ -164,20 +177,37 @@ func rawID(id int64) *json.RawMessage {
 	return &raw
 }
 
-func marshal(v any) json.RawMessage {
+// marshal encodes params; nil stays absent.
+func marshal(v any) (json.RawMessage, error) {
 	if v == nil {
-		return nil
+		return nil, nil
 	}
 
 	data, err := json.Marshal(v)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("encode params: %w", err)
 	}
 
-	return data
+	return data, nil
 }
 
-func (c *Conn) send(m message) error {
+// errGaveUp is what write answers when its wait was called off.
+var errGaveUp = errors.New("gave up writing")
+
+// send writes one message and gives up when ctx ends; see write.
+func (c *Conn) send(ctx context.Context, m message) error {
+	if err := c.write(ctx.Done(), m); !errors.Is(err, errGaveUp) {
+		return err
+	}
+
+	return ctx.Err()
+}
+
+// write writes one message. A peer that does not read blocks the write, so the wait for it ends
+// when giveUp is closed or the connection ends. A message whose write has begun is still written
+// whole, in the background and with the lock held: the stream stays in step once the peer reads
+// again, and the senders behind it wait no longer than they are willing to.
+func (c *Conn) write(giveUp <-chan struct{}, m message) error {
 	m.JSONRPC = "2.0"
 
 	data, err := json.Marshal(m)
@@ -185,16 +215,32 @@ func (c *Conn) send(m message) error {
 		return err
 	}
 
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
+	frame := append(fmt.Appendf(nil, "Content-Length: %d\r\n\r\n", len(data)), data...)
 
-	if _, err := fmt.Fprintf(c.rwc, "Content-Length: %d\r\n\r\n", len(data)); err != nil {
-		return err
+	select {
+	case c.wlock <- struct{}{}:
+	case <-giveUp:
+		return errGaveUp
+	case <-c.done:
+		return c.Err()
 	}
 
-	_, err = c.rwc.Write(data)
+	written := make(chan error, 1)
 
-	return err
+	go func() {
+		_, err := c.rwc.Write(frame)
+
+		<-c.wlock
+
+		written <- err
+	}()
+
+	select {
+	case err := <-written:
+		return err
+	case <-giveUp:
+		return errGaveUp
+	}
 }
 
 func (c *Conn) readLoop() {
@@ -280,7 +326,8 @@ func (c *Conn) serve(m message) {
 		out.Result = json.RawMessage("null")
 	}
 
-	_ = c.send(out)
+	// Not bound to any caller: only the end of the connection ends the wait.
+	_ = c.write(nil, out)
 }
 
 func readFrame(r *bufio.Reader) ([]byte, error) {

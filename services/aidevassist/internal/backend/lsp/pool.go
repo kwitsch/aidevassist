@@ -121,19 +121,15 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 		}
 
 		e, ok := p.entries[k]
-		if ok && e.client != nil {
-			select {
-			case <-e.client.Done():
-				// The server died: replace it.
-				delete(p.entries, k)
-				p.mu.Unlock()
-				e.client.Stop() //nolint:contextcheck // clearing away a dead server is the pool's cleanup, not a part of this request
+		if ok && e.client != nil && e.client.dead() {
+			// The server died, or its connection did: replace it.
+			delete(p.entries, k)
+			p.mu.Unlock()
+			e.client.Stop() //nolint:contextcheck // clearing away a dead server is the pool's cleanup, not a part of this request
 
-				warm = false
+			warm = false
 
-				continue
-			default:
-			}
+			continue
 		}
 
 		if !ok {
@@ -144,14 +140,15 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 				return nil, false, err
 			}
 
-			e = &entry{key: k, ready: make(chan struct{}), lastUse: time.Now()}
+			// The caller that starts the server holds a lease from the beginning. Without it the entry is
+			// idle between the end of the start and this caller's first look, and makeRoom of another
+			// caller would clear the new server away under a full pool.
+			e = &entry{key: k, ready: make(chan struct{}), leases: 1, lastUse: time.Now()}
 			p.entries[k] = e
 			p.starts++
 			p.wg.Add(1)
 
 			go p.start(e) //nolint:contextcheck,gosec // the start goes on when ctx ends, so that a later call finds the server ready
-
-			warm = false
 
 			p.mu.Unlock()
 
@@ -160,10 +157,12 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 			}
 
 			if err := p.wait(ctx, e); err != nil {
+				p.release(e)
+
 				return nil, false, err
 			}
 
-			continue
+			return p.lease(e), false, nil
 		}
 
 		select {
@@ -204,12 +203,14 @@ func (p *Pool) wait(ctx context.Context, e *entry) error {
 }
 
 func (p *Pool) lease(e *entry) *Lease {
-	return &Lease{Client: e.client, release: func() {
-		p.mu.Lock()
-		e.leases--
-		e.lastUse = time.Now()
-		p.mu.Unlock()
-	}}
+	return &Lease{Client: e.client, release: func() { p.release(e) }}
+}
+
+func (p *Pool) release(e *entry) {
+	p.mu.Lock()
+	e.leases--
+	e.lastUse = time.Now()
+	p.mu.Unlock()
 }
 
 // makeRoom removes the least recently used idle instance if the cap is reached and returns it, to be
@@ -296,12 +297,8 @@ func (p *Pool) sweep(now time.Time) {
 			continue
 		}
 
-		select {
-		case <-e.client.Done():
-		default:
-			if now.Sub(e.lastUse) < p.cfg.IdleShutdown {
-				continue
-			}
+		if !e.client.dead() && now.Sub(e.lastUse) < p.cfg.IdleShutdown {
+			continue
 		}
 
 		delete(p.entries, k)

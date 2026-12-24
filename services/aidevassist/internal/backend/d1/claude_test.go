@@ -539,3 +539,65 @@ func TestClaudeChildGetsTheWholeState(t *testing.T) {
 		t.Errorf("the child got %d bytes without the whole state of %d bytes", len(got), len(state))
 	}
 }
+
+// A decision that got no child slot in time says nothing about claude: no cooldown, no failure.
+func TestSlotWaitTimeoutDoesNotCoolTheClaudeBackendDown(t *testing.T) {
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{Timeout: 100 * time.Millisecond, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+	c.Claude.Limit = sched.New(1)
+
+	release, err := c.Claude.Limit.Acquire(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("no free slot: err = %v, want the deadline", err)
+	}
+
+	release()
+
+	c.Timeout = 5 * time.Second
+
+	got, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	if err != nil || got[0] != 0.9994 {
+		t.Fatalf("after the slot is free: scores %v, err %v; want an answer, not a cooldown", got, err)
+	}
+
+	if st := c.Stats(); st.Failures != 0 || len(starts(t, logf)) != 1 {
+		t.Errorf("stats = %+v, children %d: want no failure and one child", st, len(starts(t, logf)))
+	}
+}
+
+// The same for Claude stepping in for the endpoint: the fallback stays open.
+func TestSlotWaitTimeoutDoesNotCloseTheFallback(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := refusing(t, http.StatusInternalServerError, "", &calls)
+
+	bin, logf := claudeStandIn(t, "", oneAnswer)
+	c := &Client{URL: srv.URL, Timeout: 200 * time.Millisecond, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+	c.Claude.Limit = sched.New(1)
+
+	release, err := c.Claude.Limit.Acquire(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("no free slot: err = %v, want the deadline", err)
+	}
+
+	release()
+
+	c.Timeout = 5 * time.Second
+
+	got, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
+	if err != nil || got[0] != 0.9994 {
+		t.Fatalf("after the slot is free: scores %v, err %v; want Claude's answer, not a cooldown", got, err)
+	}
+
+	if st := c.Stats(); st.Failures != 1 || len(starts(t, logf)) != 1 {
+		t.Errorf("stats = %+v, children %d: want the endpoint's failure only and one child", st, len(starts(t, logf)))
+	}
+}

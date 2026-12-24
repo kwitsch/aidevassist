@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -368,4 +369,104 @@ func TestSnapshotCountsTheMemoryOfChildren(t *testing.T) {
 	if got := parent.Snapshot()[0].RSSKB; got < ownKB+500 {
 		t.Errorf("instance with a child = %d KB, the server alone %d KB (without a child %d KB)", got, ownKB, alone.Snapshot()[0].RSSKB)
 	}
+}
+
+// The caller that started a server holds it from the start: under a full pool another caller must
+// not clear it away between the end of the start and the first use.
+func TestStarterKeepsItsServerUnderAFullPool(t *testing.T) {
+	p, dir := newPool(t, map[string]any{"initDelayMs": 30}, func(c *lsp.PoolConfig) { c.Max = 1 })
+
+	for range 5 {
+		root, other := dir(), dir()
+		started := make(chan error, 1)
+		release := make(chan struct{})
+
+		go func() {
+			l, _, err := p.Acquire(context.Background(), lsp.TypeScript, root)
+			started <- err
+
+			if err == nil {
+				<-release
+				l.Release()
+			}
+		}()
+
+		// The others begin once the server of root is in the pool, starting.
+		waitUntil(t, func() bool {
+			return slices.ContainsFunc(p.Snapshot(), func(i lsp.Info) bool { return i.Root == root })
+		})
+
+		var (
+			wg   sync.WaitGroup
+			stop = make(chan struct{})
+		)
+
+		for range 4 {
+			wg.Go(func() {
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+
+					if l, _, err := p.Acquire(context.Background(), lsp.TypeScript, other); err == nil {
+						l.Release()
+					}
+				}
+			})
+		}
+
+		err := <-started
+
+		close(stop)
+		wg.Wait()
+		close(release)
+
+		if err != nil {
+			t.Fatalf("the caller that started the server: %v", err)
+		}
+
+		// The next round starts with an empty pool again.
+		waitUntil(t, func() bool {
+			l, _, err := p.Acquire(context.Background(), lsp.TypeScript, dir())
+			if err == nil {
+				l.Release()
+			}
+
+			return err == nil
+		})
+	}
+}
+
+// A broken frame ends the connection and leaves the process: such a server answers nothing any more.
+func TestServerWithABrokenConnectionIsReplaced(t *testing.T) {
+	p, dir := newPool(t, map[string]any{"garbageOn": "textDocument/documentSymbol"}, nil)
+	root := dir()
+	file := filepath.Join(root, "a.ts")
+
+	if err := os.WriteFile(file, []byte("export const x = 1;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a, _ := acquire(t, p, root)
+	pid := a.PID()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if _, err := a.DocumentSymbols(ctx, file); err == nil {
+		t.Fatal("a broken frame must fail the request")
+	}
+
+	a.Release()
+
+	b, warm := acquire(t, p, root)
+	defer b.Release()
+
+	if warm || b.PID() == pid {
+		t.Errorf("warm %v, pid %d (old %d); want a new server", warm, b.PID(), pid)
+	}
+
+	waitUntil(t, func() bool { return syscall.Kill(pid, 0) != nil })
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -189,7 +190,7 @@ func (r *mergeRun) prepare(ctx context.Context) (problem string) {
 		return gitMessage(err)
 	}
 
-	r.tree.strayDir = filepath.Join(outDir(common), "merge-stray-"+unsafeInName.ReplaceAllString(r.in.Target, "_"))
+	r.tree.strayDir = filepath.Join(outDir(common), "merge-stray-"+outName(r.in.Target))
 
 	return ""
 }
@@ -506,15 +507,71 @@ func (r *mergeRun) cleanup(ctx context.Context, e MergeEntry) string {
 		return "the worktree stays: " + gitMessage(err)
 	}
 
-	if _, err := git(ctx, r.tree.root, "", "branch", "-d", "--", e.Branch); err != nil {
+	delete(trees, path)
+
+	return r.deleteBranch(ctx, e.Branch, trees)
+}
+
+// deleteBranch deletes a merged branch and returns why it stays. git branch -d is of no use here: it
+// compares a branch that has an upstream with the upstream, not with the target, and so keeps every
+// task branch that was created from a remote branch. The checks of git are made here instead: no
+// worktree of others has the branch checked out, its tip is in the target, and it is deleted only
+// while it still has that tip.
+func (r *mergeRun) deleteBranch(ctx context.Context, branch string, others map[string]string) string {
+	for _, path := range slices.Sorted(maps.Keys(others)) {
+		if others[path] == branch {
+			return fmt.Sprintf("the branch stays: the worktree %q has it checked out", path)
+		}
+	}
+
+	ref := "refs/heads/" + branch
+
+	tip, err := r.headCommit(ctx, ref)
+	if err != nil {
 		return "the branch stays: " + gitMessage(err)
+	}
+
+	merged, err := gitSays(ctx, r.tree.root, "merge-base", "--is-ancestor", tip, "refs/heads/"+r.tree.branch)
+
+	switch {
+	case err != nil:
+		return "the branch stays: " + gitMessage(err)
+	case !merged:
+		return "the branch stays: it has commits that the target does not contain"
+	}
+
+	if _, err := git(ctx, r.tree.root, "", "update-ref", "--no-deref", "-d", ref, tip); err != nil {
+		return "the branch stays: " + gitMessage(err)
+	}
+
+	return r.forget(ctx, branch)
+}
+
+// forget removes the configuration of a deleted branch, its upstream for one, as git branch -d does.
+// It returns what stays.
+func (r *mergeRun) forget(ctx context.Context, branch string) string {
+	section := "branch." + branch + "."
+
+	out, err := git(ctx, r.tree.root, "", "config", "--local", "--name-only", "--list", "-z")
+
+	// The name of a variable holds no dot: "branch.a.b.remote" belongs to the branch "a.b", not to "a".
+	if err == nil && slices.ContainsFunc(splitNul(out), func(key string) bool {
+		variable, ok := strings.CutPrefix(key, section)
+
+		return ok && !strings.Contains(variable, ".")
+	}) {
+		_, err = git(ctx, r.tree.root, "", "config", "--local", "--remove-section", strings.TrimSuffix(section, "."))
+	}
+
+	if err != nil {
+		return "the configuration of the deleted branch stays: " + gitMessage(err)
 	}
 
 	return ""
 }
 
-// interrupted is the error of a call that was ended. It names the merged tasks, and the problems of
-// taking the last merge back.
+// interrupted is the error of a call that was ended. It names the merged tasks, the problems of
+// taking the last merge back, and where the new files of that merge are now.
 func (r *mergeRun) interrupted(problems ...error) error {
 	var ids, notes []string
 
@@ -534,12 +591,12 @@ func (r *mergeRun) interrupted(problems ...error) error {
 		}
 	}
 
-	if len(notes) == 0 {
-		return errInterrupted
-	}
-
 	if len(r.tree.stray) > 0 {
 		notes = append(notes, "new files were moved to "+r.tree.strayDir)
+	}
+
+	if len(notes) == 0 {
+		return errInterrupted
 	}
 
 	return fmt.Errorf("%w; %s", errInterrupted, strings.Join(notes, "; "))

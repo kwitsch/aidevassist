@@ -60,7 +60,12 @@ func Output(ctx context.Context, spec Spec) (string, error) {
 		return "", fmt.Errorf("start %s: %w", spec.Bin, err)
 	}
 
-	if err := proc.Wait(ctx, cmd, spec.StopGrace); err != nil {
+	grace := spec.StopGrace
+	if grace == 0 {
+		grace = defaultStopGrace
+	}
+
+	if err := proc.Wait(ctx, cmd, grace); err != nil {
 		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
 			return "", fmt.Errorf("%s did not find the server: %w", spec.Bin, cause)
 		}

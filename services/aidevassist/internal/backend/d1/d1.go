@@ -324,8 +324,9 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	if c.Backend == BackendClaudeP {
 		resp, err := c.ask(ctx, body, time.Now().Add(c.Timeout))
 		if err != nil {
-			// A caller that gave up says nothing about the backend.
-			if ctx.Err() == nil {
+			// A caller that gave up says nothing about the backend, and neither does a call that got
+			// no child slot before its deadline: no child ran.
+			if ctx.Err() == nil && !errors.Is(err, claudep.ErrSlotWait) {
 				c.fail(false)
 			}
 
@@ -455,7 +456,8 @@ func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.T
 
 	resp, err := c.ask(ctx, body, deadline)
 	if err != nil {
-		if ctx.Err() == nil {
+		// As for the backend: a call that got no child slot says nothing about Claude.
+		if ctx.Err() == nil && !errors.Is(err, claudep.ErrSlotWait) {
 			c.Counters.failures.Add(1)
 
 			c.mu.Lock()

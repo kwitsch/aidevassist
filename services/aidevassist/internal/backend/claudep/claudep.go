@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,10 @@ const maxOutput = 1 << 20
 
 // noAdvisor keeps Claude Code from adding its own advisor, a second model without a cap, to a child.
 const noAdvisor = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
+
+// ErrSlotWait marks a call that ended while it waited for a child slot: no child ran, so the error
+// says nothing about claude. It wraps the error of the context.
+var ErrSlotWait = errors.New("waiting for a claude child")
 
 // Finding is one location the agent named.
 type Finding struct {
@@ -122,12 +127,13 @@ func generated(raw []byte) (string, error) {
 }
 
 // run acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
+// A call that ends while it waits for the slot returns ErrSlotWait around the error of ctx.
 // On ctx.Done it kills the process group (SIGTERM, SIGKILL after r.Grace) and returns ctx.Err().
 // A non-zero exit returns "claude: <err>: <tail of stderr>".
 func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
 	release, err := r.Limit.Acquire(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("waiting for a claude child: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrSlotWait, err)
 	}
 
 	defer release()
@@ -139,12 +145,15 @@ func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin 
 	cmd.Env = slices.Concat(env, []string{noAdvisor})
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &out, &errb
+	// A descendant that keeps the pipes open must not hold Wait back once the child has exited.
+	cmd.WaitDelay = time.Second
 
 	if err := proc.Start(cmd); err != nil {
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
 
-	if err := proc.Wait(ctx, cmd, r.Grace); err != nil {
+	// exec.ErrWaitDelay means just that: the child exited cleanly and its answer is complete.
+	if err := proc.Wait(ctx, cmd, r.Grace); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
 			return nil, cause
 		}

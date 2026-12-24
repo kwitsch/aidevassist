@@ -111,7 +111,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 		return Result{}, fmt.Errorf("rg: start %s: %w", s.Bin, err)
 	}
 
-	res, readErr := read(stdout, q.Limit, stopScan)
+	res, finished, readErr := read(stdout, q.Limit, stopScan)
 
 	waitErr := cmd.Wait()
 
@@ -123,39 +123,46 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 		return Result{}, fmt.Errorf("rg: read output: %w", readErr)
 	}
 
-	var exit *exec.ExitError
-	// Exit 1 means no match. Exit 2 with matches means some files could not be read: keep the matches.
-	if errors.As(waitErr, &exit) && exit.ExitCode() != 1 && scanCtx.Err() == nil && res.Total == 0 {
-		return Result{}, fmt.Errorf("rg: %s", strings.TrimSpace(stderr.String()))
-	}
+	// rg ends every search it finished with a summary: also one without a match (exit 1) and one that
+	// could not read some of the files (exit 2). Without the summary rg failed or was killed, and what
+	// it found so far is no result, unless the stop was ours, at the scan limit.
+	if !finished && scanCtx.Err() == nil {
+		if waitErr == nil {
+			waitErr = errors.New("ended without a summary")
+		}
 
-	// The outer context is fine, so a cancellation here is our own stop at the scan limit, which
-	// Wait reports when rg had already exited successfully.
-	if waitErr != nil && !errors.As(waitErr, &exit) && !errors.Is(waitErr, context.Canceled) {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return Result{}, fmt.Errorf("rg: %w: %s", waitErr, msg)
+		}
+
 		return Result{}, fmt.Errorf("rg: %w", waitErr)
 	}
 
 	return res, nil
 }
 
-func read(r io.Reader, limit int, stop context.CancelFunc) (Result, error) {
-	var res Result
-
+// read collects the matches. finished says that rg printed its summary, the last event of a search
+// that ran to its end.
+func read(r io.Reader, limit int, stop context.CancelFunc) (res Result, finished bool, err error) {
 	dec := json.NewDecoder(r)
 
 	for {
 		var ev event
 		if err := dec.Decode(&ev); err != nil {
 			if errors.Is(err, io.EOF) {
-				return res, nil
+				return res, finished, nil
 			}
 
 			// Killing rg at the scan limit cuts the stream; that is not a failure.
 			if res.Total >= maxScan {
-				return res, nil
+				return res, finished, nil
 			}
 
-			return res, err
+			return res, finished, err
+		}
+
+		if ev.Type == "summary" {
+			finished = true
 		}
 
 		if ev.Type != "match" || ev.Data.Path.Text == "" {
@@ -177,7 +184,7 @@ func read(r io.Reader, limit int, stop context.CancelFunc) (Result, error) {
 			// Drain what rg already wrote so Wait does not block.
 			_, _ = io.Copy(io.Discard, r)
 
-			return res, nil
+			return res, finished, nil
 		}
 	}
 }

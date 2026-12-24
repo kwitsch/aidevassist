@@ -9,6 +9,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 func touch(t *testing.T, root string, rels ...string) {
@@ -41,7 +42,7 @@ func TestCompanionsFollowSourceHits(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "pkg/src/a.ts", "pkg/src/a.test.ts", "pkg/package.json", "pkg/CLAUDE.md", "pkg/README.md", "package.json")
 
-	got := companions(root, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "rg"}})
+	got := companions(Params{Root: root}, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "rg"}})
 
 	want := []string{"pkg/src/a.test.ts", "pkg/package.json", "pkg/CLAUDE.md"}
 	if !reflect.DeepEqual(paths(got), want) {
@@ -60,7 +61,7 @@ func TestCompanionsForGoAndSkipping(t *testing.T) {
 	// x.go and y.go; the test file itself is not a source, an existing hit is not repeated.
 	hits := []api.Evidence{{Path: "internal/x/x.go"}, {Path: "internal/x/x_test.go"}, {Path: "internal/x/y.go"}}
 
-	got := paths(companions(root, hits))
+	got := paths(companions(Params{Root: root}, hits))
 	if want := []string{"go.mod", "AGENTS.md"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("companions = %v, want %v", got, want)
 	}
@@ -75,8 +76,21 @@ func TestCompanionsIgnoreSymlinksAndEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := companions(root, []api.Evidence{{Path: "p/a.ts"}, {Path: "../escape.ts"}}); len(got) != 0 {
+	if got := companions(Params{Root: root}, []api.Evidence{{Path: "p/a.ts"}, {Path: "../escape.ts"}}); len(got) != 0 {
 		t.Fatalf("companions = %v", got)
+	}
+}
+
+// A companion is evidence like every other: a C3 file is not named.
+func TestCompanionsLeaveOutSecretFiles(t *testing.T) {
+	root := t.TempDir()
+	touch(t, root, "pkg/a.go", "pkg/a_test.go", "go.mod", "AGENTS.md", "CLAUDE.md")
+
+	p := Params{Root: root, Classes: dataclass.Rules{C2: []string{"go.mod"}, C3: []string{"AGENTS.md", "**/*_test.go"}}}
+
+	got := paths(companions(p, []api.Evidence{{Path: "pkg/a.go", Line: 1, Role: "match", Via: "rg"}}))
+	if want := []string{"go.mod", "CLAUDE.md"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("companions = %v, want %v", got, want)
 	}
 }
 
@@ -91,7 +105,7 @@ func TestCompanionsAreCapped(t *testing.T) {
 		evs = append(evs, api.Evidence{Path: "s/" + n + ".ts"})
 	}
 
-	if got := companions(root, evs); len(got) != maxCompanions {
+	if got := companions(Params{Root: root}, evs); len(got) != maxCompanions {
 		t.Fatalf("got %d companions, want %d", len(got), maxCompanions)
 	}
 }

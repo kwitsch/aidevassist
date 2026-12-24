@@ -120,12 +120,12 @@ func (c *Client) refresh(ctx context.Context) {
 		}
 	}
 
-	c.report(events)
+	c.report(ctx, events)
 }
 
 // report brings open documents up to date and sends the events, or opens the changed files for a
 // server that knows no events.
-func (c *Client) report(events map[string]int) {
+func (c *Client) report(ctx context.Context, events map[string]int) {
 	if len(events) == 0 {
 		return
 	}
@@ -138,9 +138,9 @@ func (c *Client) report(events map[string]int) {
 
 		switch {
 		case events[path] == fileDeleted:
-			c.closeDoc(path)
+			c.closeDoc(ctx, path)
 		case c.spec.OpenChanged || c.isOpen(path):
-			if err := c.sync(path); err != nil {
+			if err := c.sync(ctx, path); err != nil {
 				log.Printf("language server for %s: %v", c.spec.Root, err)
 			}
 		}
@@ -150,7 +150,7 @@ func (c *Client) report(events map[string]int) {
 		return
 	}
 
-	if err := c.conn.Notify("workspace/didChangeWatchedFiles", map[string]any{"changes": changes}); err != nil {
+	if err := c.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": changes}); err != nil {
 		log.Printf("language server for %s: %v", c.spec.Root, err)
 	}
 
@@ -169,13 +169,13 @@ func (c *Client) isOpen(path string) bool {
 	return open
 }
 
-func (c *Client) closeDoc(path string) {
+func (c *Client) closeDoc(ctx context.Context, path string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if _, open := c.docs[path]; open {
 		delete(c.docs, path)
-		_ = c.conn.Notify("textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(path)}})
+		_ = c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(path)}})
 	}
 }
 

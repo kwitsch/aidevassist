@@ -68,12 +68,15 @@ type Daemon struct {
 	pool  *lsp.Pool
 	cbm   *cbm.Frontends // nil in cli mode
 	graph *cbm.Service
-	// lenses and calls schedule work over all connections. Their sizes are read at start: a
+	// lenses and calls schedule work over all sessions (see sessionKey). Their sizes are read at start: a
 	// reload does not resize them, so that the limits stay global while old and new calls overlap.
 	lenses *sched.Sched
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
+	// searches holds one slot per ripgrep search at once (explore.limits.rg), read at start like the
+	// other limits.
+	searches chan struct{}
 	// handBacks refuses repeated run_task tasks; it lives here so that a reload keeps it.
 	handBacks *handBacks
 	// trustNoted holds the sessions already told about an untrusted project file; a reload keeps it.
@@ -113,7 +116,7 @@ func millis(cfg *config.Config, key string) time.Duration {
 	return time.Duration(cfg.Int(key)) * time.Millisecond
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters) *loadedConfig {
 	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 	judge := &d1.Client{
 		Counters:  decisions,
@@ -166,7 +169,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Git:     git,
 		Judge:   judge,
 		Concept: concept,
-		Slots:   make(chan struct{}, cfg.Int("explore.limits.rg")),
+		Slots:   searches,
 	}}
 }
 
@@ -225,10 +228,11 @@ func New(opts Options) (*Daemon, error) {
 	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
+	d.searches = make(chan struct{}, cfg.Int("explore.limits.rg"))
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
 	d.handBacks = newHandBacks(handBackKeep)
 	d.trustNoted = newHandBacks(trustNoteKeep)
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.trust, d.audit, &d.decisions))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions))
 	d.idle.since = now
 
 	return d, nil
@@ -246,7 +250,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.trust, d.audit, &d.decisions))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -77,5 +78,31 @@ func TestEmbedErrors(t *testing.T) {
 				t.Error("want an error")
 			}
 		})
+	}
+}
+
+// A redirect would carry the texts to a host that the egress decision did not look at.
+func TestEmbedDoesNotFollowARedirect(t *testing.T) {
+	var reached atomic.Bool
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Store(true)
+
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[1]}]}`))
+	}))
+	defer other.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	_, err := (&Client{URL: srv.URL}).Embed(context.Background(), []string{"a"})
+	if err == nil || !strings.Contains(err.Error(), "status 307") {
+		t.Errorf("err = %v, want the redirect as a failed status", err)
+	}
+
+	if reached.Load() {
+		t.Error("the texts were sent to the target of the redirect")
 	}
 }

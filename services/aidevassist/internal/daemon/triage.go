@@ -132,7 +132,7 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 
 	// An absolute path of a changed file does not leave the root.
 	if filepath.IsAbs(file) {
-		rel, err := filepath.Rel(root, file)
+		rel, err := filepath.Rel(root, resolveDir(file))
 		if err != nil {
 			return api.WhereOutside
 		}
@@ -170,6 +170,26 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 		return api.WhereNear
 	default:
 		return api.WhereFile
+	}
+}
+
+// resolveDir resolves the symbolic links in the directory of an absolute path, as the root is
+// resolved: a reviewer may name the checkout through a link. Only the directories that exist are
+// resolved, because the path of a removed file is a finding too, and the last element stays as it
+// is: a link in the tree is a path of its own for git.
+func resolveDir(file string) string {
+	rest := filepath.Base(file)
+
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+
+		if dir == filepath.Dir(dir) {
+			return file
+		}
+
+		rest = filepath.Join(filepath.Base(dir), rest)
 	}
 }
 

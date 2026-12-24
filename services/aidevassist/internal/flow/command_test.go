@@ -84,6 +84,38 @@ func TestRunCommand(t *testing.T) {
 	}
 }
 
+// Parameters are data: the shell does not read them as text of the command, and $0 stays the shell.
+func TestRunCommandPassesParameters(t *testing.T) {
+	var evidence bytes.Buffer
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const command = `printf '[%s]' "$0" "$#" "$@"`
+
+	res, err := runCommand(context.Background(), bash, t.TempDir(), command, time.Minute, testLimits, &evidence, "a b", ";id", "$(id)", "q'q")
+	if err != nil || res.exit == nil || *res.exit != 0 {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+
+	want := "$ " + command + "\n# \"$@\": 'a b' ';id' '$(id)' 'q'\\''q'\n[" + bash + "][4][a b][;id][$(id)][q'q]\nexit=0\n"
+	if evidence.String() != want {
+		t.Errorf("evidence = %q, want %q", evidence.String(), want)
+	}
+
+	evidence.Reset()
+
+	if _, err := runCommand(context.Background(), bash, t.TempDir(), command, time.Minute, testLimits, &evidence); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "$ " + command + "\n[" + bash + "][0]\nexit=0\n"; evidence.String() != want {
+		t.Errorf("without parameters: evidence = %q, want %q", evidence.String(), want)
+	}
+}
+
 func TestRunCommandUsesTheRoot(t *testing.T) {
 	root := t.TempDir()
 

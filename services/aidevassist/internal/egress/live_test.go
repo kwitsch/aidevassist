@@ -226,6 +226,53 @@ func TestLiveLargeTextScan(t *testing.T) {
 	t.Logf("scan of 1 MiB: %v", time.Since(begin).Round(10*time.Millisecond))
 }
 
+// TestLiveGitleaksKeyBehindAPipeBuffer is the regression test for the read size of gitleaks: it ends
+// a chunk at the first blank line after one read of its stdin, so that a key with a blank line behind
+// the first 64 KiB of a window passed when the window came through a pipe with a buffer of that
+// size. A kernel with larger pipes hides the fault; the regular file as stdin removes it.
+func TestLiveGitleaksKeyBehindAPipeBuffer(t *testing.T) {
+	g := &Gate{Gitleaks: liveGitleaks(t)}
+
+	for name, c := range map[string]struct {
+		at    int
+		blank bool
+	}{
+		"a blank line at 66,000": {66_000, true},
+		"a blank line at 80,000": {80_000, true},
+		"no blank line":          {80_000, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := liveText(88_000, c.at, fakeKey(1_000, c.blank))
+			if n := len(gitleaksWindows(gitleaksBody(text, nil))); n != 1 {
+				t.Fatalf("%d windows, want 1", n)
+			}
+
+			if b := g.scanSecrets(context.Background(), text, nil); b == nil || b.Reason != reasonSecret {
+				t.Errorf("%+v, want a finding", b)
+			}
+		})
+	}
+}
+
+// TestLiveGitleaksKeyAcrossAWindow checks that a key block longer than windowOverlap is found in a
+// large text wherever it lies, across the end of a window included, and that a header alone is not
+// one.
+func TestLiveGitleaksKeyAcrossAWindow(t *testing.T) {
+	g := &Gate{Gitleaks: liveGitleaks(t)}
+	key := fakeKey(12_000, true)
+
+	for _, at := range []int{20_000, 80_000, 84_000} {
+		if b := g.scanSecrets(context.Background(), liveText(96_000, at, key), nil); b == nil || b.Reason != reasonSecret {
+			t.Errorf("a key at %d: %+v, want a finding", at, b)
+		}
+	}
+
+	header, _, _ := strings.Cut(key, "\n")
+	if b := g.scanSecrets(context.Background(), liveText(96_000, 80_000, header), nil); b != nil {
+		t.Errorf("a header without a key: %+v, want no block", b)
+	}
+}
+
 // TestLiveCheckTextTime logs what a check of the size of one explore filter request costs.
 func TestLiveCheckTextTime(t *testing.T) {
 	bin := liveGitleaks(t)

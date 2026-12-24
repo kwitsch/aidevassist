@@ -251,9 +251,16 @@ func TestCheckLine(t *testing.T) {
 		"at the limit":              {"12345", ""},
 		"over the limit":            {"123456", "f[0] is longer than 5 bytes"},
 		"blank":                     {" \t", "f[0] must not be blank"},
-		"line feed":                 {"a\nb", "f[0] must not contain line breaks"},
-		"carriage return":           {"a\rb", "f[0] must not contain line breaks"},
-		"line break over the limit": {"a\n3456", "f[0] must not contain line breaks"},
+		"line feed":                 {"a\nb", "f[0] must not contain line breaks or control characters"},
+		"carriage return":           {"a\rb", "f[0] must not contain line breaks or control characters"},
+		"line break over the limit": {"a\n3456", "f[0] must not contain line breaks or control characters"},
+		"vertical tab":              {"a\vb", "f[0] must not contain line breaks or control characters"},
+		"form feed":                 {"a\fb", "f[0] must not contain line breaks or control characters"},
+		"next line":                 {"a\u0085b", "f[0] must not contain line breaks or control characters"},
+		"line separator":            {"a\u2028b", "f[0] must not contain line breaks or control characters"},
+		"paragraph separator":       {"a\u2029b", "f[0] must not contain line breaks or control characters"},
+		"escape":                    {"a\x1bb", "f[0] must not contain line breaks or control characters"},
+		"tab":                       {"a\tb", ""},
 	}
 
 	for name, tc := range cases {

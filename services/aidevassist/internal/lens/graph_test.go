@@ -3,6 +3,8 @@ package lens
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -167,6 +169,10 @@ func TestDeepCallersMergeGraphAndLanguageServerAndConfirm(t *testing.T) {
 
 func TestCallersWithoutATypeScriptProjectUseOnlyTheGraph(t *testing.T) {
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.ts"), []byte("run()\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	g := &fakeGraph{res: hits(root)}
 	prov := &fakeProvider{lang: &fakeLanguage{}}
 
@@ -247,7 +253,7 @@ func TestEmptyGraphAnswerIsUnresolved(t *testing.T) {
 }
 
 func TestShallowCallersUseTheGraphWhenTheLanguageServerIsUnavailable(t *testing.T) {
-	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	root := tsRepo(t, map[string]string{"a.ts": "run()\n"})
 	g := &fakeGraph{res: hits(root)}
 
 	got, st := graphEnv(g, &fakeProvider{err: errors.New("initialize failed")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", Symbol: "run"})
@@ -262,7 +268,7 @@ func TestShallowCallersUseTheGraphWhenTheLanguageServerIsUnavailable(t *testing.
 }
 
 func TestShallowCallersKeepTheLanguageServerErrorWhenTheGraphFailsToo(t *testing.T) {
-	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	root := tsRepo(t, map[string]string{"a.ts": "run()\n"})
 
 	got, _ := graphEnv(&fakeGraph{err: errors.New("cbm down")}, &fakeProvider{err: errors.New("initialize failed")}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", Symbol: "run"})
 

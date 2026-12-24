@@ -373,10 +373,10 @@ func (t *tree) start(ctx context.Context, lookup projcfg.ExecGit, branch string)
 	head, err := lookup.Head(ctx, t.root)
 
 	switch {
+	case ctx.Err() != nil: // a lookup that the end of ctx cut off is an interruption, whatever git said
+		return "", errInterrupted
 	case err != nil:
 		return "", err
-	case ctx.Err() != nil: // a lookup that was cut off looks like a repository without a commit
-		return "", errInterrupted
 	case head == "":
 		return "the repository has no commit", nil
 	}
@@ -625,7 +625,8 @@ func vanished(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// move moves one untracked entry to the stray directory and replaces an earlier one of that name.
+// move moves one untracked entry to the stray directory and replaces an earlier one of that name. It
+// removes the directories of the checkout that the entry leaves empty.
 func (t *tree) move(ctx context.Context, path string) error {
 	name := strings.TrimSuffix(path, "/")
 	from, to := filepath.Join(t.root, name), filepath.Join(t.strayDir, name)
@@ -659,10 +660,21 @@ func (t *tree) move(ctx context.Context, path string) error {
 
 	err := os.Rename(from, to)
 	if errors.Is(err, syscall.EXDEV) {
-		return moveAcross(ctx, from, to)
+		err = moveAcross(ctx, from, to)
 	}
 
-	return err
+	if err != nil {
+		return err
+	}
+
+	// git lists no directory: one that is empty now would be left, in the way of the next command.
+	// The first one that holds something else ends the way up.
+	dir := filepath.Dir(name)
+	for dir != "." && os.Remove(filepath.Join(t.root, dir)) == nil {
+		dir = filepath.Dir(dir)
+	}
+
+	return nil
 }
 
 // moveAcross moves a file, link or directory to another file system.

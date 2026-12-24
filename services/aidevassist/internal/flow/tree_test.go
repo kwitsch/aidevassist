@@ -333,9 +333,6 @@ func TestCleanReplacesEarlierStrays(t *testing.T) {
 		if _, _, err := tr.clean(context.Background()); err != nil {
 			t.Fatalf("%s: %v", script, err)
 		}
-
-		// The directory the third command left behind is empty; git does not see it.
-		_ = os.Remove(filepath.Join(root, "n")) // absent after the other commands
 	}
 
 	if got := readFile(t, tr.strayDir, "n"); got != "4\n" {
@@ -343,6 +340,31 @@ func TestCleanReplacesEarlierStrays(t *testing.T) {
 	}
 
 	checkList(t, "stray", sortedKeys(tr.stray), []string{"n", "n/f"})
+}
+
+// git lists no directory, so cleaning removes the ones it empties: the next command starts in the
+// tree the first one saw.
+func TestCleanRemovesTheDirectoriesItEmpties(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n", "d/b": "b\n", ".gitignore": ".env\n"})
+	tr := startTree(t, root)
+	shell(t, root, "mkdir -p gen/sub/deep kept/sub; echo g > gen/sub/deep/g; echo n > d/n; echo k > kept/sub/k; echo s > kept/.env")
+
+	if _, _, err := tr.clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	checkList(t, "stray", sortedKeys(tr.stray), []string{"d/n", "gen/sub/deep/g", "kept/sub/k"})
+	checkClean(t, root)
+
+	for _, gone := range []string{"gen", "kept/sub"} {
+		if exists(filepath.Join(root, gone)) {
+			t.Errorf("the empty directory %q is still there", gone)
+		}
+	}
+
+	if readFile(t, root, "d/b") != "b\n" || readFile(t, root, "kept/.env") != "s\n" {
+		t.Error("a directory that still holds a file must stay")
+	}
 }
 
 func TestCleanLeavesAMovedHeadAlone(t *testing.T) {
@@ -464,6 +486,21 @@ func TestToplevel(t *testing.T) {
 	// A lookup that was cut off looks like a missing repository.
 	if got, err := toplevel(ctx, root); got != "" || !errors.Is(err, errInterrupted) {
 		t.Errorf("an ended context: root = %q, err = %v, want %v", got, err, errInterrupted)
+	}
+}
+
+// A lookup that the end of the context cut off is an interruption, not a failed git call.
+func TestTreeStartInterrupted(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tr := &tree{root: root}
+
+	problem, err := tr.start(ctx, projcfg.ExecGit{Bin: "git"}, "main")
+	if !errors.Is(err, errInterrupted) || problem != "" {
+		t.Fatalf("problem = %q, err = %v, want errInterrupted", problem, err)
 	}
 }
 

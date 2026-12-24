@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,7 +153,7 @@ func TestNotificationsReachTheHandlerWithoutAnAnswer(t *testing.T) {
 		return nil, nil
 	}, nil)
 
-	if err := c.Notify("initialized", struct{}{}); err != nil {
+	if err := c.Notify(context.Background(), "initialized", struct{}{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -213,5 +214,55 @@ func TestFramingRejectsGarbage(t *testing.T) {
 
 	if c.Err() == nil {
 		t.Error("Err() is nil after a framing error")
+	}
+}
+
+// Params that cannot be encoded must not go out as a request without params.
+func TestParamsThatCannotBeEncodedAreAnError(t *testing.T) {
+	c, _ := pair(t, echo, nil)
+
+	if err := c.Call(context.Background(), "echo", make(chan int), nil); err == nil || !strings.Contains(err.Error(), "unsupported type") {
+		t.Errorf("Call: err = %v, want the encoding error", err)
+	}
+
+	if err := c.Notify(context.Background(), "echo", make(chan int)); err == nil || !strings.Contains(err.Error(), "unsupported type") {
+		t.Errorf("Notify: err = %v, want the encoding error", err)
+	}
+}
+
+// A peer that stopped reading must not hold a sender beyond its context, and the message that was
+// being written must still arrive whole.
+func TestSendGivesUpWithItsContextWhenThePeerDoesNotRead(t *testing.T) {
+	a, b := net.Pipe()
+	c := NewConn(a, nil)
+
+	t.Cleanup(func() { _ = c.Close(); _ = b.Close() })
+
+	send := func(what string, fn func(ctx context.Context) error) {
+		t.Helper()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		done := make(chan error, 1)
+
+		go func() { done <- fn(ctx) }()
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s: err = %v, want the deadline", what, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s is held by a peer that does not read", what)
+		}
+	}
+
+	send("a call", func(ctx context.Context) error { return c.Call(ctx, "first", nil, nil) })
+	send("a notification behind it", func(ctx context.Context) error { return c.Notify(ctx, "second", nil) })
+
+	data, err := readFrame(bufio.NewReader(b))
+	if err != nil || !strings.Contains(string(data), `"method":"first"`) {
+		t.Errorf("frame = %s, err = %v; want the whole first message", data, err)
 	}
 }

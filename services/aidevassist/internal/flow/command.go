@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -23,7 +24,7 @@ const maxTail = 4000
 type limits struct {
 	grace   time.Duration // between SIGTERM and SIGKILL
 	output  int           // bytes of output per command in the evidence file
-	command int           // bytes of a format command with its file names
+	command int           // bytes of a format command and the file names of one run
 }
 
 // output writes the first bytes of a command's output to w, counts the rest and keeps the end. It
@@ -87,17 +88,40 @@ type commandResult struct {
 	err         error // why the command could not be started
 }
 
+// shellQuote quotes arg as one word of a shell.
+func shellQuote(arg string) string {
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+}
+
 // runCommand runs command with bash in root, in a process group of its own, and writes it with its
-// output and exit code to evidence. Whatever is left of the group ends with the command, so that
-// nothing changes the tree later. An error means that evidence could not be written.
-func runCommand(ctx context.Context, bash, root, command string, timeout time.Duration, lim limits, evidence io.Writer) (commandResult, error) {
-	if _, err := fmt.Fprintf(evidence, "$ %s\n", command); err != nil {
+// output and exit code to evidence. args are its positional parameters: data that the shell never
+// reads as text of the command. Whatever is left of the group ends with the command, so that nothing
+// changes the tree later. An error means that evidence could not be written.
+func runCommand(
+	ctx context.Context, bash, root, command string, timeout time.Duration, lim limits, evidence io.Writer, args ...string,
+) (commandResult, error) {
+	var line strings.Builder
+
+	fmt.Fprintf(&line, "$ %s\n", command)
+
+	if len(args) > 0 {
+		line.WriteString(`# "$@":`)
+
+		for _, arg := range args {
+			line.WriteString(" " + shellQuote(arg))
+		}
+
+		line.WriteString("\n")
+	}
+
+	if _, err := io.WriteString(evidence, line.String()); err != nil {
 		return commandResult{}, fmt.Errorf("write the evidence file: %w", err)
 	}
 
 	out := &output{w: evidence, limit: lim.output}
 
-	cmd := proc.Command(ctx, bash, "-c", command)
+	// The word after the command is $0: the shell, as it is in a call without parameters.
+	cmd := proc.Command(ctx, bash, append([]string{"-c", command, bash}, args...)...)
 	cmd.Dir = root
 
 	started := time.Now()

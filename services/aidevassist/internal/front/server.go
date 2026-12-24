@@ -90,7 +90,9 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 type session struct {
 	scope api.Scope
 
-	rootsOnce sync.Once
+	// rootsMu guards rootsDone and extraDirs.
+	rootsMu   sync.Mutex
+	rootsDone bool
 	extraDirs []string
 }
 
@@ -105,31 +107,37 @@ func (s *session) rooted(ctx context.Context, req *mcp.CallToolRequest) api.Scop
 	return scope
 }
 
-// roots asks the client for its roots on the first call and keeps the answer. A client without the
-// capability, an error, or the protocol era from 2026-07-28 on (no standalone roots/list; the
-// multi round-trip replacement is not used) leave the scope at the project directory.
+// roots asks the client for its roots and keeps the answer. A client without the capability or the
+// protocol era from 2026-07-28 on (no standalone roots/list; the multi round-trip replacement is not
+// used) leave the scope at the project directory. So does an error, for this call only: a cancelled
+// first call must not cost the session its extra directories, so the next call asks again.
 func (s *session) roots(ctx context.Context, ss *mcp.ServerSession) []string {
-	s.rootsOnce.Do(func() {
-		if ss == nil {
-			return
-		}
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
 
-		init := ss.InitializeParams()
-		if init == nil || init.Capabilities == nil || init.Capabilities.RootsV2 == nil { //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
-			return
-		}
+	if s.rootsDone || ss == nil {
+		return s.extraDirs
+	}
 
-		res, err := ss.ListRoots(ctx, nil) //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
-		if err != nil {
-			return
-		}
+	init := ss.InitializeParams()
+	if init == nil || init.Capabilities == nil || init.Capabilities.RootsV2 == nil { //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
+		s.rootsDone = true
 
-		for _, r := range res.Roots {
-			if p := fileURIPath(r.URI); p != "" {
-				s.extraDirs = append(s.extraDirs, p)
-			}
+		return nil
+	}
+
+	res, err := ss.ListRoots(ctx, nil) //nolint:staticcheck // roots are an addition to CLAUDE_PROJECT_DIR (spec §5)
+	if err != nil {
+		return nil
+	}
+
+	for _, r := range res.Roots {
+		if p := fileURIPath(r.URI); p != "" {
+			s.extraDirs = append(s.extraDirs, p)
 		}
-	})
+	}
+
+	s.rootsDone = true
 
 	return s.extraDirs
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
@@ -239,5 +240,31 @@ func TestResolveTurnsAutoIntoSymbolOrText(t *testing.T) {
 		if got := Resolve(c.lens); got != c.want {
 			t.Errorf("Resolve(%+v) = %s, want %s", c.lens, got, c.want)
 		}
+	}
+}
+
+// A cut never splits a character: the output is JSON, which would replace the half by U+FFFD.
+func TestACutKeepsWholeCharacters(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"abc", 5, "abc"},
+		{"abcdef", 3, "abc"},
+		{"aää", 2, "a"},
+		{"aää", 3, "aä"},
+		{"a€b", 3, "a"},
+	} {
+		if got := clipTo(c.in, c.n); got != c.want {
+			t.Errorf("clipTo(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+
+	f := &fakeSearch{err: errors.New("x" + strings.Repeat("ä", 500))}
+
+	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	if gap := got.Gaps[0]; !utf8.ValidString(gap) || len(gap) != api.MaxGapLength-1 {
+		t.Errorf("gap of %d bytes, valid %v: %q", len(gap), utf8.ValidString(gap), gap)
 	}
 }
