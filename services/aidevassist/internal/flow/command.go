@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,26 +53,18 @@ func (o *output) Write(p []byte) (int, error) {
 	}
 
 	o.end = append(o.end, p...)
-	if size := o.tailSize(); len(o.end) > size {
+	if size := cmp.Or(o.tail, maxTail); len(o.end) > size {
 		o.end = slices.Clone(o.end[len(o.end)-size:])
 	}
 
 	return len(p), nil
 }
 
-func (o *output) tailSize() int {
-	if o.tail > 0 {
-		return o.tail
-	}
-
-	return maxTail
-}
-
 // text returns the end of the output without the rest of a character that was cut in two.
 func (o *output) text() string {
 	end := o.end
 
-	if len(end) == o.tailSize() {
+	if len(end) == cmp.Or(o.tail, maxTail) {
 		for i := 0; i < utf8.UTFMax-1 && !utf8.RuneStart(end[0]); i++ {
 			end = end[1:]
 		}

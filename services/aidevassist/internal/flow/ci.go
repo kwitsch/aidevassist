@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -446,10 +447,7 @@ func (r *ciRun) readLogs(ctx context.Context) {
 		text, err := r.repo.log(ctx, job.logPath)
 		if err != nil {
 			failed++
-
-			if first == nil {
-				first = err
-			}
+			first = cmp.Or(first, err)
 
 			continue
 		}
@@ -519,10 +517,7 @@ func (r *ciRun) findCauses(ctx context.Context, decide Decide) {
 
 		if err := job.findCause(ctx, decide); err != nil {
 			failed++
-
-			if first == nil {
-				first = err
-			}
+			first = cmp.Or(first, err)
 		}
 	}
 
