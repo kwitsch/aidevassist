@@ -99,6 +99,11 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		return nil, nil, err
 	}
 
+	// Another tree brings its own marks. A broken file there ends the call like one in the session's tree.
+	if err := projcfg.AddRoot(eff, cfg, root); err != nil {
+		return nil, nil, err
+	}
+
 	maxLenses := int(cfg.Int("explore.max_lenses"))
 	if err := checkCall(req.Input, maxLenses); err != nil {
 		return nil, nil, err
@@ -122,6 +127,8 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		DecideChild:    req.Scope.DecideChild,
 		ConceptTimeout: time.Duration(cfg.Int("explore.concept.timeout_ms")) * time.Millisecond,
 		TokensPerLens:  budgetTokens(req.Input.Budget, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
+		Classes:        projcfg.Rules(eff),
+		RemoteJudge:    cfg.DecideRemote(),
 	}
 
 	conn := connOf(ctx)
@@ -143,7 +150,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 	lenses := req.Input.Lenses
 	if len(lenses) == 0 {
-		if planned, err = d.plan(ctx, state, effString(eff, "explore.plan.mode"), root, req, maxLenses, projcfg.Rules(eff)); err != nil {
+		if planned, err = d.plan(ctx, state, effString(eff, "explore.plan.mode"), root, req, maxLenses, params.Classes); err != nil {
 			return nil, nil, err
 		}
 
