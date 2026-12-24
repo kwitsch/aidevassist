@@ -243,3 +243,24 @@ test.each(BUILD_FILES)("%s fixes no base branch and names no other plugin", (fil
   expect(text(file)).not.toContain("origin/main");
   expect(text(file)).not.toMatch(/taskflow|decide plugin|jev-api|graphmind|ponytail|coderabbit/i);
 });
+
+const PRIVATE_ADDRESS = "a private address (the name or address of a host in the user's network, or a personal e-mail address; loopback addresses and values that already stand in the repository are allowed)";
+
+test.each(["designer", "planner", "reviewer"])("the agent %s defines a private address", (name) => {
+  expect(text(`agents/${name}.md`)).toContain(PRIVATE_ADDRESS);
+});
+
+test.each(["designer", "planner"])("the agent %s writes a document that may be committed", (name) => {
+  expect(text(`agents/${name}.md`)).toMatch(/may be committed[^\n]*relative to the checkout[^\n]*no secret[^\n]*home directory, the checkout or the session scratchpad/);
+});
+
+test("the reviewer blocks a secret or a local path in a document", () => {
+  const [documentMode = ""] = text("agents/reviewer.md").split("## Mode `task`");
+
+  expect(documentMode).toMatch(/A secret[^\n]*private address[^\n]*absolute path[^\n]*is `blocking`/);
+});
+
+test("the plan names the file of the spec, not its path", () => {
+  expect(text("agents/planner.md")).toContain("the file name of the spec");
+  expect(text("agents/planner.md")).not.toContain("the path of the spec");
+});
