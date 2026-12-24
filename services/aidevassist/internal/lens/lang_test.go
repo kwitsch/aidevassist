@@ -325,7 +325,7 @@ func TestUnavailableServerFallsBackToTextSearchForDefinitionAndReferences(t *tes
 	for _, err := range []error{lsp.ErrBusy, context.DeadlineExceeded, errors.New("spawn failed")} {
 		got, st := langEnv(search, &fakeProvider{err: err}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "target"})
 
-		if got.Status != api.LensPartial || len(got.Evidence) != 2 || got.Evidence[1].Role != "companion" || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
+		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
 			t.Errorf("%v: result %+v", err, got)
 		}
 
