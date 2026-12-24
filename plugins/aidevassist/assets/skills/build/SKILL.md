@@ -62,7 +62,7 @@ Name the first missing daemon tool once, with its message and `/aidevassist:setu
 ## Step 1: preflight and branch
 
 1. `"$HOME/.local/bin/aidevassist" version --json`: `version` is at least 0.4.0; `dev` is fine.
-2. `git status --porcelain` prints nothing, else stop. The base branch is `git symbolic-ref --short refs/remotes/origin/HEAD` without `origin/`; if that fails, `main`. A detached `HEAD` stops the run.
+2. `git status --porcelain` prints nothing, else stop. The base branch is `git symbolic-ref --short refs/remotes/origin/HEAD` without `origin/`. If that fails, it is the branch that the `ref: refs/heads/…` line of `git ls-remote --symref origin HEAD` names. Without a remote or such a line it is `main`, only if that branch exists; otherwise stop. A detached `HEAD` stops the run.
 3. On another branch than the base: stay there. On the base branch: derive a slug of at most 40 characters from the task. An existing branch `feature/<slug>` stops the run.
    - If `git check-ignore -q .claude/worktrees/<slug>` succeeds and EnterWorktree exists: enter a worktree with `name: <slug>`, then `git branch -m feature/<slug>`.
    - Otherwise `git switch -c feature/<slug>`, unless the project's instructions forbid work in the main checkout; then stop.

@@ -8,7 +8,7 @@ Start `aidevassist:reviewer` in mode `branch`, as many as the size asks for, in 
 
 ## 2. Place of the findings
 
-Give all findings to `mcp__plugin_aidevassist_aidevassist__triage` with `{"root":"<checkout>","base":"<diff base>","findings":[{"source":"correctness","file":"src/a.ts","line":12,"title":"<one line>"}]}`. Leave `line` out when a finding has none. The answer lists the findings in the order of the input, each with `where`.
+Give all findings to `mcp__plugin_aidevassist_aidevassist__triage` with `{"root":"<checkout>","base":"<diff base>","findings":[{"source":"correctness","file":"src/a.ts","line":12,"title":"<one line>"}]}`. Leave `line` out when a finding has none. `file` is never blank: a finding without a place gets the file where the change belongs. The answer lists the findings in the order of the input, each with `where`.
 
 In its `git`, `clean` must be true, and `branch` and `head` must be unchanged; otherwise a reviewer changed something: stop. Without findings check the same with git, because the tool needs at least one.
 
@@ -16,7 +16,7 @@ In its `git`, `clean` must be true, and `branch` and `head` must be unchanged; o
 
 - Merge duplicates.
 - Read the place of each `critical` and `major` finding. Drop a wrong one, with its reason in `run.md`.
-- A finding whose `where` is `outside` is not fixed but reported as open.
+- A finding whose `where` is `outside` is not fixed but reported as open. A missed requirement of the spec is the exception and is fixed: its change can belong in a file the branch did not touch.
 - A finding with a `specConflict` is asked about; unattended the spec stays and the finding is reported as open.
 
 ## 4. Fixes

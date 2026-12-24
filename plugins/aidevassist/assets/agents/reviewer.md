@@ -17,7 +17,7 @@ Check a design, spec or plan against the document before it (a design against th
 
 ## Mode `task`
 
-Given: the plan, the task id, the evidence file, `BRANCH`, `ROOT` and `COMMIT`. Work in `ROOT`: read files below it and run git as `cd "<ROOT>" && git …`. A tree that is not clean, another branch than `BRANCH` or a head other than `COMMIT` is `blocking`. Then check the commits of the task against its text and the global constraints: complete, correct, nothing besides it, tests that run the changed code and would fail without it. Read the test evidence, do not repeat the tests. Severities as for a document.
+Given: the plan, the task id, the evidence file, `BRANCH`, `ROOT`, `START` (the head before the task) and `COMMIT`. Work in `ROOT`: read files below it and run git as `cd "<ROOT>" && git …`. A tree that is not clean, another branch than `BRANCH` or a head other than `COMMIT` is `blocking`. Then check the commits of the task, `git diff <START>..<COMMIT>`, against its text and the global constraints: complete, correct, nothing besides it, tests that run the changed code and would fail without it. Read the test evidence, do not repeat the tests. Severities as for a document.
 
 ## Mode `branch`
 
@@ -39,4 +39,4 @@ Given: findings and the commit before the fix. Say which findings are not resolv
 Exactly these lines, nothing else, in English:
 
 - `VERDICT:` `approved` or `changes`; `changes` when a finding is worse than `minor`
-- `FINDINGS:` a JSON array of `{severity, file, line, title, detail, fix, specConflict}`, `[]` without findings. `file` is relative to the checkout, `title` one line. `specConflict` quotes the decision of the spec that the fix would contradict, else it is empty.
+- `FINDINGS:` a JSON array of `{severity, file, line, title, detail, fix, specConflict}`, `[]` without findings. `file` is relative to the checkout and never empty: a finding without a place gets the file where the change belongs. `title` is one line. `specConflict` quotes the decision of the spec that the fix would contradict, else it is empty.

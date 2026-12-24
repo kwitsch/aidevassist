@@ -42,16 +42,16 @@ Otherwise its tasks run one after the other in the checkout, in the order of the
 
 ### 3. Tasks
 
-Start `aidevassist:implementer` in mode `task` with the plan path, the task id, the evidence file `<run>/test-<task id>.txt` and its place:
+Start `aidevassist:implementer` in mode `task` with the plan path, the task id, the evidence file `<run>/test-<task id>.txt` and its place. Before it starts, note the full id of the head as the `START` of the task; for a parallel wave that is the head when the wave starts.
 
 - `direct`, for a single task and for tasks one after the other: also give the work branch as `BRANCH` and your checkout as `ROOT`. These two are the `BRANCH` and `ROOT` of the task.
 - `isolated`, for a parallel wave: the Agent call has `isolation: "worktree"`. Also give the name of the work branch, the full id of its head when the wave starts (the same for the whole wave) and the setup commands of the plan. Give no `ROOT`. The `BRANCH` and `ROOT` of the task are the ones it returns. An answer without `BRANCH`, `ROOT` and `COMMIT`, or with the work branch or your checkout in them, counts as `blocked`.
 
-Write `BRANCH`, `ROOT` and `COMMIT` of each task to `run.md`. Then:
+Write `START`, `BRANCH`, `ROOT` and `COMMIT` of each task to `run.md`. Then:
 
-1. `aidevassist:reviewer` in mode `task` gets the plan path, the task id, the evidence file and the `BRANCH`, `ROOT` and `COMMIT` of the task; for a parallel task that is never your own branch or checkout.
+1. `aidevassist:reviewer` in mode `task` gets the plan path, the task id, the evidence file and the `BRANCH`, `ROOT`, `START` and `COMMIT` of the task; for a parallel task that is never your own branch or checkout.
 2. Blocking findings go to an implementer in mode `fix`, place `direct`, with the same `BRANCH` and `ROOT` and the evidence file. Start it without `isolation`: it continues in the existing worktree, a new one would lack the commit.
-3. After the fix the reviewer checks again in mode `task`, with the new `COMMIT`. There is one such round.
+3. After the fix the reviewer checks again in mode `task`, with the same `START` and the new `COMMIT`. There is one such round.
 
 An isolated implementer without any answer may be started once more. It gets a new worktree; the first one is left and named in the report.
 
