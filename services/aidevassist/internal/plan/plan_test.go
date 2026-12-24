@@ -13,6 +13,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 type fakeGit struct {
@@ -36,13 +37,14 @@ func (f *fakeClaude) Structured(_ context.Context, _, user string, _ []byte) (js
 
 // fakeEmbed gives a text that mentions word the vector of the query and every other text a worse one.
 type fakeEmbed struct {
-	word string
-	err  error
-	n    int
+	word  string
+	err   error
+	n     int
+	texts []string
 }
 
 func (f *fakeEmbed) Embed(_ context.Context, texts []string) ([][]float64, error) {
-	f.n = len(texts)
+	f.n, f.texts = len(texts), texts
 
 	out := make([][]float64, len(texts))
 	for i, t := range texts {
@@ -57,13 +59,15 @@ func (f *fakeEmbed) Embed(_ context.Context, texts []string) ([][]float64, error
 
 // fakeDecide says yes to the files whose line mentions word.
 type fakeDecide struct {
-	word  string
-	err   error
-	calls int
+	word   string
+	err    error
+	calls  int
+	states []string
 }
 
 func (f *fakeDecide) Ask(_ context.Context, state string, qs map[string]d1.Question) (string, map[string]d1.Answer, error) {
 	f.calls++
+	f.states = append(f.states, state)
 
 	out := map[string]d1.Answer{}
 
@@ -130,7 +134,7 @@ func TestDescribe(t *testing.T) {
 	defer func() { _ = dir.Close() }()
 
 	var got []string
-	for _, f := range describe(dir, append(git.files, "link.go", "gone.go")) {
+	for _, f := range describe(dir, append(git.files, "link.go", "gone.go"), dataclass.Rules{}) {
 		got = append(got, f.String())
 	}
 
@@ -160,7 +164,7 @@ func TestClaudePlan(t *testing.T) {
 	claude := &fakeClaude{answer: `{"lenses":[{"kind":"outline","target":"a.go"},{"kind":"outline","target":"../x.go"},{"kind":"symbol","target":" Run ","scope":["a/**"]},` +
 		`{"kind":"symbol","target":"Run"},{"kind":"concept","target":"x"},{"kind":"text","target":""},{"kind":"text","target":"jobs"},{"kind":"text","target":"over the limit"}]}`}
 
-	got, err := (&Planner{Git: git, Claude: claude}).Plan(context.Background(), ModeClaudeP, root, "stop {{FILES}} jobs", 3)
+	got, err := (&Planner{Git: git, Claude: claude}).Plan(context.Background(), ModeClaudeP, root, "stop {{FILES}} jobs", 3, dataclass.Rules{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +186,7 @@ func TestClaudePlanErrors(t *testing.T) {
 	root, git := repo(t, map[string]string{"a.go": "package a\n"})
 
 	for name, claude := range map[string]*fakeClaude{"child failed": {err: errors.New("exit 1")}, "no usable lens": {answer: `{"lenses":[]}`}, "no JSON": {answer: `nope`}} {
-		if _, err := (&Planner{Git: git, Claude: claude}).Plan(context.Background(), ModeClaudeP, root, "t", 3); err == nil {
+		if _, err := (&Planner{Git: git, Claude: claude}).Plan(context.Background(), ModeClaudeP, root, "t", 3, dataclass.Rules{}); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
@@ -197,7 +201,7 @@ func TestAMapTooLargeForClaudeIsReducedBySimilarity(t *testing.T) {
 	last := git.files[len(git.files)-1]
 	claude := &fakeClaude{answer: `{"lenses":[{"kind":"outline","target":"` + last + `"}]}`}
 
-	got, err := (&Planner{Git: git, Claude: claude, Embed: &fakeEmbed{word: last}}).Plan(context.Background(), ModeClaudeP, t.TempDir(), "t", 3)
+	got, err := (&Planner{Git: git, Claude: claude, Embed: &fakeEmbed{word: last}}).Plan(context.Background(), ModeClaudeP, t.TempDir(), "t", 3, dataclass.Rules{})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("lenses %+v, err %v: want the most similar file kept", got, err)
 	}
@@ -206,7 +210,7 @@ func TestAMapTooLargeForClaudeIsReducedBySimilarity(t *testing.T) {
 		t.Errorf("%d files in the prompt", n)
 	}
 
-	if _, err := (&Planner{Git: git, Claude: claude, Embed: &fakeEmbed{err: errors.New("down")}}).Plan(context.Background(), ModeClaudeP, t.TempDir(), "t", 3); err == nil {
+	if _, err := (&Planner{Git: git, Claude: claude, Embed: &fakeEmbed{err: errors.New("down")}}).Plan(context.Background(), ModeClaudeP, t.TempDir(), "t", 3, dataclass.Rules{}); err == nil {
 		t.Error("want an error: a map that was cut blindly would hide files")
 	}
 }
@@ -229,7 +233,7 @@ func TestLocalPlanMergesBothRankings(t *testing.T) {
 	root, git := localRepo(t)
 	decide := &fakeDecide{word: "Judged"}
 
-	got, err := (&Planner{Git: git, Embed: &fakeEmbed{word: "Similar"}, Decide: decide}).Plan(context.Background(), ModeLocal, root, "t", 12)
+	got, err := (&Planner{Git: git, Embed: &fakeEmbed{word: "Similar"}, Decide: decide}).Plan(context.Background(), ModeLocal, root, "t", 12, dataclass.Rules{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +247,7 @@ func TestLocalPlanMergesBothRankings(t *testing.T) {
 		t.Errorf("%d decision requests, want %d", decide.calls, judged/perQuestion)
 	}
 
-	if short, _ := (&Planner{Git: git, Embed: &fakeEmbed{word: "Similar"}, Decide: decide}).Plan(context.Background(), ModeLocal, root, "t", 2); len(short) != 2 {
+	if short, _ := (&Planner{Git: git, Embed: &fakeEmbed{word: "Similar"}, Decide: decide}).Plan(context.Background(), ModeLocal, root, "t", 2, dataclass.Rules{}); len(short) != 2 {
 		t.Errorf("limit 2: %d lenses", len(short))
 	}
 }
@@ -251,12 +255,12 @@ func TestLocalPlanMergesBothRankings(t *testing.T) {
 func TestLocalPlanWithoutADecisionModelUsesSimilarity(t *testing.T) {
 	root, git := localRepo(t)
 
-	got, err := (&Planner{Git: git, Embed: &fakeEmbed{word: "Similar"}, Decide: &fakeDecide{err: errors.New("cooling down")}}).Plan(context.Background(), ModeLocal, root, "t", 12)
+	got, err := (&Planner{Git: git, Embed: &fakeEmbed{word: "Similar"}, Decide: &fakeDecide{err: errors.New("cooling down")}}).Plan(context.Background(), ModeLocal, root, "t", 12, dataclass.Rules{})
 	if err != nil || got[0].At.Path != "f40.go" {
 		t.Errorf("lenses %+v, err %v", got, err)
 	}
 
-	if _, err := (&Planner{Git: git, Embed: &fakeEmbed{err: errors.New("down")}}).Plan(context.Background(), ModeLocal, root, "t", 12); err == nil {
+	if _, err := (&Planner{Git: git, Embed: &fakeEmbed{err: errors.New("down")}}).Plan(context.Background(), ModeLocal, root, "t", 12, dataclass.Rules{}); err == nil {
 		t.Error("want an error without embeddings")
 	}
 }
@@ -265,8 +269,66 @@ func TestPlanNeedsSourceFiles(t *testing.T) {
 	root, git := repo(t, map[string]string{"README.md": "# x\n"})
 
 	for _, mode := range []string{ModeClaudeP, ModeLocal, "other"} {
-		if _, err := (&Planner{Git: git}).Plan(context.Background(), mode, root, "t", 3); err == nil {
+		if _, err := (&Planner{Git: git}).Plan(context.Background(), mode, root, "t", 3, dataclass.Rules{}); err == nil {
 			t.Errorf("%s: want an error", mode)
 		}
+	}
+}
+
+func classifiedRepo(t *testing.T) (string, fakeGit, dataclass.Rules) {
+	t.Helper()
+
+	root, git := repo(t, map[string]string{
+		"a.go":      "// Package a runs jobs.\npackage a\nfunc Run() {}\n",
+		"conf/c.go": "// Package conf hides plums.\npackage conf\nfunc Plum() {}\n",
+		"keys/s.go": "// Package keys hides pits.\npackage keys\nfunc Pit() {}\n",
+	})
+
+	return root, git, dataclass.Rules{C2: []string{"conf"}, C3: []string{"keys"}}
+}
+
+func TestARemoteEndpointGetsOnlyThePathOfAConfidentialFile(t *testing.T) {
+	root, git, rules := classifiedRepo(t)
+
+	for _, embedRemote := range []bool{false, true} {
+		for _, decideRemote := range []bool{false, true} {
+			embed, decide := &fakeEmbed{word: "a.go"}, &fakeDecide{word: "a.go"}
+			planner := &Planner{Git: git, Embed: embed, Decide: decide, EmbedRemote: embedRemote, DecideRemote: decideRemote}
+
+			lenses, err := planner.Plan(context.Background(), ModeLocal, root, "t", 12, rules)
+			if err != nil || len(lenses) != 2 {
+				t.Fatalf("lenses = %+v, %v; want a.go and conf/c.go", lenses, err)
+			}
+
+			for name, c := range map[string]struct {
+				sent   string
+				remote bool
+			}{
+				"embed":  {strings.Join(embed.texts, "\n") + "\n", embedRemote},
+				"decide": {strings.Join(decide.states, "\n") + "\n", decideRemote},
+			} {
+				if strings.Contains(c.sent, "conf/c.go\n") != c.remote || strings.Contains(c.sent, "conf/c.go | Package conf hides plums. | Plum\n") == c.remote {
+					t.Errorf("%s, remote %v: sent\n%s", name, c.remote, c.sent)
+				}
+
+				if !strings.Contains(c.sent, "a.go | Package a runs jobs. | Run\n") || strings.Contains(c.sent, "keys") || strings.Contains(c.sent, "Pit") {
+					t.Errorf("%s: sent\n%s", name, c.sent)
+				}
+			}
+		}
+	}
+}
+
+func TestTheClaudePlannerSeesConfidentialButNoSecretFiles(t *testing.T) {
+	root, git, rules := classifiedRepo(t)
+	claude := &fakeClaude{answer: `{"lenses":[{"kind":"outline","target":"keys/s.go"},{"kind":"outline","target":"conf/c.go"}]}`}
+
+	got, err := (&Planner{Git: git, Claude: claude, EmbedRemote: true, DecideRemote: true}).Plan(context.Background(), ModeClaudeP, root, "t", 3, rules)
+	if err != nil || len(got) != 1 || got[0].At.Path != "conf/c.go" {
+		t.Errorf("lenses = %+v, %v; want no outline of a C3 file", got, err)
+	}
+
+	if !strings.Contains(claude.user, "conf/c.go | Package conf hides plums. | Plum") || strings.Contains(claude.user, "keys/s.go") || strings.Contains(claude.user, "Pit") {
+		t.Errorf("prompt = %s", claude.user)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/plan"
@@ -142,7 +143,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 
 	lenses := req.Input.Lenses
 	if len(lenses) == 0 {
-		if planned, err = d.plan(ctx, state, effString(eff, "explore.plan.mode"), root, req, maxLenses); err != nil {
+		if planned, err = d.plan(ctx, state, effString(eff, "explore.plan.mode"), root, req, maxLenses, projcfg.Rules(eff)); err != nil {
 			return nil, nil, err
 		}
 
@@ -232,7 +233,7 @@ const (
 
 // plan chooses the lenses of a call that brought none. It fails the call instead of guessing: the
 // caller can still name lenses. A call from an agent the daemon started plans nothing.
-func (d *Daemon) plan(ctx context.Context, state *loadedConfig, mode, root string, req api.ExploreRequest, limit int) (*api.Plan, error) {
+func (d *Daemon) plan(ctx context.Context, state *loadedConfig, mode, root string, req api.ExploreRequest, limit int, rules dataclass.Rules) (*api.Plan, error) {
 	switch {
 	case mode == plan.ModeOff:
 		return nil, badRequest("lenses are required: planning them from the task is off (explore.plan.mode)")
@@ -245,7 +246,7 @@ func (d *Daemon) plan(ctx context.Context, state *loadedConfig, mode, root strin
 
 	start := time.Now()
 
-	lenses, err := state.planner.Plan(ctx, mode, root, req.Input.Task, limit)
+	lenses, err := state.planner.Plan(ctx, mode, root, req.Input.Task, limit, rules)
 	if err != nil {
 		return nil, &requestError{status: http.StatusBadGateway, code: api.CodeUpstream, message: fmt.Sprintf("planning the lenses (%s) failed: %v; name lenses yourself or try again", mode, err)}
 	}

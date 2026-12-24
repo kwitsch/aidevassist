@@ -146,6 +146,9 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		Claude: concept,
 		Embed:  &embed.Client{URL: cfg.String("embed.url"), Model: cfg.String("embed.model"), Timeout: embedTimeout},
 		Decide: judge,
+
+		EmbedRemote:  cfg.EmbedRemote(),
+		DecideRemote: cfg.DecideRemote(),
 	}
 
 	return &loadedConfig{cfg: cfg, at: at, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit), loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{

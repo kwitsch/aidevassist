@@ -1,6 +1,7 @@
 // Package plan turns a task into the lenses of an explore call. Two planners read the same map of the
 // repository (path, first comment and declared names of every source file, never code): one asks a
 // claude child for searches, the other ranks the files with the embedding and decision endpoints.
+// C3 files are not in the map, and a remote endpoint gets only the path of a C2 file.
 package plan
 
 import (
@@ -18,6 +19,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 // Modes of explore.plan.mode.
@@ -69,10 +71,12 @@ type Planner struct {
 	Claude Claude
 	Embed  Embedder
 	Decide Decider
+	// EmbedRemote and DecideRemote are true when the endpoint is on another machine.
+	EmbedRemote, DecideRemote bool
 }
 
-// Plan returns 1 to limit lenses for the task in the working tree root.
-func (p *Planner) Plan(ctx context.Context, mode, root, task string, limit int) ([]api.Lens, error) {
+// Plan returns 1 to limit lenses for the task in the working tree root. rules are its data classes.
+func (p *Planner) Plan(ctx context.Context, mode, root, task string, limit int, rules dataclass.Rules) ([]api.Lens, error) {
 	tracked, err := p.Git.Files(ctx, root)
 	if err != nil {
 		return nil, fmt.Errorf("list the files: %w", err)
@@ -84,7 +88,7 @@ func (p *Planner) Plan(ctx context.Context, mode, root, task string, limit int) 
 	}
 	defer func() { _ = dir.Close() }()
 
-	files := describe(dir, tracked)
+	files := describe(dir, tracked, rules)
 	if len(files) == 0 {
 		return nil, errors.New("the repository tracks no source file")
 	}
@@ -229,7 +233,7 @@ func (p *Planner) local(ctx context.Context, files []File, task string, limit in
 func (p *Planner) similar(ctx context.Context, files []File, task string) ([]float64, error) {
 	texts := []string{"search_query: " + task}
 	for _, f := range files {
-		texts = append(texts, "search_document: "+f.String())
+		texts = append(texts, "search_document: "+f.row(p.EmbedRemote))
 	}
 
 	vectors, err := p.Embed.Embed(ctx, texts)
@@ -261,7 +265,7 @@ func (p *Planner) opinions(ctx context.Context, files []File, task string) ([]fl
 		qs := make(map[string]d1.Question, len(part))
 
 		for i, f := range part {
-			fmt.Fprintf(&state, "f%d: %s\n", i, f)
+			fmt.Fprintf(&state, "f%d: %s\n", i, f.row(p.DecideRemote))
 
 			qs["q"+strconv.Itoa(i)] = d1.Question{Type: "noul", Instructions: fmt.Sprintf("Does file f%d implement the behavior the task is about?", i)}
 		}
