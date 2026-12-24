@@ -107,6 +107,7 @@ func TestNoTableLineIsWiderThanTheWidth(t *testing.T) {
 	entries := []api.ConfigEntry{
 		{Key: "a.b", Value: strings.Repeat("word ", 30), Source: "default", Class: "strict", Note: strings.Repeat("note ", 30)},
 		{Key: "a.long.key.name.that.fills.a.line", Value: []string{strings.Repeat("x", 90), "日本語日本語日本語日本語日本語日本語", "c"}, Source: "project-untrusted", Class: "restrict", Requested: []string{strings.Repeat("y", 150)}},
+		{Key: "a.c", Value: "v", Source: "default", Class: "strict", Note: strings.Repeat("n", 130)},
 	}
 
 	for _, width := range []int{20, 40, 60, 80, 120} {
