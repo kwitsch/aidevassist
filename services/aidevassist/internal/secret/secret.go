@@ -41,8 +41,7 @@ func Read(path string) (string, error) {
 
 // withoutPath returns the reason inside a file error, which names the path otherwise.
 func withoutPath(err error) error {
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
 		return pathErr.Err
 	}
 

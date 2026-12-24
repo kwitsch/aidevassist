@@ -33,14 +33,15 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 	return f.model, f.answers, nil
 }
 
-func ptr[T any](v T) *T { return &v }
+//go:fix inline
+func ptr[T any](v T) *T { return new(v) }
 
 func noulAnswer(p float64) map[string]d1.Answer {
-	return map[string]d1.Answer{"q0": {Type: "noul", Noul: ptr(p)}}
+	return map[string]d1.Answer{"q0": {Type: "noul", Noul: new(p)}}
 }
 
 func scoreAnswer(s, conf float64) d1.Answer {
-	return d1.Answer{Type: "score", Score: ptr(s), Confidence: ptr(conf)}
+	return d1.Answer{Type: "score", Score: new(s), Confidence: new(conf)}
 }
 
 // assertInput checks that the input was accepted (one decider call) or rejected with an

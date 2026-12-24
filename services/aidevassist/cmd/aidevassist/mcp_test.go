@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,9 +62,7 @@ func callExplore(t *testing.T, s *mcp.ClientSession, args map[string]any) *mcp.C
 
 func lensArgs(extra map[string]any) map[string]any {
 	args := map[string]any{"task": "t", "lenses": []any{map[string]any{"id": "l1", "kind": "text", "query": "a"}}}
-	for k, v := range extra {
-		args[k] = v
-	}
+	maps.Copy(args, extra)
 
 	return args
 }

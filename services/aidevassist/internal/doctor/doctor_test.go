@@ -323,12 +323,14 @@ func stubBinaries(t *testing.T, scripts map[string]string) *config.Config {
 	dir := t.TempDir()
 	toml := "[explore.bin]\n"
 
+	var tomlSb326 strings.Builder
 	for key, script := range scripts {
 		bin := filepath.Join(dir, key)
 		writeTestFile(t, bin, "#!/bin/sh\n"+script+"\n", 0o700)
 
-		toml += key + " = \"" + bin + "\"\n"
+		tomlSb326.WriteString(key + " = \"" + bin + "\"\n")
 	}
+	toml += tomlSb326.String()
 
 	return loadTestConfig(t, toml)
 }

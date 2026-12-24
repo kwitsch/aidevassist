@@ -302,7 +302,7 @@ func withTTY(t *testing.T, answer string, err error) *fakeTTY {
 func backend(t *testing.T, repo string) string {
 	t.Helper()
 
-	for _, line := range strings.Split(mustRun(t, "config", "show", "--project", repo), "\n") {
+	for line := range strings.SplitSeq(mustRun(t, "config", "show", "--project", repo), "\n") {
 		if fields := strings.Split(line, "\t"); fields[0] == "loop.backend" {
 			return fields[1] + " " + fields[2]
 		}

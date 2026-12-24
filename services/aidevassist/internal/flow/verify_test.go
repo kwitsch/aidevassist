@@ -12,7 +12,8 @@ import (
 	"testing"
 )
 
-func ptr[T any](v T) *T { return &v }
+//go:fix inline
+func ptr[T any](v T) *T { return new(v) }
 
 func TestVerifyInputCheck(t *testing.T) {
 	cases := []struct {
@@ -33,18 +34,18 @@ func TestVerifyInputCheck(t *testing.T) {
 		{"label with a final newline", func(in *VerifyInput) { in.Label = "a\n" }, "label"},
 		{"absolute out", func(in *VerifyInput) { in.Out = "/out" }, ""},
 		{"relative out", func(in *VerifyInput) { in.Out = "out" }, "out must be an absolute path"},
-		{"timeout 0", func(in *VerifyInput) { in.TimeoutMs = ptr(int64(0)) }, "timeout_ms"},
-		{"timeout 1", func(in *VerifyInput) { in.TimeoutMs = ptr(int64(1)) }, ""},
-		{"longest timeout", func(in *VerifyInput) { in.TimeoutMs = ptr(int64(10_800_000)) }, ""},
-		{"timeout too long", func(in *VerifyInput) { in.TimeoutMs = ptr(int64(10_800_001)) }, "timeout_ms"},
-		{"percent -1", func(in *VerifyInput) { in.MinPercent = ptr(-1) }, "min_percent"},
-		{"percent 0", func(in *VerifyInput) { in.MinPercent = ptr(0) }, ""},
-		{"percent 100", func(in *VerifyInput) { in.MinPercent = ptr(100) }, ""},
-		{"percent 101", func(in *VerifyInput) { in.MinPercent = ptr(101) }, "min_percent"},
+		{"timeout 0", func(in *VerifyInput) { in.TimeoutMs = new(int64(0)) }, "timeout_ms"},
+		{"timeout 1", func(in *VerifyInput) { in.TimeoutMs = new(int64(1)) }, ""},
+		{"longest timeout", func(in *VerifyInput) { in.TimeoutMs = new(int64(10_800_000)) }, ""},
+		{"timeout too long", func(in *VerifyInput) { in.TimeoutMs = new(int64(10_800_001)) }, "timeout_ms"},
+		{"percent -1", func(in *VerifyInput) { in.MinPercent = new(-1) }, "min_percent"},
+		{"percent 0", func(in *VerifyInput) { in.MinPercent = new(0) }, ""},
+		{"percent 100", func(in *VerifyInput) { in.MinPercent = new(100) }, ""},
+		{"percent 101", func(in *VerifyInput) { in.MinPercent = new(101) }, "min_percent"},
 		{"local report", func(in *VerifyInput) { in.CoverageReport = "a/lcov.info" }, ""},
 		{"absolute report", func(in *VerifyInput) { in.CoverageReport = "/lcov.info" }, "coverage_report"},
 		{"report outside", func(in *VerifyInput) { in.CoverageReport = "../lcov.info" }, "coverage_report"},
-		{"empty base is no input error", func(in *VerifyInput) { in.Base = ptr("") }, ""},
+		{"empty base is no input error", func(in *VerifyInput) { in.Base = new("") }, ""},
 	}
 
 	for _, c := range cases {
@@ -72,7 +73,7 @@ func TestToolchainNeedsAllKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := (Toolchain{Setup: []string{"a"}, Test: ptr("b"), Format: ptr("c <files>")}); !reflect.DeepEqual(got, want) {
+	if want := (Toolchain{Setup: []string{"a"}, Test: new("b"), Format: new("c <files>")}); !reflect.DeepEqual(got, want) {
 		t.Errorf("toolchain = %+v, want %+v", got, want)
 	}
 
@@ -236,12 +237,12 @@ func TestResolveToolchain(t *testing.T) {
 	}
 
 	for _, format := range []string{"f '<files>'", `sh -c "f <files>"`, `sh -c 'printf "[%s]" <files>'`} {
-		if _, problem := resolveToolchain(VerifyInput{Toolchain: &Toolchain{Format: ptr(format)}}); !strings.Contains(problem, "inside quotes") {
+		if _, problem := resolveToolchain(VerifyInput{Toolchain: &Toolchain{Format: new(format)}}); !strings.Contains(problem, "inside quotes") {
 			t.Errorf("format command %q: problem = %q, want one about quotes", format, problem)
 		}
 	}
 
-	for _, tc := range []*Toolchain{tools([]string{"a", " "}, "b", "", "", ""), tools(nil, "\t\n", "", "", ""), {Coverage: ptr("")}} {
+	for _, tc := range []*Toolchain{tools([]string{"a", " "}, "b", "", "", ""), tools(nil, "\t\n", "", "", ""), {Coverage: new("")}} {
 		if _, problem := resolveToolchain(VerifyInput{Toolchain: tc}); !strings.Contains(problem, "is empty") {
 			t.Errorf("blank command: problem = %q", problem)
 		}
@@ -374,7 +375,7 @@ func TestVerifyChecks(t *testing.T) {
 
 func TestVerifyTimeout(t *testing.T) {
 	in := baselineInput(tools(nil, "sleep 60", "", "", ""))
-	in.TimeoutMs = ptr(int64(200))
+	in.TimeoutMs = new(int64(200))
 
 	res := mustVerify(t, newRepo(t, map[string]string{"a": "a\n"}), in)
 	checkSummary(t, res, "red setup=skipped test=fail lint=skipped format=skipped")
@@ -430,17 +431,17 @@ func TestVerifyBlocked(t *testing.T) {
 		{"new file", `"n"`, true, func(t *testing.T, root string, _ *VerifyInput) { writeFile(t, root, "n", "x\n") }},
 		{"unreadable plan", "no such file", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Plan, in.Toolchain = "/missing/plan.md", nil }},
 		{"incomplete plan", "incomplete", true, func(t *testing.T, _ string, in *VerifyInput) { planned(t, in, "# Plan\n") }},
-		{"blank command", "is empty", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Toolchain.Lint = ptr(" ") }},
-		{"empty base", "full commit id", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = ptr("") }},
+		{"blank command", "is empty", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Toolchain.Lint = new(" ") }},
+		{"empty base", "full commit id", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = new("") }},
 		{"short base", "full commit id", true, func(t *testing.T, root string, in *VerifyInput) {
-			in.Base = ptr(runGit(t, root, "rev-parse", "--short", "HEAD"))
+			in.Base = new(runGit(t, root, "rev-parse", "--short", "HEAD"))
 		}},
-		{"missing base", "is no commit", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = ptr(strings.Repeat("1", 40)) }},
+		{"missing base", "is no commit", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = new(strings.Repeat("1", 40)) }},
 		{"base is a tree", "is no commit", true, func(t *testing.T, root string, in *VerifyInput) {
-			in.Base = ptr(runGit(t, root, "rev-parse", "HEAD^{tree}"))
+			in.Base = new(runGit(t, root, "rev-parse", "HEAD^{tree}"))
 		}},
 		{"base is no ancestor", "no ancestor", true, func(t *testing.T, root string, in *VerifyInput) {
-			in.Base = ptr(runGit(t, root, "commit-tree", "HEAD^{tree}", "-m", "x"))
+			in.Base = new(runGit(t, root, "commit-tree", "HEAD^{tree}", "-m", "x"))
 		}},
 	}
 
@@ -558,7 +559,7 @@ func TestVerifyOutInTheCheckout(t *testing.T) {
 		t.Errorf("result = %+v", res)
 	}
 
-	in.Toolchain.Test = ptr(": > .gitignore; echo end")
+	in.Toolchain.Test = new(": > .gitignore; echo end")
 
 	res = mustVerify(t, root, in)
 	checkSummary(t, res, "red setup=pass test=fail lint=skipped format=skipped")
@@ -614,7 +615,7 @@ func TestVerifyErrors(t *testing.T) {
 
 		in := baselineInput(tools(nil, "true", "", "", ""))
 		old := mustVerify(t, root, in)
-		in.Toolchain.Test = ptr("echo b > mod/f")
+		in.Toolchain.Test = new("echo b > mod/f")
 
 		if res, err := verify(context.Background(), root, in, testLimits); err == nil || res != nil || !strings.Contains(err.Error(), root) {
 			t.Errorf("result = %+v, err = %v", res, err)
@@ -739,7 +740,7 @@ func TestVerifyCoverage(t *testing.T) {
 		t.Errorf("failures = %+v", res.Failures)
 	}
 
-	in.MinPercent = ptr(50)
+	in.MinPercent = new(50)
 	checkSummary(t, mustVerify(t, root, in), "green setup=skipped test=pass lint=skipped format=skipped coverage=pass")
 
 	in.CoverageReport = ""

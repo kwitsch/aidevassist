@@ -168,14 +168,16 @@ func TestLSPWarmUsesTheEnvironmentOfTheDaemon(t *testing.T) {
 	dir := t.TempDir()
 	config := "[explore.bin]\n"
 
+	var configSb171 strings.Builder
 	for _, name := range []string{"npx", "go"} {
 		bin := filepath.Join(dir, name)
 		if err := os.WriteFile(bin, []byte("#!/bin/sh\nenv >>'"+bin+".env'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 
-		config += name + " = \"" + bin + "\"\n"
+		configSb171.WriteString(name + " = \"" + bin + "\"\n")
 	}
+	config += configSb171.String()
 
 	warmConfig(t, config)
 	t.Setenv("HOME", dir)

@@ -205,8 +205,7 @@ func sessionEnv(keep func(name string) bool) []string {
 
 // exitCode returns the exit code err carries, or -1 when the program did not end by itself.
 func exitCode(err error) int {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exit.ExitCode()
 	}
 

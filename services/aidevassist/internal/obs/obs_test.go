@@ -61,15 +61,11 @@ func TestConcurrentWritersNeverInterleave(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for range 20 {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			if err := l.Write(map[string]string{"pad": string(make([]byte, 0)) + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

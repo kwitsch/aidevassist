@@ -52,8 +52,7 @@ func (g ExecGit) CommonDir(ctx context.Context, dir string) (string, error) {
 func (g ExecGit) Head(ctx context.Context, dir string) (string, error) {
 	out, err := g.run(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
 
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
 		return "", nil
 	}
 
@@ -215,8 +214,7 @@ func (g ExecGit) revParse(ctx context.Context, dir string, args ...string) (stri
 
 	out, err := cmd.Output()
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
 			return "", fmt.Errorf("%w: %s: %s", ErrNotRepo, dir, strings.TrimSpace(stderr.String()))
 		}
 

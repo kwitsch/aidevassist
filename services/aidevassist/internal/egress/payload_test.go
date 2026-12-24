@@ -310,8 +310,7 @@ func TestCheckPayloadLimitsPromptPlusFiles(t *testing.T) {
 				t.Errorf("CheckPayload = %q, want %q", got, c.want)
 			}
 
-			var b *Blocked
-			if errors.As(err, &b) {
+			if b, ok := errors.AsType[*Blocked](err); ok {
 				t.Errorf("CheckPayload returned an egress block: %+v", b)
 			}
 		})

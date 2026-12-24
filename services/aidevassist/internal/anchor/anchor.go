@@ -8,6 +8,7 @@ package anchor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -92,7 +93,7 @@ func (r *Resolver) Resolve(ctx context.Context, root string, l api.Lens) (Anchor
 	}
 
 	if name == "" {
-		return Anchor{}, nil, fmt.Errorf("the lens needs a symbol or a position (at)")
+		return Anchor{}, nil, errors.New("the lens needs a symbol or a position (at)")
 	}
 
 	return r.fromSymbol(ctx, root, l, name)

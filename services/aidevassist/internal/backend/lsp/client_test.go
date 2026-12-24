@@ -33,7 +33,7 @@ func readLog(t *testing.T, path string) []logged {
 
 	var out []logged
 
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		var l logged
 		if json.Unmarshal([]byte(line), &l) == nil {
 			out = append(out, l)

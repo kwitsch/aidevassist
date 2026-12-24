@@ -268,15 +268,11 @@ func TestLiveCheckTextTime(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for range 12 {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			if err := g.CheckText(context.Background(), text); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

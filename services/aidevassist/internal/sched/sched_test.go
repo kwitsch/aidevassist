@@ -23,11 +23,7 @@ func TestFairRoundRobin(t *testing.T) {
 
 	// Conn a queues three requests before conn b queues one: b must not wait behind all of a's.
 	enqueue := func(key string) {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			rel, err := s.Acquire(context.Background(), key)
 			if err != nil {
 				t.Error(err)
@@ -39,7 +35,7 @@ func TestFairRoundRobin(t *testing.T) {
 			order = append(order, key)
 			mu.Unlock()
 			rel()
-		}()
+		})
 
 		waitQueued(t, s, key)
 	}

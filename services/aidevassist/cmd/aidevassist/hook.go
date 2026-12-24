@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -46,7 +47,7 @@ func adviseHook(stdin io.Reader) ([]byte, error) {
 	}
 
 	if p.ToolInput == nil {
-		return nil, fmt.Errorf("the payload has no tool_input")
+		return nil, errors.New("the payload has no tool_input")
 	}
 
 	for name, value := range map[string]string{

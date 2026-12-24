@@ -194,8 +194,7 @@ func trustStore() (*trust.Store, error) {
 func fail(stderr io.Writer, cmd string, err error) int {
 	fmt.Fprintf(stderr, "aidevassist %s: %v\n", cmd, err)
 
-	var cfgErr *projcfg.Error
-	if errors.As(err, &cfgErr) {
+	if _, ok := errors.AsType[*projcfg.Error](err); ok {
 		fmt.Fprintln(stderr, "The project file is rejected as a whole; fix or remove the listed keys.")
 	}
 

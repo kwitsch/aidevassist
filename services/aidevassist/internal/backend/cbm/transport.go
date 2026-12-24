@@ -262,9 +262,7 @@ func (f *Frontends) Close() {
 			fe.timer.Stop()
 		}
 
-		wg.Add(1)
-
-		go func() { defer wg.Done(); f.stop(fe) }()
+		wg.Go(func() { ; f.stop(fe) })
 	}
 
 	wg.Wait()

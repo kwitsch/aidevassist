@@ -133,18 +133,14 @@ func TestExploreConcurrentCalls(t *testing.T) {
 	var wg sync.WaitGroup
 
 	for range 8 {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			out := exploreOK(t, in, request(repo, "", api.Lens{ID: "a", Kind: api.KindText, Query: "const"}, api.Lens{ID: "b", Kind: api.KindText, Query: "export"}))
 			for _, l := range out.Lenses {
 				if l.Status != api.LensResolved {
 					t.Errorf("lens %s = %+v", l.ID, l)
 				}
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

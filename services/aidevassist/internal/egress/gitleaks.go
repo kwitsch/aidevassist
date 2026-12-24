@@ -82,10 +82,7 @@ func (g *Gate) scanWindows(ctx context.Context, dir string, windows [][]byte) *B
 	for _, window := range windows {
 		slots <- struct{}{}
 
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 
 			// A run that the context stops returns an error too, so no window passes unscanned.
@@ -96,7 +93,7 @@ func (g *Gate) scanWindows(ctx context.Context, dir string, windows [][]byte) *B
 					cancel()
 				})
 			}
-		}()
+		})
 	}
 
 	wg.Wait()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,9 +202,7 @@ func verifyInput(t *testing.T, test string, more map[string]any) string {
 		"branch": "main", "label": "l",
 		"toolchain": map[string]any{"setup": []string{}, "test": test, "lint": nil, "format": "fmt <files> && true", "coverage": nil},
 	}
-	for key, value := range more {
-		in[key] = value
-	}
+	maps.Copy(in, more)
 
 	data, err := json.Marshal(in)
 	if err != nil {

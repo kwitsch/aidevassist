@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,12 +32,12 @@ func TestEmbedBatchesCutsAndKeepsTheOrder(t *testing.T) {
 		data := []any{}
 
 		// Backwards: the index counts, not the position.
-		for i := len(in.Input) - 1; i >= 0; i-- {
-			if len(in.Input[i]) > maxText {
-				t.Errorf("text of %d bytes", len(in.Input[i]))
+		for i, v := range slices.Backward(in.Input) {
+			if len(v) > maxText {
+				t.Errorf("text of %d bytes", len(v))
 			}
 
-			data = append(data, map[string]any{"index": i, "embedding": []float64{float64(len(in.Input[i]))}})
+			data = append(data, map[string]any{"index": i, "embedding": []float64{float64(len(v))}})
 		}
 
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})

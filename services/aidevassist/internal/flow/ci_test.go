@@ -714,7 +714,7 @@ func pushedRepo(t *testing.T, url string) (root, bare string) {
 
 // ciInput polls once and asks for no cause.
 func ciInput() CIInput {
-	return CIInput{Branch: "feature/x", WaitMs: ptr(int64(0)), Classify: ptr(false)}
+	return CIInput{Branch: "feature/x", WaitMs: new(int64(0)), Classify: new(false)}
 }
 
 // callCI runs ci with a decision backend that fails.
@@ -772,14 +772,14 @@ func TestCIInputCheck(t *testing.T) {
 		{"github", CIInput{Branch: "x", Platform: "github"}, ""},
 		{"gitlab", CIInput{Branch: "x", Platform: "gitlab"}, ""},
 		{"unknown platform", CIInput{Branch: "x", Platform: "GitHub"}, `platform must be github or gitlab, got "GitHub"`},
-		{"wait -1", CIInput{Branch: "x", WaitMs: ptr(int64(-1))}, "wait_ms must be from 0 to 570000, got -1"},
-		{"wait 0", CIInput{Branch: "x", WaitMs: ptr(int64(0))}, ""},
-		{"longest wait", CIInput{Branch: "x", WaitMs: ptr(int64(570_000))}, ""},
-		{"wait too long", CIInput{Branch: "x", WaitMs: ptr(int64(570_001))}, "wait_ms must be from 0 to 570000, got 570001"},
-		{"0 lines", CIInput{Branch: "x", LogLines: ptr(0)}, "log_lines must be from 1 to 200, got 0"},
-		{"1 line", CIInput{Branch: "x", LogLines: ptr(1)}, ""},
-		{"200 lines", CIInput{Branch: "x", LogLines: ptr(200)}, ""},
-		{"201 lines", CIInput{Branch: "x", LogLines: ptr(201)}, "log_lines must be from 1 to 200, got 201"},
+		{"wait -1", CIInput{Branch: "x", WaitMs: new(int64(-1))}, "wait_ms must be from 0 to 570000, got -1"},
+		{"wait 0", CIInput{Branch: "x", WaitMs: new(int64(0))}, ""},
+		{"longest wait", CIInput{Branch: "x", WaitMs: new(int64(570_000))}, ""},
+		{"wait too long", CIInput{Branch: "x", WaitMs: new(int64(570_001))}, "wait_ms must be from 0 to 570000, got 570001"},
+		{"0 lines", CIInput{Branch: "x", LogLines: new(0)}, "log_lines must be from 1 to 200, got 0"},
+		{"1 line", CIInput{Branch: "x", LogLines: new(1)}, ""},
+		{"200 lines", CIInput{Branch: "x", LogLines: new(200)}, ""},
+		{"201 lines", CIInput{Branch: "x", LogLines: new(201)}, "log_lines must be from 1 to 200, got 201"},
 	}
 
 	for _, c := range cases {
@@ -1082,7 +1082,7 @@ func TestCITotalLimit(t *testing.T) {
 	newFakeCLI(t, "gh").mode("hang")
 
 	lim, in := testCI(), ciInput()
-	lim.total, in.WaitMs = 2*time.Second, ptr(int64(60_000))
+	lim.total, in.WaitMs = 2*time.Second, new(int64(60_000))
 
 	if res := mustCI(t, root, in, lim); res.Status != "error" || res.Detail == "" {
 		t.Errorf("result = %+v, want an error", res)
@@ -1171,7 +1171,7 @@ func TestCIFinish(t *testing.T) {
 			decide := func(_ context.Context, in api.DecideInput) (*api.DecideOutput, error) {
 				asked = append(asked, in)
 
-				return &api.DecideOutput{Choice: ptr("code-caused"), Probabilities: map[string]float64{"code-caused": 0.83, "flaky-infra": 0.17}}, nil
+				return &api.DecideOutput{Choice: new("code-caused"), Probabilities: map[string]float64{"code-caused": 0.83, "flaky-infra": 0.17}}, nil
 			}
 
 			in := ciInput()
@@ -1185,7 +1185,7 @@ func TestCIFinish(t *testing.T) {
 			want := []CIJob{
 				{
 					Name: "test", State: "failed", RerunID: "7", Reason: "Process completed with exit code 1.", Log: log,
-					Cause: "code-caused", P: ptr(0.83), run: "7", logPath: logPath41,
+					Cause: "code-caused", P: new(0.83), run: "7", logPath: logPath41,
 				},
 				{Name: "lint", State: "running", run: "7"},
 			}
@@ -1230,7 +1230,7 @@ func TestCIFinishGitLab(t *testing.T) {
 	f.answer(base+"jobs/11/trace", fakeAnswer{stdout: "1\n2\n\x1b[31m3\n"})
 
 	in := ciInput()
-	in.LogLines = ptr(2)
+	in.LogLines = new(2)
 
 	res := mustCI(t, root, in, testCI())
 	if res.Status != "failed" || res.Platform != "gitlab" || res.URL != "https://gitlab.com/group/sub/repo/-/merge_requests/3" || res.Detail != "" ||
@@ -1251,7 +1251,7 @@ func TestCIFinishFailuresAreNotes(t *testing.T) {
 	f.answer("repos/owner/repo/commits/"+head+"/pulls?per_page=100", fakeAnswer{code: 1, stderr: "nope"})
 
 	in := ciInput()
-	in.Classify = ptr(true)
+	in.Classify = new(true)
 
 	res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
 		t.Error("a job without a log must not be asked")
@@ -1279,8 +1279,8 @@ func TestCICauseFailures(t *testing.T) {
 	}{
 		{"backend fails", nil, errors.New("daemon\nnot reachable"), "daemon not reachable"},
 		{"no choice", &api.DecideOutput{}, nil, "the answer names no known cause"},
-		{"unknown choice", &api.DecideOutput{Choice: ptr("other"), Probabilities: map[string]float64{"other": 1}}, nil, "the answer names no known cause"},
-		{"no probability", &api.DecideOutput{Choice: ptr("flaky-infra"), Probabilities: map[string]float64{"code-caused": 1}}, nil, "the answer has no probability"},
+		{"unknown choice", &api.DecideOutput{Choice: new("other"), Probabilities: map[string]float64{"other": 1}}, nil, "the answer names no known cause"},
+		{"no probability", &api.DecideOutput{Choice: new("flaky-infra"), Probabilities: map[string]float64{"code-caused": 1}}, nil, "the answer has no probability"},
 	}
 
 	for _, c := range cases {
@@ -1289,7 +1289,7 @@ func TestCICauseFailures(t *testing.T) {
 			f.answer(logPath41, fakeAnswer{stdout: "x\n"})
 
 			in := ciInput()
-			in.Classify = ptr(true)
+			in.Classify = new(true)
 
 			res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) { return c.answer, c.err }, testCI())
 			if err != nil {
@@ -1327,7 +1327,7 @@ func TestCILoginErrorSkipsTheFinish(t *testing.T) {
 	f.github(runGit(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("c", "in_progress", "")}, ghPoll{fail: &fakeAnswer{code: 4, stderr: "log in"}})
 
 	in := ciInput()
-	in.WaitMs, in.Classify = ptr(int64(60_000)), ptr(true)
+	in.WaitMs, in.Classify = new(int64(60_000)), new(true)
 
 	res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
 		t.Error("the backend was asked")

@@ -30,7 +30,7 @@ func addTask(t *testing.T, root, branch string, files map[string]string) string 
 }
 
 func mergeEntry(id int, branch, worktree string) MergeEntry {
-	return MergeEntry{ID: ptr(id), Branch: branch, Worktree: worktree}
+	return MergeEntry{ID: new(id), Branch: branch, Worktree: worktree}
 }
 
 func mergeInput(entries ...MergeEntry) MergeInput {
@@ -66,9 +66,11 @@ func checkMerge(t *testing.T, res *MergeResult, want string) {
 	t.Helper()
 
 	got := res.Status + ":"
+	var gotSb69 strings.Builder
 	for _, e := range res.Results {
-		got += fmt.Sprintf(" %d=%s", e.ID, e.Status)
+		fmt.Fprintf(&gotSb69, " %d=%s", e.ID, e.Status)
 	}
+	got += gotSb69.String()
 
 	if got != want {
 		t.Fatalf("result = %q, want %q, detail = %q", got, want, res.Detail)

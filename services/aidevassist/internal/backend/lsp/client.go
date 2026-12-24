@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"io"
 	"log"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 const defaultStopGrace = 5 * time.Second
@@ -465,9 +467,7 @@ func (c *Client) locations(ctx context.Context, method string, pos Position, ext
 	c.ready(ctx)
 
 	params := c.at(pos.Path, pos.Line, pos.Char)
-	for k, v := range extra {
-		params[k] = v
-	}
+	maps.Copy(params, extra)
 
 	var raw json.RawMessage
 	if err := c.conn.Call(ctx, method, params, &raw); err != nil {

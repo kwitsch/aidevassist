@@ -46,7 +46,7 @@ func logLines(t *testing.T, path string) []map[string]any {
 
 	var out []map[string]any
 
-	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		var m map[string]any
 		if json.Unmarshal([]byte(l), &m) == nil {
 			out = append(out, m)

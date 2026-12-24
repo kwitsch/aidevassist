@@ -661,11 +661,13 @@ func TestImpactOfADiffNamesEveryEvidenceCut(t *testing.T) {
 
 		cut := ""
 
+		var cutSb664 strings.Builder
 		for _, gap := range got.Gaps {
 			if strings.HasPrefix(gap, "showing ") {
-				cut += gap
+				cutSb664.WriteString(gap)
 			}
 		}
+		cut += cutSb664.String()
 
 		if cut != c.gap || got.Truncated != (c.gap != "") || (got.Next == "refine") != (c.gap != "") {
 			t.Errorf("%s: result %+v, want the gap %q", c.name, got, c.gap)

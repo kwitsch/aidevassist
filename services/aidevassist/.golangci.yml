@@ -1,9 +1,70 @@
 version: "2"
 
+# The standard set (errcheck, govet, ineffassign, staticcheck, unused) plus the
+# linters below. A finding is fixed, not silenced: a nolint comment names its
+# linter and gives a reason (nolintlint).
 linters:
   enable:
+    - asasalint
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - contextcheck
+    - copyloopvar
     - depguard
+    - durationcheck
+    - errorlint
+    - exptostd
+    - fatcontext
+    - forcetypeassert
+    - gocheckcompilerdirectives
+    - gocritic
+    - gosec
+    - intrange
+    - makezero
+    - mirror
+    - misspell
+    - modernize
+    - nakedret
+    - nilerr
+    - nilnesserr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - predeclared
+    - reassign
+    - recvcheck
+    - revive
+    - thelper
+    - tparallel
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+    - wastedassign
+    - whitespace
+  exclusions:
+    rules:
+      # Tests build fixtures: they write files, start helper binaries and assert on types they made themselves.
+      - path: _test\.go
+        linters:
+          - forcetypeassert
+          - gosec
+          - noctx
+      # The fake servers and the helpers that build them are test code outside _test.go files.
+      - path: internal/backend/(cbm|lsp)/(fakecbm|fakelsp|cbmtest|lsptest)/
+        linters:
+          - gosec
+          - noctx
   settings:
+    gosec:
+      excludes:
+        - G104 # unchecked errors are errcheck's job, with the exclude list below
+        - G204 # starting the binaries the configuration names is what the daemon does
+        - G304 # reading the files a request or the configuration names is what the tools do
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     errcheck:
       exclude-functions:
         - fmt.Fprint
@@ -78,3 +139,8 @@ linters:
           deny:
             - pkg: github.com/kwitsch/aidevassist/services/aidevassist/internal/flow
               desc: only cmd/aidevassist may import internal/flow
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

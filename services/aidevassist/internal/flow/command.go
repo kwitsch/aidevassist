@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -109,7 +110,7 @@ func runCommand(ctx context.Context, bash, root, command string, timeout time.Du
 	case res.timedOut:
 		end = "timeout"
 	case res.exit != nil:
-		end = fmt.Sprint(*res.exit)
+		end = strconv.Itoa(*res.exit)
 	}
 
 	note := ""

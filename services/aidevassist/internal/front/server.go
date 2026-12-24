@@ -154,8 +154,7 @@ func (s *session) roots(ctx context.Context, ss *mcp.ServerSession) []string {
 // describe turns a client error of tool into the text of a tool error. rpc errors for an
 // unreachable daemon already carry the systemd hint.
 func describe(tool string, err error) string {
-	var rpcErr *rpc.Error
-	if errors.As(err, &rpcErr) {
+	if rpcErr, ok := errors.AsType[*rpc.Error](err); ok {
 		return fmt.Sprintf("%s failed (%s): %s", tool, rpcErr.Code, rpcErr.Message)
 	}
 

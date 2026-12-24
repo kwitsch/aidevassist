@@ -152,13 +152,9 @@ func (g *Gate) scanEach(jobs []*scanJob) {
 	var wg sync.WaitGroup
 
 	for _, job := range jobs {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			job.done <- g.scanSecrets(job.ctx, job.text, nil)
-		}()
+		})
 	}
 
 	wg.Wait()

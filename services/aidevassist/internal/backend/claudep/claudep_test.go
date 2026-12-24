@@ -124,16 +124,12 @@ func TestLimitSharesChildren(t *testing.T) {
 	errs := make([]error, 2)
 
 	for i := range errs {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 
 			_, errs[i] = r.Ask(ctx, t.TempDir(), "t", "q", nil)
-		}()
+		})
 	}
 
 	wg.Wait()

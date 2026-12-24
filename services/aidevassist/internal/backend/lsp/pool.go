@@ -446,9 +446,7 @@ func (p *Pool) Close() {
 	var wg sync.WaitGroup
 
 	for _, c := range all {
-		wg.Add(1)
-
-		go func() { defer wg.Done(); c.Stop() }()
+		wg.Go(func() { ; c.Stop() })
 	}
 
 	wg.Wait()

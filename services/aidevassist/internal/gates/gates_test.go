@@ -52,14 +52,15 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 	return "m", answers, nil
 }
 
-func ptr[T any](v T) *T { return &v }
+//go:fix inline
+func ptr[T any](v T) *T { return new(v) }
 
 func noul(p float64) *fakeDecider {
-	return &fakeDecider{answer: d1.Answer{Type: "noul", Noul: ptr(p)}}
+	return &fakeDecider{answer: d1.Answer{Type: "noul", Noul: new(p)}}
 }
 
 func score(s float64) *fakeDecider {
-	return &fakeDecider{answer: d1.Answer{Type: "score", Score: ptr(s), Confidence: ptr(0.5)}}
+	return &fakeDecider{answer: d1.Answer{Type: "score", Score: new(s), Confidence: new(0.5)}}
 }
 
 // loadOne loads a catalog that holds only the file x.toml.
@@ -407,10 +408,10 @@ func TestTightenOnlyTightens(t *testing.T) {
 		want   delegate.Thresholds
 	}{
 		"no thresholds":   {Entry{}, delegate.Thresholds{Accept: 0.7, Reject: 0.4}, delegate.Thresholds{Accept: 0.7, Reject: 0.4}},
-		"looser daemon":   {Entry{Accept: ptr(0.9), Reject: ptr(0.2)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.2}},
-		"stricter daemon": {Entry{Accept: ptr(0.9), Reject: ptr(0.2)}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}},
-		"accept only":     {Entry{Accept: ptr(0.9)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.35}},
-		"reject only":     {Entry{Reject: ptr(0.2)}, usual, delegate.Thresholds{Accept: 0.85, Reject: 0.2}},
+		"looser daemon":   {Entry{Accept: new(0.9), Reject: new(0.2)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.2}},
+		"stricter daemon": {Entry{Accept: new(0.9), Reject: new(0.2)}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}, delegate.Thresholds{Accept: 0.95, Reject: 0.1}},
+		"accept only":     {Entry{Accept: new(0.9)}, usual, delegate.Thresholds{Accept: 0.9, Reject: 0.35}},
+		"reject only":     {Entry{Reject: new(0.2)}, usual, delegate.Thresholds{Accept: 0.85, Reject: 0.2}},
 	}
 
 	for name, c := range cases {

@@ -200,7 +200,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 		var opErr *net.OpError
 		if errors.As(err, &opErr) && opErr.Op == "dial" {
-			return fmt.Errorf("%w at %s: %v; check `systemctl --user status aidevassist.socket`", ErrUnavailable, c.socket, opErr.Err)
+			return fmt.Errorf("%w at %s: %w; check `systemctl --user status aidevassist.socket`", ErrUnavailable, c.socket, opErr.Err)
 		}
 
 		return fmt.Errorf("%s %s: %w; see `journalctl --user-unit aidevassist`", method, path, err)

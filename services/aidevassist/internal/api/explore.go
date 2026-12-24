@@ -1,5 +1,7 @@
 package api
 
+import "slices"
+
 // Scope describes the session a request comes from. The wrapper and the CLI fill it in; the daemon
 // derives the allowed repository roots from it and enforces them.
 type Scope struct {
@@ -55,13 +57,7 @@ func Kinds() []Kind {
 
 // Valid reports whether k is a known lens kind.
 func (k Kind) Valid() bool {
-	for _, known := range Kinds() {
-		if k == known {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(Kinds(), k)
 }
 
 // LensStatus is the outcome of one lens.

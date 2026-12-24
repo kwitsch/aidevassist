@@ -3,7 +3,6 @@ package advise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,7 +61,7 @@ func checkTranscript(configDir, path string) (string, error) {
 
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !info.Mode().IsRegular() || !ok || int(st.Uid) != os.Getuid() {
-		return "", fmt.Errorf("the transcript is not a regular file of this user")
+		return "", errors.New("the transcript is not a regular file of this user")
 	}
 
 	return real, nil

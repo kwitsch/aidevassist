@@ -235,7 +235,6 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	selected := spread(hits, p.EvidenceLimit)
 
 	for _, h := range selected {
-
 		ev := api.Evidence{Path: h.Path, Line: h.Line, Role: role, Via: backendRG}
 		if kind == api.KindSymbol {
 			ev.Symbol = q.Pattern

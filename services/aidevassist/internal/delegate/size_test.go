@@ -38,7 +38,7 @@ var (
 
 // choiceAnswer picks an option; its confidence differs from every probability used here.
 func choiceAnswer(choice string, probs map[string]float64) map[string]d1.Answer {
-	return map[string]d1.Answer{"q0": {Type: "choice", Choice: ptr(choice), Confidence: ptr(0.99), Probabilities: probs}}
+	return map[string]d1.Answer{"q0": {Type: "choice", Choice: new(choice), Confidence: new(0.99), Probabilities: probs}}
 }
 
 func taskProbs() map[string]float64 {
@@ -249,7 +249,7 @@ func (c *clearingDecider) Clear(_ context.Context, text string) error {
 
 func TestSizeClearsTheUncutTaskBeforeItIsCut(t *testing.T) {
 	long := "Rename one constant. " + strings.Repeat("background ", 1000) + "the end"
-	answers := map[string]d1.Answer{"q0": {Type: "choice", Choice: ptr("S"), Probabilities: map[string]float64{"S": 0.9, "M": 0.05, "L": 0.03, "XL": 0.02}}}
+	answers := map[string]d1.Answer{"q0": {Type: "choice", Choice: new("S"), Probabilities: map[string]float64{"S": 0.9, "M": 0.05, "L": 0.03, "XL": 0.02}}}
 
 	d := &clearingDecider{fakeDecider: fakeDecider{model: "m", answers: answers}}
 

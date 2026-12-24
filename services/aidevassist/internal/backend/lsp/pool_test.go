@@ -202,11 +202,7 @@ func TestConcurrentAcquiresStartOneServer(t *testing.T) {
 	)
 
 	for range 6 {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			l, _, err := p.Acquire(context.Background(), lsp.TypeScript, root)
 			if err != nil {
 				t.Error(err)
@@ -218,7 +214,7 @@ func TestConcurrentAcquiresStartOneServer(t *testing.T) {
 			pids[l.PID()] = true
 			mu.Unlock()
 			l.Release()
-		}()
+		})
 	}
 
 	wg.Wait()

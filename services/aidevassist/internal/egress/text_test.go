@@ -219,13 +219,9 @@ func heldScans(t *testing.T, g *Gate, dir string, held func(), texts ...heldText
 	var wg sync.WaitGroup
 
 	for i, job := range texts {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			errs[i] = g.CheckText(job.ctx, job.text)
-		}()
+		})
 
 		waitFor(t, "the text to be queued", func() bool {
 			if i == 0 {
