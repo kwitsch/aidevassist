@@ -106,6 +106,9 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 		found = append(found, ev)
 	}
 
+	// The graph cut and counted before a path was seen, so its total can hold C3 hits.
+	secret := secretHits(p, graph.Hits)
+
 	if withLSP && kind != api.KindImpact && e.canUseLSP(p, l) {
 		found, res = e.crossCheck(ctx, p, l, kind, res, st, found)
 	}
@@ -114,8 +117,11 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 
 	res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
 
-	if graph.Total > res.Total {
-		res.Total = graph.Total
+	switch {
+	case secret.n == 0:
+		res.Total = max(res.Total, graph.Total)
+	case graph.Truncated:
+		res.Gaps = append(res.Gaps, lowerBoundGap)
 	}
 
 	if graph.Truncated {

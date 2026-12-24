@@ -52,12 +52,18 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 
 	res.Backends = append(res.Backends, backendClaudeP)
 
+	var secret hidden
+
 	dropped := 0
 
 	for _, f := range found {
 		if !filepath.IsLocal(f.Path) || f.Line < 1 {
 			dropped++
 
+			continue
+		}
+
+		if secret.drop(p.Classes, f.Path) {
 			continue
 		}
 
@@ -79,10 +85,14 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 		res.Gaps = append(res.Gaps, fmt.Sprintf("%d findings dropped: not a line inside the root", dropped))
 	}
 
+	if gap := secret.gap(); gap != "" {
+		res.Gaps = append(res.Gaps, clip(gap))
+	}
+
 	if len(res.Evidence) > 0 {
 		res.Status = api.LensResolved
 		res.Gaps = append(res.Gaps, "locations come from an agent's reading, not from an index: verify before relying on them")
-	} else if dropped == 0 {
+	} else if dropped == 0 && secret.n == 0 {
 		res.Gaps = append(res.Gaps, "the agent named no finding")
 	}
 
