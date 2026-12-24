@@ -213,7 +213,7 @@ func TestChangesNeverInlinesASubmodule(t *testing.T) {
 func TestThePatternEnginesAgree(t *testing.T) {
 	files := []string{
 		".env", "app/.env.local", "app/env.txt", "deploy/prod.tfvars", "deploy/sub/x.tfvars", "dir.key/inner.txt",
-		"docs/a/b/c.md", "docs/a/d.md", "docs/c.md", "keys/a.PEM", "keys/a.pem", "keys/é.pem", "plain.txt",
+		"docs/a/b/c.md", "docs/a/d.md", "docs/c.md", "keys/a.PEM", "keys/a.pem", "keys/é.pem", "notes", "plain.txt",
 		"secrets/a/b.txt", "secrets/c.txt", "x/secrets/c.txt",
 	}
 
@@ -226,7 +226,7 @@ func TestThePatternEnginesAgree(t *testing.T) {
 
 	for _, pattern := range []string{
 		"**/.env*", "secrets", "secrets/a", "**/secrets", "deploy/*.tfvars", "deploy/**/*.tfvars", "**/*.pem", "keys/*.pem", "keys/é.*",
-		"**/*.key", "docs/**", "docs/**/c.md", "docs/*/*", "*.txt", "*/c.*", "**/c.*",
+		"**/*.key", "docs/**", "docs/**/c.md", "docs/*/*", "*.txt", "*/c.*", "**/c.*", "notes/**", "**/c.txt/**",
 	} {
 		if err := dataclass.Check(pattern); err != nil {
 			t.Fatalf("%s: %v", pattern, err)
@@ -256,7 +256,12 @@ func TestThePatternEnginesAgree(t *testing.T) {
 			continue
 		}
 
-		cmd := exec.Command(rg, "--no-config", "--hidden", "--files", "--glob", "!/.git", "--glob", "!/"+pattern)
+		args := []string{"--no-config", "--hidden", "--files", "--glob", "!/.git"}
+		for _, glob := range dataclass.Expand([]string{pattern}) {
+			args = append(args, "--glob", "!/"+glob)
+		}
+
+		cmd := exec.Command(rg, args...)
 		cmd.Dir = dir
 
 		out, err := cmd.Output()

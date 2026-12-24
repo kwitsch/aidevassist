@@ -68,18 +68,26 @@ func (r Rules) Refuse(min Class, paths ...string) string {
 // The reason names the path as given. No file is opened.
 func (r Rules) RefuseNamed(root string, min Class, paths ...string) string {
 	for _, p := range paths {
-		if reason := r.Refuse(min, p); reason != "" {
-			return reason
-		}
-
-		if real, ok := resolved(root, p); ok {
-			if class, pattern := r.Of(real); class >= min {
-				return refusal(p, class, pattern)
-			}
+		if class, pattern := r.OfResolved(root, p); class >= min {
+			return refusal(p, class, pattern)
 		}
 	}
 
 	return ""
+}
+
+// OfResolved is the stricter class of name as given and, when it resolves inside root, as resolved
+// by filepath.EvalSymlinks, with its pattern. No file is opened.
+func (r Rules) OfResolved(root, name string) (Class, string) {
+	class, pattern := r.Of(name)
+
+	if real, ok := resolved(root, name); ok {
+		if c, p := r.Of(real); c > class {
+			return c, p
+		}
+	}
+
+	return class, pattern
 }
 
 // Restricted returns the patterns of all classes from min up, in a new slice.
@@ -89,6 +97,27 @@ func (r Rules) Restricted(min Class) []string {
 	}
 
 	return slices.Concat(r.C2, r.C3)
+}
+
+// Expand returns the patterns in the form for git, ripgrep and Claude Code: to them "name/**" means
+// only what lies below name, so the bare form, which covers a file of that name too, follows it.
+func Expand(patterns []string) []string {
+	out := make([]string, 0, len(patterns))
+
+	for _, pattern := range patterns {
+		out = append(out, pattern)
+
+		bare := pattern
+		for strings.HasSuffix(bare, "/**") {
+			bare = strings.TrimSuffix(bare, "/**")
+		}
+
+		if bare != pattern && bare != "**" {
+			out = append(out, bare)
+		}
+	}
+
+	return out
 }
 
 // Check reports a pattern the matcher does not accept.

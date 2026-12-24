@@ -206,7 +206,7 @@ aidevassist config show --project .      # merged with the project file of this 
 
 `config check` prints one tab-separated line per finding: `invalid`, key and reason for a key the daemon refuses (an unknown key has the reason `unknown key`), and `missing`, key, default and prompt for a key that must be set and is not. It exits with 0 without a finding, 3 with at least one, and 1 when the file cannot be read or is not valid TOML.
 
-The daemon and `config show` refuse a file with an invalid or unknown key, for example a key that a newer version removed. To repair the file, run the installer again: it names these keys, offers to remove them and starts the daemon with the repaired file. By hand, remove a key with `config unset` or correct it with `config set` (both work while other keys are invalid), then bring the socket back, because it stops after repeated failed starts of the daemon:
+The daemon and `config show` refuse a file with an invalid or unknown key, for example a key that a newer version removed. To repair the file, run the installer again: it names these keys, offers to remove them and starts the daemon with the repaired file. An invalid or unknown `data_classes` key is different, because removing it lifts a restriction: with `--yes` the installer exits with 3, removes nothing and names the key and the reason (a `--set` for the key still replaces it); in a terminal it says so before it asks. By hand, remove a key with `config unset` or correct it with `config set` (both work while other keys are invalid), then bring the socket back, because it stops after repeated failed starts of the daemon:
 
 ```bash
 systemctl --user reset-failed aidevassist.service aidevassist.socket

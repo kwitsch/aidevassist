@@ -189,3 +189,37 @@ func TestClassNames(t *testing.T) {
 		t.Errorf("names = %s", got)
 	}
 }
+
+// git, ripgrep and Claude Code do not take a plain file for "name/**", the matcher does.
+func TestExpandAddsTheBareFormOfATrailingGlobstar(t *testing.T) {
+	got := Expand([]string{"secrets/**", "a/**/**", "**", "**/**", "keep/*", "**/x/**"})
+	want := []string{"secrets/**", "secrets", "a/**/**", "a", "**", "**/**", "keep/*", "**/x/**", "**/x"}
+
+	if !slices.Equal(got, want) {
+		t.Errorf("Expand = %q, want %q", got, want)
+	}
+}
+
+func TestOfResolvedSeesThroughALink(t *testing.T) {
+	root := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(root, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "secrets", "k.go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink("secrets/k.go", filepath.Join(root, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	rules := Rules{C3: []string{"secrets"}}
+
+	for name, want := range map[string]Class{"link.go": C3, "secrets/k.go": C3, "open.go": C1} {
+		if class, _ := rules.OfResolved(root, name); class != want {
+			t.Errorf("OfResolved(%s) = %v, want %v", name, class, want)
+		}
+	}
+}

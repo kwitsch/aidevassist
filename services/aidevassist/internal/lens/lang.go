@@ -267,7 +267,7 @@ func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap
 			continue
 		}
 
-		if secret.drop(p.Classes, rel) {
+		if secret.drop(p, rel) {
 			if p.secrets != nil {
 				*p.secrets = append(*p.secrets, ev)
 			}

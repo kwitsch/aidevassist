@@ -63,7 +63,7 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 			continue
 		}
 
-		if secret.drop(p.Classes, f.Path) {
+		if secret.drop(p, f.Path) {
 			continue
 		}
 

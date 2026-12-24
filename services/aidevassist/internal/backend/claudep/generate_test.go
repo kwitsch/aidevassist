@@ -138,8 +138,8 @@ func TestChildrenRunWithoutTheAdvisor(t *testing.T) {
 
 // The flag takes any number of values, so the rules are the end of the command line.
 func TestChildrenWithFileToolsGetTheDenyRules(t *testing.T) {
-	deny := []string{"**/.env*", "secrets"}
-	rules := []string{"--disallowedTools", "Read(./**/.env*)", "Read(./secrets)"}
+	deny := []string{"**/.env*", "secrets/**"}
+	rules := []string{"--disallowedTools", "Read(./**/.env*)", "Read(./secrets/**)", "Read(./secrets)"}
 	want := slices.Concat(readOnlyWant, rules)
 
 	bin, dir := generateFake(t, `echo '{"is_error":false,"result":"{\"findings\":[]}"}'`)

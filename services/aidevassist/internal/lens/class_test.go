@@ -297,3 +297,37 @@ func TestImpactOfADiffLeavesOutSecretFiles(t *testing.T) {
 		t.Errorf("the result names something of a C3 file: %+v", got)
 	}
 }
+
+func TestSearchesLeaveOutThePlainFileOfATrailingGlobstar(t *testing.T) {
+	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "private", Line: 1}, {Path: "a.ts", Line: 1}}, Total: 2}}
+	root := tsRepo(t, map[string]string{"a.ts": "run\n", "private": "run\n"})
+	p := langParams(root)
+	p.Classes = dataclass.Rules{C3: []string{"private/**"}}
+
+	got, _ := langEnv(search, &fakeProvider{}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "run"})
+
+	if want := []string{"!/private/**", "!/private"}; len(search.calls) != 1 || !slices.Equal(search.calls[0].Globs, want) {
+		t.Errorf("searches = %+v, want the globs %q", search.calls, want)
+	}
+
+	// A hit that a search returns nevertheless is dropped.
+	if want := []string{"1 results in C3 files were dropped (pattern private/**)"}; got.Total != 1 || len(got.Evidence) == 0 || got.Evidence[0].Path != "a.ts" || !slices.Equal(got.Gaps, want) || leaks(t, got, `"private"`) {
+		t.Errorf("result = %+v", got)
+	}
+}
+
+func TestResultsUnderALinkToASecretFileAreDropped(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n", "secrets/s.ts": "x\n"})
+
+	if err := os.Symlink("secrets/s.ts", abs(root, "link.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	locs := []lsp.Location{{Path: abs(root, "link.ts"), Line: 2}, {Path: abs(root, "a.ts"), Line: 0}}
+
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{locs: locs}}).Run(context.Background(), classParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+	if want := []string{"1 results in C3 files were dropped (pattern secrets)"}; got.Total != 1 || len(got.Evidence) != 1 || got.Evidence[0].Path != "a.ts" || !slices.Equal(got.Gaps, want) || leaks(t, got, "link.ts") {
+		t.Errorf("result = %+v", got)
+	}
+}

@@ -2938,3 +2938,22 @@ PLUGIN_WARNING='warning: claude plugin list failed, so the plugin may still be i
   [ ! -e "$HOME/.config/aidevassist" ]
   [ -d "$HOME/.local/state/aidevassist" ]
 }
+
+@test "repair: --yes never removes an invalid data_classes key and removes nothing else" {
+  seed_invalid s1.url 'unknown key'
+  seed_invalid data_classes.c2 '? is not supported, use * instead'
+  install --yes
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"data_classes.c2 is invalid (? is not supported, use * instead); --yes does not remove it"* ]]
+  [[ "$output" == *"aidevassist config set"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+}
+
+@test "repair: on a terminal the removal of a data_classes key says that it lifts the restriction" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  seed_invalid data_classes.c33 'unknown key'
+  tty_install 'n\n' --no-plugin
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"Removing data_classes.c33 lifts its confidentiality restriction"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+}

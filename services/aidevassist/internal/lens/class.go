@@ -41,7 +41,7 @@ type openSearch struct {
 // Search implements Searcher. The leading slash anchors a pattern at the root.
 func (s openSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
 	q.Globs = slices.Clone(q.Globs)
-	for _, pattern := range s.secret {
+	for _, pattern := range dataclass.Expand(s.secret) {
 		q.Globs = append(q.Globs, "!/"+pattern)
 	}
 
@@ -69,9 +69,34 @@ type hidden struct {
 	pattern string // of the first one
 }
 
-// drop reports whether rel (relative to the root) is C3, and counts it.
-func (h *hidden) drop(rules dataclass.Rules, rel string) bool {
-	class, pattern := rules.Of(rel)
+// verdict is the class of one path and its pattern.
+type verdict struct {
+	class   dataclass.Class
+	pattern string
+}
+
+// resultClass classifies the path of a result (relative to the root) as reported and as resolved:
+// a backend can report a file under a link to it. Each path is resolved once per lens.
+func (p Params) resultClass(rel string) (dataclass.Class, string) {
+	if len(p.Classes.C3) == 0 {
+		return p.Classes.Of(rel)
+	}
+
+	v, ok := p.verdicts[rel]
+	if !ok {
+		v.class, v.pattern = p.Classes.OfResolved(p.Root, rel)
+
+		if p.verdicts != nil {
+			p.verdicts[rel] = v
+		}
+	}
+
+	return v.class, v.pattern
+}
+
+// drop reports whether the result in rel (relative to the root) is C3, and counts it.
+func (h *hidden) drop(p Params, rel string) bool {
+	class, pattern := p.resultClass(rel)
 	if class != dataclass.C3 {
 		return false
 	}
@@ -101,7 +126,7 @@ func secretHits(p Params, hits []cbm.Hit) hidden {
 
 	for _, hit := range hits {
 		if rel, err := filepath.Rel(p.Root, hit.Path); err == nil && filepath.IsLocal(rel) {
-			secret.drop(p.Classes, rel)
+			secret.drop(p, rel)
 		}
 	}
 

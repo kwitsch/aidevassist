@@ -344,7 +344,7 @@ func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.Chan
 
 	for _, f := range files {
 		switch {
-		case left.secret.drop(p.Classes, f.Path):
+		case left.secret.drop(p, f.Path):
 			continue
 		case f.Deleted:
 			left.deleted++
@@ -735,7 +735,7 @@ func evidenceCut(p Params, shown []api.Evidence, total int, found []symbolHits) 
 				continue
 			}
 
-			if class, _ := p.Classes.Of(rel); class == dataclass.C3 {
+			if class, _ := p.resultClass(rel); class == dataclass.C3 {
 				continue
 			}
 

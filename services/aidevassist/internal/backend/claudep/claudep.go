@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
@@ -83,7 +84,7 @@ func denyArgs(patterns []string) []string {
 	}
 
 	args := []string{"--disallowedTools"}
-	for _, pattern := range patterns {
+	for _, pattern := range dataclass.Expand(patterns) {
 		args = append(args, "Read(./"+pattern+")")
 	}
 

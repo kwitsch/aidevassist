@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 const (
@@ -103,7 +105,7 @@ func (g ExecGit) Changes(ctx context.Context, dir string, exclude []string) (sta
 
 	if len(exclude) > 0 {
 		args = append(args, "--", ".")
-		for _, pattern := range exclude {
+		for _, pattern := range dataclass.Expand(exclude) {
 			args = append(args, ":(exclude,glob)"+pattern, ":(exclude,glob)"+pattern+"/**")
 		}
 	}
