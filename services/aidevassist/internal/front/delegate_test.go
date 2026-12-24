@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -139,10 +140,8 @@ func TestTriageForwardsTheClientsRoots(t *testing.T) {
 	d := delegateFake()
 	s := connect(t, d, api.Scope{ProjectDir: "/repo", Client: api.ClientMCP, PID: 7}, "file:///work/a")
 
-	args := map[string]any{"root": "/work/a/r"}
-	for k, v := range validDelegateArgs[TriageTool] {
-		args[k] = v
-	}
+	args := maps.Clone(validDelegateArgs[TriageTool])
+	args["root"] = "/work/a/r"
 
 	res := callTool(t, s, TriageTool, args)
 	if res.IsError {
