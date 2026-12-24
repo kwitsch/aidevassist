@@ -289,6 +289,15 @@ test.each(DOCUMENTS)("the storing checks the path of %s and adds it by name", (f
   expect(captures(steps, /git add -- (.*)$/gm).join(" ")).toContain(`<docs>/${file}`);
 });
 
+test("the storing checks a document that changed after its last review", () => {
+  const [, rest = ""] = text("skills/build/implement.reference.md").split("### 2. Documents");
+  const [section = ""] = rest.split("\n### 3.");
+  const [before = ""] = section.split("cp \"<run>/design.md\"");
+
+  expect(before).toMatch(/changed after its last review[^\n]*`aidevassist:reviewer` in mode `document`[^\n]*secret[^\n]*private address[^\n]*absolute path/);
+  expect(before).toMatch(/store none of them[^\n]*fallback without a clean-up/);
+});
+
 test.each(["## 1. Review of the branch", "## 7. Push and pull request"])("the section %s names the committed documents", (heading) => {
   const [, rest = ""] = text("skills/build/finish.reference.md").split(heading);
   const [section = ""] = rest.split("\n## ");

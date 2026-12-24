@@ -35,6 +35,8 @@ Run it before the first task. Only `green` goes on; its `head` is the baseline h
 
 Only when step 1 of the skill gave a `<docs_dir>`; skip this section when the storing is off or its reading was a fallback. It runs after the `green` baseline and before the first task. The gate base stays the baseline head, and every agent and `flow` command goes on with the paths in `<run>`. `<docs>` is `<docs_dir>/<name>`. All commands run at the top of the checkout, without command substitution.
 
+A document that changed after its last review is checked once more before the storing, by `aidevassist:reviewer` in mode `document` with the model for documents, only for a secret, a private address or an absolute path as its role names them. When such a finding is open for any of the three documents, store none of them: a fallback without a clean-up. Do not ask the user again and do not revise the document because of this check.
+
 1. The base name is the slug with `-` in place of every character outside `A-Za-z0-9._-`. `<name>` is the first of `<base>`, `<base>-2`, `<base>-3` and so on for which `ls -d -- <docs_dir>/<candidate>` fails: a file, a directory and a symbolic link, also a dangling one, all count as taken.
 2. Directly before step 3 check the three paths:
 
