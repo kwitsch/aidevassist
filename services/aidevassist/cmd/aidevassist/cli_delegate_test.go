@@ -115,12 +115,78 @@ func TestCLIDelegateBrokenInput(t *testing.T) {
 // loopClaude is a claude stand-in for generative calls: it answers "a summary".
 const loopClaude = "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n"
 
-func TestCLICommandsIncludeTheLoopTools(t *testing.T) {
-	for _, name := range []string{"summarize", "draft", "run_task"} {
+func TestCLICommandsIncludeTheLoopToolsAndTriage(t *testing.T) {
+	for _, name := range []string{"triage", "summarize", "draft", "run_task"} {
 		if !slices.Contains(cliCommands, name) {
 			t.Errorf("cliCommands lacks %s: %v", name, cliCommands)
 		}
 	}
+}
+
+// triageCall has one finding for each place, in another order than the places are documented.
+const triageCall = `{"base":"base","findings":[
+	{"source":"code-review","file":"b.txt","line":1,"title":"unchanged file"},
+	{"source":"code-review","file":"a.txt","line":5,"title":"changed line","detail":"more"},
+	{"source":"coderabbit","file":"a.txt","title":"no line"},
+	{"source":"coderabbit","file":"a.txt","line":8,"title":"three lines below"}
+]}`
+
+// triageRepo returns a repository on the branch feature, which changed line 5 of a.txt since the
+// branch base.
+func triageRepo(t *testing.T) string {
+	t.Helper()
+
+	repo := gitRepo(t, "")
+	commit := func(fifth string) {
+		text := "1\n2\n3\n4\n" + fifth + "\n6\n7\n8\n9\n10\n"
+
+		for name, content := range map[string]string{"a.txt": text, "b.txt": "same\n"} {
+			if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		gitHere(t, "-C", repo, "add", "-A")
+		gitHere(t, "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "set "+fifth)
+	}
+
+	commit("5")
+	gitHere(t, "-C", repo, "branch", "base")
+	gitHere(t, "-C", repo, "checkout", "-q", "-b", "feature")
+	commit("five")
+
+	return repo
+}
+
+// wantTriage checks the answer to triageCall in a triageRepo.
+func wantTriage(t *testing.T, repo string, raw []byte) {
+	t.Helper()
+
+	var out api.TriageOutput
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("%v: %s", err, raw)
+	}
+
+	if want := (api.TriageGit{Clean: true, Branch: "feature", Head: gitHere(t, "-C", repo, "rev-parse", "HEAD")}); out.Git != want {
+		t.Errorf("git = %+v, want %+v", out.Git, want)
+	}
+
+	want := []api.TriagedFinding{
+		{Index: 0, Where: api.WhereOutside}, {Index: 1, Where: api.WhereHunk}, {Index: 2, Where: api.WhereFile}, {Index: 3, Where: api.WhereNear},
+	}
+	if !slices.Equal(out.Findings, want) {
+		t.Errorf("findings = %+v, want %+v", out.Findings, want)
+	}
+}
+
+func TestCLITriageThroughTheDaemon(t *testing.T) {
+	socket, repo := startDaemon(t), triageRepo(t)
+
+	t.Setenv("CLAUDE_PROJECT_DIR", repo)
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+	withStdin(t, triageCall)
+
+	wantTriage(t, repo, []byte(mustRun(t, "cli", "triage", "--socket", socket)))
 }
 
 func TestCLIDelegateUnknownToolIsAUsageError(t *testing.T) {

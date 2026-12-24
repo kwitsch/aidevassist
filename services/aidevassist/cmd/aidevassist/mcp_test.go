@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/front"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gates"
 )
 
@@ -164,6 +165,33 @@ func TestMCPSizeThroughTheDaemon(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil || out.Size != "M" || out.P != 0.75 || !out.Confident || out.Scale != api.ScaleTask || out.Model != "claude-haiku-5-5" {
 		t.Errorf("output = %s (%v), want M from the claude decision model", raw, err)
 	}
+}
+
+func TestMCPTriageThroughTheDaemon(t *testing.T) {
+	socket, repo := startDaemon(t), triageRepo(t)
+
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+
+	var args map[string]any
+	if err := json.Unmarshal([]byte(triageCall), &args); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := mcpSession(t, socket, repo).CallTool(context.Background(), &mcp.CallToolParams{Name: front.TriageTool, Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.IsError {
+		t.Fatalf("tool error: %+v", res.Content)
+	}
+
+	raw, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantTriage(t, repo, raw)
 }
 
 // A session learns the catalog from the tool descriptions, also while the daemon is down.
