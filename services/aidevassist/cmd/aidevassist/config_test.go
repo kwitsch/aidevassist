@@ -393,3 +393,79 @@ func TestTrustWithoutProjectFile(t *testing.T) {
 		t.Errorf("--list with --revoke: exit %d, want %d", code, exitUsage)
 	}
 }
+
+// noMarker fails when the output holds a part of the marker FAKE-MARKER.
+func noMarker(t *testing.T, what, output string) {
+	t.Helper()
+
+	if strings.Contains(output, "FAKE") || strings.Contains(output, "MARKER") {
+		t.Errorf("%s quotes the file: %q", what, output)
+	}
+}
+
+func TestConfigurationErrorsHoldNoToken(t *testing.T) {
+	const missingURL = "missing\tdecide.url\thttp://127.0.0.1:8080\tDecision model endpoint (SystemOne base URL)\n"
+
+	cases := map[string]struct {
+		file, reason, checkOut string
+		checkCode              int
+	}{
+		"value without quotes": {
+			"[llm]\ntoken_file = FAKE-MARKER\n", "invalid TOML syntax at line 2 (key llm.token_file)", "", exitFailure,
+		},
+		"token on a line of its own": {
+			"[llm]\nFAKE-MARKER==\n", "invalid TOML syntax at line 2", "", exitFailure,
+		},
+		"relative llm path": {
+			"[llm]\ntoken_file = \"FAKE-MARKER\"\n", "llm.token_file: not an absolute path",
+			"invalid\tllm.token_file\tnot an absolute path\n" + missingURL, exitIncomplete,
+		},
+		"relative decide path": {
+			"[decide]\ntoken_file = \"FAKE-MARKER\"\n", "decide.token_file: not an absolute path",
+			"invalid\tdecide.token_file\tnot an absolute path\n" + missingURL, exitIncomplete,
+		},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := home(t)
+			socket := filepath.Join(t.TempDir(), "d.sock")
+
+			writeConfig(t, dir, c.file)
+
+			code, stdout, stderr := exec1(t, "config", "check")
+			if code != c.checkCode || stdout != c.checkOut {
+				t.Errorf("check: exit %d, stdout %q, want exit %d and %q", code, stdout, c.checkCode, c.checkOut)
+			}
+
+			noMarker(t, "config check", stdout+stderr)
+
+			for _, args := range [][]string{{"config", "show"}, {"doctor", "--socket", socket}} {
+				code, stdout, stderr := exec1(t, args...)
+				if code != exitFailure || !strings.Contains(stderr, c.reason) {
+					t.Errorf("%v: exit %d, stderr %q, want %q", args, code, stderr, c.reason)
+				}
+
+				noMarker(t, strings.Join(args, " "), stdout+stderr)
+			}
+
+			for _, args := range [][]string{{"config", "set", "decide.backend", "claude_p"}, {"config", "unset", "decide.model"}} {
+				writeConfig(t, dir, c.file)
+
+				_, stdout, stderr := exec1(t, args...)
+				noMarker(t, strings.Join(args, " "), stdout+stderr)
+			}
+		})
+	}
+
+	t.Run("a relative path given to set", func(t *testing.T) {
+		home(t)
+
+		code, stdout, stderr := exec1(t, "config", "set", "llm.token_file", "FAKE-MARKER")
+		if code != exitFailure || !strings.Contains(stderr, "llm.token_file: not an absolute path") {
+			t.Errorf("exit %d, stderr %q", code, stderr)
+		}
+
+		noMarker(t, "config set", stdout+stderr)
+	})
+}

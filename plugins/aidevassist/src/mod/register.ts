@@ -1,7 +1,7 @@
 import type { Register } from "claude-code";
 import { commitIn, gateFailure, gateInput, rejection, showArgs } from "./commit.ts";
 import { EXPLORE_HINT, isBroadSearch, isExploreAgent } from "./search.ts";
-import { COMMIT_CHECK_MIN_VERSION, MIN_VERSION, versionProblem } from "./version.ts";
+import { versionProblem } from "./version.ts";
 
 const TIMEOUT_MS = 3000;
 const GATE_TIMEOUT_MS = 8000;
@@ -42,7 +42,7 @@ export const register: Register = (on, options) => {
       const bin = binaryIn(await $.env.get("HOME"));
       const { stdout } = await $.process.run([bin, "version", "--json"], { timeoutMs: TIMEOUT_MS });
 
-      problem = versionProblem(stdout, commitCheck ? COMMIT_CHECK_MIN_VERSION : MIN_VERSION);
+      problem = versionProblem(stdout);
     } catch (error) {
       unavailable = true;
       problem = "the binary ~/.local/bin/aidevassist cannot be run";
