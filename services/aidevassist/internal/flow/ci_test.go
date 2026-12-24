@@ -680,3 +680,419 @@ func TestRequest(t *testing.T) {
 		})
 	}
 }
+
+const githubRemote = "git@github.com:owner/repo.git"
+
+// pushedRepo returns a checkout whose branch feature/x is pushed to the remote origin with this URL.
+// ssh is a script that serves a local bare repository, so git talks to no host. The settings of the
+// developer are out of reach: a GIT_SSH_COMMAND of the session would win over core.sshCommand.
+func pushedRepo(t *testing.T, url string) (root, bare string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS"} {
+		unsetenv(t, name)
+	}
+
+	root = newRepo(t, map[string]string{"a": "a\n"})
+	bare = filepath.Join(t.TempDir(), "remote.git")
+	ssh := writeScript(t, t.TempDir(), "ssh", "#!/bin/sh\nexec git upload-pack '"+bare+"'\n")
+
+	for _, args := range [][]string{
+		{"switch", "-q", "-c", "feature/x"},
+		{"init", "-q", "--bare", bare},
+		{"push", "-q", bare, "feature/x"},
+		{"remote", "add", "origin", url},
+		{"config", "ssh.variant", "simple"},
+		{"config", "core.sshCommand", ssh},
+	} {
+		runGit(t, root, args...)
+	}
+
+	return root, bare
+}
+
+// ciInput polls once and asks for no cause.
+func ciInput() CIInput {
+	return CIInput{Branch: "feature/x", WaitMs: ptr(int64(0)), Classify: ptr(false)}
+}
+
+func callCI(ctx context.Context, dir string, in CIInput, lim ciLimits) (*CIResult, error) {
+	return ci(ctx, dir, in, lim)
+}
+
+// mustCI runs ci and checks what holds for every result.
+func mustCI(t *testing.T, dir string, in CIInput, lim ciLimits) *CIResult {
+	t.Helper()
+
+	if err := in.Check(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := callCI(context.Background(), dir, in, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	encodeCI(t, res)
+
+	return res
+}
+
+// encodeCI returns the output of the command and checks that it has a list of jobs and no password.
+func encodeCI(t *testing.T, res *CIResult) string {
+	t.Helper()
+
+	out, err := EncodeJSON(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, part := range []string{`"jobs":null`, "secret", "user:", "://user"} {
+		if strings.Contains(string(out), part) {
+			t.Errorf("output = %s, must not contain %q", out, part)
+		}
+	}
+
+	return string(out)
+}
+
+func TestCIInputCheck(t *testing.T) {
+	cases := []struct {
+		name string
+		in   CIInput
+		want string
+	}{
+		{"branch only", CIInput{Branch: "x"}, ""},
+		{"no branch", CIInput{}, "branch is required"},
+		{"leading dash", CIInput{Branch: "-x"}, `branch must not start with "-", got "-x"`},
+		{"github", CIInput{Branch: "x", Platform: "github"}, ""},
+		{"gitlab", CIInput{Branch: "x", Platform: "gitlab"}, ""},
+		{"unknown platform", CIInput{Branch: "x", Platform: "GitHub"}, `platform must be github or gitlab, got "GitHub"`},
+		{"wait -1", CIInput{Branch: "x", WaitMs: ptr(int64(-1))}, "wait_ms must be from 0 to 570000, got -1"},
+		{"wait 0", CIInput{Branch: "x", WaitMs: ptr(int64(0))}, ""},
+		{"longest wait", CIInput{Branch: "x", WaitMs: ptr(int64(570_000))}, ""},
+		{"wait too long", CIInput{Branch: "x", WaitMs: ptr(int64(570_001))}, "wait_ms must be from 0 to 570000, got 570001"},
+		{"0 lines", CIInput{Branch: "x", LogLines: ptr(0)}, "log_lines must be from 1 to 200, got 0"},
+		{"1 line", CIInput{Branch: "x", LogLines: ptr(1)}, ""},
+		{"200 lines", CIInput{Branch: "x", LogLines: ptr(200)}, ""},
+		{"201 lines", CIInput{Branch: "x", LogLines: ptr(201)}, "log_lines must be from 1 to 200, got 201"},
+	}
+
+	for _, c := range cases {
+		got := ""
+		if err := c.in.Check(); err != nil {
+			got = err.Error()
+		}
+
+		if got != c.want {
+			t.Errorf("%s: err = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRemoteLabel(t *testing.T) {
+	for _, name := range []string{"origin", "up_stream-2.x", "_a"} {
+		if got := remoteLabel(name); got != `the remote "`+name+`"` {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+
+	for _, value := range []string{"", "https://user:secret@github.com/owner/repo", githubRemote, "/srv/repo", "../repo", "team/x", "-x", ".x", "a\n"} {
+		if got := remoteLabel(value); got != "the remote of the branch" {
+			t.Errorf("%q: %s", value, got)
+		}
+	}
+}
+
+// Every case ends before the first request.
+func TestCIBlockedAndErrors(t *testing.T) {
+	cases := []struct {
+		name, url, status, detail string
+		prepare                   func(t *testing.T, root, bare string, in *CIInput)
+	}{
+		{"no branch", githubRemote, "blocked", `the branch "nope" does not exist here`,
+			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "nope" }},
+		{"a tag is no branch", githubRemote, "blocked", `the branch "v1" does not exist here`,
+			func(t *testing.T, root, _ string, in *CIInput) { runGit(t, root, "tag", "v1"); in.Branch = "v1" }},
+		{"no remote", githubRemote, "blocked", `not pushed: there is no remote "origin"`,
+			func(t *testing.T, root, _ string, _ *CIInput) { runGit(t, root, "remote", "remove", "origin") }},
+		{"not pushed", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "main"`,
+			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "main" }},
+		{"older commit pushed", githubRemote, "blocked", `not pushed: the remote "origin" has another commit on "feature/x"`,
+			func(t *testing.T, root, _ string, _ *CIInput) { shell(t, root, gitCommit+"--allow-empty -m x") }},
+		{"a longer ref with the same end", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "feature/x"`,
+			func(t *testing.T, root, bare string, _ *CIInput) {
+				runGit(t, root, "push", "-q", bare, ":feature/x", "HEAD:refs/heads/y/refs/heads/feature/x")
+			}},
+		{"the remote fails", githubRemote, "error", `the remote "origin" cannot be read (git ls-remote: exit 128)`,
+			func(t *testing.T, root, _ string, _ *CIInput) { runGit(t, root, "config", "core.sshCommand", "false") }},
+		{"unknown host", "git@git.example.com:owner/repo.git", "error", `the host of the remote "origin" is neither github.com nor gitlab.com; name the platform`, nil},
+		{"no repository", "git@github.com:repo.git", "error", `the URL of the remote "origin" names no repository`, nil},
+		{"too many segments for GitHub", "git@github.com:a/b/c.git", "error", `the URL of the remote "origin" names no repository`, nil},
+		{"no CLI", githubRemote, "error", "gh was not found: ",
+			func(t *testing.T, _, _ string, _ *CIInput) { t.Setenv("PATH", onlyGit(t)) }},
+		{"no CLI of the named platform", githubRemote, "error", "glab was not found: ",
+			func(t *testing.T, _, _ string, in *CIInput) { t.Setenv("PATH", onlyGit(t)); in.Platform = "gitlab" }},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeCLI(t, "gh")
+			root, bare := pushedRepo(t, c.url)
+			in := ciInput()
+
+			if c.prepare != nil {
+				c.prepare(t, root, bare, &in)
+			}
+
+			res := mustCI(t, root, in, testCI())
+			if res.Status != c.status || !strings.HasPrefix(res.Detail, c.detail) || res.Polls != 0 || len(res.Jobs) != 0 {
+				t.Errorf("result = %+v, want %s with %q", res, c.status, c.detail)
+			}
+
+			if calls := f.calls(); calls != nil {
+				t.Errorf("calls = %q, want none", calls)
+			}
+		})
+	}
+}
+
+func TestCIPlatformOfAnotherHost(t *testing.T) {
+	root, _ := pushedRepo(t, "git@git.example.com:owner/repo.git")
+	head := runGit(t, root, "rev-parse", "HEAD")
+	f := newFakeCLI(t, "gh")
+	f.github(head, ghPoll{checks: external("a", "completed", "success")})
+
+	in := ciInput()
+	in.Platform = "github"
+
+	if res := mustCI(t, root, in, testCI()); res.Status != "passed" || res.Platform != "github" || res.Head != head {
+		t.Errorf("result = %+v", res)
+	}
+
+	for _, call := range f.calls() {
+		if !strings.HasPrefix(call, "api --hostname=git.example.com ") {
+			t.Errorf("call = %q, want the host of the remote", call)
+		}
+	}
+}
+
+func TestCIRemoteIsAURL(t *testing.T) {
+	const (
+		sshURL = "ssh://user:secret@github.com/owner/repo.git"
+		webURL = "https://user:secret@github.com/owner/repo.git"
+	)
+
+	cases := []struct {
+		name, value, status, detail string
+		prepare                     func(t *testing.T, root string)
+	}{
+		{"pushed", sshURL, "passed", "", nil},
+		{"insteadOf", webURL, "passed", "", func(t *testing.T, root string) {
+			runGit(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:secret@github.com/owner/")
+		}},
+		{"another commit", sshURL, "blocked", `not pushed: the remote of the branch has another commit on "feature/x"`,
+			func(t *testing.T, root string) { shell(t, root, gitCommit+"--allow-empty -m x") }},
+		{"the remote fails", sshURL, "error", "the remote of the branch cannot be read (git ls-remote: exit 128)",
+			func(t *testing.T, root string) { runGit(t, root, "config", "core.sshCommand", "false") }},
+		{"unknown host", "ssh://user:secret@git.example.com/owner/repo.git", "error",
+			"the host of the remote of the branch is neither github.com nor gitlab.com; name the platform", nil},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, _ := pushedRepo(t, githubRemote)
+			runGit(t, root, "remote", "remove", "origin")
+			runGit(t, root, "config", "branch.feature/x.remote", c.value)
+
+			if c.prepare != nil {
+				c.prepare(t, root)
+			}
+
+			newFakeCLI(t, "gh").github(runGit(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("a", "completed", "success")})
+
+			if res := mustCI(t, root, ciInput(), testCI()); res.Status != c.status || res.Detail != c.detail {
+				t.Errorf("result = %+v, want %s with %q", res, c.status, c.detail)
+			}
+		})
+	}
+}
+
+func TestCIRemoteWithALeadingDash(t *testing.T) {
+	root, _ := pushedRepo(t, githubRemote)
+	marker := filepath.Join(t.TempDir(), "marker")
+	config := readFile(t, root, ".git/config")
+	writeFile(t, root, ".git/config", config+"[branch \"feature/x\"]\n\tremote = \"--upload-pack=touch "+marker+"\"\n")
+
+	if res := mustCI(t, root, ciInput(), testCI()); res.Status != "error" || res.Detail != "the configured remote of the branch cannot be used" || exists(marker) {
+		t.Errorf("result = %+v", res)
+	}
+}
+
+func TestCIPollLoop(t *testing.T) {
+	const (
+		anyPolls = -1
+		noChecks = "no checks seen yet; none needs two answers at least 90 s apart"
+	)
+
+	var (
+		passing = external("a", "completed", "success")
+		failing = external("b", "completed", "failure")
+		waiting = external("c", "in_progress", "")
+		skipped = external("s", "completed", "skipped")
+
+		empty       = ghPoll{}
+		good        = ghPoll{checks: passing}
+		bad         = ghPoll{checks: failing + "," + waiting}
+		running     = ghPoll{checks: waiting}
+		onlySkipped = ghPoll{runs: workflow(9, "completed", "skipped"), checks: skipped}
+		broken      = ghPoll{fail: &fakeAnswer{code: 1, stderr: "boom"}}
+		loggedOut   = ghPoll{fail: &fakeAnswer{code: 4, stderr: "log in"}}
+	)
+
+	cases := []struct {
+		name   string
+		polls  []ghPoll
+		gap    time.Duration
+		wait   int64
+		status string
+		count  int
+		jobs   string
+		detail string
+	}{
+		{"passed", []ghPoll{good}, time.Hour, 60_000, "passed", 1, "a=passed", ""},
+		{"running, then passed", []ghPoll{running, good}, time.Hour, 60_000, "passed", 2, "a=passed", ""},
+		{"failed while others run", []ghPoll{bad}, time.Hour, 60_000, "failed", 1, "b=failed c=running", ""},
+		{"0 polls once", []ghPoll{running}, time.Hour, 0, "running", 1, "c=running", ""},
+		{"the wait ends", []ghPoll{running}, time.Hour, 1000, "running", anyPolls, "c=running", ""},
+
+		{"one empty answer proves nothing", []ghPoll{empty}, 0, 0, "running", 1, "", noChecks},
+		{"two empty answers", []ghPoll{empty}, time.Nanosecond, 60_000, "none", 2, "", "no checks on github.com/owner/repo; required checks were not read"},
+		{"empty answers too close", []ghPoll{empty, empty, good}, time.Hour, 60_000, "passed", 3, "a=passed", ""},
+		{"empty until the end", []ghPoll{empty}, time.Hour, 1500, "running", anyPolls, "", noChecks},
+
+		{"one skipped answer proves nothing", []ghPoll{onlySkipped}, 0, 0, "running", 1, "s=skipped CI=skipped", ""},
+		{"two skipped answers", []ghPoll{onlySkipped}, time.Nanosecond, 60_000, "passed", 2, "s=skipped CI=skipped", ""},
+		{"skipped answers too close", []ghPoll{onlySkipped, onlySkipped, bad}, time.Hour, 60_000, "failed", 3, "b=failed c=running", ""},
+		{"skipped until the end", []ghPoll{onlySkipped}, time.Hour, 1500, "running", anyPolls, "s=skipped CI=skipped", ""},
+		{"the real jobs come second", []ghPoll{onlySkipped, {checks: skipped + "," + failing}}, time.Nanosecond, 60_000, "failed", 2, "s=skipped b=failed", ""},
+		{"a running answer in between", []ghPoll{onlySkipped, running, onlySkipped}, time.Nanosecond, 60_000, "passed", 4, "s=skipped CI=skipped", ""},
+		{"empty before skipped", []ghPoll{empty, onlySkipped}, time.Nanosecond, 60_000, "passed", 3, "s=skipped CI=skipped", ""},
+		{"skipped next to passed", []ghPoll{{checks: skipped + "," + passing}}, time.Hour, 60_000, "passed", 1, "s=skipped a=passed", ""},
+
+		{"a poll fails", []ghPoll{broken, good}, time.Hour, 60_000, "passed", 2, "a=passed", "1 of 2 polls failed, the last with: gh api: exit 1: boom"},
+		{"every poll fails", []ghPoll{broken}, time.Hour, 0, "error", 1, "", "1 of 1 polls failed, the last with: gh api: exit 1: boom"},
+		{"not logged in", []ghPoll{loggedOut}, time.Hour, 60_000, "error", 1, "", "gh is not logged in: gh api: exit 4: log in"},
+		{"HTTP 401", []ghPoll{{fail: &fakeAnswer{code: 1, stderr: "gh: Bad credentials (HTTP 401)"}}}, time.Hour, 60_000, "error", 1, "",
+			"gh is not logged in: gh api: exit 1: gh: Bad credentials (HTTP 401)"},
+		{"logged out after an answer", []ghPoll{running, loggedOut}, time.Hour, 60_000, "error", 2, "c=running", "gh is not logged in: gh api: exit 4: log in"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root, _ := pushedRepo(t, githubRemote)
+			newFakeCLI(t, "gh").github(runGit(t, root, "rev-parse", "HEAD"), c.polls...)
+
+			lim, in := testCI(), ciInput()
+			lim.gap, in.WaitMs = c.gap, &c.wait
+
+			res := mustCI(t, root, in, lim)
+			if res.Status != c.status || jobList(res.Jobs) != c.jobs || res.Detail != c.detail {
+				t.Errorf("status = %q, jobs = %q, detail = %q, want %q, %q, %q", res.Status, jobList(res.Jobs), res.Detail, c.status, c.jobs, c.detail)
+			}
+
+			if c.count != anyPolls && res.Polls != c.count {
+				t.Errorf("polls = %d, want %d", res.Polls, c.count)
+			}
+
+			if c.count == anyPolls && res.WaitedMs < c.wait {
+				t.Errorf("waited %d ms, want at least %d", res.WaitedMs, c.wait)
+			}
+		})
+	}
+}
+
+func TestCIOutput(t *testing.T) {
+	root, _ := pushedRepo(t, githubRemote)
+	head := runGit(t, root, "rev-parse", "HEAD")
+	newFakeCLI(t, "gh").github(head, ghPoll{checks: external("a", "completed", "success") + "," + external("b", "completed", "failure")})
+
+	// The command works from a directory below the root.
+	writeFile(t, root, "sub/n", "n\n")
+
+	res := mustCI(t, filepath.Join(root, "sub"), ciInput(), testCI())
+	res.WaitedMs = 0
+
+	want := `{"status":"failed","head":"` + head + `","platform":"github","url":"","waitedMs":0,"polls":1,` +
+		`"jobs":[{"name":"a","state":"passed"},{"name":"b","state":"failed","reason":"failure"}],"detail":""}` + "\n"
+	if got := encodeCI(t, res); got != want {
+		t.Errorf("output = %s, want %s", got, want)
+	}
+}
+
+func TestCINoCheckout(t *testing.T) {
+	// git stops at this file instead of finding a repository above the temp directory.
+	dir := t.TempDir()
+	writeFile(t, dir, ".git", "gitdir: /missing\n")
+
+	if res, err := callCI(context.Background(), dir, ciInput(), testCI()); err == nil || res != nil {
+		t.Errorf("no checkout: result = %+v, err = %v, want an error", res, err)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+
+	if res, err := callCI(context.Background(), dir, ciInput(), testCI()); err == nil || res != nil {
+		t.Errorf("no git: result = %+v, err = %v, want an error", res, err)
+	}
+}
+
+func TestCIInterrupted(t *testing.T) {
+	root, _ := pushedRepo(t, githubRemote)
+	f := newFakeCLI(t, "gh")
+	f.mode("hang")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pid := filepath.Join(f.dir, "pid")
+
+	go func() {
+		waitForFile(pid)
+		cancel()
+	}()
+
+	if res, err := callCI(ctx, root, ciInput(), testCI()); !errors.Is(err, errInterrupted) || res != nil {
+		t.Errorf("result = %+v, err = %v", res, err)
+	}
+
+	checkGone(t, waitForFile(pid))
+
+	if res, err := callCI(ctx, root, ciInput(), testCI()); !errors.Is(err, errInterrupted) || res != nil {
+		t.Errorf("ended before the start: result = %+v, err = %v", res, err)
+	}
+}
+
+// The limit of the whole call is a failed request, not an interruption.
+func TestCITotalLimit(t *testing.T) {
+	root, _ := pushedRepo(t, githubRemote)
+	newFakeCLI(t, "gh").mode("hang")
+
+	lim, in := testCI(), ciInput()
+	lim.total, in.WaitMs = 2*time.Second, ptr(int64(60_000))
+
+	if res := mustCI(t, root, in, lim); res.Status != "error" || res.Detail == "" {
+		t.Errorf("result = %+v, want an error", res)
+	}
+}
+
+func TestCIUsesTheRealLimits(t *testing.T) {
+	root, _ := pushedRepo(t, githubRemote)
+	in := ciInput()
+	in.Branch = "main"
+
+	if res, err := CI(context.Background(), root, in); err != nil || res.Status != "blocked" {
+		t.Errorf("result = %+v, err = %v", res, err)
+	}
+}
