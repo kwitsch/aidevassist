@@ -2,12 +2,17 @@ package lens
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
@@ -93,5 +98,168 @@ func TestALensOnASecretFileStartsNoBackend(t *testing.T) {
 		if len(search.calls)+len(prov.asked)+len(graph.reqs) != 0 || st.LSP {
 			t.Errorf("%s: %d searches, %d servers, %d traces", l.ID, len(search.calls), len(prov.asked), len(graph.reqs))
 		}
+	}
+}
+
+// leaks reports whether any text of the result holds word.
+func leaks(t *testing.T, res api.LensResult, word string) bool {
+	t.Helper()
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return strings.Contains(string(raw), word)
+}
+
+func TestSecretReferencesTakeNoPlaceOfTheLimit(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+
+	for _, c := range []struct {
+		open, shown int
+		truncated   bool
+	}{{10, 8, true}, {3, 3, false}} {
+		var locs []lsp.Location
+
+		// secrets/ sorts before src/, so a cut before the filter would leave nothing.
+		for i := range 8 {
+			locs = append(locs, lsp.Location{Path: abs(root, fmt.Sprintf("secrets/s%d.ts", i)), Line: i})
+		}
+
+		for i := range c.open {
+			locs = append(locs, lsp.Location{Path: abs(root, fmt.Sprintf("src/f%d.ts", i)), Line: i})
+		}
+
+		got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{locs: locs}}).Run(context.Background(), classParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+
+		if got.Status != api.LensResolved || len(got.Evidence) != c.shown || got.Total != c.open || got.Truncated != c.truncated {
+			t.Errorf("%d open references: %+v", c.open, got)
+		}
+
+		if want := []string{"8 results in C3 files were dropped (pattern secrets)"}; !slices.Equal(got.Gaps, want) || leaks(t, got, "secrets/") {
+			t.Errorf("gaps = %q, want %q and no place in secrets/", got.Gaps, want)
+		}
+	}
+}
+
+func TestSecretFindingsTakeNoPlaceOfTheLimit(t *testing.T) {
+	for _, c := range []struct {
+		open, shown int
+		truncated   bool
+	}{{10, 8, true}, {3, 3, false}} {
+		concept := &fakeConcept{}
+
+		for i := range 8 {
+			concept.found = append(concept.found, Finding{Path: "secrets/s.go", Line: i + 1, Symbol: "hiddenSymbol", Role: "hiddenRole"})
+		}
+
+		for i := range c.open {
+			concept.found = append(concept.found, Finding{Path: "src/f.go", Line: i + 1})
+		}
+
+		env, _, l := conceptEnv(concept)
+
+		got, _ := env.Run(context.Background(), classParams("/r"), l)
+		if got.Status != api.LensResolved || len(got.Evidence) != c.shown || got.Total != c.open || got.Truncated != c.truncated {
+			t.Errorf("%d open findings: %+v", c.open, got)
+		}
+
+		if !slices.Contains(got.Gaps, "8 results in C3 files were dropped (pattern secrets)") || leaks(t, got, "hidden") {
+			t.Errorf("result = %+v, want the gap and no symbol or role", got)
+		}
+	}
+}
+
+func TestOnlySecretResultsAreUnresolvedWithTheReason(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+	want := []string{"1 results in C3 files were dropped (pattern **/*.pem)"}
+
+	concept, _, question := conceptEnv(&fakeConcept{found: []Finding{{Path: "k/a.pem", Line: 1}}})
+
+	for name, c := range map[string]struct {
+		env  *Env
+		lens api.Lens
+	}{
+		"language server": {langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{locs: []lsp.Location{{Path: abs(root, "k/a.pem")}}}}),
+			api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}}},
+		"concept": {concept, question},
+		"graph": {graphEnv(&fakeGraph{res: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "x", "k/a.pem", 1, 1)}}}, nil),
+			api.Lens{ID: "l", Kind: api.KindImpact, Symbol: "run"}},
+	} {
+		got, _ := c.env.Run(context.Background(), classParams(root), c.lens)
+		if got.Status != api.LensUnresolved || got.Total != 0 || len(got.Evidence) != 0 || !slices.Equal(got.Gaps, want) {
+			t.Errorf("%s: %+v, want unresolved with %q", name, got, want)
+		}
+	}
+}
+
+func TestGraphTotalsWithSecretHits(t *testing.T) {
+	root := t.TempDir()
+
+	hits := func(open, secret int) []cbm.Hit {
+		var out []cbm.Hit
+		for i := range open {
+			out = append(out, graphHit(root, fmt.Sprintf("f%d", i), "src/f.go", i+1, 1))
+		}
+
+		for i := range secret {
+			out = append(out, graphHit(root, "hiddenSymbol", "secrets/s.go", i+1, 1))
+		}
+
+		return out
+	}
+
+	dropped := "1 results in C3 files were dropped (pattern secrets)"
+
+	for _, c := range []struct {
+		name  string
+		res   cbm.Result
+		total int
+		gaps  []string
+	}{
+		{"complete", cbm.Result{Total: 3, Hits: hits(2, 1)}, 2, []string{dropped}},
+		{"truncated", cbm.Result{Total: 20, Truncated: true, Hits: hits(7, 1)}, 7,
+			[]string{dropped, "the total is a lower bound: files of graph results beyond the limit were not checked"}},
+		{"truncated without a secret hit", cbm.Result{Total: 20, Truncated: true, Hits: hits(8, 0)}, 20, []string{}},
+	} {
+		got, _ := graphEnv(&fakeGraph{res: c.res}, nil).Run(context.Background(), classParams(root), api.Lens{ID: "i", Kind: api.KindImpact, Symbol: "run"})
+
+		if got.Total != c.total || got.Truncated != c.res.Truncated || (got.Next == "refine") != c.res.Truncated || !slices.Equal(got.Gaps, c.gaps) || leaks(t, got, "hiddenSymbol") {
+			t.Errorf("%s: %+v, want total %d and the gaps %q", c.name, got, c.total, c.gaps)
+		}
+	}
+}
+
+func TestImpactOfADiffLeavesOutSecretFiles(t *testing.T) {
+	before := "package a\n\nfunc %s() {\n}\n"
+	after := "package a\n\nfunc %s() {\n\tx()\n}\n"
+	root := diffRepo(t,
+		map[string]string{"a.go": fmt.Sprintf(before, "One"), "secrets/s.go": fmt.Sprintf(before, "HiddenName")},
+		map[string]string{"a.go": fmt.Sprintf(after, "One"), "secrets/s.go": fmt.Sprintf(after, "HiddenName")})
+
+	g := &fakeGraph{res: cbm.Result{Total: 20, Truncated: true, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1), graphHit(root, "hiddenCaller", "secrets/x.go", 1, 1)}}}
+	p := diffParams(root)
+	p.Classes = dataclass.Rules{C3: []string{"secrets"}}
+
+	got, _ := diffEnv(g, nil, &fakeSearch{}).Run(context.Background(), p, diffLens)
+
+	if !slices.Equal(traced(g), []string{"One"}) || !slices.Equal(described(got.Evidence), []string{"m.go:1 m impact 1 through One"}) || got.Total != 1 || !got.Truncated {
+		t.Errorf("result = %+v, traced %q", got, traced(g))
+	}
+
+	for _, want := range []string{
+		"1 changed file is C3 and was not read (pattern secrets)",
+		"1 results in C3 files were dropped (pattern secrets)",
+		"the total is a lower bound: files of graph results beyond the limit were not checked",
+		"showing 1 of about 1 result",
+	} {
+		if !slices.Contains(got.Gaps, want) {
+			t.Errorf("gaps = %q, want %q", got.Gaps, want)
+		}
+	}
+
+	if leaks(t, got, "HiddenName") || leaks(t, got, "hiddenCaller") || leaks(t, got, "secrets/") {
+		t.Errorf("the result names something of a C3 file: %+v", got)
 	}
 }

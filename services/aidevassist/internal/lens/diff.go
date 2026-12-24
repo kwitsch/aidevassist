@@ -16,6 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -234,6 +235,8 @@ type leftOut struct {
 	example string
 	deleted int
 	outside int
+	// secret are the changed C3 files: they are not read.
+	secret hidden
 	// cause is the first reason why declaration lines replaced a language server.
 	cause error
 }
@@ -290,6 +293,10 @@ func (o *leftOut) gaps(p Params) []string {
 		add(plural(o.deleted, "deleted file: what used it is not traced", "deleted files: what used them is not traced"))
 	}
 
+	if o.secret.n > 0 {
+		add(plural(o.secret.n, "changed file is C3 and was not read", "changed files are C3 and were not read") + " (pattern " + o.secret.pattern + ")")
+	}
+
 	if o.outside > 0 {
 		add(plural(o.outside, "changed place outside any symbol", "changed places outside any symbol"))
 	}
@@ -337,6 +344,8 @@ func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.Chan
 
 	for _, f := range files {
 		switch {
+		case left.secret.drop(p.Classes, f.Path):
+			continue
 		case f.Deleted:
 			left.deleted++
 
@@ -447,6 +456,8 @@ type diffHits struct {
 	// total is the largest total of one trace or search: the results of symbols overlap.
 	total     int
 	truncated bool
+	// lowerBound is true when a truncated trace had hits in C3 files, whose total is not used.
+	lowerBound bool
 	// graphErr stopped the traces with untraced symbols left.
 	graphErr error
 	untraced int
@@ -547,8 +558,13 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		}
 
 		h.graph = append(h.graph, found)
-		h.total = max(h.total, graph.Total)
 		h.truncated = h.truncated || graph.Truncated
+
+		if secret := secretHits(p, graph.Hits); secret.n == 0 {
+			h.total = max(h.total, graph.Total)
+		} else if graph.Truncated {
+			h.lowerBound = true
+		}
 
 		for _, gap := range graph.Gaps {
 			if gap = clip(gap); !slices.Contains(res.Gaps, gap) {
@@ -627,11 +643,16 @@ func (e *Env) finishDiff(ctx context.Context, p Params, l api.Lens, h diffHits, 
 	}
 
 	res.Total = max(res.Total, h.total)
+
+	if h.lowerBound {
+		res.Gaps = append(res.Gaps, lowerBoundGap)
+	}
+
 	res = fit(res, p.TokensPerLens)
 
 	if res.Truncated || h.truncated {
 		res.Truncated, res.Next = true, "refine"
-		res.Gaps = append(res.Gaps, clip(evidenceCut(p.Root, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
+		res.Gaps = append(res.Gaps, clip(evidenceCut(p, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
 	}
 
 	if h.unsearched && len(res.Evidence) == 0 {
@@ -695,9 +716,9 @@ func takeTurns(found []symbolHits) []api.Evidence {
 }
 
 // evidenceCut says how much of the evidence is shown and names the changed symbols that lost every
-// place inside the root. The paths of shown are relative to root, those of found absolute. The
-// numbers come first, so that clipping shortens only the names.
-func evidenceCut(root string, shown []api.Evidence, total int, found []symbolHits) string {
+// place inside the root and outside C3 files. The paths of shown are relative to the root, those of
+// found absolute. The numbers come first, so that clipping shortens only the names.
+func evidenceCut(p Params, shown []api.Evidence, total int, found []symbolHits) string {
 	visible := map[place]bool{}
 	for _, ev := range shown {
 		visible[placeOf(ev)] = true
@@ -709,8 +730,12 @@ func evidenceCut(root string, shown []api.Evidence, total int, found []symbolHit
 		inside, seen := false, false
 
 		for _, ev := range s.Hits {
-			rel, err := filepath.Rel(root, ev.Path)
+			rel, err := filepath.Rel(p.Root, ev.Path)
 			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+
+			if class, _ := p.Classes.Of(rel); class == dataclass.C3 {
 				continue
 			}
 

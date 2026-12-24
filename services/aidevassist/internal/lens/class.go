@@ -2,10 +2,13 @@ package lens
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
@@ -55,4 +58,52 @@ func (e *Env) withoutSecrets(secret []string) *Env {
 	open.Search = openSearch{Searcher: e.Search, secret: secret}
 
 	return &open
+}
+
+// lowerBoundGap says why a truncated graph answer with C3 hits does not report the graph's total.
+const lowerBoundGap = "the total is a lower bound: files of graph results beyond the limit were not checked"
+
+// hidden counts the results of a lens that lie in C3 files.
+type hidden struct {
+	n       int
+	pattern string // of the first one
+}
+
+// drop reports whether rel (relative to the root) is C3, and counts it.
+func (h *hidden) drop(rules dataclass.Rules, rel string) bool {
+	class, pattern := rules.Of(rel)
+	if class != dataclass.C3 {
+		return false
+	}
+
+	if h.n == 0 {
+		h.pattern = pattern
+	}
+
+	h.n++
+
+	return true
+}
+
+// gap returns "<n> results in C3 files were dropped (pattern <pattern>)", "" for none.
+func (h *hidden) gap() string {
+	if h.n == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("%d results in C3 files were dropped (pattern %s)", h.n, h.pattern)
+}
+
+// secretHits counts the graph hits of a trace in C3 files. A hit outside the root is not one of
+// them: finishEvidence drops and counts it.
+func secretHits(p Params, hits []cbm.Hit) hidden {
+	var secret hidden
+
+	for _, hit := range hits {
+		if rel, err := filepath.Rel(p.Root, hit.Path); err == nil && filepath.IsLocal(rel) {
+			secret.drop(p.Classes, rel)
+		}
+	}
+
+	return secret
 }
