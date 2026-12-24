@@ -19,7 +19,7 @@ curl -fsSL https://github.com/kwitsch/aidevassist/releases/latest/download/insta
 
 It needs an installed Claude Code (or `--no-plugin`) and asks before it installs missing tools or the plugin. `aidevassist doctor` checks the result, including whether each language server is already in its cache (`aidevassist lsp warm` fills a cold one).
 
-Linux with systemd only.
+Linux with systemd only. Which endpoints the daemon can use and how to run them: [docs/local-stack.md](docs/local-stack.md).
 
 ### Verify a download
 

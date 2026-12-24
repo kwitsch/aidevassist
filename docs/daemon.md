@@ -193,6 +193,8 @@ echo '{"instructions":"add a test for the payload limit","files":["services/aide
 
 The daemon configuration is `~/.config/aidevassist/config.toml` (`$XDG_CONFIG_HOME` is honored). The schema lives in `internal/config/schema.go`; every key has a class.
 
+[local-stack.md](local-stack.md) shows which endpoint each feature needs and how to run one.
+
 | Class      | Meaning                                                             | In a project file                                   |
 | ---------- | ------------------------------------------------------------------- | --------------------------------------------------- |
 | `strict`   | upstream endpoints, binary paths, limits, egress checks, trust rule | not allowed; the whole project file is rejected     |
