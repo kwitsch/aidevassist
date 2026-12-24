@@ -18,8 +18,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
@@ -106,8 +104,8 @@ func readTree(cfg *config.Config, home string) (data []byte, flat map[string]any
 		return nil, nil, &Error{File: file, Problems: []string{err.Error()}}
 	}
 
-	tree := map[string]any{}
-	if err := toml.Unmarshal(data, &tree); err != nil {
+	tree, err := config.ParseTOML(data)
+	if err != nil {
 		return nil, nil, &Error{File: file, Problems: []string{err.Error()}}
 	}
 
