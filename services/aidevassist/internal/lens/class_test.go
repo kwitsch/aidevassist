@@ -231,6 +231,40 @@ func TestGraphTotalsWithSecretHits(t *testing.T) {
 	}
 }
 
+// The cross-check drops what the language server found in C3 files; the lens still counts it, but
+// not a place that the graph reported too.
+func TestSecretCallersOfTheCrossCheckAreCounted(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "function run() {}\n"})
+	open := graphHit(root, "open", "src/f.ts", 1, 1)
+	secret := graphHit(root, "hiddenSymbol", "secrets/s.ts", 4, 1)
+	deeper := graphHit(root, "hiddenSymbol", "secrets/s.ts", 4, 2)
+	lowerBound := "the total is a lower bound: files of graph results beyond the limit were not checked"
+
+	for _, c := range []struct {
+		name   string
+		graph  cbm.Result
+		status api.LensStatus
+		total  int
+		gaps   []string
+	}{
+		{"no graph hit", cbm.Result{}, api.LensUnresolved, 0, []string{"1 results in C3 files were dropped (pattern secrets)"}},
+		{"open graph hit", cbm.Result{Total: 1, Hits: []cbm.Hit{open}}, api.LensResolved, 1, []string{"1 results in C3 files were dropped (pattern secrets)"}},
+		{"truncated graph", cbm.Result{Total: 20, Truncated: true, Hits: []cbm.Hit{open}}, api.LensResolved, 1, []string{"1 results in C3 files were dropped (pattern secrets)", lowerBound}},
+		{"same place", cbm.Result{Total: 2, Hits: []cbm.Hit{open, secret}}, api.LensResolved, 1, []string{"1 results in C3 files were dropped (pattern secrets)"}},
+		{"same place, deeper hop", cbm.Result{Total: 2, Hits: []cbm.Hit{open, deeper}}, api.LensResolved, 1, []string{"1 results in C3 files were dropped (pattern secrets)"}},
+		{"another place", cbm.Result{Total: 2, Hits: []cbm.Hit{open, graphHit(root, "hiddenOther", "secrets/o.ts", 9, 1)}}, api.LensResolved, 1, []string{"2 results in C3 files were dropped (pattern secrets)"}},
+	} {
+		lang := &fakeLanguage{calls: []lsp.Call{{Name: "hiddenSymbol", Path: abs(root, "secrets/s.ts"), Line: 3}}}
+
+		got, _ := graphEnv(&fakeGraph{res: c.graph}, &fakeProvider{lang: lang}).Run(context.Background(), classParams(root),
+			api.Lens{ID: "c", Kind: api.KindCallers, Query: "q", Symbol: "run", Depth: 2, At: &api.Pos{Path: "a.ts", Line: 1}})
+
+		if !slices.Contains(got.Backends, backendLSP) || got.Status != c.status || got.Total != c.total || len(got.Evidence) != c.total || !slices.Equal(got.Gaps, c.gaps) || leaks(t, got, "hidden") || leaks(t, got, "secrets/") {
+			t.Errorf("%s: %+v, want %s, total %d and the gaps %q", c.name, got, c.status, c.total, c.gaps)
+		}
+	}
+}
+
 func TestImpactOfADiffLeavesOutSecretFiles(t *testing.T) {
 	before := "package a\n\nfunc %s() {\n}\n"
 	after := "package a\n\nfunc %s() {\n\tx()\n}\n"

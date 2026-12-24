@@ -91,6 +91,9 @@ type Params struct {
 	Classes dataclass.Rules
 	// RemoteJudge is true when Judge runs on another machine: hits in C2 files are not sent there.
 	RemoteJudge bool
+
+	// secrets collects the results that finishEvidence drops as C3, with absolute paths; nil: not wanted.
+	secrets *[]api.Evidence
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in
