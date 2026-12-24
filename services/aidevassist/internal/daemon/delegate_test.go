@@ -165,6 +165,7 @@ var (
 	sampleSize   = api.SizeInput{Task: "add a flag", Subsystems: []string{"cli: flags"}}
 	sampleChoice = api.DecideInput{State: "a state", Type: "choice", Instructions: "which?", Options: map[string]string{"a": "first", "b": "second"}}
 	sampleScore  = api.DecideInput{State: "a state", Type: "score", Instructions: "how?", Levels: []string{"lo", "mid", "hi"}}
+	sampleTriage = api.TriageInput{Base: "HEAD", Findings: []api.TriageFinding{{Source: "code-review", File: "a.ts", Line: 1, Title: "unused constant"}}}
 )
 
 func gateWith(text string) api.GateInput {
@@ -305,11 +306,12 @@ func TestDelegateRefusesDecisionChild(t *testing.T) {
 		in := start(t, cfg)
 
 		for path, body := range map[string]any{
-			"/v1/delegate/gate":  childReq(repo, sampleGate),
-			"/v1/delegate/rank":  childReq(repo, sampleRank),
-			"/v1/delegate/judge": childReq(repo, sampleJudge),
-			"/v1/delegate/size":  childReq(repo, sampleSize),
-			"/v1/decide":         childReq(repo, sampleChoice),
+			"/v1/delegate/gate":   childReq(repo, sampleGate),
+			"/v1/delegate/rank":   childReq(repo, sampleRank),
+			"/v1/delegate/judge":  childReq(repo, sampleJudge),
+			"/v1/delegate/size":   childReq(repo, sampleSize),
+			"/v1/delegate/triage": childReq(repo, sampleTriage),
+			"/v1/decide":          childReq(repo, sampleChoice),
 		} {
 			code, e := in.failed(t, path, body)
 			if code != http.StatusForbidden || e.Code != api.CodeScope || !strings.Contains(e.Message, "decision requests from a decision child are refused") {
@@ -354,6 +356,9 @@ func TestDelegateRejectsBadRequests(t *testing.T) {
 		"blank task":               {"/v1/delegate/size", delegateReq(repo, api.SizeInput{Task: " "})},
 		"unknown scale":            {"/v1/delegate/size", delegateReq(repo, api.SizeInput{Task: "t", Scale: "epic"})},
 		"unknown size input field": {"/v1/delegate/size", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"task":"t","instructions":"x"}}`)},
+		"no findings":              {"/v1/delegate/triage", delegateReq(repo, api.TriageInput{Base: "HEAD"})},
+		"bad triage base":          {"/v1/delegate/triage", delegateReq(repo, api.TriageInput{Base: "a..b", Findings: sampleTriage.Findings})},
+		"triage finding with fix":  {"/v1/delegate/triage", []byte(`{"scope":{"projectDir":"` + repo + `"},"input":{"base":"HEAD","findings":[{"source":"s","file":"a.ts","title":"t","fix":"x"}]}}`)},
 	}
 
 	for name, tc := range cases {

@@ -1,8 +1,8 @@
 package api
 
 // DelegateRequest is the body of POST /v1/delegate/gate, /v1/delegate/rank, /v1/delegate/judge,
-// /v1/delegate/size, /v1/delegate/summarize, /v1/delegate/draft, /v1/delegate/run_task and
-// POST /v1/decide.
+// /v1/delegate/size, /v1/delegate/triage, /v1/delegate/summarize, /v1/delegate/draft,
+// /v1/delegate/run_task and POST /v1/decide.
 type DelegateRequest[I any] struct {
 	Scope Scope `json:"scope"`
 	Input I     `json:"input"`
@@ -19,6 +19,14 @@ const (
 const (
 	ScaleTask = "task"
 	ScaleStep = "step"
+)
+
+// Places of a finding of the triage tool against the changes of a branch.
+const (
+	WhereHunk    = "hunk"
+	WhereNear    = "near"
+	WhereFile    = "file"
+	WhereOutside = "outside"
 )
 
 // Limits of the delegate tools and of /v1/decide that do not depend on the configuration.
@@ -44,6 +52,14 @@ const (
 	MaxSubsystemLength = 300
 	// MaxSizeState is how much of the state size builds is kept, in bytes; a longer one is cut in the middle.
 	MaxSizeState = 8000
+	// MaxTriageFindings is the largest number of findings one triage call takes.
+	MaxTriageFindings = 200
+	// MaxTriageSource bounds the source of a finding, in bytes.
+	MaxTriageSource = 64
+	// MaxTriageTitle bounds the title of a finding, in bytes.
+	MaxTriageTitle = 300
+	// MaxTriageDetail bounds the detail of a finding, in bytes.
+	MaxTriageDetail = 4000
 )
 
 // GateInput is the input of the gate tool. Catalog names an entry of the gate catalog and replaces
@@ -134,6 +150,43 @@ type SizeOutput struct {
 	Scale         string             `json:"scale"`
 	Model         string             `json:"model"`
 	Truncated     bool               `json:"truncated"`
+	// Note says once per session that the project file is not trusted and which keys are ignored.
+	Note string `json:"note,omitempty"`
+}
+
+// TriageInput is the input of the triage tool.
+type TriageInput struct {
+	Root     string          `json:"root,omitempty" jsonschema:"Absolute path of the working tree the findings are about. Default: the repository of the session. A subagent in its own worktree must pass that worktree."`
+	Base     string          `json:"base" jsonschema:"A branch, tag or commit such as origin/main. The changes are the commits of HEAD since the merge base with it."`
+	Findings []TriageFinding `json:"findings" jsonschema:"The findings, 1 to 200."`
+}
+
+// TriageFinding is one finding of a code review.
+type TriageFinding struct {
+	Source string `json:"source" jsonschema:"The review that reported it, at most 64 bytes."`
+	File   string `json:"file" jsonschema:"The file, relative to the root."`
+	Line   int    `json:"line,omitempty" jsonschema:"Line at HEAD, counted from 1. Leave it out when the finding names none."`
+	Title  string `json:"title" jsonschema:"One line of at most 300 bytes."`
+	Detail string `json:"detail,omitempty" jsonschema:"At most 4000 bytes."`
+}
+
+// TriageGit is the state of the checkout. Branch is empty on a detached HEAD.
+type TriageGit struct {
+	Clean  bool   `json:"clean"`
+	Branch string `json:"branch"`
+	Head   string `json:"head"`
+}
+
+// TriagedFinding says where the finding at Index of the input lies: one of the Where constants.
+type TriagedFinding struct {
+	Index int    `json:"index"`
+	Where string `json:"where"`
+}
+
+// TriageOutput is the output of the triage tool: every finding of the input, in its order.
+type TriageOutput struct {
+	Git      TriageGit        `json:"git"`
+	Findings []TriagedFinding `json:"findings"`
 	// Note says once per session that the project file is not trusted and which keys are ignored.
 	Note string `json:"note,omitempty"`
 }

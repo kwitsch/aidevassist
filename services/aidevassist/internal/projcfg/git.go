@@ -115,6 +115,23 @@ func (g ExecGit) Changes(ctx context.Context, dir string, exclude []string) (sta
 	return status, diff, err
 }
 
+// TreeState says whether the working tree of dir has no uncommitted and no untracked files, and which
+// branch is checked out: empty on a detached HEAD. The flags override the configuration of the user
+// and the repository, which can hide untracked files and submodules. It takes no lock, so git status
+// does not rewrite the index.
+func (g ExecGit) TreeState(ctx context.Context, dir string) (clean bool, branch string, err error) {
+	status, err := g.runFor(ctx, trackedTimeout, dir, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	if err != nil {
+		return false, "", err
+	}
+
+	if branch, err = g.run(ctx, dir, "branch", "--show-current"); err != nil {
+		return false, "", err
+	}
+
+	return status == "", branch, nil
+}
+
 // Files returns the names git tracks below dir, relative to it, in git's order.
 func (g ExecGit) Files(ctx context.Context, dir string) ([]string, error) {
 	return g.list(ctx, dir, "--cached")

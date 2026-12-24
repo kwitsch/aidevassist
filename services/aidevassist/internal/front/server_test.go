@@ -29,12 +29,13 @@ type fakeDaemon struct {
 	started chan struct{}
 	ctxErr  chan error
 
-	// delegated records the delegate requests in order; gate, rank, judge, size, summarize, draft and run_task answer them.
+	// delegated records the delegate requests in order; gate, rank, judge, size, triage, summarize, draft and run_task answer them.
 	delegated []any
 	gate      *api.GateOutput
 	rank      *api.RankOutput
 	judge     *api.JudgeOutput
 	size      *api.SizeOutput
+	triage    *api.TriageOutput
 	loop      *api.LoopOutput
 	advise    *api.AdviseOutput
 }
@@ -90,6 +91,12 @@ func (f *fakeDaemon) Size(_ context.Context, req api.DelegateRequest[api.SizeInp
 	f.record(req)
 
 	return f.size, f.err
+}
+
+func (f *fakeDaemon) Triage(_ context.Context, req api.DelegateRequest[api.TriageInput]) (*api.TriageOutput, error) {
+	f.record(req)
+
+	return f.triage, f.err
 }
 
 func (f *fakeDaemon) Summarize(_ context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error) {
@@ -205,8 +212,8 @@ func TestToolListing(t *testing.T) {
 
 	slices.Sort(names)
 
-	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,run_task,size,summarize" {
-		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank, run_task, size and summarize", names)
+	if strings.Join(names, ",") != "draft,explore,gate,judge,rank,run_task,size,summarize,triage" {
+		t.Fatalf("tools = %v, want draft, explore, gate, judge, rank, run_task, size, summarize and triage", names)
 	}
 
 	tool := tools[ToolName]
@@ -258,6 +265,22 @@ func TestToolListing(t *testing.T) {
 	for _, v := range []string{api.VerdictAccept, api.VerdictReject, api.VerdictUncertain} {
 		if !strings.Contains(string(gateOut), `"`+v+`"`) {
 			t.Errorf("gate output schema lacks verdict %q: %s", v, gateOut)
+		}
+	}
+
+	triageTool := tools[TriageTool]
+	if triageTool.Annotations == nil || !triageTool.Annotations.ReadOnlyHint || !triageTool.Annotations.IdempotentHint {
+		t.Errorf("triage annotations = %+v, want readOnly and idempotent", triageTool.Annotations)
+	}
+
+	if triageTool.Description != triageDescription || !strings.Contains(triageTool.Description, "no model is asked") {
+		t.Errorf("triage description = %q", triageTool.Description)
+	}
+
+	triageOut, _ := json.Marshal(triageTool.OutputSchema)
+	for _, where := range []string{api.WhereHunk, api.WhereNear, api.WhereFile, api.WhereOutside} {
+		if !strings.Contains(string(triageOut), `"`+where+`"`) {
+			t.Errorf("triage output schema lacks %q: %s", where, triageOut)
 		}
 	}
 
