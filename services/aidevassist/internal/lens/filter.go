@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"runtime/debug"
+	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
@@ -148,9 +150,10 @@ func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResu
 }
 
 // fit cuts the evidence to the token budget. The estimate is a quarter of the JSON bytes, rounded
-// up; at least one item stays so that a tiny budget does not erase a finding.
+// up; at least one item stays so that a tiny budget does not erase a finding. An outline names in More
+// what was cut, and More has a budget of the same size.
 func fit(res api.LensResult, budget int) api.LensResult {
-	if budget <= 0 || len(res.Evidence) <= 1 {
+	if budget <= 0 {
 		return res
 	}
 
@@ -159,6 +162,10 @@ func fit(res api.LensResult, budget int) api.LensResult {
 	for i, ev := range res.Evidence {
 		used += evidenceTokens([]api.Evidence{ev})
 		if used > budget && i > 0 {
+			if res.Kind == api.KindOutline {
+				res.More = strings.TrimSpace(entries(res.Evidence[i:]) + " " + res.More)
+			}
+
 			res.Evidence = res.Evidence[:i]
 			res.Truncated = true
 
@@ -166,11 +173,29 @@ func fit(res api.LensResult, budget int) api.LensResult {
 				res.Next = "refine"
 			}
 
-			return res
+			break
 		}
 	}
 
+	res.More = clipEntries(res.More, 4*budget)
+
 	return res
+}
+
+// moreCut ends a LensResult.More that was cut.
+const moreCut = " …"
+
+// wholeEntries matches up to the last entry that a space follows. Names can hold spaces too, so an
+// entry ends at its line number.
+var wholeEntries = regexp.MustCompile(`(?s)^.*:\d+ `)
+
+// clipEntries cuts a LensResult.More to at most limit bytes, after a whole entry.
+func clipEntries(more string, limit int) string {
+	if len(more) <= limit {
+		return more
+	}
+
+	return strings.TrimSuffix(wholeEntries.FindString(more[:limit-len(moreCut)+1]), " ") + moreCut
 }
 
 func evidenceTokens(evs []api.Evidence) int {

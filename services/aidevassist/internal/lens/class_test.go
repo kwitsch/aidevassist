@@ -143,6 +143,20 @@ func TestSecretReferencesTakeNoPlaceOfTheLimit(t *testing.T) {
 	}
 }
 
+func TestMoreNamesNoDeclarationOfASecretFile(t *testing.T) {
+	var found []api.Evidence
+
+	for i := range 12 {
+		found = append(found, api.Evidence{Path: "/r/secrets/s.ts", Line: i + 1, Symbol: fmt.Sprintf("hidden%d", i)}, api.Evidence{Path: "/r/a.ts", Line: i + 1, Symbol: fmt.Sprintf("open%d", i)})
+	}
+
+	got := finishEvidence(api.LensResult{Kind: api.KindOutline}, classParams("/r"), found, "none", keepOrder)
+
+	if len(got.Evidence) != 8 || got.Total != 12 || got.More != "open8:9 open9:10 open10:11 open11:12" || leaks(t, got, "hidden") {
+		t.Errorf("result = %+v", got)
+	}
+}
+
 func TestSecretFindingsTakeNoPlaceOfTheLimit(t *testing.T) {
 	for _, c := range []struct {
 		open, shown int

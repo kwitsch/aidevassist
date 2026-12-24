@@ -154,6 +154,9 @@ type LensResult struct {
 	Status   LensStatus `json:"status"`
 	Backends []string   `json:"backends"`
 	Evidence []Evidence `json:"evidence"`
+	// More names the declarations of an outline that Evidence does not show: name:line, separated by
+	// spaces. It holds names and lines only, never source text, and ends with " …" when it was cut.
+	More string `json:"more,omitempty" jsonschema:"Further declarations of an outlined file that the evidence does not show, as name:line separated by spaces."`
 	// Total is the number of findings before truncation.
 	Total     int  `json:"total"`
 	Truncated bool `json:"truncated"`

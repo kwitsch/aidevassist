@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -238,21 +239,106 @@ func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *
 
 	var found []api.Evidence
 
+	ranks := map[string]int{}
+
 	for _, s := range syms {
-		found = append(found, api.Evidence{Path: filepath.Join(p.Root, rel), Line: s.Line + 1, EndLine: endLine(lsp.Location{Line: s.Line, EndLine: s.EndLine}), Symbol: s.Name, Role: "symbol", Via: backendLSP})
+		ev := api.Evidence{Path: filepath.Join(p.Root, rel), Line: s.Line + 1, EndLine: endLine(lsp.Location{Line: s.Line, EndLine: s.EndLine}), Symbol: s.Name, Role: "symbol", Via: backendLSP}
+		found = append(found, ev)
+
+		if _, known := ranks[entry(ev)]; !known {
+			ranks[entry(ev)] = symbolRank(s)
+		}
 	}
 
-	return finishEvidence(res, p, found, "no symbols in "+rel, keepOrder)
+	return finishEvidence(res, p, found, "no symbols in "+rel, func(ev api.Evidence) int { return ranks[entry(ev)] })
 }
 
-type option int
+// Ranks of the symbols of an outline: when not all of them fit, a lower rank is shown first.
+const (
+	rankDeclaration = iota // a function or type at the top level
+	rankValue              // a variable or constant at the top level
+	rankMember             // whatever lies inside of another symbol
+)
 
-const keepOrder option = 1
+// LSP symbol kinds of values.
+const (
+	kindProperty   = 7
+	kindField      = 8
+	kindVariable   = 13
+	kindConstant   = 14
+	kindString     = 15
+	kindNumber     = 16
+	kindBoolean    = 17
+	kindArray      = 18
+	kindObject     = 19
+	kindKey        = 20
+	kindNull       = 21
+	kindEnumMember = 22
+)
+
+func symbolRank(s lsp.Symbol) int {
+	if s.Depth > 0 {
+		return rankMember
+	}
+
+	switch s.Kind {
+	case kindProperty, kindField, kindVariable, kindConstant, kindString, kindNumber, kindBoolean,
+		kindArray, kindObject, kindKey, kindNull, kindEnumMember:
+		return rankValue
+	}
+
+	return rankDeclaration
+}
+
+// entry is a declaration in LensResult.More.
+func entry(ev api.Evidence) string { return fmt.Sprintf("%s:%d", ev.Symbol, ev.Line) }
+
+// entries lists the declarations for LensResult.More; one without a name is left out.
+func entries(evs []api.Evidence) string {
+	var out []string
+
+	for _, ev := range evs {
+		if ev.Symbol != "" {
+			out = append(out, entry(ev))
+		}
+	}
+
+	return strings.Join(out, " ")
+}
+
+// ranking keeps evidence in the order it was found. When not all of it fits, a lower rank goes first.
+type ranking func(api.Evidence) int
+
+// keepOrder is the ranking of evidence whose order says what goes first.
+func keepOrder(api.Evidence) int { return 0 }
+
+// cutByRank picks the first limit items by rank and returns them in the order of evs, and the others
+// by rank.
+func cutByRank(evs []api.Evidence, limit int, rank ranking) (shown, rest []api.Evidence) {
+	order := make([]int, len(evs))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int { return rank(evs[a]) - rank(evs[b]) })
+	slices.Sort(order[:limit])
+
+	for i, at := range order {
+		if i < limit {
+			shown = append(shown, evs[at])
+		} else {
+			rest = append(rest, evs[at])
+		}
+	}
+
+	return shown, rest
+}
 
 // finishEvidence makes paths relative, drops what lies outside the root or in a C3 file, orders,
 // removes duplicates, applies the evidence limit and sets the status. C3 results are dropped before
-// anything is counted or cut.
-func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap string, opts ...option) api.LensResult {
+// anything is counted or cut. Without a ranking the evidence is ordered by path and line. An outline
+// names in More what the limit leaves out.
+func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap string, ranks ...ranking) api.LensResult {
 	var (
 		kept    []api.Evidence
 		dropped int
@@ -279,7 +365,10 @@ func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap
 		kept = append(kept, ev)
 	}
 
-	if len(opts) == 0 {
+	rank := ranking(keepOrder)
+	if len(ranks) > 0 {
+		rank = ranks[0]
+	} else {
 		sort.SliceStable(kept, func(i, j int) bool {
 			if kept[i].Path != kept[j].Path {
 				return kept[i].Path < kept[j].Path
@@ -302,8 +391,14 @@ func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap
 	res.Total = len(uniq)
 
 	if len(uniq) > p.EvidenceLimit {
-		uniq = uniq[:p.EvidenceLimit]
+		var rest []api.Evidence
+
+		uniq, rest = cutByRank(uniq, p.EvidenceLimit, rank)
 		res.Truncated, res.Next = true, "refine"
+
+		if res.Kind == api.KindOutline {
+			res.More = entries(rest)
+		}
 	}
 
 	res.Evidence = append(res.Evidence[:0], uniq...)
@@ -406,8 +501,11 @@ func outlinePattern(rel string) string {
 	return declarationPattern
 }
 
-// scanDeclarations answers an outline lens with the declaration lines (headings of a Markdown file) of the file. It lists
-// locations without names; the answer is partial.
+// outlineScan is how many declaration lines an outline without a language server reads.
+const outlineScan = 5000
+
+// scanDeclarations answers an outline lens with the declaration lines (headings of a Markdown file) of the file. The
+// evidence holds locations without names, More names the declarations after the evidence limit; the answer is partial.
 func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res api.LensResult, why string) api.LensResult {
 	rel, ok := anchor.OutlineFile(l)
 	if !ok || !filepath.IsLocal(rel) {
@@ -419,7 +517,7 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 
 	helper := &searchSlot{e: e}
 
-	out, err := helper.Search(ctx, rg.Query{Root: p.Root, Pattern: outlinePattern(rel), Regex: true, Globs: []string{rel}, Limit: p.EvidenceLimit})
+	out, err := helper.Search(ctx, rg.Query{Root: p.Root, Pattern: outlinePattern(rel), Regex: true, Globs: []string{rel}, Limit: outlineScan})
 	if err != nil {
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(why), clip(reason(err, p.Timeout)))
@@ -429,14 +527,18 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 
 	res.Backends = append(res.Backends, backendRG)
 	res.Gaps = append(res.Gaps, clip(why+"; showing declaration lines"))
+	res.Total, res.Truncated = out.Total, out.Truncated
+
+	if len(out.Hits) > p.EvidenceLimit {
+		res.More = entries(scannedNames(p, l, rel, out.Hits[p.EvidenceLimit:]))
+		out.Hits, res.Truncated = out.Hits[:p.EvidenceLimit], true
+	}
 
 	for _, h := range out.Hits {
 		if filepath.IsLocal(h.Path) {
 			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Role: "declaration", Via: backendRG})
 		}
 	}
-
-	res.Total, res.Truncated = out.Total, out.Truncated
 
 	if res.Truncated {
 		res.Next = "refine"
@@ -447,6 +549,43 @@ func (e *Env) scanDeclarations(ctx context.Context, p Params, l api.Lens, res ap
 	}
 
 	return res
+}
+
+// scannedNames reads the names of declaration lines from the file. Lines of other files and lines
+// that declare no name, such as headings and keys, are left out.
+func scannedNames(p Params, l api.Lens, rel string, hits []rg.Hit) []api.Evidence {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".md", ".markdown", ".yml", ".yaml", ".toml":
+		return nil
+	}
+
+	// The file may have become a link to a C3 file since the lens was accepted.
+	if namedSecret(p, l) != "" {
+		return nil
+	}
+
+	lines, err := readLines(p.Root, rel)
+	if err != nil {
+		log.Printf("lens %s: names of the outline: %v", l.ID, err)
+
+		return nil
+	}
+
+	var out []api.Evidence
+
+	patterns := patternsOf(rel)
+
+	for _, h := range hits {
+		if h.Path != filepath.Clean(rel) || h.Line > len(lines) {
+			continue
+		}
+
+		if d, ok := declaration(lines[h.Line-1], patterns); ok {
+			out = append(out, api.Evidence{Line: h.Line, Symbol: d.name})
+		}
+	}
+
+	return out
 }
 
 func shortCause(err error, timeout time.Duration) string {

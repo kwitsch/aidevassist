@@ -3,6 +3,7 @@ package lens
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -194,6 +195,47 @@ func TestTokenBudgetKeepsAtLeastOne(t *testing.T) {
 
 	if len(got.Evidence) != 1 || !got.Truncated {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestTokenBudgetMovesTheNamesOfAnOutlineToMore(t *testing.T) {
+	outline := func(kind api.Kind, more string) api.LensResult {
+		res := api.LensResult{Kind: kind, More: more}
+		for i := range 6 {
+			res.Evidence = append(res.Evidence, api.Evidence{Path: "a.go", Line: i + 1, Symbol: fmt.Sprintf("f%d", i+1), Role: "symbol", Via: "lsp"})
+		}
+
+		return res
+	}
+
+	each := evidenceTokens(outline(api.KindOutline, "").Evidence[:1])
+	long := strings.TrimSpace(strings.Repeat("field:10 ", 200))
+
+	for _, c := range []struct {
+		name         string
+		res          api.LensResult
+		budget, kept int
+		more         string
+	}{
+		{"cut names come first", outline(api.KindOutline, "x:9"), 4 * each, 4, "f5:5 f6:6 x:9"},
+		{"nothing before", outline(api.KindOutline, ""), 4 * each, 4, "f5:5 f6:6"},
+		{"nothing cut", outline(api.KindOutline, "x:9"), 6 * each, 6, "x:9"},
+		{"no budget", outline(api.KindOutline, long), 0, 6, long},
+		{"another kind", outline(api.KindText, ""), 4 * each, 4, ""},
+		// 40 bytes hold four entries of 9 bytes and the mark, not a fifth one.
+		{"a long rest", api.LensResult{Kind: api.KindOutline, More: long}, 10, 0, "field:10 field:10 field:10 field:10 …"},
+		{"exactly at the bound", api.LensResult{Kind: api.KindOutline, More: "abcdefg:1 hijklm:22"}, 5, 0, "abcdefg:1 hijklm:22"},
+		{"a name with a space", api.LensResult{Kind: api.KindOutline, More: "abc:1 it(\"a b c d\") callback:2"}, 5, 0, "abc:1 …"},
+	} {
+		got := fit(c.res, c.budget)
+
+		if len(got.Evidence) != c.kept || got.More != c.more || got.Truncated != (c.kept < len(c.res.Evidence)) {
+			t.Errorf("%s: %d items, more = %q, truncated %v; want %d, %q", c.name, len(got.Evidence), got.More, got.Truncated, c.kept, c.more)
+		}
+
+		if c.budget > 0 && len(got.More) > 4*c.budget {
+			t.Errorf("%s: more has %d bytes, budget %d tokens", c.name, len(got.More), c.budget)
+		}
 	}
 }
 
