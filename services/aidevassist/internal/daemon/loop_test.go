@@ -887,3 +887,31 @@ func TestServeLoopRouteHandsBackWithoutAChild(t *testing.T) {
 		})
 	}
 }
+
+// Private keys are C3 without any configuration, and a file that goes nowhere is no hand-back.
+func TestServeLoopRefusesSecretFiles(t *testing.T) {
+	e := newLoopEnv(t, true)
+
+	if err := os.MkdirAll(filepath.Join(e.repo, "keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(e.repo, "keys", "a.pem"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tool := range []string{"summarize", "draft", "run_task", "run_task"} {
+		code, raw := e.post(t, "/v1/delegate/"+tool, loopBody(e.repo, "explain it", "keys/a.pem"))
+
+		got := decodeErr(t, raw)
+		if want := "loop: invalid request: keys/a.pem is C3 (data_classes.c3 pattern **/*.pem)"; code != http.StatusBadRequest || got.Code != api.CodeBadRequest || got.Message != want {
+			t.Errorf("%s: status %d, error %+v; want 400 %q", tool, code, got, want)
+		}
+	}
+
+	if e.claudeRan() || e.hits.Load() != 0 {
+		t.Errorf("claude ran: %v, %d requests to [llm]", e.claudeRan(), e.hits.Load())
+	}
+
+	e.noOutDir(t)
+}

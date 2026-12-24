@@ -1198,3 +1198,59 @@ func TestLoopRunKeepsTheChildAwayFromSecretFiles(t *testing.T) {
 		t.Errorf("argv = %s", raw)
 	}
 }
+
+func TestLoopRunRefusesSecretFiles(t *testing.T) {
+	for _, backend := range []string{egress.BackendClaudeP, egress.BackendExternal, egress.BackendRoute} {
+		for _, subagent := range []bool{false, true} {
+			f := newFixture(t, answered, backend)
+
+			if err := os.Mkdir(filepath.Join(f.home, "secrets"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTestFile(t, filepath.Join(f.home, "secrets", "b.txt"), "x\n", 0o600)
+
+			if err := os.Symlink("secrets/b.txt", filepath.Join(f.home, "link.txt")); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, name := range []string{"secrets/b.txt", "link.txt"} {
+				res, err := f.l.Run(context.Background(), f.classified(backend, nil, []string{"secrets"}), Request{Prompt: "x", Files: []string{"a.go", name}, Subagent: subagent})
+
+				want := "loop: invalid request: " + name + " is C3 (data_classes.c3 pattern secrets)"
+				if res != nil || !errors.Is(err, ErrInvalidRequest) || err.Error() != want {
+					t.Errorf("%s, subagent %v: Run = %+v, %v; want %q", backend, subagent, res, err, want)
+				}
+			}
+
+			f.untouched(t)
+		}
+	}
+}
+
+func TestLoopRunHandsConfidentialFilesBackWithExternal(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendExternal)
+
+	res, err := f.l.Run(context.Background(), f.classified(egress.BackendExternal, []string{"*.go"}, nil), summarizeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "a.go is C2 (data_classes.c2 pattern *.go)", Check: "class"})
+
+	if _, _, hits := f.llm.last(); hits != 0 || f.claudeRan(t) {
+		t.Errorf("%d requests to llm.url, claude ran: %v", hits, f.claudeRan(t))
+	}
+
+	if lines := auditLines(t, f.audit); len(lines) != 1 || lines[0]["verdict"] != "blocked" || lines[0]["check"] != "class" {
+		t.Errorf("audit = %v, want one line blocked by class", lines)
+	}
+}
+
+func TestLoopRunGivesConfidentialFilesToClaude(t *testing.T) {
+	f := newFixture(t, answered, egress.BackendClaudeP)
+
+	if res, err := f.l.Run(context.Background(), f.classified(egress.BackendClaudeP, []string{"*.go"}, nil), summarizeReq); err != nil || res.Text != "a summary" {
+		t.Errorf("Run = %+v, %v; want the answer of claude", res, err)
+	}
+}
