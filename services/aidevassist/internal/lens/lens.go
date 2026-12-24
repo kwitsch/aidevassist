@@ -89,6 +89,8 @@ type Params struct {
 	DecideChild bool
 	// Classes are the data classes of the call.
 	Classes dataclass.Rules
+	// RemoteJudge is true when Judge runs on another machine: hits in C2 files are not sent there.
+	RemoteJudge bool
 }
 
 // Run answers one valid lens. It returns the result and the time spent waiting for a slot in

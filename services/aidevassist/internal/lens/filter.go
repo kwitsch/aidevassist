@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 // Judge scores how relevant each item is for a task and query, in [0,1], in the order given. The
@@ -69,10 +70,28 @@ func item(ev api.Evidence) string {
 	return s
 }
 
+// filter drops the hits the judge finds irrelevant and gives the others their score. Hits in C2 files
+// are not sent to a remote judge: they stay in their place without a score.
 func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) api.LensResult {
-	items := make([]string, len(res.Evidence))
+	var (
+		items []string
+		sent  []int // the index in the evidence of every item
+	)
+
 	for i, ev := range res.Evidence {
-		items[i] = item(ev)
+		if class, _ := p.Classes.Of(ev.Path); p.RemoteJudge && class >= dataclass.C2 {
+			continue
+		}
+
+		items, sent = append(items, item(ev)), append(sent, i)
+	}
+
+	if held := len(res.Evidence) - len(items); held > 0 {
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%d hits not filtered: C2 files are not sent to a remote decide.url", held))
+	}
+
+	if len(items) == 0 {
+		return res
 	}
 
 	scores, hits, err := e.Judge.Score(ctx, p.Task, l.Query, items)
@@ -89,14 +108,22 @@ func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		return res
 	}
 
+	score := make(map[int]float64, len(sent))
+	for i, at := range sent {
+		score[at] = scores[i]
+	}
+
 	kept := make([]api.Evidence, 0, len(res.Evidence))
 
 	for i, ev := range res.Evidence {
-		if scores[i] <= p.Reject {
-			continue
+		if s, judged := score[i]; judged {
+			if s <= p.Reject {
+				continue
+			}
+
+			ev.P = s
 		}
 
-		ev.P = scores[i]
 		kept = append(kept, ev)
 	}
 
