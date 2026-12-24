@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // testCI returns short limits with a gap no test reaches.
@@ -692,7 +693,7 @@ const githubRemote = "git@github.com:owner/repo.git"
 // developer are out of reach: a GIT_SSH_COMMAND of the session would win over core.sshCommand.
 func pushedRepo(t *testing.T, url string) (root, bare string) {
 	t.Helper()
-	isolateGit(t)
+	gittest.Isolate(t)
 
 	root = newRepo(t, map[string]string{"a": "a\n"})
 	bare = filepath.Join(t.TempDir(), "remote.git")
@@ -706,7 +707,7 @@ func pushedRepo(t *testing.T, url string) (root, bare string) {
 		{"config", "ssh.variant", "simple"},
 		{"config", "core.sshCommand", ssh},
 	} {
-		runGit(t, root, args...)
+		gittest.Run(t, root, args...)
 	}
 
 	return root, bare
@@ -819,13 +820,13 @@ func TestCIBlockedAndErrors(t *testing.T) {
 		{"a tag is no branch", githubRemote, "blocked", `the branch "v1" does not exist here`,
 			func(t *testing.T, root, _ string, in *CIInput) {
 				t.Helper()
-				runGit(t, root, "tag", "v1")
+				gittest.Run(t, root, "tag", "v1")
 				in.Branch = "v1"
 			}},
 		{"no remote", githubRemote, "blocked", `not pushed: there is no remote "origin"`,
 			func(t *testing.T, root, _ string, _ *CIInput) {
 				t.Helper()
-				runGit(t, root, "remote", "remove", "origin")
+				gittest.Run(t, root, "remote", "remove", "origin")
 			}},
 		{"not pushed", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "main"`,
 			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "main" }},
@@ -838,12 +839,12 @@ func TestCIBlockedAndErrors(t *testing.T) {
 			func(t *testing.T, root, bare string, _ *CIInput) {
 				t.Helper()
 
-				runGit(t, root, "push", "-q", bare, ":feature/x", "HEAD:refs/heads/y/refs/heads/feature/x")
+				gittest.Run(t, root, "push", "-q", bare, ":feature/x", "HEAD:refs/heads/y/refs/heads/feature/x")
 			}},
 		{"the remote fails", githubRemote, "error", `the remote "origin" cannot be read (git ls-remote: exit 128)`,
 			func(t *testing.T, root, _ string, _ *CIInput) {
 				t.Helper()
-				runGit(t, root, "config", "core.sshCommand", "false")
+				gittest.Run(t, root, "config", "core.sshCommand", "false")
 			}},
 		{"unknown host", "git@git.example.com:owner/repo.git", "error", `the host of the remote "origin" is neither github.com nor gitlab.com; name the platform`, nil},
 		{"no repository", "git@github.com:repo.git", "error", `the URL of the remote "origin" names no repository`, nil},
@@ -882,7 +883,7 @@ func TestCIBlockedAndErrors(t *testing.T) {
 
 func TestCIPlatformOfAnotherHost(t *testing.T) {
 	root, _ := pushedRepo(t, "git@git.example.com:owner/repo.git")
-	head := runGit(t, root, "rev-parse", "HEAD")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
 	f := newFakeCLI(t, "gh")
 	f.github(head, ghPoll{checks: external("a", "completed", "success")})
 
@@ -914,12 +915,15 @@ func TestCIRemoteIsAURL(t *testing.T) {
 		{"insteadOf", webURL, "passed", "", func(t *testing.T, root string) {
 			t.Helper()
 
-			runGit(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:secret@github.com/owner/")
+			gittest.Run(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:secret@github.com/owner/")
 		}},
 		{"another commit", sshURL, "blocked", `not pushed: the remote of the branch has another commit on "feature/x"`,
 			func(t *testing.T, root string) { t.Helper(); shell(t, root, gitCommit+"--allow-empty -m x") }},
 		{"the remote fails", sshURL, "error", "the remote of the branch cannot be read (git ls-remote: exit 128)",
-			func(t *testing.T, root string) { t.Helper(); runGit(t, root, "config", "core.sshCommand", "false") }},
+			func(t *testing.T, root string) {
+				t.Helper()
+				gittest.Run(t, root, "config", "core.sshCommand", "false")
+			}},
 		{"unknown host", "ssh://user:secret@git.example.com/owner/repo.git", "error",
 			"the host of the remote of the branch is neither github.com nor gitlab.com; name the platform", nil},
 	}
@@ -927,14 +931,14 @@ func TestCIRemoteIsAURL(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			root, _ := pushedRepo(t, githubRemote)
-			runGit(t, root, "remote", "remove", "origin")
-			runGit(t, root, "config", "branch.feature/x.remote", c.value)
+			gittest.Run(t, root, "remote", "remove", "origin")
+			gittest.Run(t, root, "config", "branch.feature/x.remote", c.value)
 
 			if c.prepare != nil {
 				c.prepare(t, root)
 			}
 
-			newFakeCLI(t, "gh").github(runGit(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("a", "completed", "success")})
+			newFakeCLI(t, "gh").github(gittest.Run(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("a", "completed", "success")})
 
 			if res := mustCI(t, root, ciInput(), testCI()); res.Status != c.status || res.Detail != c.detail {
 				t.Errorf("result = %+v, want %s with %q", res, c.status, c.detail)
@@ -1016,7 +1020,7 @@ func TestCIPollLoop(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			root, _ := pushedRepo(t, githubRemote)
-			newFakeCLI(t, "gh").github(runGit(t, root, "rev-parse", "HEAD"), c.polls...)
+			newFakeCLI(t, "gh").github(gittest.Run(t, root, "rev-parse", "HEAD"), c.polls...)
 
 			lim, in := testCI(), ciInput()
 			lim.gap, in.WaitMs = c.gap, &c.wait
@@ -1039,7 +1043,7 @@ func TestCIPollLoop(t *testing.T) {
 
 func TestCIOutput(t *testing.T) {
 	root, _ := pushedRepo(t, githubRemote)
-	head := runGit(t, root, "rev-parse", "HEAD")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
 	newFakeCLI(t, "gh").github(head, ghPoll{checks: external("a", "completed", "success") + "," + external("b", "completed", "failure")})
 
 	// The command works from a directory below the root.
@@ -1149,7 +1153,7 @@ func failedJob(t *testing.T) (f *fakeCLI, root, head string) {
 	t.Helper()
 
 	root, _ = pushedRepo(t, githubRemote)
-	head = runGit(t, root, "rev-parse", "HEAD")
+	head = gittest.Run(t, root, "rev-parse", "HEAD")
 	f = newFakeCLI(t, "gh")
 	f.github(head, ghPoll{
 		runs:   workflow(7, "in_progress", ""),
@@ -1235,7 +1239,7 @@ func TestCIFinishGitLab(t *testing.T) {
 	const base = "projects/group%2Fsub%2Frepo/"
 
 	root, _ := pushedRepo(t, "git@gitlab.com:group/sub/repo.git")
-	head := runGit(t, root, "rev-parse", "HEAD")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
 	f := newFakeCLI(t, "glab")
 	f.answer(base+"pipelines?sha="+head+"&per_page=100", fakeAnswer{stdout: `[{"id":1,"sha":"` + head + `","ref":"feature/x","status":"failed"}]`})
 	f.answer(base+"pipelines/1/jobs?per_page=100", fakeAnswer{stdout: `[{"id":11,"name":"test","status":"failed","failure_reason":"script_failure"}]`})
@@ -1338,7 +1342,7 @@ func TestCIWithoutClassify(t *testing.T) {
 func TestCILoginErrorSkipsTheFinish(t *testing.T) {
 	root, _ := pushedRepo(t, githubRemote)
 	f := newFakeCLI(t, "gh")
-	f.github(runGit(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("c", "in_progress", "")}, ghPoll{fail: &fakeAnswer{code: 4, stderr: "log in"}})
+	f.github(gittest.Run(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("c", "in_progress", "")}, ghPoll{fail: &fakeAnswer{code: 4, stderr: "log in"}})
 
 	in := ciInput()
 	in.WaitMs, in.Classify = new(int64(60_000)), new(true)

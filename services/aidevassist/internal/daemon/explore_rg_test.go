@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 func exploreOK(t *testing.T, in *instance, req api.ExploreRequest) api.ExploreOutput {
@@ -28,7 +29,7 @@ func TestExploreSymbolAndTextLensesAnswerFromRg(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "b.ts"), "import { a } from './a';\nconst unrelated = a + 1;\nconst alpha = 2;\n")
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	out := exploreOK(t, in, request(repo, "",
 		api.Lens{ID: "sym", Kind: api.KindSymbol, Query: "uses of a", Symbol: "a"},
@@ -80,7 +81,7 @@ func TestExploreEvidenceLimitFromProjectFileAndConfig(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "many.txt"), strings.Repeat("needle\n", 20))
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	if l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]; len(l.Evidence) != 8 || l.Total != 20 || !l.Truncated || l.Next != "refine" {
 		t.Errorf("default limit: evidence %d total %d truncated %v next %q; want 8, 20, true, refine", len(l.Evidence), l.Total, l.Truncated, l.Next)

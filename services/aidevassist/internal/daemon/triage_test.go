@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -165,13 +166,12 @@ func branchWithChange(t *testing.T) string {
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "a.ts"), numbered(20, 0))
 	writeFile(t, filepath.Join(repo, "b.ts"), "export const b = 1;\n")
-	git(t, repo, "add", ".")
-	git(t, repo, "commit", "-q", "-m", "base")
-	git(t, repo, "branch", "base")
+	gittest.CommitAll(t, repo, "base")
+	gittest.Run(t, repo, "branch", "base")
 
-	git(t, repo, "checkout", "-q", "-b", "feature")
+	gittest.Run(t, repo, "checkout", "-q", "-b", "feature")
 	writeFile(t, filepath.Join(repo, "a.ts"), numbered(20, 5))
-	git(t, repo, "commit", "-q", "-a", "-m", "change")
+	gittest.Run(t, repo, "commit", "-q", "-a", "-m", "change")
 
 	return repo
 }
@@ -185,7 +185,7 @@ func TestTriageThroughTheDaemon(t *testing.T) {
 
 	in := start(t, d1Config(url))
 	repo := branchWithChange(t)
-	head := git(t, repo, "rev-parse", "HEAD")
+	head := gittest.Run(t, repo, "rev-parse", "HEAD")
 
 	findings := []api.TriageFinding{
 		finding("b.ts", 1), finding("a.ts", 8), finding("a.ts", 5), finding("a.ts", 9), finding("a.ts", 0),
@@ -264,12 +264,11 @@ func TestTriageFindsAFileNamedThroughASymlink(t *testing.T) {
 	}
 
 	writeFile(t, filepath.Join(repo, "gone", "old.ts"), "export const old = 1;\n")
-	git(t, repo, "add", ".")
-	git(t, repo, "commit", "-q", "-m", "add gone")
-	git(t, repo, "branch", "-f", "base")
-	git(t, repo, "rm", "-q", "-r", "gone")
+	gittest.CommitAll(t, repo, "add gone")
+	gittest.Run(t, repo, "branch", "-f", "base")
+	gittest.Run(t, repo, "rm", "-q", "-r", "gone")
 	writeFile(t, filepath.Join(repo, "a.ts"), numbered(20, 5)+"added\n")
-	git(t, repo, "commit", "-q", "-a", "-m", "remove gone")
+	gittest.Run(t, repo, "commit", "-q", "-a", "-m", "remove gone")
 
 	link, elsewhere := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "elsewhere")
 	if err := errors.Join(os.Symlink(repo, link), os.Symlink(t.TempDir(), elsewhere)); err != nil {
@@ -337,16 +336,16 @@ func TestTriageRoot(t *testing.T) {
 	repo, foreign := branchWithChange(t), repoWithCommit(t)
 
 	linked := filepath.Join(t.TempDir(), "linked")
-	git(t, repo, "worktree", "add", "-q", "-b", "other", linked)
+	gittest.Run(t, repo, "worktree", "add", "-q", "-b", "other", linked)
 	writeFile(t, filepath.Join(linked, "b.ts"), "export const b = 3;\n")
-	git(t, linked, "commit", "-q", "-a", "-m", "other change")
+	gittest.Run(t, linked, "commit", "-q", "-a", "-m", "other change")
 
 	// A linked worktree answers for its own branch.
 	var out api.TriageOutput
 
 	input := api.TriageInput{Root: linked, Base: "feature", Findings: []api.TriageFinding{finding("b.ts", 1), finding("a.ts", 5)}}
 	if code := in.post(t, triagePath, delegateReq(repo, input), &out); code != http.StatusOK ||
-		out.Git != (api.TriageGit{Clean: true, Branch: "other", Head: git(t, linked, "rev-parse", "HEAD")}) ||
+		out.Git != (api.TriageGit{Clean: true, Branch: "other", Head: gittest.Run(t, linked, "rev-parse", "HEAD")}) ||
 		len(out.Findings) != 2 || out.Findings[0].Where != api.WhereHunk || out.Findings[1].Where != api.WhereOutside {
 		t.Errorf("linked worktree: %d %+v", code, out)
 	}
@@ -388,11 +387,11 @@ func TestTriageBaseWithoutChangesToCompareIsABadRequest(t *testing.T) {
 
 	ask(repo, "nope", `base names no commit: "nope"`)
 
-	git(t, repo, "checkout", "-q", "--orphan", "unrelated")
+	gittest.Run(t, repo, "checkout", "-q", "--orphan", "unrelated")
 	ask(repo, "feature", `base and HEAD have no common history: "feature"`)
 
 	writeFile(t, filepath.Join(repo, "a.ts"), "unrelated\n")
-	git(t, repo, "commit", "-q", "-a", "-m", "unrelated")
+	gittest.Run(t, repo, "commit", "-q", "-a", "-m", "unrelated")
 	ask(repo, "feature", `base and HEAD have no common history: "feature"`)
 }
 

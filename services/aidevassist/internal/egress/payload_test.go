@@ -7,38 +7,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
-
-func gitIn(t *testing.T, dir string, args ...string) {
-	t.Helper()
-
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-}
-
-// newRepo returns the resolved path of a new, empty repository.
-func newRepo(t *testing.T) string {
-	t.Helper()
-
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	gitIn(t, dir, "init", "-q")
-
-	return dir
-}
 
 // put writes name below dir, creating parent directories.
 func put(t *testing.T, dir, name, content string) {
@@ -52,13 +29,6 @@ func put(t *testing.T, dir, name, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func commitAll(t *testing.T, dir string) {
-	t.Helper()
-
-	gitIn(t, dir, "add", "-A")
-	gitIn(t, dir, "commit", "-q", "-m", "c")
 }
 
 func mustSymlink(t *testing.T, target, link string) {
@@ -94,10 +64,10 @@ func TestGateCheckPathsRejectsNonLocalAndUncleanPaths(t *testing.T) {
 }
 
 func TestGateCheckTracked(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "a.go", "package a\n")
 	put(t, home, "sub/x.go", "package sub\n")
-	commitAll(t, home)
+	gittest.CommitAll(t, home, "c")
 	put(t, home, "u.go", "package a\n")
 	put(t, home, "v.go", "package a\n")
 
@@ -121,7 +91,7 @@ func TestGateCheckTracked(t *testing.T) {
 }
 
 func TestGateReadFilesReturnsTheExactBytes(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "a.go", "package a\n")
 	put(t, home, "sub/b.txt", "hello\n")
 
@@ -146,7 +116,7 @@ func TestGateReadFilesReturnsTheExactBytes(t *testing.T) {
 func linkFixture(t *testing.T) (home string, paths []string) {
 	t.Helper()
 
-	home = newRepo(t)
+	home = gittest.Repo(t)
 	outside := t.TempDir()
 
 	put(t, outside, "outside.txt", "outside content\n")
@@ -169,7 +139,7 @@ func TestGateReadFilesRefusesWhatIsNotARegularFileInsideTheRepository(t *testing
 }
 
 func TestGateReadFilesRefusesAFifoWithoutBlocking(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 
 	if err := syscall.Mkfifo(filepath.Join(home, "pipe"), 0o600); err != nil {
 		t.Fatal(err)
@@ -191,7 +161,7 @@ func TestGateReadFilesRefusesAFifoWithoutBlocking(t *testing.T) {
 }
 
 func TestGateReadFilesNeverTruncates(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "big.txt", string(bytes.Repeat([]byte("x"), maxPayload-100)))
 
 	files, total, b := readFiles(home, []string{"big.txt"}, 100)
@@ -210,7 +180,7 @@ func TestGateReadFilesNeverTruncates(t *testing.T) {
 // The state after a parent directory was swapped for a symlink past the EvalSymlinks precheck:
 // the directory sub of the repository points to a directory outside it that holds secret.
 func TestOpenConfinedRefusesAParentSymlinkThatLeavesTheRoot(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	outside := t.TempDir()
 	put(t, outside, "secret", "outside\n")
 	mustSymlink(t, outside, filepath.Join(home, "sub"))
@@ -242,7 +212,7 @@ func TestOpenConfinedRefusesAParentSymlinkThatLeavesTheRoot(t *testing.T) {
 }
 
 func TestOpenConfinedRefusesAFinalSymlink(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "a.txt", "inside\n")
 	mustSymlink(t, "a.txt", filepath.Join(home, "link"))
 
@@ -291,7 +261,7 @@ func errText(err error) string {
 }
 
 func TestCheckPayloadLimitsPromptPlusFiles(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "big.txt", strings.Repeat("x", maxPayload-100))
 	put(t, home, "small.txt", strings.Repeat("y", 10))
 
@@ -338,7 +308,7 @@ func TestCheckPayloadRefusesWhatIsNotARegularFileInsideTheRepository(t *testing.
 }
 
 func TestCheckPayloadRefusesAFifoWithoutBlocking(t *testing.T) {
-	home := newRepo(t)
+	home := gittest.Repo(t)
 
 	if err := syscall.Mkfifo(filepath.Join(home, "pipe"), 0o600); err != nil {
 		t.Fatal(err)
@@ -363,7 +333,7 @@ func TestCheckPayloadRefusesAnUnreadableFile(t *testing.T) {
 		t.Skip("root reads a file without read permission")
 	}
 
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "locked.txt", "x\n")
 
 	if err := os.Chmod(filepath.Join(home, "locked.txt"), 0); err != nil {

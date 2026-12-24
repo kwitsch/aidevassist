@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -414,24 +414,14 @@ func TestChangedSymbolsNamesFilesItHadNoTimeFor(t *testing.T) {
 	}
 }
 
-func gitRun(t *testing.T, dir string, args ...string) {
-	t.Helper()
-
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
 // diffRepo commits before, tags the commit "base" and writes after into the working tree.
 func diffRepo(t *testing.T, before, after map[string]string) string {
 	t.Helper()
 
 	root := tsRepo(t, before)
-	gitRun(t, root, "init", "-q")
-	gitRun(t, root, "add", "-A")
-	gitRun(t, root, "commit", "-q", "-m", "base")
-	gitRun(t, root, "tag", "base")
+	gittest.Run(t, root, "init", "-q")
+	gittest.CommitAll(t, root, "base")
+	gittest.Run(t, root, "tag", "base")
 
 	for name, content := range after {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
@@ -567,7 +557,7 @@ func TestImpactOfADiffWithoutSymbols(t *testing.T) {
 
 func TestImpactOfADiffNamesMovedFiles(t *testing.T) {
 	root := diffRepo(t, map[string]string{"a.go": "package a\n"}, nil)
-	gitRun(t, root, "mv", "a.go", "b.go")
+	gittest.Run(t, root, "mv", "a.go", "b.go")
 
 	got, _ := diffEnv(&fakeGraph{}, nil, &fakeSearch{}).Run(context.Background(), diffParams(root), diffLens)
 
@@ -591,8 +581,8 @@ func TestImpactOfADiffNamesTheContainerOfAMethod(t *testing.T) {
 func TestImpactOfADiffNamesTheProblemWithTheBase(t *testing.T) {
 	long := strings.Repeat("x", 200)
 	root := diffRepo(t, map[string]string{"a.go": "package a\n"}, nil)
-	gitRun(t, root, "tag", long)
-	gitRun(t, root, "checkout", "-q", "--orphan", "other")
+	gittest.Run(t, root, "tag", long)
+	gittest.Run(t, root, "checkout", "-q", "--orphan", "other")
 
 	l := diffLens
 

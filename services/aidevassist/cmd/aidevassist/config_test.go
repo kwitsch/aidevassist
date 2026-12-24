@@ -6,13 +6,13 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // home points the configuration and state directories of the commands at a temporary directory.
@@ -50,10 +50,7 @@ func mustRun(t *testing.T, args ...string) string {
 func gitRepo(t *testing.T, projectFile string) string {
 	t.Helper()
 
-	dir := t.TempDir()
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	dir := gittest.Repo(t)
 
 	if projectFile != "" {
 		if err := os.WriteFile(filepath.Join(dir, ".aidevassist.toml"), []byte(projectFile), 0o600); err != nil {

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 func TestVerifyInputCheck(t *testing.T) {
@@ -378,7 +380,7 @@ func TestVerifyGreen(t *testing.T) {
 	checkClean(t, root)
 
 	out := filepath.Join(root, ".git", "aidevassist", "out")
-	if res.Mode != "baseline" || res.Root != root || res.Head != runGit(t, root, "rev-parse", "HEAD") || res.Base != "" || res.Coverage != nil ||
+	if res.Mode != "baseline" || res.Root != root || res.Head != gittest.Run(t, root, "rev-parse", "HEAD") || res.Base != "" || res.Coverage != nil ||
 		res.Result != filepath.Join(out, "verify-"+outName("main", "l")+".json") || res.Evidence != filepath.Join(out, "verify-"+outName("main", "l")+".txt") {
 		t.Errorf("result = %+v", res)
 	}
@@ -478,12 +480,12 @@ func TestVerifyBlocked(t *testing.T) {
 		{"no bash", "bash was not found", true, func(t *testing.T, _ string, _ *VerifyInput) { t.Helper(); t.Setenv("PATH", onlyGit(t)) }},
 		{"no commit", "no commit", true, func(t *testing.T, root string, _ *VerifyInput) {
 			t.Helper()
-			runGit(t, root, "update-ref", "-d", "HEAD")
+			gittest.Run(t, root, "update-ref", "-d", "HEAD")
 		}},
 		{"another branch", `"main"`, true, func(_ *testing.T, _ string, in *VerifyInput) { in.Branch = "other" }},
 		{"detached HEAD", "no branch", true, func(t *testing.T, root string, _ *VerifyInput) {
 			t.Helper()
-			runGit(t, root, "switch", "-q", "--detach")
+			gittest.Run(t, root, "switch", "-q", "--detach")
 		}},
 		{"modified file", `"a"`, true, func(t *testing.T, root string, _ *VerifyInput) { t.Helper(); writeFile(t, root, "a", "x\n") }},
 		{"new file", `"n"`, true, func(t *testing.T, root string, _ *VerifyInput) { t.Helper(); writeFile(t, root, "n", "x\n") }},
@@ -494,18 +496,18 @@ func TestVerifyBlocked(t *testing.T) {
 		{"short base", "full commit id", true, func(t *testing.T, root string, in *VerifyInput) {
 			t.Helper()
 
-			in.Base = new(runGit(t, root, "rev-parse", "--short", "HEAD"))
+			in.Base = new(gittest.Run(t, root, "rev-parse", "--short", "HEAD"))
 		}},
 		{"missing base", "is no commit", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = new(strings.Repeat("1", 40)) }},
 		{"base is a tree", "is no commit", true, func(t *testing.T, root string, in *VerifyInput) {
 			t.Helper()
 
-			in.Base = new(runGit(t, root, "rev-parse", "HEAD^{tree}"))
+			in.Base = new(gittest.Run(t, root, "rev-parse", "HEAD^{tree}"))
 		}},
 		{"base is no ancestor", "no ancestor", true, func(t *testing.T, root string, in *VerifyInput) {
 			t.Helper()
 
-			in.Base = new(runGit(t, root, "commit-tree", "HEAD^{tree}", "-m", "x"))
+			in.Base = new(gittest.Run(t, root, "commit-tree", "HEAD^{tree}", "-m", "x"))
 		}},
 	}
 
@@ -596,6 +598,8 @@ func TestVerifyCleansTheTree(t *testing.T) {
 }
 
 func TestVerifyMovedHead(t *testing.T) {
+	gittest.Isolate(t) // the command commits, with the environment of the session
+
 	root := newRepo(t, map[string]string{"a": "a\n"})
 	res := mustVerify(t, root, baselineInput(tools(nil, gitCommit+"--allow-empty -m x; echo y >> a", "true", "", "")))
 
@@ -605,7 +609,7 @@ func TestVerifyMovedHead(t *testing.T) {
 		t.Errorf("failures = %+v", res.Failures)
 	}
 
-	if readFile(t, root, "a") != "a\ny\n" || res.Head == runGit(t, root, "rev-parse", "HEAD") {
+	if readFile(t, root, "a") != "a\ny\n" || res.Head == gittest.Run(t, root, "rev-parse", "HEAD") {
 		t.Error("the tree and the commit must stay as the command left them")
 	}
 }
@@ -639,7 +643,7 @@ func TestVerifyOutInTheCheckout(t *testing.T) {
 func TestVerifyFileNames(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n"})
 	linked := filepath.Join(t.TempDir(), "linked")
-	runGit(t, root, "worktree", "add", "-q", "-b", "feature/x", linked)
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", "feature/x", linked)
 
 	in := baselineInput(tools(nil, "echo n > n", "", "", ""))
 	in.Branch = "feature/x"
@@ -662,7 +666,7 @@ func TestVerifyFileNames(t *testing.T) {
 	first := mustVerify(t, linked, in)
 
 	other := filepath.Join(t.TempDir(), "other")
-	runGit(t, root, "worktree", "add", "-q", "-b", "feature_x", other)
+	gittest.Run(t, root, "worktree", "add", "-q", "-b", "feature_x", other)
 
 	in.Branch = "feature_x"
 	second := mustVerify(t, other, in)
@@ -746,7 +750,7 @@ func TestVerifyInterrupted(t *testing.T) {
 
 func TestVerifyDryRun(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n"})
-	base := runGit(t, root, "rev-parse", "HEAD")
+	base := gittest.Run(t, root, "rev-parse", "HEAD")
 	shell(t, root, "echo b > b; git add b; "+gitCommit+"-m b")
 
 	marker := filepath.Join(t.TempDir(), "marker")
@@ -770,7 +774,7 @@ func TestVerifyDryRun(t *testing.T) {
 
 func TestVerifyFormat(t *testing.T) {
 	root := newRepo(t, map[string]string{"a": "a\n", "gone": "g\n"})
-	base := runGit(t, root, "rev-parse", "HEAD")
+	base := gittest.Run(t, root, "rev-parse", "HEAD")
 	shell(t, root, "echo > 'b c'; echo > \"q'q\"; echo > ./-dash; echo > $'n\\nl'; rm gone; git add -A; "+gitCommit+"-m x")
 
 	log := filepath.Join(t.TempDir(), "log")
@@ -796,7 +800,7 @@ func TestVerifyFormat(t *testing.T) {
 	res = mustVerifyWith(t, root, finalInput(tools(nil, "", "", "test <files> != 'b c'", ""), base), lim)
 	checkSummary(t, res, "red setup=skipped test=skipped lint=skipped format=pass format=fail format=pass format=pass coverage=skipped")
 
-	head := runGit(t, root, "rev-parse", "HEAD")
+	head := gittest.Run(t, root, "rev-parse", "HEAD")
 	res = mustVerify(t, root, finalInput(tools(nil, "", "", "false", ""), head))
 	checkSummary(t, res, "green setup=skipped test=skipped lint=skipped format=skipped coverage=skipped")
 }
@@ -811,10 +815,9 @@ func TestVerifyFormatNeverRunsAFileName(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := newRepo(t, map[string]string{"a": "a\n"})
-			base := runGit(t, root, "rev-parse", "HEAD")
+			base := gittest.Run(t, root, "rev-parse", "HEAD")
 			writeFile(t, root, c.file, "x\n")
-			runGit(t, root, "add", "-A")
-			runGit(t, root, "commit", "-q", "-m", "x")
+			gittest.CommitAll(t, root, "x")
 
 			res := mustVerify(t, root, finalInput(tools(nil, "", "", c.format, ""), base))
 			if res.Status != "blocked" || !strings.Contains(res.Detail, "inside quotes or after a backslash") {
@@ -855,7 +858,7 @@ func TestVerifyTwiceWithANewDirectory(t *testing.T) {
 
 func TestVerifyCoverage(t *testing.T) {
 	root := newRepo(t, map[string]string{"a.ts": "1\n"})
-	base := runGit(t, root, "rev-parse", "HEAD")
+	base := gittest.Run(t, root, "rev-parse", "HEAD")
 	shell(t, root, "printf '1\\n2\\n3\\n' > a.ts; echo > b.md; git add -A; "+gitCommit+"-m x")
 
 	// The report is a new file git does not ignore, so it is read before the tree is cleaned.
