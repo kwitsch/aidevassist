@@ -47,6 +47,7 @@ Commands:
   flow plan_load                          parse and check a plan file named by the JSON input from stdin (no daemon)
   flow verify                             run the check commands of a plan on the checked-out branch, JSON input from stdin (no daemon)
   flow ci                                 wait for the CI of a pushed branch and report failed jobs, JSON input from stdin (asks the daemon for causes)
+  flow merge                              merge the task branches of a wave into the checked-out branch, JSON input from stdin (no daemon)
   doctor [--socket <path>] [--json]        check binaries, socket, daemon and the CBM contract
   hook advise                             add the session reference to an advise call (PreToolUse hook of the plugin)
   lsp warm                                fetch and build the language servers in the npx and Go caches the daemon uses

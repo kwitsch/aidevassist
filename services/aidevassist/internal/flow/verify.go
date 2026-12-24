@@ -502,11 +502,7 @@ func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem stri
 	}
 
 	if branch != r.in.Branch {
-		if branch == "" {
-			return fmt.Sprintf("no branch is checked out, want %q", r.in.Branch), nil
-		}
-
-		return fmt.Sprintf("the branch %q is checked out, not %q", branch, r.in.Branch), nil
+		return wrongBranch(branch, r.in.Branch), nil
 	}
 
 	r.tree.branch = branch
@@ -517,7 +513,7 @@ func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem stri
 	}
 
 	if len(changes) > 0 {
-		return fmt.Sprintf("the tree is not clean: %d entries, the first is %q", len(changes), changes[0].path), nil
+		return notClean(changes), nil
 	}
 
 	tc, problem := resolveToolchain(r.in)
@@ -539,6 +535,20 @@ func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem stri
 	r.steps = planSteps(tc, final, r.result.Changed, r.lim.command)
 
 	return "", nil
+}
+
+// wrongBranch is the problem of a checkout that has branch, empty for none, checked out instead of want.
+func wrongBranch(branch, want string) string {
+	if branch == "" {
+		return fmt.Sprintf("no branch is checked out, want %q", want)
+	}
+
+	return fmt.Sprintf("the branch %q is checked out, not %q", branch, want)
+}
+
+// notClean is the problem of a tree with changes; changes is not empty.
+func notClean(changes []change) string {
+	return fmt.Sprintf("the tree is not clean: %d entries, the first is %q", len(changes), changes[0].path)
 }
 
 func (r *run) checkBase(ctx context.Context, base string) (problem string, err error) {

@@ -47,6 +47,8 @@ func TestExitCodes(t *testing.T) {
 		{"flow verify extra arg", []string{"flow", "verify", "extra"}, exitUsage, "usage: aidevassist flow plan_load|verify"},
 		{"flow names ci", []string{"flow"}, exitUsage, "plan_load|verify|ci"},
 		{"flow ci extra arg", []string{"flow", "ci", "extra"}, exitUsage, "usage: aidevassist flow plan_load|verify|ci"},
+		{"flow names merge", []string{"flow"}, exitUsage, "plan_load|verify|ci|merge"},
+		{"flow merge extra arg", []string{"flow", "merge", "extra"}, exitUsage, "usage: aidevassist flow plan_load|verify|ci|merge"},
 	}
 
 	for _, c := range cases {

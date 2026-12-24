@@ -77,6 +77,12 @@ echo '{"plan":"/abs/path/plan-x.md","branch":"feature/x","label":"baseline"}' | 
 echo '{"branch":"feature/x"}' | aidevassist flow ci
 ```
 
+`aidevassist flow merge` is the fourth session command. It merges the approved task branches of a wave, in the given order, into the branch that is checked out in the working directory, removes each merged worktree and its branch, and prints `merged`, `conflict`, `failed` or `blocked` with the outcome of each entry. It checks everything before the first merge, stops at the first conflict or failure and takes that merge back; it resolves nothing, never pushes and never contacts the daemon. The hooks of the repository run during a merge, with the git identity of the session. Nothing is forced: a worktree with uncommitted files stays and is named in `cleanup`. Do not edit the checkout during the call, see [specs/merge.md](specs/merge.md).
+
+```bash
+echo '{"target":"feature/x","entries":[{"id":1,"branch":"worktree-a","worktree":"/abs/a"}]}' | aidevassist flow merge
+```
+
 The daemon decides what a session may look at, in this order:
 
 1. The project file of the session's repository is merged. A rejected file ends the call with `config`.

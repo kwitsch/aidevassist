@@ -20,7 +20,8 @@ import (
 
 const (
 	gitTimeout = 2 * time.Minute
-	// restoreTimeout is far longer: a slow smudge filter or a large checkout must not be cut off.
+	// restoreTimeout is far longer, for calls that write or remove many files or run hooks: a slow smudge
+	// filter, a large checkout or a hook that runs tests must not be cut off.
 	restoreTimeout = 30 * time.Minute
 	// gitStopDelay is what git has to remove its lock files after SIGTERM.
 	gitStopDelay  = 10 * time.Second
@@ -32,16 +33,33 @@ const (
 // git runs one git command in root; args[0] is the subcommand. The error wraps the
 // *exec.ExitError.
 func git(ctx context.Context, root, stdin string, args ...string) (string, error) {
+	return gitWithout(ctx, root, stdin, "", args...)
+}
+
+// gitWithout is git with the configuration key cleared, whatever a configuration file or the session
+// sets it to. An empty key clears nothing. Unlike "-c", the environment takes a key that holds "=".
+func gitWithout(ctx context.Context, root, stdin, key string, args ...string) (string, error) {
 	timeout := gitTimeout
-	if args[0] == "restore" {
+
+	switch args[0] {
+	case "restore", "merge", "worktree":
 		timeout = restoreTimeout
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	global := []string{"-C", root, "--no-optional-locks", "-c", "core.hooksPath=/dev/null"}
+	global := []string{"-C", root, "--no-optional-locks"}
+	// Only a merge runs the hooks of the repository, as when an agent merges; taking it back does not.
+	if args[0] != "merge" || slices.Contains(args, "--abort") {
+		global = append(global, "-c", "core.hooksPath=/dev/null")
+	}
+
 	env := gitEnv()
+	// The hooks of a merge read text in the locale of the session.
+	if args[0] == "merge" && !slices.Contains(args, "--abort") {
+		env = hookEnv()
+	}
 
 	// restore is the only subcommand that takes a list of paths; check-ignore refuses the option.
 	if args[0] == "restore" {
@@ -60,6 +78,12 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 		env = slices.Concat(env, loginEnv(), configEnv(), networkEnv())
 	case "config", "remote": // they read the remote, which the session's configuration can rewrite
 		env = append(env, configEnv()...)
+	case "merge": // the only subcommand that commits
+		env = slices.Concat(env, configEnv(), identityEnv())
+	}
+
+	if key != "" {
+		env = clearConfig(env, key)
 	}
 
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
@@ -91,12 +115,42 @@ func git(ctx context.Context, root, stdin string, args ...string) (string, error
 	return stdout.String(), nil
 }
 
-// gitEnv is the environment of the session without the variables that redirect git or change how it
-// reads paths.
-func gitEnv() []string {
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+// clearConfig adds an empty value for key after the entries env already passes to git, so that it wins.
+// git reads GIT_CONFIG_PARAMETERS, which "git -c" sets, after those of GIT_CONFIG_COUNT, so an env that
+// holds it gets the empty value there too.
+func clearConfig(env []string, key string) []string {
+	count, parameters, set := 0, "", false
 
-	return append(env, "LC_ALL=C")
+	for _, v := range env {
+		if value, ok := strings.CutPrefix(v, "GIT_CONFIG_COUNT="); ok {
+			count, _ = strconv.Atoi(value) // git reads an empty count as none
+		}
+
+		if value, ok := strings.CutPrefix(v, "GIT_CONFIG_PARAMETERS="); ok {
+			parameters, set = value, true
+		}
+	}
+
+	if set {
+		// git's own quoting: a quote or "!" ends the quoted string and follows escaped.
+		quoted := strings.NewReplacer("'", `'\''`, "!", `'\!'`).Replace(key)
+		env = append(env, "GIT_CONFIG_PARAMETERS="+strings.TrimPrefix(parameters+" '"+quoted+"'=''", " "))
+	}
+
+	n := strconv.Itoa(count)
+
+	return append(env, "GIT_CONFIG_KEY_"+n+"="+key, "GIT_CONFIG_VALUE_"+n+"=", "GIT_CONFIG_COUNT="+strconv.Itoa(count+1))
+}
+
+// gitEnv is hookEnv with untranslated messages.
+func gitEnv() []string {
+	return append(hookEnv(), "LC_ALL=C")
+}
+
+// hookEnv is the environment of the session without the variables that redirect git or change how it
+// reads paths.
+func hookEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
 }
 
 // loginEnv puts back how the session logs in to a remote. git itself does not prompt; ssh still can,
@@ -130,6 +184,13 @@ func configEnv() []string {
 func networkEnv() []string {
 	return sessionEnv(func(name string) bool {
 		return strings.HasPrefix(name, "GIT_SSL_") || strings.HasPrefix(name, "GIT_PROXY_")
+	})
+}
+
+// identityEnv puts back who the session commits as.
+func identityEnv() []string {
+	return sessionEnv(func(name string) bool {
+		return strings.HasPrefix(name, "GIT_AUTHOR_") || strings.HasPrefix(name, "GIT_COMMITTER_")
 	})
 }
 
@@ -208,6 +269,58 @@ func currentBranch(ctx context.Context, root string) (string, error) {
 	out, err := git(ctx, root, "", "branch", "--show-current")
 
 	return strings.TrimSuffix(out, "\n"), err
+}
+
+// localBranches maps the name of each local branch to the shortest name git resolves to it. The two
+// differ when a tag or another ref has the same name.
+func localBranches(ctx context.Context, root string) (map[string]string, error) {
+	out, err := git(ctx, root, "", "for-each-ref", "--format=%(refname) %(refname:short)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+
+	branches := map[string]string{}
+
+	for line := range strings.SplitSeq(out, "\n") {
+		if ref, short, ok := strings.Cut(line, " "); ok {
+			branches[strings.TrimPrefix(ref, "refs/heads/")] = short
+		}
+	}
+
+	return branches, nil
+}
+
+// worktrees maps the resolved path of each worktree to its checked-out branch, empty for a detached one.
+func worktrees(ctx context.Context, root string) (map[string]string, error) {
+	out, err := git(ctx, root, "", "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		trees = map[string]string{}
+		path  string
+	)
+
+	for _, line := range splitNul(out) {
+		if value, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = resolvePath(value)
+			trees[path] = ""
+		} else if value, ok := strings.CutPrefix(line, "branch refs/heads/"); ok {
+			trees[path] = value
+		}
+	}
+
+	return trees, nil
+}
+
+// resolvePath is path without symbolic links, or the cleaned path when it cannot be resolved.
+func resolvePath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+
+	return filepath.Clean(path)
 }
 
 // ignored reports whether git ignores the absolute path below root. A path that names a directory

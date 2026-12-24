@@ -159,7 +159,7 @@ func TestFlowReportsBrokenStreams(t *testing.T) {
 func TestHelpNamesFlow(t *testing.T) {
 	_, stdout, _ := exec1(t, "help")
 
-	for _, name := range []string{"flow plan_load", "flow verify", "flow ci"} {
+	for _, name := range []string{"flow plan_load", "flow verify", "flow ci", "flow merge"} {
 		if !strings.Contains(stdout, name) {
 			t.Errorf("help = %q, want it to name %q", stdout, name)
 		}
@@ -361,15 +361,9 @@ func putOnPath(t *testing.T, name, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// ciCheckout makes the working directory a checkout whose branch main is pushed to a remote with a
-// GitHub URL, and puts a gh on PATH that knows one failed job. ssh is a script that serves a local
-// bare repository: neither git nor gh talks to a host, whatever the developer has configured.
-func ciCheckout(t *testing.T) string {
+// isolateGit keeps the settings and the git variables of the developer out of a test.
+func isolateGit(t *testing.T) {
 	t.Helper()
-
-	root := verifyRepo(t)
-	t.Setenv("CLAUDE_PROJECT_DIR", root)
-	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
@@ -385,6 +379,18 @@ func ciCheckout(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+}
+
+// ciCheckout makes the working directory a checkout whose branch main is pushed to a remote with a
+// GitHub URL, and puts a gh on PATH that knows one failed job. ssh is a script that serves a local
+// bare repository: neither git nor gh talks to a host, whatever the developer has configured.
+func ciCheckout(t *testing.T) string {
+	t.Helper()
+
+	root := verifyRepo(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", root)
+	t.Setenv("AIDEVASSIST_DECIDE_CHILD", "")
+	isolateGit(t)
 
 	dir := t.TempDir()
 	bare, ssh := filepath.Join(dir, "remote.git"), filepath.Join(dir, "ssh")
@@ -588,5 +594,197 @@ func TestFlowCISignal(t *testing.T) {
 	code, stdout, stderr := exec1(t, "flow", "ci")
 	if code != exitFailure || stdout != "" || stderr != "aidevassist flow ci: interrupted\n" {
 		t.Errorf("exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+// gitHere runs git in the working directory.
+func gitHere(t *testing.T, args ...string) string {
+	t.Helper()
+
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+
+	return strings.TrimSpace(string(out))
+}
+
+// mergeCheckout makes the working directory a checkout of main with two task branches in worktrees of
+// their own: clean merges, clash conflicts in a.txt.
+func mergeCheckout(t *testing.T) (root, clean, clash string) {
+	t.Helper()
+	isolateGit(t)
+
+	root = verifyRepo(t)
+	gitHere(t, "config", "user.name", "t")
+	gitHere(t, "config", "user.email", "t@example.com")
+	gitHere(t, "config", "commit.gpgsign", "false")
+
+	add := func(branch, file string) string {
+		path := filepath.Join(t.TempDir(), "wt")
+		gitHere(t, "worktree", "add", "-q", "-b", branch, path)
+
+		if err := os.WriteFile(filepath.Join(path, file), []byte(branch+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		gitHere(t, "-C", path, "add", "-A")
+		gitHere(t, "-C", path, "commit", "-q", "-m", branch)
+
+		return path
+	}
+
+	clean, clash = add("clean", "b.txt"), add("clash", "a.txt")
+
+	if err := os.WriteFile("a.txt", []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gitHere(t, "commit", "-q", "-a", "-m", "main")
+
+	return root, clean, clash
+}
+
+// mergeInput returns the input for one entry.
+func mergeInput(target, branch, worktree string) string {
+	return fmt.Sprintf(`{"target":%q,"entries":[{"id":1,"branch":%q,"worktree":%q}]}`, target, branch, worktree)
+}
+
+func TestFlowMerge(t *testing.T) {
+	_, clean, clash := mergeCheckout(t)
+	valid := mergeInput("main", "clean", clean)
+
+	// The valid call comes last: the calls before it must leave the checkout as it is.
+	cases := []struct {
+		name, input string
+		code        int
+		want        string // status for exit 0, else a part of stderr
+	}{
+		{"empty object", `{}`, exitUsage, "aidevassist flow merge: target is required\n"},
+		{"null", `null`, exitUsage, "target is required"},
+		{"no JSON", ``, exitUsage, "not valid JSON"},
+		{"unknown field", `{"target":"main","force":true}`, exitUsage, "force"},
+		{"duplicate id", `{"target":"main","entries":[{"id":1,"branch":"a"},{"id":1,"branch":"b"}]}`, exitUsage, "entries[1].id"},
+		{"trailing data", valid + `{}`, exitUsage, "after the JSON object"},
+		{"too much input", valid + strings.Repeat(" ", maxCLIInput), exitUsage, "larger than 1 MiB"},
+
+		{"blocked", mergeInput("other", "clean", clean), 0, "blocked"},
+		{"conflict", mergeInput("main", "clash", clash), 0, "conflict"},
+		{"merged", valid, 0, "merged"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withStdin(t, c.input)
+
+			code, stdout, stderr := exec1(t, "flow", "merge")
+			if code != c.code {
+				t.Fatalf("exit code = %d, want %d, stderr = %q", code, c.code, stderr)
+			}
+
+			if c.code != 0 {
+				if stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow merge: ") || !strings.Contains(stderr, c.want) {
+					t.Errorf("stdout = %q, stderr = %q, want only a message with %q", stdout, stderr, c.want)
+				}
+
+				return
+			}
+
+			var out struct{ Status string }
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil || out.Status != c.want || stderr != "" {
+				t.Errorf("stdout = %s, stderr = %q, err = %v, want status %q", stdout, stderr, err, c.want)
+			}
+
+			if strings.Count(stdout, "\n") != 1 {
+				t.Errorf("stdout = %q, want one line", stdout)
+			}
+
+			if got := gitHere(t, "status", "--porcelain"); got != "" {
+				t.Errorf("status = %q, want a clean tree", got)
+			}
+		})
+	}
+
+	if got := gitHere(t, "branch", "--format=%(refname:short)"); got != "clash\nmain" {
+		t.Errorf("branches = %q, want the merged one gone", got)
+	}
+
+	if got := gitHere(t, "worktree", "list"); strings.Contains(got, clean) || !strings.Contains(got, clash) {
+		t.Errorf("worktrees = %q, want only the merged one gone", got)
+	}
+}
+
+func TestFlowMergeWithoutAResult(t *testing.T) {
+	_, clean, _ := mergeCheckout(t)
+	input := mergeInput("main", "clean", clean)
+
+	var stdout, stderr bytes.Buffer
+
+	broken := iotest.ErrReader(errors.New("stdin was read"))
+	if code := runFlow([]string{"merge", "extra"}, broken, &stdout, &stderr); code != exitUsage || strings.Contains(stderr.String(), "stdin was read") {
+		t.Errorf("a usage error must not read stdin: exit code = %d, stderr = %q", code, stderr.String())
+	}
+
+	stderr.Reset()
+
+	if code := runFlow([]string{"merge"}, strings.NewReader(input), brokenWriter{}, &stderr); code != exitFailure || !strings.Contains(stderr.String(), "pipe closed") {
+		t.Errorf("broken stdout: exit code = %d, stderr = %q", code, stderr.String())
+	}
+
+	if got := gitHere(t, "log", "-1", "--format=%s"); !strings.HasPrefix(got, "Merge branch 'clean'") {
+		t.Errorf("last commit = %q, want the merge to stay", got)
+	}
+
+	// git stops at this file instead of finding a repository above the temp directory.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(dir)
+	withStdin(t, input)
+
+	if code, stdout, stderr := exec1(t, "flow", "merge"); code != exitFailure || stdout != "" || !strings.HasPrefix(stderr, "aidevassist flow merge: not a git repository") {
+		t.Errorf("no checkout: exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestFlowMergeSignal(t *testing.T) {
+	root, clean, _ := mergeCheckout(t)
+	marker := filepath.Join(t.TempDir(), "marker")
+	hook := filepath.Join(root, ".git", "hooks", "pre-merge-commit")
+
+	if err := os.MkdirAll(filepath.Dir(hook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho > '"+marker+"'\nsleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The marker exists only while the hook runs, when the signal is already handled.
+	go func() {
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(marker); err == nil {
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM) // the exit code below shows a failure
+
+				return
+			}
+		}
+	}()
+
+	withStdin(t, mergeInput("main", "clean", clean))
+
+	code, stdout, stderr := exec1(t, "flow", "merge")
+	if code != exitFailure || stdout != "" || stderr != "aidevassist flow merge: interrupted\n" {
+		t.Errorf("exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	if got := gitHere(t, "status", "--porcelain"); got != "" {
+		t.Errorf("status = %q, want a clean tree", got)
+	}
+
+	if got := gitHere(t, "log", "-1", "--format=%s"); got != "main" {
+		t.Errorf("last commit = %q, want no merge", got)
 	}
 }
