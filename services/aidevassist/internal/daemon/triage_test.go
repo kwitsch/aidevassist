@@ -105,6 +105,8 @@ func TestCheckTriage(t *testing.T) {
 		{"source too long", first(func(f *api.TriageFinding) { f.Source = long(65) }), "findings[0].source"},
 		{"blank source", first(func(f *api.TriageFinding) { f.Source = " " }), "findings[0].source"},
 		{"blank file", first(func(f *api.TriageFinding) { f.File = " " }), "findings[0].file"},
+		{"longest file", first(func(f *api.TriageFinding) { f.File = strings.Repeat("a", api.MaxTriageFile) }), ""},
+		{"file too long", first(func(f *api.TriageFinding) { f.File = strings.Repeat("a", api.MaxTriageFile+1) }), "findings[0].file must have at most 4096 bytes"},
 		{"no line", first(func(f *api.TriageFinding) { f.Line = 0 }), ""},
 		{"negative line", first(func(f *api.TriageFinding) { f.Line = -1 }), "findings[0].line"},
 		{"longest title", first(func(f *api.TriageFinding) { f.Title = long(300) }), ""},
@@ -292,6 +294,40 @@ func TestTriageFindsAFileNamedThroughASymlink(t *testing.T) {
 			if got.Where != places[i] {
 				t.Errorf("project %s: %s = %s, want %s", project, findings[i].File, got.Where, places[i])
 			}
+		}
+	}
+}
+
+// A path with thousands of directories that do not exist is answered at once: the directory that
+// exists is found without building the rest of the path again for each step.
+func TestResolveDirOfADeepMissingPath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	deep := strings.Repeat("/x", 2000) + "/a.go"
+
+	for file, want := range map[string]string{
+		link + "/a.go":        dir + "/a.go",
+		link + deep:           dir + deep,
+		"/nonexistent" + deep: "/nonexistent" + deep,
+		link + "/sub/../a.go": dir + "/a.go",
+		"relative/a.go":       "relative/a.go",
+	} {
+		start := time.Now()
+
+		if got := resolveDir(file); got != want {
+			t.Errorf("resolveDir(%.40q...) = %.60q, want %.60q", file, got, want)
+		}
+
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("resolveDir(%.40q...) took %s", file, took)
 		}
 	}
 }

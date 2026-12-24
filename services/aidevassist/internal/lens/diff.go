@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
@@ -419,14 +420,27 @@ func (e *Env) mapperOf(ctx context.Context, p Params, langs *languages, rel stri
 	return declarationMapper(rel, lines), cause, nil
 }
 
-// readLines reads a file of the repository. A link that replaced it since it was checked is followed
-// inside root only.
+// readLines reads a regular file of the repository. A link that replaced it since it was checked is
+// followed inside root only. Anything else than a regular file is refused: opening a named pipe
+// would wait for a writer forever, so the open does not block and the handle says what it is.
 func readLines(root, rel string) ([]string, error) {
-	f, err := os.OpenInRoot(root, rel)
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }() // only a handle on the directory; nothing was written
+
+	f, err := dir.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, maxScanned+1))
 	if err != nil {

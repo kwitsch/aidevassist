@@ -86,7 +86,7 @@ echo '{"target":"feature/x","entries":[{"id":1,"branch":"worktree-a","worktree":
 
 The daemon decides what a session may look at, in this order:
 
-1. The project file of the session's repository is merged. A rejected file ends the call with `config`. The message names the file and the number of problems and points to `aidevassist config show --project .`, which lists them; it never holds a key or a value of the file, because a cloned repository chooses them and the wrapper hands the message to the model.
+1. The project file of the session's repository is merged. A rejected file ends the call with `config`. The message names the file and the number of problems and asks for the user to look at it with `aidevassist config show --project .`, which lists them; it never holds a key or a value of the file, because a cloned repository chooses them and the wrapper hands the message to the model.
 2. The root is checked. Without `root` it is the repository of the project directory. Another root must be the top level of a working tree and either belong to the same repository (same git common directory, so worktrees are in scope) or lie below one of the session's extra directories. Anything else ends the call with `scope`.
 3. The call is checked: a task and at most `explore.max_lenses` lenses. Without lenses the daemon plans them from the task (`explore.plan.mode`: `claude_p`, `local` or `off`, see [explore.md](explore.md)).
 4. Each lens is checked on its own. An invalid lens (unknown kind, missing query, a path that leaves the root) gets the status `error`; the other lenses of the call are not affected.

@@ -10,11 +10,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
@@ -103,7 +105,7 @@ func (r *Resolver) Resolve(ctx context.Context, root string, l api.Lens) (Anchor
 func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 	path := filepath.Join(root, at.Path)
 
-	text, err := os.ReadFile(path)
+	text, err := readRegular(path)
 	if err != nil {
 		return Anchor{}, fmt.Errorf("at.path %s cannot be read", at.Path)
 	}
@@ -295,6 +297,24 @@ func declaration(name string) *regexp.Regexp {
 		`|^\s*` + n + `\s*[:=]\s*(async\s*)?(\(|function\b|\w+\s*=>)`)
 }
 
+// readRegular reads a regular file. Opening a named pipe would wait for a writer forever, so the
+// open does not block and anything that is no regular file is refused.
+func readRegular(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+
+	return io.ReadAll(f)
+}
+
 // source hands out lines of the files below root. It reads each file once: a symbol often has
 // several hits in one file.
 type source struct {
@@ -306,7 +326,7 @@ type source struct {
 func (s *source) line(rel string, n int) string {
 	lines, read := s.files[rel]
 	if !read {
-		if text, err := os.ReadFile(filepath.Join(s.root, rel)); err == nil {
+		if text, err := readRegular(filepath.Join(s.root, rel)); err == nil {
 			lines = strings.Split(string(text), "\n")
 		}
 

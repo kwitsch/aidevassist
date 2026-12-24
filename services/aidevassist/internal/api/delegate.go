@@ -57,6 +57,8 @@ const (
 	MaxTriageFindings = 200
 	// MaxTriageSource bounds the source of a finding, in bytes.
 	MaxTriageSource = 64
+	// MaxTriageFile bounds the file of a finding, in bytes: the longest path Linux takes.
+	MaxTriageFile = 4096
 	// MaxTriageTitle bounds the title of a finding, in bytes.
 	MaxTriageTitle = 300
 	// MaxTriageDetail bounds the detail of a finding, in bytes.

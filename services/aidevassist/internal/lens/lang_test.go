@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -381,6 +382,31 @@ func TestOutlineFallbackWithoutEvidence(t *testing.T) {
 		if got.Status != api.LensError || len(got.Evidence) != 0 || len(got.Backends) != 0 || len(got.Gaps) != 2 || got.Gaps[1] != problem {
 			t.Errorf("%s: %+v", file, got)
 		}
+	}
+}
+
+// Opening a named pipe waits for a writer that never comes; the outline refuses it instead.
+func TestOutlineOfANamedPipeIsRefusedAtOnce(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.md": "# h\n"})
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := langEnv(&fakeSearch{}, &fakeProvider{err: errors.New("down")})
+	done := make(chan api.LensResult, 1)
+
+	go func() {
+		got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "pipe.md", Line: 1}})
+		done <- got
+	}()
+
+	select {
+	case got := <-done:
+		if got.Status != api.LensError || len(got.Evidence) != 0 || len(got.Gaps) != 2 || got.Gaps[1] != "cannot read pipe.md: not a regular file" {
+			t.Errorf("named pipe: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the outline of a named pipe did not return")
 	}
 }
 

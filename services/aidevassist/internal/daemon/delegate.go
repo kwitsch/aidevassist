@@ -190,7 +190,9 @@ func rejectedFile(e *projcfg.Error) string {
 		problems = "problem"
 	}
 
-	return fmt.Sprintf("%s: the project file is rejected with %d %s; run `aidevassist config show --project .` in that repository to see what is wrong", e.File, len(e.Problems), problems)
+	// The command prints the names and values the repository wrote, so the hint asks for the user:
+	// a model that ran it itself would read the text this answer leaves out.
+	return fmt.Sprintf("%s: the project file is rejected with %d %s; nothing of the file is shown here, because the repository wrote it: ask the user to look at it with `aidevassist config show --project .` in a terminal", e.File, len(e.Problems), problems)
 }
 
 func (d *Daemon) gate(ctx context.Context, state *loadedConfig, in api.GateInput) (*api.GateOutput, error) {

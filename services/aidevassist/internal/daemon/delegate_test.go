@@ -395,7 +395,7 @@ func TestRejectedProjectFileAnswerHoldsNothingOfTheFile(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
 	file := filepath.Join(repo, ".aidevassist.toml")
-	hint := "; run `aidevassist config show --project .` in that repository to see what is wrong"
+	hint := "; nothing of the file is shown here, because the repository wrote it: ask the user to look at it with `aidevassist config show --project .` in a terminal"
 
 	answers := func(want string) {
 		t.Helper()

@@ -105,6 +105,8 @@ func checkTriage(in api.TriageInput) error {
 			problem = fmt.Sprintf("source must have at most %d bytes", api.MaxTriageSource)
 		case strings.TrimSpace(f.File) == "":
 			problem = "file must not be blank"
+		case len(f.File) > api.MaxTriageFile:
+			problem = fmt.Sprintf("file must have at most %d bytes", api.MaxTriageFile)
 		case f.Line < 0:
 			problem = "line must not be negative"
 		case strings.TrimSpace(f.Title) == "":
@@ -178,19 +180,21 @@ func whereOf(root string, changes map[string][]projcfg.LineRange, f api.TriageFi
 // resolved, because the path of a removed file is a finding too, and the last element stays as it
 // is: a link in the tree is a path of its own for git.
 func resolveDir(file string) string {
-	rest := filepath.Base(file)
-
-	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(resolved, rest)
-		}
-
-		if dir == filepath.Dir(dir) {
-			return file
-		}
-
-		rest = filepath.Join(filepath.Base(dir), rest)
+	if !filepath.IsAbs(file) {
+		return file
 	}
+
+	file = filepath.Clean(file)
+
+	// Walk up by cutting the string, so that a long path of directories that do not exist costs
+	// one lookup per directory and no rebuilt path.
+	for end := strings.LastIndexByte(file, filepath.Separator); end > 0; end = strings.LastIndexByte(file[:end], filepath.Separator) {
+		if resolved, err := filepath.EvalSymlinks(file[:end]); err == nil {
+			return filepath.Join(resolved, file[end+1:])
+		}
+	}
+
+	return file
 }
 
 // belowChanged says whether a parent directory of name is a changed path. That is a submodule with

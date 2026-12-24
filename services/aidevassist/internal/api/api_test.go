@@ -179,7 +179,7 @@ func TestDelegateConstants(t *testing.T) {
 		t.Errorf("limits = %v, want %v", got, want)
 	}
 
-	if got, want := [...]int{MaxTriageFindings, MaxTriageSource, MaxTriageTitle, MaxTriageDetail}, [...]int{200, 64, 300, 4000}; got != want {
+	if got, want := [...]int{MaxTriageFindings, MaxTriageSource, MaxTriageFile, MaxTriageTitle, MaxTriageDetail}, [...]int{200, 64, 4096, 300, 4000}; got != want {
 		t.Errorf("triage limits = %v, want %v", got, want)
 	}
 

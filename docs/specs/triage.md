@@ -22,16 +22,16 @@ In taskflow 4.0.3 the review jobs (code review, and when available ponytail, chi
 echo '{"base":"origin/main","findings":[{"source":"code-review","file":"a.go","line":12,"title":"…","detail":"…"}]}' | aidevassist cli triage
 ```
 
-| Field               | Type    | Required | Meaning                                                                          |
-| ------------------- | ------- | -------- | -------------------------------------------------------------------------------- |
-| `root`              | string  | no       | the checkout, with the rules of `explore`'s `root`; default: the session's       |
-| `base`              | string  | yes      | a branch, tag or commit of at most 256 bytes; no option, range or path syntax    |
-| `findings`          | array   | yes      | 1 to 200 findings                                                                |
-| `findings[].source` | string  | yes      | the job that reported it, not blank, at most 64 bytes                            |
-| `findings[].file`   | string  | yes      | path relative to the root, not blank; an absolute path inside the root works too |
-| `findings[].line`   | integer | no       | line at `HEAD`, counted from 1; `0` or missing means the finding names no line   |
-| `findings[].title`  | string  | yes      | not blank, at most 300 bytes, one line                                           |
-| `findings[].detail` | string  | no       | at most 4000 bytes                                                               |
+| Field               | Type    | Required | Meaning                                                                                              |
+| ------------------- | ------- | -------- | ---------------------------------------------------------------------------------------------------- |
+| `root`              | string  | no       | the checkout, with the rules of `explore`'s `root`; default: the session's                           |
+| `base`              | string  | yes      | a branch, tag or commit of at most 256 bytes; no option, range or path syntax                        |
+| `findings`          | array   | yes      | 1 to 200 findings                                                                                    |
+| `findings[].source` | string  | yes      | the job that reported it, not blank, at most 64 bytes                                                |
+| `findings[].file`   | string  | yes      | path relative to the root, not blank, at most 4096 bytes; an absolute path inside the root works too |
+| `findings[].line`   | integer | no       | line at `HEAD`, counted from 1; `0` or missing means the finding names no line                       |
+| `findings[].title`  | string  | yes      | not blank, at most 300 bytes, one line                                                               |
+| `findings[].detail` | string  | no       | at most 4000 bytes                                                                                   |
 
 The body follows the rules of the other delegate tools: `{scope, input}`, at most 1 MiB, unknown fields refused. `fix` is not accepted: the endpoint and the MCP tool refuse it, and the CLI leaves unknown fields out before it sends the input, as for every tool. The caller keeps the fixes and matches by index.
 

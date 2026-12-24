@@ -3,10 +3,13 @@ package anchor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
@@ -92,6 +95,42 @@ func TestPositionErrors(t *testing.T) {
 		if _, _, err := r.Resolve(context.Background(), root, l); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+// Opening a named pipe waits for a writer that never comes; a position in one is an error at once.
+func TestANamedPipeIsNotRead(t *testing.T) {
+	root := repo(t, map[string]string{"a.ts": "x\n"})
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe.ts"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := fromPosition(root, &api.Pos{Path: "pipe.ts", Line: 1}, "x")
+		if err == nil {
+			done <- errors.New("fromPosition read a named pipe")
+
+			return
+		}
+
+		if got := (&source{root: root}).line("pipe.ts", 1); got != "" {
+			done <- fmt.Errorf("line = %q, want nothing", got)
+
+			return
+		}
+
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a named pipe did not return")
 	}
 }
 
