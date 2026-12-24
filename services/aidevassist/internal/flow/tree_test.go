@@ -441,6 +441,133 @@ func unsetenv(t *testing.T, name string) {
 	}
 }
 
+// isolateGit keeps the settings and the git variables of the developer out of a test.
+func isolateGit(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	for _, v := range os.Environ() {
+		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
+			unsetenv(t, name)
+		}
+	}
+}
+
+// mergeRepo is newRepo with an identity in the configuration of the repository: the options of
+// runGit do not reach the command under test.
+func mergeRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	isolateGit(t)
+
+	root := newRepo(t, files)
+	runGit(t, root, "config", "user.name", "m")
+	runGit(t, root, "config", "user.email", "m@example.com")
+	runGit(t, root, "config", "commit.gpgsign", "false")
+
+	return root
+}
+
+func TestGitRunsHooksOnlyForAMerge(t *testing.T) {
+	root := mergeRepo(t, map[string]string{"a": "a\n"})
+	shell(t, root, "git switch -q -c other; echo o > o; git add o; "+gitCommit+"-m o; "+
+		"git switch -q -c clash main; echo c > a; "+gitCommit+"-a -m c; "+
+		"git switch -q main; echo m > a; "+gitCommit+"-a -m m")
+
+	log := filepath.Join(t.TempDir(), "log")
+	hooks := filepath.Join(root, ".git", "hooks")
+	writeScript(t, hooks, "reference-transaction", "#!/bin/sh\ncat > /dev/null\necho x >> '"+log+"'\n")
+	writeScript(t, hooks, "pre-merge-commit", "#!/bin/sh\necho x >> '"+log+"'\n")
+
+	for _, c := range []struct {
+		args  []string
+		hooks bool
+		fails bool
+	}{
+		{[]string{"branch", "x"}, false, false},
+		{[]string{"branch", "-d", "--", "x"}, false, false},
+		{[]string{"merge", "--no-ff", "--no-edit", "--", "other"}, true, false},
+		{[]string{"merge", "--no-ff", "--no-edit", "--", "clash"}, true, true},
+		{[]string{"merge", "--abort"}, false, false},
+	} {
+		if err := os.RemoveAll(log); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := git(context.Background(), root, "", c.args...); (err != nil) != c.fails {
+			t.Errorf("git %v: err = %v, want an error: %v", c.args, err, c.fails)
+		}
+
+		if got := exists(log); got != c.hooks {
+			t.Errorf("git %v: hooks ran = %v, want %v", c.args, got, c.hooks)
+		}
+	}
+
+	checkClean(t, root)
+}
+
+func TestLocalBranches(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	runGit(t, root, "branch", "x/plain")
+	runGit(t, root, "branch", "tagged")
+	runGit(t, root, "tag", "tagged")
+
+	got, err := localBranches(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := map[string]string{"main": "main", "x/plain": "x/plain", "tagged": "heads/tagged"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("branches = %q, want %q", got, want)
+	}
+
+	if _, err := localBranches(context.Background(), filepath.Join(root, "missing")); err == nil {
+		t.Error("a missing directory must be an error")
+	}
+}
+
+func TestWorktrees(t *testing.T) {
+	root := newRepo(t, map[string]string{"a": "a\n"})
+	dir := resolvePath(t.TempDir())
+	odd, detached := filepath.Join(dir, "a b\nc"), filepath.Join(dir, "detached")
+
+	runGit(t, root, "worktree", "add", "-q", "-b", "x/odd", odd)
+	runGit(t, root, "worktree", "add", "-q", "--detach", detached)
+
+	got, err := worktrees(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := map[string]string{root: "main", odd: "x/odd", detached: ""}; !reflect.DeepEqual(got, want) {
+		t.Errorf("worktrees = %q, want %q", got, want)
+	}
+
+	if _, err := worktrees(context.Background(), filepath.Join(root, "missing")); err == nil {
+		t.Error("a missing directory must be an error")
+	}
+}
+
+func TestResolvePath(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolvePath(link); got != dir {
+		t.Errorf("link: %q, want %q", got, dir)
+	}
+
+	if got := resolvePath(dir + "/missing/../gone/"); got != filepath.Join(dir, "gone") {
+		t.Errorf("missing: %q, want the cleaned path", got)
+	}
+}
+
 func TestGitEnvironment(t *testing.T) {
 	bin := t.TempDir()
 	writeFile(t, bin, "git", "#!/bin/sh\nenv | grep '^GIT_' | sort\n")
@@ -488,8 +615,12 @@ func TestGitEnvironment(t *testing.T) {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_PARAMETERS='a.b=c'", "GIT_CONFIG_SYSTEM=/system", "GIT_CONFIG_VALUE_0=store",
 	}
 	network := []string{"GIT_PROXY_COMMAND=/proxy", "GIT_SSL_CAINFO=/ca"}
+	identity := []string{
+		"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_AUTHOR_NAME=a",
+		"GIT_COMMITTER_EMAIL=c@example.com", "GIT_COMMITTER_NAME=c",
+	}
 
-	for _, v := range slices.Concat(config, network, []string{"GIT_CONFIG=/file"}) {
+	for _, v := range slices.Concat(config, network, identity, []string{"GIT_CONFIG=/file"}) {
 		name, value, _ := strings.Cut(v, "=")
 		t.Setenv(name, value)
 	}
@@ -504,6 +635,7 @@ func TestGitEnvironment(t *testing.T) {
 		"ls-remote": lines(slices.Concat(config, network, []string{"GIT_TERMINAL_PROMPT=0"})...),
 		"config":    lines(slices.Clone(config)...),
 		"remote":    lines(slices.Clone(config)...),
+		"merge":     lines(slices.Concat(config, identity)...),
 		"status":    "",
 	} {
 		if got, err := git(context.Background(), bin, "", sub); err != nil || got != want {

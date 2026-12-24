@@ -692,14 +692,7 @@ const githubRemote = "git@github.com:owner/repo.git"
 // developer are out of reach: a GIT_SSH_COMMAND of the session would win over core.sshCommand.
 func pushedRepo(t *testing.T, url string) (root, bare string) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-
-	for _, v := range os.Environ() {
-		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") {
-			unsetenv(t, name)
-		}
-	}
+	isolateGit(t)
 
 	root = newRepo(t, map[string]string{"a": "a\n"})
 	bare = filepath.Join(t.TempDir(), "remote.git")
