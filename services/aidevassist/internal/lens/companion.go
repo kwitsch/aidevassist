@@ -90,22 +90,10 @@ func testSibling(src string) string {
 	return ""
 }
 
-// isTest is true for a file named by the test convention of its language. In any other file the
-// same words say nothing: test_helpers.go, openapi.spec.yaml and test_plan.md are no tests.
 func isTest(p string) bool {
-	ext := path.Ext(p)
-	name := strings.TrimSuffix(path.Base(p), ext)
+	b := path.Base(p)
 
-	switch ext {
-	case ".go":
-		return strings.HasSuffix(name, "_test")
-	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
-		return strings.HasSuffix(name, ".test") || strings.HasSuffix(name, ".spec")
-	case ".py":
-		return strings.HasPrefix(name, "test_")
-	}
-
-	return false
+	return strings.HasSuffix(b, "_test.go") || strings.Contains(b, ".test.") || strings.Contains(b, ".spec.") || strings.HasPrefix(b, "test_")
 }
 
 // regularFile is true for a plain file inside the root; a symlink never counts.

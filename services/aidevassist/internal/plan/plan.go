@@ -217,7 +217,7 @@ func (p *Planner) local(ctx context.Context, files []File, task string, limit in
 	}
 
 	if opinions, err := p.opinions(ctx, files, task); err != nil {
-		log.Printf("plan: ranking by similarity only: the decision model failed")
+		log.Printf("plan: ranking without the opinion of the decision model: it failed")
 	} else {
 		for place, i := range order(opinions) {
 			total[i] += 1 / float64(rankOffset+place+1)
