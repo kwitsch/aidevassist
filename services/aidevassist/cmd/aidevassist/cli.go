@@ -117,7 +117,7 @@ func cliMeasure(path string, base obs.Baseline) (any, error) {
 		path = filepath.Join(dir, "explore.jsonl")
 	}
 
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // the path is the journal the user named on the command line, or the one in the state directory
 	if err != nil {
 		return nil, fmt.Errorf("open the journal: %w", err)
 	}
@@ -247,7 +247,7 @@ func readInput[T any](path string) (T, error) {
 	)
 
 	if path != "-" {
-		f, err := os.Open(path)
+		f, err := os.Open(path) //nolint:gosec // the path is the file the user named on the command line
 		if err != nil {
 			return in, fmt.Errorf("open the input: %w", err)
 		}

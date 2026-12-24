@@ -513,7 +513,7 @@ func inside(dir, path string) bool {
 // prepare checks everything a run needs and plans its steps. The first problem blocks the run.
 func (r *run) prepare(ctx context.Context, lookup projcfg.ExecGit) (problem string, err error) {
 	if r.bash, err = exec.LookPath("bash"); err != nil {
-		return "bash was not found: " + err.Error(), nil
+		return "bash was not found: " + err.Error(), nil //nolint:nilerr // a missing bash is the problem the result reports, not a failure of the run
 	}
 
 	head, err := lookup.Head(ctx, r.tree.root)
@@ -592,12 +592,14 @@ func (r *run) checkBase(ctx context.Context, base string) (problem string, err e
 	}
 
 	out, err := git(ctx, r.tree.root, "", "rev-parse", "--verify", "--quiet", base+"^{commit}")
-	if err != nil && exitCode(err) < 0 {
-		return "", err
+
+	// git answered: with an exit code that it knows no such commit, or with another name for it.
+	if exitCode(err) >= 0 || (err == nil && strings.TrimSpace(out) != base) {
+		return fmt.Sprintf("base %s is no commit of this repository", base), nil
 	}
 
-	if err != nil || strings.TrimSpace(out) != base {
-		return fmt.Sprintf("base %s is no commit of this repository", base), nil
+	if err != nil {
+		return "", err
 	}
 
 	_, err = git(ctx, r.tree.root, "", "merge-base", "--is-ancestor", base, r.tree.head)

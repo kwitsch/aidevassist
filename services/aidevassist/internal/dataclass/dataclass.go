@@ -51,11 +51,11 @@ func (r Rules) Of(name string) (Class, string) {
 	return C1, ""
 }
 
-// Refuse returns "<path> is C3 (data_classes.c3 pattern <pattern>)" for the first path of class min
+// Refuse returns "<path> is C3 (data_classes.c3 pattern <pattern>)" for the first path of class floor
 // or stricter, "" when there is none.
-func (r Rules) Refuse(min Class, paths ...string) string {
+func (r Rules) Refuse(floor Class, paths ...string) string {
 	for _, p := range paths {
-		if class, pattern := r.Of(p); class >= min {
+		if class, pattern := r.Of(p); class >= floor {
 			return refusal(p, class, pattern)
 		}
 	}
@@ -66,9 +66,9 @@ func (r Rules) Refuse(min Class, paths ...string) string {
 // RefuseNamed is Refuse for files a caller names: each path is checked as given and, when it
 // resolves inside root, as resolved by filepath.EvalSymlinks, so that a link does not hide the class.
 // The reason names the path as given. No file is opened.
-func (r Rules) RefuseNamed(root string, min Class, paths ...string) string {
+func (r Rules) RefuseNamed(root string, floor Class, paths ...string) string {
 	for _, p := range paths {
-		if class, pattern := r.OfResolved(root, p); class >= min {
+		if class, pattern := r.OfResolved(root, p); class >= floor {
 			return refusal(p, class, pattern)
 		}
 	}
@@ -81,8 +81,8 @@ func (r Rules) RefuseNamed(root string, min Class, paths ...string) string {
 func (r Rules) OfResolved(root, name string) (Class, string) {
 	class, pattern := r.Of(name)
 
-	if real, ok := resolved(root, name); ok {
-		if c, p := r.Of(real); c > class {
+	if target, ok := resolved(root, name); ok {
+		if c, p := r.Of(target); c > class {
 			return c, p
 		}
 	}
@@ -90,9 +90,9 @@ func (r Rules) OfResolved(root, name string) (Class, string) {
 	return class, pattern
 }
 
-// Restricted returns the patterns of all classes from min up, in a new slice.
-func (r Rules) Restricted(min Class) []string {
-	if min >= C3 {
+// Restricted returns the patterns of all classes from floor up, in a new slice.
+func (r Rules) Restricted(floor Class) []string {
+	if floor >= C3 {
 		return slices.Clone(r.C3)
 	}
 
@@ -159,12 +159,12 @@ func resolved(root, name string) (rel string, ok bool) {
 		return "", false
 	}
 
-	real, err := filepath.EvalSymlinks(filepath.Join(base, name))
+	target, err := filepath.EvalSymlinks(filepath.Join(base, name))
 	if err != nil {
 		return "", false
 	}
 
-	rel, err = filepath.Rel(base, real)
+	rel, err = filepath.Rel(base, target)
 
 	return rel, err == nil && filepath.IsLocal(rel)
 }

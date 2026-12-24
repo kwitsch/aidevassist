@@ -78,7 +78,7 @@ func (g *Gate) scanShared(ctx context.Context, text string) *Blocked {
 	g.scans.mu.Unlock()
 
 	if idle {
-		go g.runScans()
+		go g.runScans() //nolint:contextcheck // the runner serves every caller's texts; runContext ends a run when all its callers gave up
 	}
 
 	select {

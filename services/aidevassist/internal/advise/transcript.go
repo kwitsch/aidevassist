@@ -40,21 +40,21 @@ func checkTranscript(configDir, path string) (string, error) {
 		return "", errors.New("the transcript path is not absolute")
 	}
 
-	real, err := filepath.EvalSymlinks(path)
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", errors.New("the transcript does not exist")
 	}
 
-	rel, err := filepath.Rel(projects, real)
+	rel, err := filepath.Rel(projects, resolved)
 	if err != nil || !filepath.IsLocal(rel) {
 		return "", errors.New("the transcript is outside Claude Code's projects directory")
 	}
 
-	if filepath.Ext(real) != ".jsonl" || slices.Contains(strings.Split(rel, string(filepath.Separator)), "subagents") {
+	if filepath.Ext(resolved) != ".jsonl" || slices.Contains(strings.Split(rel, string(filepath.Separator)), "subagents") {
 		return "", errors.New("the file is not the transcript of a main session")
 	}
 
-	info, err := os.Lstat(real)
+	info, err := os.Lstat(resolved)
 	if err != nil {
 		return "", errors.New("the transcript cannot be read")
 	}
@@ -64,7 +64,7 @@ func checkTranscript(configDir, path string) (string, error) {
 		return "", errors.New("the transcript is not a regular file of this user")
 	}
 
-	return real, nil
+	return resolved, nil
 }
 
 // settle waits until the transcript stopped growing, at most limit: Claude Code writes it a moment

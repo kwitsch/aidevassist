@@ -1,6 +1,7 @@
 package d1
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"io"
@@ -397,5 +398,23 @@ func TestUnreadableTokenFileFailsTheRequest(t *testing.T) {
 	c := &Client{URL: srv.URL, Timeout: time.Second, TokenFile: filepath.Join(t.TempDir(), "none")}
 	if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil || calls.Load() != 0 {
 		t.Fatalf("err %v, requests %d: want an error without a request", err, calls.Load())
+	}
+}
+
+// The cache holds verdicts only. An element of another type is a miss that is dropped, and the
+// eviction passes over it.
+func TestACacheElementThatIsNoVerdictIsDropped(t *testing.T) {
+	c := &Client{Keep: 1, verdicts: map[string]*list.Element{}, lru: list.New()}
+	c.verdicts["k"] = c.lru.PushFront("no verdict")
+
+	if _, ok := c.cached("k"); ok || c.lru.Len() != 0 || len(c.verdicts) != 0 {
+		t.Fatalf("hit = %v with %d elements and %d keys, want a miss that empties the cache", ok, c.lru.Len(), len(c.verdicts))
+	}
+
+	c.lru.PushFront("no verdict")
+	c.store("a", 0.5)
+
+	if score, ok := c.cached("a"); !ok || score != 0.5 || c.lru.Len() != 1 {
+		t.Fatalf("score = %v, %v with %d elements, want the stored verdict alone", score, ok, c.lru.Len())
 	}
 }

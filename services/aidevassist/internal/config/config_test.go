@@ -799,3 +799,28 @@ func TestRelativeTokenPathIsNotQuoted(t *testing.T) {
 		})
 	}
 }
+
+// A getter of the wrong kind is a mistake of the caller: it panics and names the key.
+func TestGetterOfAnotherKindPanicsWithTheKey(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "missing.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() {
+		if got, want := recover(), "config: key decide.url is string, not int64"; got != want {
+			t.Errorf("panic = %v, want %q", got, want)
+		}
+	}()
+
+	cfg.Int("decide.url")
+}
+
+// A check that wants another type than the key's kind is a mistake in the schema: an error, no panic.
+func TestCheckOfAnotherTypeIsAnError(t *testing.T) {
+	k := Key{Name: "x", Kind: KindInt, check: checked(checkURL)}
+
+	if _, err := Coerce(k, int64(1)); err == nil || err.Error() != "the check wants string, got int64" {
+		t.Errorf("err = %v", err)
+	}
+}

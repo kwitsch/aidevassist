@@ -146,3 +146,19 @@ func TestPromptNamesNoTools(t *testing.T) {
 		t.Fatalf("prompt = %q", p)
 	}
 }
+
+// run adds its own variable to a copy: a caller's slice with room to spare stays as it was.
+func TestRunLeavesTheCallersEnvironmentAlone(t *testing.T) {
+	bin, _ := fake(t, "true")
+
+	env := make([]string, 1, 4)
+	env[0] = "PATH=" + os.Getenv("PATH")
+
+	if _, err := runner(bin).run(context.Background(), t.TempDir(), env, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if spare := env[:2][1]; spare != "" {
+		t.Errorf("run wrote %q behind the caller's environment", spare)
+	}
+}

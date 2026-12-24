@@ -105,7 +105,7 @@ func TestRunAddsCompanions(t *testing.T) {
 	p := params
 	p.Root = root
 
-	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	got, _ := newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 	if !reflect.DeepEqual(paths(got.Evidence), []string{"a.go", "a_test.go"}) {
 		t.Fatalf("evidence = %v", paths(got.Evidence))
 	}
@@ -124,7 +124,7 @@ func TestEvidenceSpreadsOverFiles(t *testing.T) {
 	p := params
 	p.EvidenceLimit = 4
 
-	got, _ := newEnv(f, 1).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
+	got, _ := newEnv(f).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
 	want := []string{"a.go", "a.go", "b.go", "c.go"}
 	if !reflect.DeepEqual(paths(got.Evidence), want) {

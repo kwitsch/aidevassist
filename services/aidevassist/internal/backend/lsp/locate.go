@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -47,7 +46,7 @@ func Output(ctx context.Context, spec Spec) (string, error) {
 	}
 	defer remove()
 
-	cmd := exec.Command(spec.Bin, spec.Args...)
+	cmd := proc.Command(ctx, spec.Bin, spec.Args...)
 	cmd.Dir, cmd.Env = dir, Environ(spec.Env)
 	// A grandchild that keeps the pipes open must not hold Wait back after the command was killed.
 	cmd.WaitDelay = time.Second

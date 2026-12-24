@@ -161,16 +161,16 @@ func readInside(home, file string) ([]byte, error) {
 		return nil, err
 	}
 
-	real, err := filepath.EvalSymlinks(file)
+	resolved, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the file: %w", err)
 	}
 
-	if rel, err := filepath.Rel(home, real); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if rel, err := filepath.Rel(home, resolved); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, errors.New("the file resolves to a path outside the repository")
 	}
 
-	info, err := os.Stat(real)
+	info, err := os.Stat(resolved)
 	if err != nil {
 		return nil, fmt.Errorf("stat the file: %w", err)
 	}
@@ -179,7 +179,7 @@ func readInside(home, file string) ([]byte, error) {
 		return nil, fmt.Errorf("the file must be a regular file of at most %d bytes", maxFileSize)
 	}
 
-	data, err := os.ReadFile(real)
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return nil, fmt.Errorf("read the file: %w", err)
 	}
@@ -236,14 +236,22 @@ func (m *merger) merge(k config.Key, raw any) {
 
 	switch k.Class {
 	case config.Restrict:
-		entry.Value, entry.Note = m.union(k.Name, v.([]string)), "added to the daemon's patterns"
+		patterns, ok := v.([]string)
+		if !ok {
+			m.reject(k.Name, "a restrict key must be a list of strings")
+
+			return
+		}
+
+		entry.Value, entry.Note = m.union(k.Name, patterns), "added to the daemon's patterns"
 	case config.Tuning:
 		if clamped, changed := config.Clamp(k, v); changed {
 			entry.Value, entry.Requested = clamped, v
 			entry.Note = fmt.Sprintf("clamped to %d..%d", k.Min, k.Max)
 		}
 	case config.Policy:
-		if k.Name == "loop.backend" && !contains(m.cfg.Strings("loop.project_may_set"), v.(string)) {
+		// A value that is no string is in no list: it is refused like a backend that is not allowed.
+		if backend, _ := v.(string); k.Name == "loop.backend" && !contains(m.cfg.Strings("loop.project_may_set"), backend) {
 			m.reject(k.Name, fmt.Sprintf("%q is not allowed by loop.project_may_set", v))
 
 			return

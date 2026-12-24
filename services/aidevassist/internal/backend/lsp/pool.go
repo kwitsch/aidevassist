@@ -128,7 +128,7 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 				// The server died: replace it.
 				delete(p.entries, k)
 				p.mu.Unlock()
-				e.client.Stop()
+				e.client.Stop() //nolint:contextcheck // clearing away a dead server is the pool's cleanup, not a part of this request
 
 				warm = false
 
@@ -150,18 +150,18 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 			p.starts++
 			p.wg.Add(1)
 
-			go p.start(e)
+			go p.start(e) //nolint:contextcheck,gosec // the start goes on when ctx ends, so that a later call finds the server ready
 
 			warm = false
 
 			p.mu.Unlock()
 
 			if victim != nil {
-				victim.Stop()
+				victim.Stop() //nolint:contextcheck // the victim has left the pool and must end whatever becomes of this request
 			}
 
-			if l, err := p.wait(ctx, e); err != nil || l != nil {
-				return l, false, err
+			if err := p.wait(ctx, e); err != nil {
+				return nil, false, err
 			}
 
 			continue
@@ -186,21 +186,21 @@ func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease,
 
 			warm = false
 
-			if l, err := p.wait(ctx, e); err != nil || l != nil {
-				return l, false, err
+			if err := p.wait(ctx, e); err != nil {
+				return nil, false, err
 			}
 		}
 	}
 }
 
-// wait blocks until e is started or ctx ends. A nil lease and a nil error mean: look again.
-func (p *Pool) wait(ctx context.Context, e *entry) (*Lease, error) {
+// wait blocks until e is started or ctx ends. A nil error means: look again.
+func (p *Pool) wait(ctx context.Context, e *entry) error {
 	select {
 	case <-e.ready:
 		// e.err is written before ready is closed.
-		return nil, e.err
+		return e.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 }
 

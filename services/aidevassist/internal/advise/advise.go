@@ -326,13 +326,13 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 }
 
 // changes returns the text about uncommitted work for the prompt, empty when it was not asked for.
-// Files of class min and stricter are left out of the diff, and the heading says so.
-func (a *Advisor) changes(ctx context.Context, c Call, min dataclass.Class) (text string, notes []string) {
+// Files of class floor and stricter are left out of the diff, and the heading says so.
+func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (text string, notes []string) {
 	if !c.In.Diff {
 		return "", nil
 	}
 
-	exclude := projcfg.Rules(c.Eff).Restricted(min)
+	exclude := projcfg.Rules(c.Eff).Restricted(floor)
 
 	status, diff, err := a.Git.Changes(ctx, c.Root, exclude)
 	if err != nil {
@@ -350,7 +350,7 @@ func (a *Advisor) changes(ctx context.Context, c Call, min dataclass.Class) (tex
 
 	if len(exclude) > 0 {
 		left := "C3"
-		if min < dataclass.C3 {
+		if floor < dataclass.C3 {
 			left = "C2 and C3"
 		}
 

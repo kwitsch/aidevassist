@@ -12,9 +12,6 @@ import (
 	"testing"
 )
 
-//go:fix inline
-func ptr[T any](v T) *T { return new(v) }
-
 func TestVerifyInputCheck(t *testing.T) {
 	cases := []struct {
 		name string
@@ -405,6 +402,8 @@ func onlyGit(t *testing.T) string {
 
 func TestVerifyBlocked(t *testing.T) {
 	planned := func(t *testing.T, in *VerifyInput, plan string) {
+		t.Helper()
+
 		dir := t.TempDir()
 		writeFile(t, dir, "plan.md", plan)
 
@@ -416,31 +415,45 @@ func TestVerifyBlocked(t *testing.T) {
 		file         bool // there is a result file
 		prepare      func(t *testing.T, root string, in *VerifyInput)
 	}{
-		{"no git", "git was not found", false, func(t *testing.T, _ string, _ *VerifyInput) { t.Setenv("PATH", t.TempDir()) }},
+		{"no git", "git was not found", false, func(t *testing.T, _ string, _ *VerifyInput) { t.Helper(); t.Setenv("PATH", t.TempDir()) }},
 		{"no checkout", "not a git repository", false, func(t *testing.T, root string, _ *VerifyInput) {
+			t.Helper()
+
 			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{"out is not ignored", "git must ignore it", false, func(_ *testing.T, root string, in *VerifyInput) { in.Out = filepath.Join(root, "out") }},
-		{"no bash", "bash was not found", true, func(t *testing.T, _ string, _ *VerifyInput) { t.Setenv("PATH", onlyGit(t)) }},
-		{"no commit", "no commit", true, func(t *testing.T, root string, _ *VerifyInput) { runGit(t, root, "update-ref", "-d", "HEAD") }},
+		{"no bash", "bash was not found", true, func(t *testing.T, _ string, _ *VerifyInput) { t.Helper(); t.Setenv("PATH", onlyGit(t)) }},
+		{"no commit", "no commit", true, func(t *testing.T, root string, _ *VerifyInput) {
+			t.Helper()
+			runGit(t, root, "update-ref", "-d", "HEAD")
+		}},
 		{"another branch", `"main"`, true, func(_ *testing.T, _ string, in *VerifyInput) { in.Branch = "other" }},
-		{"detached HEAD", "no branch", true, func(t *testing.T, root string, _ *VerifyInput) { runGit(t, root, "switch", "-q", "--detach") }},
-		{"modified file", `"a"`, true, func(t *testing.T, root string, _ *VerifyInput) { writeFile(t, root, "a", "x\n") }},
-		{"new file", `"n"`, true, func(t *testing.T, root string, _ *VerifyInput) { writeFile(t, root, "n", "x\n") }},
+		{"detached HEAD", "no branch", true, func(t *testing.T, root string, _ *VerifyInput) {
+			t.Helper()
+			runGit(t, root, "switch", "-q", "--detach")
+		}},
+		{"modified file", `"a"`, true, func(t *testing.T, root string, _ *VerifyInput) { t.Helper(); writeFile(t, root, "a", "x\n") }},
+		{"new file", `"n"`, true, func(t *testing.T, root string, _ *VerifyInput) { t.Helper(); writeFile(t, root, "n", "x\n") }},
 		{"unreadable plan", "no such file", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Plan, in.Toolchain = "/missing/plan.md", nil }},
-		{"incomplete plan", "incomplete", true, func(t *testing.T, _ string, in *VerifyInput) { planned(t, in, "# Plan\n") }},
+		{"incomplete plan", "incomplete", true, func(t *testing.T, _ string, in *VerifyInput) { t.Helper(); planned(t, in, "# Plan\n") }},
 		{"blank command", "is empty", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Toolchain.Lint = new(" ") }},
 		{"empty base", "full commit id", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = new("") }},
 		{"short base", "full commit id", true, func(t *testing.T, root string, in *VerifyInput) {
+			t.Helper()
+
 			in.Base = new(runGit(t, root, "rev-parse", "--short", "HEAD"))
 		}},
 		{"missing base", "is no commit", true, func(_ *testing.T, _ string, in *VerifyInput) { in.Base = new(strings.Repeat("1", 40)) }},
 		{"base is a tree", "is no commit", true, func(t *testing.T, root string, in *VerifyInput) {
+			t.Helper()
+
 			in.Base = new(runGit(t, root, "rev-parse", "HEAD^{tree}"))
 		}},
 		{"base is no ancestor", "no ancestor", true, func(t *testing.T, root string, in *VerifyInput) {
+			t.Helper()
+
 			in.Base = new(runGit(t, root, "commit-tree", "HEAD^{tree}", "-m", "x"))
 		}},
 	}

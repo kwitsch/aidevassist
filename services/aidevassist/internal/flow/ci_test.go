@@ -451,10 +451,10 @@ func workflow(id int, status, conclusion string) string {
 	return fmt.Sprintf(`{"id":%d,"name":"CI","head_sha":"HEAD","status":%q,"conclusion":%q}`, id, status, conclusion)
 }
 
-// action is a check run that is a job of the workflow run.
-func action(id, run int, name, status, conclusion string) string {
-	return fmt.Sprintf(`{"id":%d,"name":%q,"head_sha":"HEAD","status":%q,"conclusion":%q,"details_url":"https://github.com/owner/repo/actions/runs/%d/job/%d","app":{"slug":"github-actions"},"output":{"title":null}}`,
-		id, name, status, conclusion, run, id)
+// action is a check run that is a job of the workflow run 7.
+func action(id int, name, status, conclusion string) string {
+	return fmt.Sprintf(`{"id":%d,"name":%q,"head_sha":"HEAD","status":%q,"conclusion":%q,"details_url":"https://github.com/owner/repo/actions/runs/7/job/%d","app":{"slug":"github-actions"},"output":{"title":null}}`,
+		id, name, status, conclusion, id)
 }
 
 // external is a check run of another app.
@@ -522,13 +522,13 @@ func TestGitHubChecks(t *testing.T) {
 		want string
 	}{
 		{"nothing", ghPoll{}, ""},
-		{"finished run", ghPoll{runs: workflow(7, "completed", "success"), checks: action(41, 7, "test", "completed", "success")}, "test=passed"},
-		{"run goes on after its jobs", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=running"},
-		{"run goes on with a job", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, 7, "test", "queued", "")}, "test=running"},
+		{"finished run", ghPoll{runs: workflow(7, "completed", "success"), checks: action(41, "test", "completed", "success")}, "test=passed"},
+		{"run goes on after its jobs", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, "test", "completed", "success")}, "test=passed CI=running"},
+		{"run goes on with a job", ghPoll{runs: workflow(7, "in_progress", ""), checks: action(41, "test", "queued", "")}, "test=running"},
 		{"failed run without jobs", ghPoll{runs: workflow(7, "completed", "startup_failure")}, "CI=failed"},
-		{"failed run with passed jobs", ghPoll{runs: workflow(7, "completed", "failure"), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=failed"},
+		{"failed run with passed jobs", ghPoll{runs: workflow(7, "completed", "failure"), checks: action(41, "test", "completed", "success")}, "test=passed CI=failed"},
 		{"skipped run without jobs", ghPoll{runs: workflow(7, "completed", "skipped")}, "CI=skipped"},
-		{"jobs of another run do not count", ghPoll{runs: workflow(8, "completed", "success"), checks: action(41, 7, "test", "completed", "success")}, "test=passed CI=passed"},
+		{"jobs of another run do not count", ghPoll{runs: workflow(8, "completed", "success"), checks: action(41, "test", "completed", "success")}, "test=passed CI=passed"},
 		{"external check and commit status", ghPoll{checks: external("ext", "completed", "failure"), statuses: commitStatus("old", "pending")}, "ext=failed old=running"},
 		{"older commit", ghPoll{
 			runs:   strings.ReplaceAll(workflow(7, "completed", "failure"), "HEAD", otherHead),
@@ -557,7 +557,7 @@ func TestGitHubFailedJobs(t *testing.T) {
 	f := newFakeCLI(t, "gh")
 	f.github(testHead, ghPoll{
 		runs: workflow(7, "completed", "failure") + "," + workflow(8, "completed", "startup_failure"),
-		checks: action(41, 7, "test", "completed", "failure") + "," +
+		checks: action(41, "test", "completed", "failure") + "," +
 			strings.Replace(external("ext", "completed", "timed_out"), `"title":null`, `"title":"two\nlines"`, 1),
 		statuses: commitStatus("a", "error") + "," + strings.Replace(commitStatus("b", "failure"), "null", `"it broke"`, 1),
 	})
@@ -817,26 +817,45 @@ func TestCIBlockedAndErrors(t *testing.T) {
 		{"no branch", githubRemote, "blocked", `the branch "nope" does not exist here`,
 			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "nope" }},
 		{"a tag is no branch", githubRemote, "blocked", `the branch "v1" does not exist here`,
-			func(t *testing.T, root, _ string, in *CIInput) { runGit(t, root, "tag", "v1"); in.Branch = "v1" }},
+			func(t *testing.T, root, _ string, in *CIInput) {
+				t.Helper()
+				runGit(t, root, "tag", "v1")
+				in.Branch = "v1"
+			}},
 		{"no remote", githubRemote, "blocked", `not pushed: there is no remote "origin"`,
-			func(t *testing.T, root, _ string, _ *CIInput) { runGit(t, root, "remote", "remove", "origin") }},
+			func(t *testing.T, root, _ string, _ *CIInput) {
+				t.Helper()
+				runGit(t, root, "remote", "remove", "origin")
+			}},
 		{"not pushed", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "main"`,
 			func(_ *testing.T, _, _ string, in *CIInput) { in.Branch = "main" }},
 		{"older commit pushed", githubRemote, "blocked", `not pushed: the remote "origin" has another commit on "feature/x"`,
-			func(t *testing.T, root, _ string, _ *CIInput) { shell(t, root, gitCommit+"--allow-empty -m x") }},
+			func(t *testing.T, root, _ string, _ *CIInput) {
+				t.Helper()
+				shell(t, root, gitCommit+"--allow-empty -m x")
+			}},
 		{"a longer ref with the same end", githubRemote, "blocked", `not pushed: the remote "origin" has no branch "feature/x"`,
 			func(t *testing.T, root, bare string, _ *CIInput) {
+				t.Helper()
+
 				runGit(t, root, "push", "-q", bare, ":feature/x", "HEAD:refs/heads/y/refs/heads/feature/x")
 			}},
 		{"the remote fails", githubRemote, "error", `the remote "origin" cannot be read (git ls-remote: exit 128)`,
-			func(t *testing.T, root, _ string, _ *CIInput) { runGit(t, root, "config", "core.sshCommand", "false") }},
+			func(t *testing.T, root, _ string, _ *CIInput) {
+				t.Helper()
+				runGit(t, root, "config", "core.sshCommand", "false")
+			}},
 		{"unknown host", "git@git.example.com:owner/repo.git", "error", `the host of the remote "origin" is neither github.com nor gitlab.com; name the platform`, nil},
 		{"no repository", "git@github.com:repo.git", "error", `the URL of the remote "origin" names no repository`, nil},
 		{"too many segments for GitHub", "git@github.com:a/b/c.git", "error", `the URL of the remote "origin" names no repository`, nil},
 		{"no CLI", githubRemote, "error", "gh was not found: ",
-			func(t *testing.T, _, _ string, _ *CIInput) { t.Setenv("PATH", onlyGit(t)) }},
+			func(t *testing.T, _, _ string, _ *CIInput) { t.Helper(); t.Setenv("PATH", onlyGit(t)) }},
 		{"no CLI of the named platform", githubRemote, "error", "glab was not found: ",
-			func(t *testing.T, _, _ string, in *CIInput) { t.Setenv("PATH", onlyGit(t)); in.Platform = "gitlab" }},
+			func(t *testing.T, _, _ string, in *CIInput) {
+				t.Helper()
+				t.Setenv("PATH", onlyGit(t))
+				in.Platform = "gitlab"
+			}},
 	}
 
 	for _, c := range cases {
@@ -893,12 +912,14 @@ func TestCIRemoteIsAURL(t *testing.T) {
 	}{
 		{"pushed", sshURL, "passed", "", nil},
 		{"insteadOf", webURL, "passed", "", func(t *testing.T, root string) {
+			t.Helper()
+
 			runGit(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:secret@github.com/owner/")
 		}},
 		{"another commit", sshURL, "blocked", `not pushed: the remote of the branch has another commit on "feature/x"`,
-			func(t *testing.T, root string) { shell(t, root, gitCommit+"--allow-empty -m x") }},
+			func(t *testing.T, root string) { t.Helper(); shell(t, root, gitCommit+"--allow-empty -m x") }},
 		{"the remote fails", sshURL, "error", "the remote of the branch cannot be read (git ls-remote: exit 128)",
-			func(t *testing.T, root string) { runGit(t, root, "config", "core.sshCommand", "false") }},
+			func(t *testing.T, root string) { t.Helper(); runGit(t, root, "config", "core.sshCommand", "false") }},
 		{"unknown host", "ssh://user:secret@git.example.com/owner/repo.git", "error",
 			"the host of the remote of the branch is neither github.com nor gitlab.com; name the platform", nil},
 	}
@@ -1139,7 +1160,7 @@ func failedJob(t *testing.T) (f *fakeCLI, root, head string) {
 	f = newFakeCLI(t, "gh")
 	f.github(head, ghPoll{
 		runs:   workflow(7, "in_progress", ""),
-		checks: action(41, 7, "test", "completed", "failure") + "," + action(42, 7, "lint", "in_progress", ""),
+		checks: action(41, "test", "completed", "failure") + "," + action(42, "lint", "in_progress", ""),
 	})
 
 	return f, root, head

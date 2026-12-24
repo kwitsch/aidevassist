@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,9 +135,9 @@ func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin 
 
 	var out, errb limited
 
-	cmd := exec.Command(r.Bin, args...)
+	cmd := proc.Command(ctx, r.Bin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(env, noAdvisor)
+	cmd.Env = slices.Concat(env, []string{noAdvisor})
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout, cmd.Stderr = &out, &errb
 

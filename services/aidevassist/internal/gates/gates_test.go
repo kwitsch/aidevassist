@@ -52,11 +52,9 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 	return "m", answers, nil
 }
 
-//go:fix inline
-func ptr[T any](v T) *T { return new(v) }
-
-func noul(p float64) *fakeDecider {
-	return &fakeDecider{answer: d1.Answer{Type: "noul", Noul: new(p)}}
+// noul answers with a noul probability of 0.9.
+func noul() *fakeDecider {
+	return &fakeDecider{answer: d1.Answer{Type: "noul", Noul: new(0.9)}}
 }
 
 func score(s float64) *fakeDecider {
@@ -249,7 +247,7 @@ func TestNotes(t *testing.T) {
 
 func TestGateAsksTheEntry(t *testing.T) {
 	e := entry(t, "answer-complete")
-	f := noul(0.9)
+	f := noul()
 
 	out, err := Gate(context.Background(), f, usual, api.GateInput{Catalog: e.Name, Text: "body"})
 	if err != nil {
@@ -265,7 +263,7 @@ func TestGateAsksTheEntry(t *testing.T) {
 	}
 
 	// The daemon's stricter thresholds stay in force.
-	out, err = Gate(context.Background(), noul(0.9), delegate.Thresholds{Accept: 0.95, Reject: 0.1}, api.GateInput{Catalog: e.Name, Text: "body"})
+	out, err = Gate(context.Background(), noul(), delegate.Thresholds{Accept: 0.95, Reject: 0.1}, api.GateInput{Catalog: e.Name, Text: "body"})
 	if err != nil || out.Verdict != api.VerdictUncertain {
 		t.Errorf("strict daemon: %+v, %v; want uncertain", out, err)
 	}
@@ -308,7 +306,7 @@ func TestJudgeAsksTheEntry(t *testing.T) {
 }
 
 func TestOwnQuestionsNameNoEntry(t *testing.T) {
-	g, err := Gate(context.Background(), noul(0.9), usual, api.GateInput{Question: "ok?", Text: "t"})
+	g, err := Gate(context.Background(), noul(), usual, api.GateInput{Question: "ok?", Text: "t"})
 	if err != nil || *g != (api.GateOutput{Verdict: api.VerdictAccept, P: 0.9, Model: "m"}) {
 		t.Errorf("gate = %+v, %v", g, err)
 	}
@@ -383,7 +381,7 @@ func TestInputErrors(t *testing.T) {
 	}
 
 	for name, c := range cases {
-		f := noul(0.9)
+		f := noul()
 		err := c.call(f)
 
 		var inErr *delegate.InputError

@@ -266,7 +266,11 @@ func exists(t *testing.T, path string) bool {
 	return err == nil
 }
 
-func (f *fixture) claudeRan(t *testing.T) bool { return exists(t, filepath.Join(f.claudeDir, "log")) }
+func (f *fixture) claudeRan(t *testing.T) bool {
+	t.Helper()
+
+	return exists(t, filepath.Join(f.claudeDir, "log"))
+}
 
 // claudeRuns counts the claude children that started.
 func (f *fixture) claudeRuns(t *testing.T) int {
@@ -296,6 +300,8 @@ func (f *fixture) claudeStdin(t *testing.T) string {
 }
 
 func (f *fixture) gitleaksRan(t *testing.T) bool {
+	t.Helper()
+
 	return exists(t, filepath.Join(f.gitleaksDir, "stdin"))
 }
 

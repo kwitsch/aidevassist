@@ -2,6 +2,7 @@
 package proc
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"syscall"
@@ -51,6 +52,13 @@ func killGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Duration) {
 
 	// Children that ignored SIGTERM and outlived their parent.
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+}
+
+// Command returns a command for Start that has the values of ctx and does not end with it. Its
+// owner ends it with KillGroup or EndGroup, which signal the whole process group and leave it a
+// grace; exec.CommandContext with ctx itself would kill the child alone, at once.
+func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return exec.CommandContext(context.WithoutCancel(ctx), name, args...)
 }
 
 // Start runs cmd in its own process group with Pdeathsig, from the thread that never exits.

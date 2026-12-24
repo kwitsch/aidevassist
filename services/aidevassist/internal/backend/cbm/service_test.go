@@ -276,7 +276,8 @@ func ambiguous(qns ...string) func(map[string]any) (any, error) {
 		var sug []any
 
 		for _, q := range qns {
-			sug = append(sug, map[string]any{"qualified_name": proj + "." + q, "file_path": "internal/" + q[:strings.Index(q, ".")] + ".go"})
+			pkg, _, _ := strings.Cut(q, ".")
+			sug = append(sug, map[string]any{"qualified_name": proj + "." + q, "file_path": "internal/" + pkg + ".go"})
 		}
 
 		return map[string]any{"status": "ambiguous", "suggestions": sug}, nil
@@ -286,7 +287,7 @@ func ambiguous(qns ...string) func(map[string]any) (any, error) {
 func TestAmbiguousNameIsNarrowedByAnchorPath(t *testing.T) {
 	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
 	f.handlers["trace_path"] = ambiguous("a.Resolve", "b.Resolve")
-	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+	f.handlers["get_code_snippet"] = func(_ map[string]any) (any, error) {
 		return map[string]any{"file_path": root + "/x.go", "start_line": 1, "original_end_line": 1}, nil
 	}
 
@@ -307,7 +308,7 @@ func TestAmbiguousNameIsNarrowedByAnchorPath(t *testing.T) {
 func TestAmbiguousNameWithoutAnchorMergesAtMostThreeAndSaysSo(t *testing.T) {
 	f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
 	f.handlers["trace_path"] = ambiguous("a.Resolve", "b.Resolve", "c.Resolve", "d.Resolve")
-	f.handlers["get_code_snippet"] = func(a map[string]any) (any, error) {
+	f.handlers["get_code_snippet"] = func(_ map[string]any) (any, error) {
 		return map[string]any{"file_path": root + "/x.go", "start_line": 1, "original_end_line": 1}, nil
 	}
 

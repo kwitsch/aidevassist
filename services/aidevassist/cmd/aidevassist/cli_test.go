@@ -91,7 +91,7 @@ func TestCLIExploreUsesTheProjectOfTheSession(t *testing.T) {
 	socket := startDaemon(t)
 	repo := gitRepo(t, "")
 
-	real, err := filepath.EvalSymlinks(repo)
+	resolved, err := filepath.EvalSymlinks(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,8 +104,8 @@ func TestCLIExploreUsesTheProjectOfTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out.Root != real || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
-		t.Errorf("output = %+v, want root %s and the result of l1", out, real)
+	if out.Root != resolved || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
+		t.Errorf("output = %+v, want root %s and the result of l1", out, resolved)
 	}
 
 	// --project wins over the session's directory, and --input replaces stdin.

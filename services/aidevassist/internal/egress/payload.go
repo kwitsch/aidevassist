@@ -129,7 +129,7 @@ func openRegular(root *os.Root, home, p string) (f *os.File, size int64, ok bool
 
 	// The static precheck refuses a symlink anywhere below home; the confined open below keeps a
 	// later swap inside the repository.
-	if real, err := filepath.EvalSymlinks(full); err != nil || real != full {
+	if resolved, err := filepath.EvalSymlinks(full); err != nil || resolved != full {
 		return nil, 0, false
 	}
 

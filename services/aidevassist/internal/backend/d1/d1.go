@@ -632,8 +632,9 @@ func (c *Client) cached(key string) (float64, bool) {
 		return 0, false
 	}
 
-	v := el.Value.(*verdict)
-	if time.Now().After(v.until) {
+	// The list holds verdicts only; anything else is dropped like a verdict that ran out.
+	v, ok := el.Value.(*verdict)
+	if !ok || time.Now().After(v.until) {
 		c.lru.Remove(el)
 		delete(c.verdicts, key)
 
@@ -665,6 +666,9 @@ func (c *Client) store(key string, score float64) {
 	for c.lru.Len() > keep {
 		el := c.lru.Back()
 		c.lru.Remove(el)
-		delete(c.verdicts, el.Value.(*verdict).key)
+
+		if v, ok := el.Value.(*verdict); ok {
+			delete(c.verdicts, v.key)
+		}
 	}
 }

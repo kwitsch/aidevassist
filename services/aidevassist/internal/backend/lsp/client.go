@@ -169,8 +169,8 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 		spec.Bin, spec.Args = path, spec.Serve
 	}
 
-	// No CommandContext: the process must outlive the caller's context.
-	cmd := exec.Command(spec.Bin, spec.Args...)
+	// The process must outlive the caller's context: Stop ends it.
+	cmd := proc.Command(ctx, spec.Bin, spec.Args...)
 	cmd.Dir = spec.Root
 	cmd.Env = Environ(spec.Env)
 
@@ -200,7 +200,7 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 	c.tree = <-first
 
 	if err := c.initialize(ctx); err != nil {
-		c.Stop()
+		c.Stop() //nolint:contextcheck // the stop must also run when ctx has ended, which is what fails most starts
 
 		return nil, err
 	}

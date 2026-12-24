@@ -134,8 +134,8 @@ func TestLSPWarmRunsInAnEmptyTemporaryDirectory(t *testing.T) {
 	}
 
 	got := strings.TrimSpace(string(data))
-	if real, err := filepath.EvalSymlinks(project); err == nil {
-		project = real
+	if resolved, err := filepath.EvalSymlinks(project); err == nil {
+		project = resolved
 	}
 
 	if got == project || got == "" {

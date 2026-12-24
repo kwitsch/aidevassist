@@ -25,7 +25,7 @@ func pair(t *testing.T, serverHandler Handler, clientHandler Handler) (client, s
 func echo(method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "echo":
-		return json.RawMessage(params), nil
+		return params, nil
 	case "fail":
 		return nil, &RPCError{Code: -32000, Message: "failed on purpose"}
 	}
@@ -79,7 +79,7 @@ func TestConcurrentCallsAreMatchedByID(t *testing.T) {
 func TestServerRequestsAreAnsweredByTheHandler(t *testing.T) {
 	var got string
 
-	clientHandler := func(method string, params json.RawMessage) (any, error) {
+	clientHandler := func(method string, _ json.RawMessage) (any, error) {
 		got = method
 
 		return []any{nil}, nil

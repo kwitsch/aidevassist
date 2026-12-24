@@ -114,7 +114,7 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 
 	line := strings.TrimRight(lines[at.Line-1], "\r")
 
-	byteCol := 0
+	var byteCol int
 
 	switch {
 	case at.Character > 0:

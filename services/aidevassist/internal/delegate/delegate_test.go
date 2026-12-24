@@ -33,9 +33,6 @@ func (f *fakeDecider) Ask(_ context.Context, state string, qs map[string]d1.Ques
 	return f.model, f.answers, nil
 }
 
-//go:fix inline
-func ptr[T any](v T) *T { return new(v) }
-
 func noulAnswer(p float64) map[string]d1.Answer {
 	return map[string]d1.Answer{"q0": {Type: "noul", Noul: new(p)}}
 }

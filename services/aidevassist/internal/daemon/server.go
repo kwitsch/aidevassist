@@ -406,7 +406,7 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 // listener is active.
 func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	// Language servers end with the daemon, however it ends.
-	defer d.pool.Close()
+	defer d.pool.Close() //nolint:contextcheck // runs after ctx is done; the shutdown of each server has its own limit
 
 	if d.cbm != nil {
 		defer d.cbm.Close()
@@ -417,18 +417,19 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 
 	go func() { failed <- srv.Serve(&peerListener{Listener: ln, check: sameUser}) }()
 
-	notify("READY=1")
+	notify(ctx, "READY=1")
 	log.Printf("aidevassist %s (%s) serving, protocol %d", api.Version, api.Commit, api.Protocol)
 
 	if err := d.wait(ctx, failed); err != nil {
 		return err
 	}
 
-	notify("STOPPING=1")
+	notify(ctx, "STOPPING=1")
 
 	timeout := time.Duration(d.config().Int("daemon.drain_timeout_ms")) * time.Millisecond
 
-	drain, cancel := context.WithTimeout(context.Background(), timeout)
+	// ctx is usually done by now; the drain has its own limit.
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
 	if err := srv.Shutdown(drain); err != nil {
@@ -511,14 +512,15 @@ func (t *idleTracker) idleFor(now time.Time) time.Duration {
 	return now.Sub(t.since)
 }
 
-// notify sends a state to systemd. Without NOTIFY_SOCKET (foreground mode) it does nothing.
-func notify(state string) {
+// notify sends a state to systemd. Without NOTIFY_SOCKET (foreground mode) it does nothing. The
+// state goes out whether ctx is done or not: STOPPING=1 follows the end of ctx.
+func notify(ctx context.Context, state string) {
 	path := os.Getenv("NOTIFY_SOCKET")
 	if path == "" {
 		return
 	}
 
-	conn, err := net.Dial("unixgram", path)
+	conn, err := (&net.Dialer{}).DialContext(context.WithoutCancel(ctx), "unixgram", path)
 	if err != nil {
 		log.Printf("sd_notify %s: %v", state, err)
 

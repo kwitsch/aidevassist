@@ -71,7 +71,7 @@ func TestMCPExploreThroughTheDaemon(t *testing.T) {
 	socket := startDaemon(t)
 	repo := gitRepo(t, "")
 
-	real, err := filepath.EvalSymlinks(repo)
+	resolved, err := filepath.EvalSymlinks(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +88,8 @@ func TestMCPExploreThroughTheDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out.Root != real || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
-		t.Errorf("output = %s, want root %s and a result for l1", raw, real)
+	if out.Root != resolved || len(out.Lenses) != 1 || out.Lenses[0].ID != "l1" {
+		t.Errorf("output = %s, want root %s and a result for l1", raw, resolved)
 	}
 }
 

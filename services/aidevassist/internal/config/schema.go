@@ -77,24 +77,24 @@ const (
 
 var schema = []Key{
 	{Name: "decide.backend", Class: Strict, Default: backendTypesafe, Enum: []string{backendTypesafe, backendClaudeP}},
-	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checkURL},
-	{Name: "decide.model", Class: Strict, Default: "jev-latest", check: checkNonEmpty},
-	{Name: "decide.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
+	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checked(checkURL)},
+	{Name: "decide.model", Class: Strict, Default: "jev-latest", check: checked(checkNonEmpty)},
+	{Name: "decide.token_file", Class: Strict, Default: "", check: checked(checkAbsPathOrEmpty)},
 	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(15000), Min: 100, Max: 60000},
 	{Name: "decide.fallback", Class: Strict, Default: "off", Enum: []string{"off", backendClaudeP}},
-	{Name: "decide.claude_p.model", Class: Strict, Default: "claude-haiku-5-5", check: checkNonEmpty},
+	{Name: "decide.claude_p.model", Class: Strict, Default: "claude-haiku-5-5", check: checked(checkNonEmpty)},
 	{Name: "decide.egress", Class: Strict, Default: "auto", Enum: []string{"auto", "on", "off"}},
-	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Prompt: "Embedding endpoint (needed for explore.plan.mode = local)", check: checkURL},
-	{Name: "embed.model", Class: Strict, Default: "nomic-embed-text-v1.5", check: checkNonEmpty},
-	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checkURL},
-	{Name: "llm.token_file", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
+	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Prompt: "Embedding endpoint (needed for explore.plan.mode = local)", check: checked(checkURL)},
+	{Name: "embed.model", Class: Strict, Default: "nomic-embed-text-v1.5", check: checked(checkNonEmpty)},
+	{Name: "llm.url", Class: Strict, Default: "http://127.0.0.1:3001", Prompt: "External LLM endpoint (needed for loop.backend = external)", check: checked(checkURL)},
+	{Name: "llm.token_file", Class: Strict, Default: "", check: checked(checkAbsPathOrEmpty)},
 	{Name: "llm.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "llm.models", Class: Strict, Kind: KindStrings, Default: []string{}},
 	{Name: "llm.strict_public_remote", Class: Strict, Kind: KindBool, Default: false},
 	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal, backendRoute}, External: []string{backendExternal}},
 	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal, backendRoute}, Enum: []string{backendClaudeP, backendExternal, backendRoute}},
 	{Name: "loop.claude_p.model", Class: Strict, Default: "haiku"},
-	{Name: "loop.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 0.25, check: checkBudget},
+	{Name: "loop.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 0.25, check: checked(checkBudget)},
 	{Name: "loop.claude_p.max_children", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
 	{Name: "advise.mode", Class: Strict, Default: "off", Enum: []string{"off", "brief", "full"}},
 	{Name: "advise.backend", Class: Strict, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}},
@@ -103,23 +103,23 @@ var schema = []Key{
 	{Name: "advise.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(110000), Min: 10000, Max: 115000},
 	{Name: "advise.max_advice_bytes", Class: Strict, Kind: KindInt, Default: int64(8000), Min: 500, Max: 40000},
 	{Name: "advise.brief.diff_bytes", Class: Strict, Kind: KindInt, Default: int64(60000), Min: 1000, Max: 400000},
-	{Name: "advise.full.config_dir", Class: Strict, Default: "", check: checkAbsPathOrEmpty},
+	{Name: "advise.full.config_dir", Class: Strict, Default: "", check: checked(checkAbsPathOrEmpty)},
 	{Name: "advise.full.settle_ms", Class: Strict, Kind: KindInt, Default: int64(2000), Min: 0, Max: 10000},
-	{Name: "advise.claude_p.model", Class: Strict, Default: "auto", check: checkNonEmpty},
+	{Name: "advise.claude_p.model", Class: Strict, Default: "auto", check: checked(checkNonEmpty)},
 	{Name: "advise.claude_p.effort", Class: Strict, Default: "medium", Enum: []string{"low", "medium", "high", "xhigh", "max"}},
 	{Name: "advise.claude_p.max_turns", Class: Strict, Kind: KindInt, Default: int64(12), Min: 1, Max: 50},
-	{Name: "advise.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 3.0, check: checkBudget},
+	{Name: "advise.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 3.0, check: checked(checkBudget)},
 	{Name: "advise.external.model", Class: Strict, Default: ""},
 	{Name: "advise.external.reasoning_effort", Class: Strict, Default: "low", Enum: []string{"low", "medium", "high"}},
 	{Name: "advise.external.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "egress.tracked_only", Class: Strict, Kind: KindBool, Default: true},
 	{Name: "egress.gitleaks", Class: Strict, Kind: KindBool, Default: true},
-	{Name: "data_classes.c2", Class: Restrict, Kind: KindStrings, Default: []string{}, check: checkPatterns},
-	{Name: "data_classes.c3", Class: Restrict, Kind: KindStrings, Default: []string{"**/.env*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*"}, check: checkPatterns},
-	{Name: "project.file", Class: Strict, Default: ".aidevassist.toml", check: checkFileName},
+	{Name: "data_classes.c2", Class: Restrict, Kind: KindStrings, Default: []string{}, check: checked(checkPatterns)},
+	{Name: "data_classes.c3", Class: Restrict, Kind: KindStrings, Default: []string{"**/.env*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*"}, check: checked(checkPatterns)},
+	{Name: "project.file", Class: Strict, Default: ".aidevassist.toml", check: checked(checkFileName)},
 	{Name: "project.require_trust", Class: Strict, Kind: KindBool, Default: true},
-	{Name: "gates.accept", Class: Strict, Kind: KindFloat, Default: 0.85, check: checkUnitInterval},
-	{Name: "gates.reject", Class: Strict, Kind: KindFloat, Default: 0.35, check: checkUnitInterval},
+	{Name: "gates.accept", Class: Strict, Kind: KindFloat, Default: 0.85, check: checked(checkUnitInterval)},
+	{Name: "gates.reject", Class: Strict, Kind: KindFloat, Default: 0.35, check: checked(checkUnitInterval)},
 	{Name: "daemon.idle_exit_ms", Class: Strict, Kind: KindInt, Default: int64(1800000), Min: 0, Max: 86400000},
 	{Name: "daemon.drain_timeout_ms", Class: Strict, Kind: KindInt, Default: int64(30000), Min: 1000, Max: 35000},
 	{Name: "explore.max_lenses", Class: Strict, Kind: KindInt, Default: int64(12), Min: 1, Max: 12},
@@ -132,12 +132,12 @@ var schema = []Key{
 	{Name: "explore.limits.calls_per_conn", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
 	{Name: "explore.limits.d1", Class: Strict, Kind: KindInt, Default: int64(8), Min: 1, Max: 64},
 	{Name: "explore.limits.lsp_instances", Class: Strict, Kind: KindInt, Default: int64(6), Min: 1, Max: 16},
-	{Name: "explore.lsp.typescript.package", Class: Strict, Default: "typescript@7", check: checkNonEmpty},
+	{Name: "explore.lsp.typescript.package", Class: Strict, Default: "typescript@7", check: checked(checkNonEmpty)},
 	{Name: "explore.lsp.cold_start_timeout_ms", Class: Strict, Kind: KindInt, Default: int64(60000), Min: 1000, Max: 600000},
 	{Name: "explore.lsp.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 	{Name: "explore.lsp.max_open_documents", Class: Strict, Kind: KindInt, Default: int64(64), Min: 1, Max: 1024},
-	{Name: "explore.lsp.go.package", Class: Strict, Default: "golang.org/x/tools/gopls@v0.25.0", check: checkNonEmpty},
-	{Name: "explore.lsp.shell.package", Class: Strict, Default: "bash-language-server@5", check: checkNonEmpty},
+	{Name: "explore.lsp.go.package", Class: Strict, Default: "golang.org/x/tools/gopls@v0.25.0", check: checked(checkNonEmpty)},
+	{Name: "explore.lsp.shell.package", Class: Strict, Default: "bash-language-server@5", check: checked(checkNonEmpty)},
 	{Name: "explore.plan.mode", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, "local", "off"}},
 	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
 	{Name: "explore.concept.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(90000), Min: 5000, Max: 600000},
@@ -357,10 +357,23 @@ func contains(list []string, s string) bool {
 	return slices.Contains(list, s)
 }
 
-func checkURL(v any) error {
-	u, err := url.Parse(v.(string))
+// checked adapts the check of a T to Key.check. convert has given the value the type of the key's
+// kind by then, so a check that wants another type is a mistake in the schema.
+func checked[T any](check func(T) error) func(any) error {
+	return func(v any) error {
+		x, ok := v.(T)
+		if !ok {
+			return fmt.Errorf("the check wants %T, got %T", x, v)
+		}
+
+		return check(x)
+	}
+}
+
+func checkURL(s string) error {
+	u, err := url.Parse(s)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%q is not an http(s) URL", v)
+		return fmt.Errorf("%q is not an http(s) URL", s)
 	}
 
 	return nil
@@ -368,16 +381,15 @@ func checkURL(v any) error {
 
 // checkAbsPathOrEmpty accepts an empty value or an absolute path. The error does not quote the value: it may be a
 // token pasted in place of the path of its file.
-func checkAbsPathOrEmpty(v any) error {
-	if p := v.(string); p != "" && !filepath.IsAbs(p) {
+func checkAbsPathOrEmpty(p string) error {
+	if p != "" && !filepath.IsAbs(p) {
 		return errors.New("not an absolute path")
 	}
 
 	return nil
 }
 
-func checkFileName(v any) error {
-	name := v.(string)
+func checkFileName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return fmt.Errorf("%q is not a plain file name", name)
 	}
@@ -386,24 +398,24 @@ func checkFileName(v any) error {
 }
 
 // checkNonEmpty rejects an empty or blank string.
-func checkNonEmpty(v any) error {
-	if s, _ := v.(string); strings.TrimSpace(s) == "" {
+func checkNonEmpty(s string) error {
+	if strings.TrimSpace(s) == "" {
 		return errors.New("must not be empty")
 	}
 
 	return nil
 }
 
-func checkUnitInterval(v any) error {
-	if f := v.(float64); f < 0 || f > 1 {
+func checkUnitInterval(f float64) error {
+	if f < 0 || f > 1 {
 		return errors.New("must be between 0 and 1")
 	}
 
 	return nil
 }
 
-func checkBudget(v any) error {
-	if f := v.(float64); f <= 0 || f > 20 {
+func checkBudget(f float64) error {
+	if f <= 0 || f > 20 {
 		return errors.New("must be above 0 and at most 20")
 	}
 
@@ -411,8 +423,8 @@ func checkBudget(v any) error {
 }
 
 // checkPatterns checks the patterns of a data class.
-func checkPatterns(v any) error {
-	for _, pattern := range v.([]string) {
+func checkPatterns(patterns []string) error {
+	for _, pattern := range patterns {
 		if err := dataclass.Check(pattern); err != nil {
 			return fmt.Errorf("pattern %q: %w", pattern, err)
 		}

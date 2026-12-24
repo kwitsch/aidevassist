@@ -43,12 +43,12 @@ func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, s
 		return "", badRequest("root must be an absolute path")
 	}
 
-	real, err := filepath.EvalSymlinks(root)
+	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return "", badRequest("root %s cannot be resolved", root)
 	}
 
-	top, err := git.Toplevel(ctx, real)
+	top, err := git.Toplevel(ctx, resolved)
 	if errors.Is(err, projcfg.ErrNotRepo) {
 		return "", badRequest("root %s is not a git repository", root)
 	}
@@ -57,21 +57,21 @@ func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, s
 		return "", err
 	}
 
-	if top != real {
+	if top != resolved {
 		return "", badRequest("root %s is not the top level of a working tree (that is %s)", root, top)
 	}
 
-	if real == home {
-		return real, nil
+	if resolved == home {
+		return resolved, nil
 	}
 
-	common, err := git.CommonDir(ctx, real)
+	common, err := git.CommonDir(ctx, resolved)
 	if err != nil {
 		return "", err
 	}
 
 	if common == commonDir {
-		return real, nil
+		return resolved, nil
 	}
 
 	for _, dir := range scope.ExtraDirs {
@@ -80,8 +80,8 @@ func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, s
 		}
 
 		// An extra directory that does not exist grants nothing.
-		if extra, err := filepath.EvalSymlinks(dir); err == nil && within(extra, real) {
-			return real, nil
+		if extra, err := filepath.EvalSymlinks(dir); err == nil && within(extra, resolved) {
+			return resolved, nil
 		}
 	}
 

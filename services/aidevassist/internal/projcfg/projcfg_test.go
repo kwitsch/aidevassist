@@ -527,3 +527,15 @@ func TestAddRootFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A restrict key is a list by its definition. One of another kind is a mistake in the schema, which
+// the merge reports instead of failing on it.
+func TestARestrictKeyThatIsNoListIsRejected(t *testing.T) {
+	m := merger{cfg: config.Defaults(), eff: &api.EffectiveConfig{}}
+
+	m.merge(config.Key{Name: "x", Class: config.Restrict}, "a")
+
+	if len(m.problems) != 1 || m.problems[0] != "x: a restrict key must be a list of strings" {
+		t.Errorf("problems = %v", m.problems)
+	}
+}

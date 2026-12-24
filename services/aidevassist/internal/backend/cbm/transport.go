@@ -138,7 +138,7 @@ func (fe *frontend) isDead() bool {
 }
 
 func (f *Frontends) start(ctx context.Context, root string) (*frontend, error) {
-	cmd := exec.Command(f.Bin)
+	cmd := proc.Command(ctx, f.Bin)
 	cmd.Dir = root
 
 	stdin, err := cmd.StdinPipe()

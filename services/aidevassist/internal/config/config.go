@@ -246,20 +246,33 @@ func (c *Config) Get(name string) any {
 	return k.Default
 }
 
+// typed returns the effective value of a schema key as a T. Like Get it panics on a mistake of the
+// caller: here a key of another kind.
+func typed[T any](c *Config, name string) T {
+	v := c.Get(name)
+
+	x, ok := v.(T)
+	if !ok {
+		panic(fmt.Sprintf("config: key %s is %T, not %T", name, v, x))
+	}
+
+	return x
+}
+
 // String returns a string key.
-func (c *Config) String(name string) string { return c.Get(name).(string) }
+func (c *Config) String(name string) string { return typed[string](c, name) }
 
 // Int returns an integer key.
-func (c *Config) Int(name string) int64 { return c.Get(name).(int64) }
+func (c *Config) Int(name string) int64 { return typed[int64](c, name) }
 
 // Float returns a float key.
-func (c *Config) Float(name string) float64 { return c.Get(name).(float64) }
+func (c *Config) Float(name string) float64 { return typed[float64](c, name) }
 
 // Bool returns a boolean key.
-func (c *Config) Bool(name string) bool { return c.Get(name).(bool) }
+func (c *Config) Bool(name string) bool { return typed[bool](c, name) }
 
 // Strings returns a list key.
-func (c *Config) Strings(name string) []string { return c.Get(name).([]string) }
+func (c *Config) Strings(name string) []string { return typed[[]string](c, name) }
 
 // Missing returns the keys that must be set explicitly and are not: the required keys (decide.url
 // only while decide.backend is typesafe) llm.url once loop.backend selects the external endpoint, and embed.url for the local plan mode.

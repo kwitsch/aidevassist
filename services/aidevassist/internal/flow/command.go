@@ -94,7 +94,7 @@ func runCommand(ctx context.Context, bash, root, command string, timeout time.Du
 
 	out := &output{w: evidence, limit: lim.output}
 
-	cmd := exec.Command(bash, "-c", command)
+	cmd := proc.Command(ctx, bash, "-c", command)
 	cmd.Dir = root
 
 	started := time.Now()
