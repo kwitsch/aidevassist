@@ -33,7 +33,7 @@ Run it before the first task. Only `green` goes on; its `head` is the baseline h
 
 ### 2. Documents
 
-Only when `<docs_dir>` has a value, after the `green` baseline and before the first task. The gate base stays the baseline head, and every agent and `flow` command goes on with the paths in `<run>`. `<docs>` is `<docs_dir>/<name>`. All commands run at the top of the checkout, without command substitution.
+Only when step 1 of the skill gave a `<docs_dir>`; skip this section when the storing is off or its reading was a fallback. It runs after the `green` baseline and before the first task. The gate base stays the baseline head, and every agent and `flow` command goes on with the paths in `<run>`. `<docs>` is `<docs_dir>/<name>`. All commands run at the top of the checkout, without command substitution.
 
 1. The base name is the slug with `-` in place of every character outside `A-Za-z0-9._-`. `<name>` is the first of `<base>`, `<base>-2`, `<base>-3` and so on for which `ls -d -- <docs_dir>/<candidate>` fails: a file, a directory and a symbolic link, also a dangling one, all count as taken.
 2. Directly before step 3 check the three paths:

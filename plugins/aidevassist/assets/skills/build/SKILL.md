@@ -91,8 +91,6 @@ The command names no format, because 0.4.0 knows none. The line with the key is 
 
 A fallback of the documents: the run goes on, they stay only in `<run>`, and the report names this with its reason.
 
-Do not use `awk` with positional fields in this file: Claude Code replaces positional arguments in skill texts.
-
 ## Step 2: design
 
 1. Call `mcp__plugin_aidevassist_aidevassist__size` with `{"task":"<the task>"}` and use `size`. When `confident` is false, take the larger of the two most likely sizes in `probabilities`.
