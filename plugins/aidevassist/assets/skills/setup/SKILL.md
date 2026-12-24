@@ -44,7 +44,7 @@ Before you set `data_classes.c2` or `data_classes.c3`: show the current list fro
 
 1. `config set <key> '<value>'` or `config unset <key>`. The value always goes in single quotes, so that the shell does not expand a pattern into file names. Both rewrite the file; comments in it are lost. After `config set`, compare the stored value in `config show` with the request (not for `*.token_file`).
 2. `systemctl --user try-reload-or-restart aidevassist.service`
-3. Repeat steps 2 to 4 of "Check" and report the result.
+3. Repeat steps 2 to 4 of "Check" and report the result. These checks contact no endpoint and read no token file. After a change of a `decide.*`, `llm.*` or `loop.backend` key, say that the endpoint itself is not tested and point to the `cli` checks at <https://github.com/kwitsch/aidevassist/blob/main/docs/local-stack.md#configure-and-verify>. `external` also needs `llm.url` and `llm.models`.
 4. After a change of `advise.mode`, say that it takes effect in a new Claude Code session.
 
 If a command is refused or fails, give the user the command and the reason. Do not report the step as done.
