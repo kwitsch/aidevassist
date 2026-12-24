@@ -27,8 +27,12 @@ const (
 )
 
 var keysLine = map[mode]string{
-	modeList:   "/ search  q quit",
-	modeSearch: "enter keep the filter  esc clear it",
+	modeList:      "enter edit  d reset  / search  q quit",
+	modeSearch:    "enter keep the filter  esc clear it",
+	modeChoice:    "up/down move  enter write  esc cancel",
+	modeChecklist: "space toggle  enter write  esc cancel",
+	modeText:      "enter write  esc cancel",
+	modeConfirm:   "y confirms, any other key cancels",
 }
 
 var kindNames = map[config.Kind]string{
@@ -57,15 +61,21 @@ func (m Model) View() tea.View {
 		return v
 	}
 
-	body, panel := m.layout()
-	lines := []string{safe(m.path), notice}
+	header, body, panel := m.layout()
+	lines := make([]string, 0, m.height)
+
+	if header {
+		lines = append(lines, safe(m.path), notice)
+	}
+
 	lines = append(lines, m.body(body)...)
+	inputLine := len(lines)
 	lines = append(lines, panel...)
 
 	last := shorten(m.message, func(s string) bool { return ansi.StringWidth(s) <= m.width })
-	inputLine := len(lines) + 1
 
 	if m.mode == modeSearch {
+		inputLine = len(lines) + 1
 		last = m.input.View()
 	}
 
@@ -77,7 +87,7 @@ func (m Model) View() tea.View {
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 
-	if m.mode == modeSearch {
+	if m.mode == modeSearch || m.mode == modeText {
 		if c := m.input.Cursor(); c != nil {
 			c.Y = inputLine
 			v.Cursor = c
@@ -87,13 +97,27 @@ func (m Model) View() tea.View {
 	return v
 }
 
-// layout gives out the lines between header and footer: how many the body gets, and the panel below it.
-func (m Model) layout() (body int, panel []string) {
-	free := m.height - footerLines - headerLines
-	panel = m.detail()
-	panel = panel[:min(len(panel), free/2)]
+// layout gives out the lines above the footer: how many the body gets, and the panel below it. The
+// panel is the detail pane, or the active control, which may displace the header but not the cursor row.
+func (m Model) layout() (header bool, body int, panel []string) {
+	free := m.height - footerLines
 
-	return free - len(panel), panel
+	if m.mode == modeList || m.mode == modeSearch {
+		free -= headerLines
+		panel = m.detail()
+		panel = panel[:min(len(panel), free/2)]
+
+		return true, free - len(panel), panel
+	}
+
+	panel = m.control(free - 1)
+	free -= len(panel)
+
+	if free > headerLines {
+		return true, free - headerLines, panel
+	}
+
+	return false, free, panel
 }
 
 // body returns the part of the list around the cursor, exactly height lines.

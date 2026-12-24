@@ -361,7 +361,7 @@ func TestDetail(t *testing.T) {
 
 	// The pane takes at most half of the height left after header and footer.
 	small := resize(t, goTo(t, m, "explore.max_lenses"), 40, 10)
-	if body, panel := small.layout(); body != 3 || len(panel) != 3 {
+	if _, body, panel := small.layout(); body != 3 || len(panel) != 3 {
 		t.Errorf("at 40x10: body %d, detail %d", body, len(panel))
 	}
 }

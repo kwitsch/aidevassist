@@ -15,6 +15,10 @@ type mode int
 const (
 	modeList mode = iota
 	modeSearch
+	modeChoice
+	modeChecklist
+	modeText
+	modeConfirm
 )
 
 // row is one key of the view as the last load found it.
@@ -86,8 +90,19 @@ type Model struct {
 	width, height int
 	// message is the last line of the footer.
 	message string
-	// input is the text field of the search.
+	// input is the text field of the search and of an edit.
 	input textinput.Model
+	// changed is true once a write succeeded.
+	changed bool
+	// opened is the text the input of an edit held when it opened, refusal the reason it was refused.
+	opened, refusal string
+	// active is the option of the cursor in a choice list or checklist. checked are the boxes of a
+	// checklist, before those it opened with.
+	active          int
+	checked, before []bool
+	// pending waits for the answer to asked.
+	pending change
+	asked   question
 }
 
 // NewModel reads the configuration file. Rejected keys are no error; the view shows them.
@@ -116,6 +131,9 @@ func (m Model) Rejected() int {
 	return n
 }
 
+// Changed reports whether this view has written the file.
+func (m Model) Changed() bool { return m.changed }
+
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd { return nil }
 
@@ -142,8 +160,21 @@ func (m Model) press(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, tea.Quit
 	case m.tooSmall():
 		return m, nil
-	case m.mode == modeSearch:
+	}
+
+	switch m.mode {
+	case modeSearch:
 		return m.pressSearch(msg)
+	case modeText:
+		return m.pressText(msg)
+	case modeChoice, modeChecklist:
+		return m.pressOptions(name), nil
+	case modeConfirm:
+		if name == "y" {
+			return m.apply(m.pending), nil
+		}
+
+		return m.toList(""), nil
 	default:
 		return m.pressList(name)
 	}
@@ -165,6 +196,10 @@ func (m Model) pressList(name string) (Model, tea.Cmd) {
 		return m.move(-len(m.rows)), nil
 	case "end":
 		return m.move(len(m.rows)), nil
+	case "enter", "space":
+		return m.edit()
+	case "d":
+		return m.reset(), nil
 	case "/":
 		var cmd tea.Cmd
 
@@ -209,7 +244,7 @@ func (m Model) pressSearch(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 
 // forward gives the text field a message the view does not handle itself.
 func (m Model) forward(msg tea.Msg) (Model, tea.Cmd) {
-	if m.tooSmall() || m.mode != modeSearch {
+	if m.tooSmall() || (m.mode != modeSearch && m.mode != modeText) {
 		return m, nil
 	}
 
@@ -218,7 +253,11 @@ func (m Model) forward(msg tea.Msg) (Model, tea.Cmd) {
 	m.input, cmd = m.input.Update(msg)
 	m.input = fitInput(m.input, m.width)
 
-	return m.filtered(m.input.Value()), cmd
+	if m.mode == modeSearch {
+		m = m.filtered(m.input.Value())
+	}
+
+	return m, cmd
 }
 
 // visible returns the rows the filter leaves.
@@ -273,7 +312,7 @@ func (m Model) filtered(filter string) Model {
 
 // page is how far PgUp and PgDn move.
 func (m Model) page() int {
-	body, _ := m.layout()
+	_, body, _ := m.layout()
 
 	return max(body-1, 1)
 }
