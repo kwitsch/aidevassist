@@ -13,11 +13,11 @@ catalogs:
       specifier: 0.4.0
       version: 0.4.0
     '@kwitsch/tsdown-preset-claude-code':
-      specifier: 0.15.0
-      version: 0.15.0
+      specifier: 0.16.1
+      version: 0.16.1
     '@kwitsch/vitest-plugin-claude-code-mod':
-      specifier: 0.53.2
-      version: 0.53.2
+      specifier: 0.54.1
+      version: 0.54.1
     '@types/node':
       specifier: 26.6.12
       version: 26.6.12
@@ -28,8 +28,8 @@ catalogs:
       specifier: 7.1.2000
       version: 7.1.2000
     tsdown:
-      specifier: 0.23.10
-      version: 0.23.10
+      specifier: 0.23.11
+      version: 0.23.11
     vitest:
       specifier: 5.1.2
       version: 5.1.2
@@ -46,7 +46,7 @@ importers:
         version: 0.4.0(oxlint@1.98.0(oxlint-tsgolint@7.1.2000))
       '@kwitsch/vitest-plugin-claude-code-mod':
         specifier: 'catalog:'
-        version: 0.53.2(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))
+        version: 0.54.1(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -71,13 +71,13 @@ importers:
     devDependencies:
       '@kwitsch/tsdown-preset-claude-code':
         specifier: 'catalog:'
-        version: 0.15.0(rolldown@1.5.1)(tsdown@0.23.10)
+        version: 0.16.1(rolldown@1.5.1)(tsdown@0.23.11)
       '@kwitsch/vitest-plugin-claude-code-mod':
         specifier: 'catalog:'
-        version: 0.53.2(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))
+        version: 0.54.1(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))
       tsdown:
         specifier: 'catalog:'
-        version: 0.23.10
+        version: 0.23.11
 
 packages:
 
@@ -138,24 +138,24 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kwitsch/claude-code-plugin-core@0.19.0':
-    resolution: {integrity: sha512-Pw+qZBx5TWoTxUhnbez6h40+mVUg3KpGj9olPU3JS9nzPAcB5NH+zwPeDLeccmOPlt9nrEb/IeyYF31bZUr2Ag==}
+  '@kwitsch/claude-code-plugin-core@0.20.1':
+    resolution: {integrity: sha512-ok6qeSIpnRKQu914mvjcBnb9s/wNPq5VLWv/YaYPPnnoDRoN/M5R+uuM1LzisiFnGEN3iQCXt8Et+mHo/nfUPg==}
     engines: {node: '>=26'}
 
-  '@kwitsch/rolldown-plugin-claude-code@0.15.1':
-    resolution: {integrity: sha512-5O3qRbLj3uXDhaMYjwF/+RdhNIAb55CUA96Aq44ElLZx9xRyCSQvJe5ARSLrccN4jAlkoDhpPVauJT7xllbALQ==}
+  '@kwitsch/rolldown-plugin-claude-code@0.16.1':
+    resolution: {integrity: sha512-w7rDw4Wj2rdwuoEE3xnTimaiCsPsOP2y6vtWFQNkxJo2zonnk8Z7hxbvqLYzbRelsQTyWwEIICIo7xF2285jtQ==}
     engines: {node: '>=26'}
     peerDependencies:
       rolldown: ^1.3.0
 
-  '@kwitsch/tsdown-preset-claude-code@0.15.0':
-    resolution: {integrity: sha512-8eshC8Q1ocHAWYfhAaKK+x225y670jfaZMhtEmGfDyJlOO0doA2cP9rWPV3AqwhdtQLnmMRcamZ7XtmO5xIL+Q==}
+  '@kwitsch/tsdown-preset-claude-code@0.16.1':
+    resolution: {integrity: sha512-NXfITwot68v+VrdURtxdofu6tSIGS292gAEEVcnYZ5LU/J/Vu6Hkbdg+DQyVlBTohoEd2oWy8gNkmbjhUmnOLg==}
     engines: {node: '>=26'}
     peerDependencies:
       tsdown: ~0.23.7
 
-  '@kwitsch/vitest-plugin-claude-code-mod@0.53.2':
-    resolution: {integrity: sha512-KhiqM5A6yDpyQ9UBcJmK2asIICnQUbVJtaNyIAmL0La7OXKCVM/klB7Zk0mpCRp5U6rI05gz6OAJyusfJcZFYA==}
+  '@kwitsch/vitest-plugin-claude-code-mod@0.54.1':
+    resolution: {integrity: sha512-GWxQQoeXbw8jOygXnJbO7g4EFF0o0Zjt4UJ5F39Fogyk39vNHS3QJ8Lce5wU+G7l+SX9zK7FfgwEAkAvImrfdQ==}
     engines: {node: '>=26'}
     peerDependencies:
       vite: '>=6.4.0'
@@ -1065,15 +1065,15 @@ packages:
   resolve-pkg-maps@1.0.0:
     resolution: {integrity: sha512-seS2Tj26TBVOC2NIc2rOe2y2ZO7efxITtLZcGSOnHHNOQ7CkiUBfw0Iw2ck6xkIhPwLhKNLS8BO+hEpngQlqzw==}
 
-  rolldown-plugin-dts@0.31.2:
-    resolution: {integrity: sha512-hkHUdnHC+nRv8TpREYB4UPWIKfRQYv0R5QD8owJwFes+NFqLY86AZTv1uBqg64xZdoYKcEW5HJ7hCfVIjFNTjQ==}
+  rolldown-plugin-dts@0.31.3:
+    resolution: {integrity: sha512-LpBw1Svo9yx/MTzo5zeFpnmsFCpmMm+3Iq+/lYVoV83XTpEtjElcoSdmcAVuXRYP4UU6MynvISdmPw5Fl6gQSg==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     peerDependencies:
       '@volar/typescript': ~2.4.0
       '@vue/language-core': ^3.2.0
       rolldown: ^1.5.0
-      tsrs: '*'
-      typescript: ^5.0.0 || ^6.0.0 || ~7.0.0 || ~7.1.0-0 || ~7.1.1-0
+      tsrs: ~7.1.0
+      typescript: ^5.0.0 || ^6.0.0 || ~7.0.0 || ~7.1.0
       vue-tsc: ^3.2.0
     peerDependenciesMeta:
       '@volar/typescript':
@@ -1114,14 +1114,14 @@ packages:
   tinyps@0.5.2:
     resolution: {integrity: sha512-sYhvdbpuo2rGE7u/jPUMiZz4H2LCaOodUtRD9ot4DLNFQbr884g9zozoJnxLI+1r4hXqWkmdHUl8Yig2Rllxxw==}
 
-  tsdown@0.23.10:
-    resolution: {integrity: sha512-xNdB3cr1deeYZl6if1b4GUcRN+3wO6bJSUj04Fd0Qtm6jWjQX29oybtPGSgDSqjt8qCOW6/qSwweK0qovOJnCw==}
+  tsdown@0.23.11:
+    resolution: {integrity: sha512-xxQ5u3Lnn0l32cQ34RvQOeY6TBpkTnNkYWaSE72tM8GsiO9I2qILBqanHJauJpTe9H5jzcLfAED0HSVoifRDXw==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
       '@arethetypeswrong/core': ^0.18.1
-      '@tsdown/css': 0.23.10
-      '@tsdown/exe': 0.23.10
+      '@tsdown/css': 0.23.11
+      '@tsdown/exe': 0.23.11
       '@vitejs/devtools': '*'
       publint: ^0.3.8
       tsx: '*'
@@ -1321,26 +1321,26 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kwitsch/claude-code-plugin-core@0.19.0':
+  '@kwitsch/claude-code-plugin-core@0.20.1':
     dependencies:
       oxc-parser: 0.161.0
 
-  '@kwitsch/rolldown-plugin-claude-code@0.15.1(rolldown@1.5.1)':
+  '@kwitsch/rolldown-plugin-claude-code@0.16.1(rolldown@1.5.1)':
     dependencies:
-      '@kwitsch/claude-code-plugin-core': 0.19.0
+      '@kwitsch/claude-code-plugin-core': 0.20.1
       rolldown: 1.5.1
 
-  '@kwitsch/tsdown-preset-claude-code@0.15.0(rolldown@1.5.1)(tsdown@0.23.10)':
+  '@kwitsch/tsdown-preset-claude-code@0.16.1(rolldown@1.5.1)(tsdown@0.23.11)':
     dependencies:
-      '@kwitsch/claude-code-plugin-core': 0.19.0
-      '@kwitsch/rolldown-plugin-claude-code': 0.15.1(rolldown@1.5.1)
-      tsdown: 0.23.10
+      '@kwitsch/claude-code-plugin-core': 0.20.1
+      '@kwitsch/rolldown-plugin-claude-code': 0.16.1(rolldown@1.5.1)
+      tsdown: 0.23.11
     transitivePeerDependencies:
       - rolldown
 
-  '@kwitsch/vitest-plugin-claude-code-mod@0.53.2(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))':
+  '@kwitsch/vitest-plugin-claude-code-mod@0.54.1(vite@8.4.4(@types/node@26.6.12))(vitest@5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)))':
     dependencies:
-      '@kwitsch/claude-code-plugin-core': 0.19.0
+      '@kwitsch/claude-code-plugin-core': 0.20.1
       vite: 8.4.4(@types/node@26.6.12)
       vitest: 5.1.2(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12))
 
@@ -1857,7 +1857,7 @@ snapshots:
 
   resolve-pkg-maps@1.0.0: {}
 
-  rolldown-plugin-dts@0.31.2(rolldown@1.5.1):
+  rolldown-plugin-dts@0.31.3(rolldown@1.5.1):
     dependencies:
       get-tsconfig: 5.0.0-beta.7
       obug: 3.0.0
@@ -1903,7 +1903,7 @@ snapshots:
 
   tinyps@0.5.2: {}
 
-  tsdown@0.23.10:
+  tsdown@0.23.11:
     dependencies:
       cac: 7.1.1
       defu: 6.1.7
@@ -1913,7 +1913,7 @@ snapshots:
       obug: 3.0.0
       picomatch: 4.0.7
       rolldown: 1.5.1
-      rolldown-plugin-dts: 0.31.2(rolldown@1.5.1)
+      rolldown-plugin-dts: 0.31.3(rolldown@1.5.1)
       tinyexec: 1.5.1
       tinyglobby: 0.2.17
       tinyps: 0.5.2
