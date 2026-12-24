@@ -460,26 +460,36 @@ func TestMergeCommitsDespiteTheBranchOptions(t *testing.T) {
 }
 
 // The options of the target branch must not resolve or drop what a task changes, also for a branch
-// name with "=" and next to the configuration the session passes in the environment.
+// name with "=" or quoting characters and next to the configuration the session passes in the
+// environment. git reads GIT_CONFIG_PARAMETERS last.
 func TestMergeClearsTheOptionsOfTheTarget(t *testing.T) {
-	for _, target := range []string{"main", "a=b"} {
+	for _, target := range []string{"main", "a=b", "a'b!c"} {
 		for _, option := range []string{"-X theirs", "-s ours"} {
-			t.Run(target+" "+option, func(t *testing.T) {
-				root := mergeRepo(t, map[string]string{"a": "a\n"})
-				runGit(t, root, "branch", "-M", target)
-				one := addTask(t, root, "one", map[string]string{"a": "one\n"})
-				writeFile(t, root, "a", "target\n")
-				runGit(t, root, "commit", "-q", "-a", "-m", "target")
-				runGit(t, root, "config", "branch."+target+".mergeOptions", option)
-				t.Setenv("GIT_CONFIG_COUNT", "1")
-				t.Setenv("GIT_CONFIG_KEY_0", "branch."+target+".mergeOptions")
-				t.Setenv("GIT_CONFIG_VALUE_0", option)
+			for _, parameters := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %s, parameters %v", target, option, parameters), func(t *testing.T) {
+					root := mergeRepo(t, map[string]string{"a": "a\n"})
+					runGit(t, root, "branch", "-M", target)
+					one := addTask(t, root, "one", map[string]string{"a": "one\n"})
+					writeFile(t, root, "a", "target\n")
+					runGit(t, root, "commit", "-q", "-a", "-m", "target")
 
-				in := mergeInput(mergeEntry(1, "one", one))
-				in.Target = target
+					key := "branch." + target + ".mergeOptions"
+					runGit(t, root, "config", key, option)
+					t.Setenv("GIT_CONFIG_COUNT", "1")
+					t.Setenv("GIT_CONFIG_KEY_0", key)
+					t.Setenv("GIT_CONFIG_VALUE_0", option)
 
-				checkMerge(t, mustMerge(t, context.Background(), root, in), "conflict: 1=conflict")
-			})
+					if parameters { // as below "git -c key=value"
+						quote := strings.NewReplacer("'", `'\''`, "!", `'\!'`)
+						t.Setenv("GIT_CONFIG_PARAMETERS", "'"+quote.Replace(key)+"'='"+option+"'")
+					}
+
+					in := mergeInput(mergeEntry(1, "one", one))
+					in.Target = target
+
+					checkMerge(t, mustMerge(t, context.Background(), root, in), "conflict: 1=conflict")
+				})
+			}
 		}
 	}
 }

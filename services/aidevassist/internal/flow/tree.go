@@ -116,13 +116,25 @@ func gitWithout(ctx context.Context, root, stdin, key string, args ...string) (s
 }
 
 // clearConfig adds an empty value for key after the entries env already passes to git, so that it wins.
+// git reads GIT_CONFIG_PARAMETERS, which "git -c" sets, after those of GIT_CONFIG_COUNT, so an env that
+// holds it gets the empty value there too.
 func clearConfig(env []string, key string) []string {
-	count := 0
+	count, parameters, set := 0, "", false
 
 	for _, v := range env {
 		if value, ok := strings.CutPrefix(v, "GIT_CONFIG_COUNT="); ok {
 			count, _ = strconv.Atoi(value) // git reads an empty count as none
 		}
+
+		if value, ok := strings.CutPrefix(v, "GIT_CONFIG_PARAMETERS="); ok {
+			parameters, set = value, true
+		}
+	}
+
+	if set {
+		// git's own quoting: a quote or "!" ends the quoted string and follows escaped.
+		quoted := strings.NewReplacer("'", `'\''`, "!", `'\!'`).Replace(key)
+		env = append(env, "GIT_CONFIG_PARAMETERS="+strings.TrimPrefix(parameters+" '"+quoted+"'=''", " "))
 	}
 
 	n := strconv.Itoa(count)
