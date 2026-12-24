@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// Errors of ChangedLines that come from the base a caller named.
+// Errors of ChangedLines and CommittedLines that come from the base a caller named.
 var (
 	ErrNoCommit    = errors.New("base names no commit")
 	ErrNoMergeBase = errors.New("base and HEAD have no common history")
@@ -43,7 +43,7 @@ func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) (files []Ch
 		return nil, 0, err
 	}
 
-	from, err := g.mergeBase(ctx, dir, commit)
+	from, err := g.mergeBase(ctx, dir, commit, "HEAD")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -75,6 +75,64 @@ func (g ExecGit) ChangedLines(ctx context.Context, dir, base string) (files []Ch
 	return files, bare, nil
 }
 
+// CommittedLines returns the commit of HEAD and what it changed since its merge base with base, like
+// git diff base...HEAD: uncommitted and untracked files do not count. changes has an entry for every
+// changed path, relative to the top level, with the changed line ranges of the file at HEAD. The
+// entry is empty for a path without any: a deleted, binary or empty file, a mode change, a submodule
+// and both names of a pure rename. dir must be the top level of a working tree.
+func (g ExecGit) CommittedLines(ctx context.Context, dir, base string) (head string, changes map[string][]LineRange, err error) {
+	commit, err := g.commitOf(ctx, dir, base)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// Every later command uses this id, so the answer describes one commit even when HEAD moves.
+	head, err = g.commitOf(ctx, dir, "HEAD")
+	if errors.Is(err, ErrNoCommit) {
+		err = ErrNoMergeBase // an unborn branch
+	}
+
+	if err != nil {
+		return "", nil, err
+	}
+
+	from, err := g.mergeBase(ctx, dir, commit, head)
+	if err != nil {
+		return "", nil, err
+	}
+
+	// The diff below names no file without changed lines. Without renames the old name of a moved
+	// file is listed too: that path did change.
+	names, err := g.runFor(ctx, trackedTimeout, dir, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=none", from, head, "--")
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+
+		return "", nil, err
+	}
+
+	changes = map[string][]LineRange{}
+
+	for name := range strings.SplitSeq(names, "\x00") {
+		if name != "" {
+			changes[name] = nil
+		}
+	}
+
+	// This one detects renames, so that a moved file has only its edited lines as ranges.
+	files, _, err := g.diffFrom(ctx, dir, from, head)
+	if err != nil {
+		return "", nil, err
+	}
+
+	for _, f := range files {
+		changes[f.Path] = f.Lines
+	}
+
+	return head, changes, nil
+}
+
 // commitOf resolves a caller's base to a commit id. The base stands behind --end-of-options, so it
 // is never an option; every later command gets the id only.
 func (g ExecGit) commitOf(ctx context.Context, dir, base string) (string, error) {
@@ -96,8 +154,8 @@ func (g ExecGit) commitOf(ctx context.Context, dir, base string) (string, error)
 	return "", err
 }
 
-func (g ExecGit) mergeBase(ctx context.Context, dir, commit string) (string, error) {
-	id, err := g.run(ctx, dir, "merge-base", commit, "HEAD")
+func (g ExecGit) mergeBase(ctx context.Context, dir, commit, head string) (string, error) {
+	id, err := g.run(ctx, dir, "merge-base", commit, head)
 	if err == nil {
 		return id, nil
 	}
@@ -113,27 +171,30 @@ func (g ExecGit) mergeBase(ctx context.Context, dir, commit string) (string, err
 
 	// HEAD on an unborn branch fails with another exit code. Head hides a killed process, so the
 	// context is asked again: a timeout is no missing merge base.
-	head, headErr := g.Head(ctx, dir)
+	current, headErr := g.Head(ctx, dir)
 
 	switch {
 	case ctx.Err() != nil:
 		return "", ctx.Err()
-	case headErr == nil && head == "":
+	case headErr == nil && current == "":
 		return "", ErrNoMergeBase
 	}
 
 	return "", err
 }
 
-// diffFrom compares a commit with the working tree. The output is parsed while git writes it: with
-// an old base it can be as large as the repository. The flags override the configuration of the
-// user and the repository.
-func (g ExecGit) diffFrom(parent context.Context, dir, commit string) ([]ChangedFile, int, error) {
+// diffFrom compares one commit with the working tree, or two commits with each other. The output is
+// parsed while git writes it: with an old base it can be as large as the repository. The flags
+// override the configuration of the user and the repository.
+func (g ExecGit) diffFrom(parent context.Context, dir string, commits ...string) ([]ChangedFile, int, error) {
 	ctx, cancel := context.WithTimeout(parent, trackedTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, g.Bin, "-C", dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-		"--ignore-submodules=all", "--find-renames", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "-U0", commit, "--")
+	args := []string{"-C", dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+		"--ignore-submodules=all", "--find-renames", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "-U0"}
+	args = append(append(args, commits...), "--")
+
+	cmd := exec.CommandContext(ctx, g.Bin, args...)
 	cmd.Env = gitEnv()
 
 	out, err := cmd.StdoutPipe()

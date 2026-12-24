@@ -234,6 +234,194 @@ func TestChangedLinesReportsAnEndedContextAsSuch(t *testing.T) {
 	}
 }
 
+func wantCommitted(t *testing.T, dir, base string, want map[string][]LineRange) {
+	t.Helper()
+
+	g := ExecGit{Bin: "git"}
+
+	id, err := g.Head(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	head, got, err := g.CommittedLines(context.Background(), dir, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if head != id || head == "" {
+		t.Errorf("head = %q, want %q", head, id)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CommittedLines = %+v\nwant %+v", got, want)
+	}
+}
+
+func TestCommittedLinesCountsCommitsOnly(t *testing.T) {
+	dir := repo(t, "")
+	file := func(name string) string { return filepath.Join(dir, name) }
+
+	writeFile(t, file("edited.go"), "one\ntwo\nthree\n")
+	writeFile(t, file("removed.go"), "a\nb\nc\nd\n")
+	writeFile(t, file("staged.go"), "one\n")
+	writeFile(t, file("unstaged.go"), "one\n")
+	commitAll(t, dir, "base")
+
+	writeFile(t, file("edited.go"), "one\n2\nthree\n")
+	writeFile(t, file("removed.go"), "a\nb\nd\n")
+	writeFile(t, file("added.go"), "x\ny\n")
+	commitAll(t, dir, "")
+
+	writeFile(t, file("staged.go"), "staged\n")
+	git(t, dir, "add", "staged.go")
+	writeFile(t, file("unstaged.go"), "unstaged\n")
+	writeFile(t, file("edited.go"), "1\n2\n3\n")
+	writeFile(t, file("untracked.go"), "new\n")
+
+	wantCommitted(t, dir, "base", map[string][]LineRange{
+		"added.go":   {{1, 2}},
+		"edited.go":  {{2, 2}},
+		"removed.go": {{First: 3, Last: 2}},
+	})
+}
+
+func TestCommittedLinesStartsAtTheMergeBase(t *testing.T) {
+	dir := repo(t, "")
+
+	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
+	writeFile(t, filepath.Join(dir, "b.go"), "b\n")
+	commitAll(t, dir, "")
+
+	git(t, dir, "checkout", "-q", "-b", "upstream")
+	writeFile(t, filepath.Join(dir, "b.go"), "changed upstream\n")
+	commitAll(t, dir, "")
+
+	git(t, dir, "checkout", "-q", "-")
+	writeFile(t, filepath.Join(dir, "a.go"), "changed here\n")
+	commitAll(t, dir, "")
+
+	wantCommitted(t, dir, "upstream", map[string][]LineRange{"a.go": {{1, 1}}})
+}
+
+// A path that changed without lines at HEAD must be there: its absence would say that it did not change.
+func TestCommittedLinesNamesPathsWithoutLines(t *testing.T) {
+	dir := repo(t, "")
+	file := func(name string) string { return filepath.Join(dir, name) }
+	sub := file("sub")
+
+	writeFile(t, file("bin.dat"), "a\x00b\n")
+	writeFile(t, file("gone.go"), "this file\nis removed\n")
+	writeFile(t, file("run.sh"), "echo run\n")
+	writeFile(t, file("old.go"), "pure\nrename\n")
+	writeFile(t, file("before.go"), "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n")
+	commitAll(t, dir, "base")
+
+	writeFile(t, file("bin.dat"), "a\x00c\n")
+	writeFile(t, file("empty.go"), "")
+	writeFile(t, file("after.go"), "l1\nl2\nl3\nl4\nfive\nl6\nl7\nl8\nl9\nl10\n")
+
+	for _, name := range []string{"gone.go", "before.go"} {
+		if err := os.Remove(file(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Rename(file("old.go"), file("new.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(file("run.sh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	git(t, dir, "init", "-q", sub)
+	writeFile(t, filepath.Join(sub, "x.go"), "x\n")
+	commitAll(t, sub, "")
+	commitAll(t, dir, "")
+
+	wantCommitted(t, dir, "base", map[string][]LineRange{
+		"after.go":  {{5, 5}},
+		"before.go": nil,
+		"bin.dat":   nil,
+		"empty.go":  nil,
+		"gone.go":   nil,
+		"new.go":    nil,
+		"old.go":    nil,
+		"run.sh":    nil,
+		"sub":       nil,
+	})
+}
+
+// The names come from one git call and the lines from another: both must give the same key.
+func TestCommittedLinesReadsUnusualNames(t *testing.T) {
+	dir := repo(t, "")
+	names := []string{`qu"ote.go`, "with space.go", "ü.go"}
+	want := map[string][]LineRange{}
+
+	for _, name := range names {
+		writeFile(t, filepath.Join(dir, name), "x\n")
+	}
+
+	commitAll(t, dir, "base")
+
+	for _, name := range names {
+		writeFile(t, filepath.Join(dir, name), "y\n")
+		want[name] = []LineRange{{1, 1}}
+	}
+
+	commitAll(t, dir, "")
+	wantCommitted(t, dir, "base", want)
+}
+
+func TestCommittedLinesRefusesABaseThatNamesNoCommit(t *testing.T) {
+	dir := repo(t, "")
+	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
+	commitAll(t, dir, "")
+
+	leak := filepath.Join(dir, "leak")
+
+	for _, base := range []string{"unknown", "--output=" + leak} {
+		if _, _, err := (ExecGit{Bin: "git"}).CommittedLines(context.Background(), dir, base); !errors.Is(err, ErrNoCommit) {
+			t.Errorf("%s: %v, want ErrNoCommit", base, err)
+		}
+	}
+
+	if _, err := os.Stat(leak); !os.IsNotExist(err) {
+		t.Errorf("a base created a file (%v)", err)
+	}
+}
+
+func TestCommittedLinesNeedsACommonHistory(t *testing.T) {
+	g := ExecGit{Bin: "git"}
+	dir := repo(t, "")
+
+	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
+	commitAll(t, dir, "base")
+	git(t, dir, "checkout", "-q", "--orphan", "other")
+
+	if _, _, err := g.CommittedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
+		t.Errorf("unborn branch: %v, want ErrNoMergeBase", err)
+	}
+
+	// Other content: the same tree committed in the same second would be the same commit.
+	writeFile(t, filepath.Join(dir, "a.go"), "unrelated\n")
+	commitAll(t, dir, "")
+
+	if _, _, err := g.CommittedLines(context.Background(), dir, "base"); !errors.Is(err, ErrNoMergeBase) {
+		t.Errorf("unrelated history: %v, want ErrNoMergeBase", err)
+	}
+}
+
+func TestCommittedLinesReportsACanceledContextAsSuch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, _, err := (ExecGit{Bin: "git"}).CommittedLines(ctx, repo(t, ""), "main"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
 func TestParseDiff(t *testing.T) {
 	long := strings.Repeat("x", 200_000)
 

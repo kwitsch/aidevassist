@@ -1,6 +1,7 @@
 package projcfg
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"os"
@@ -276,4 +277,108 @@ func TestThePatternEnginesAgree(t *testing.T) {
 			t.Errorf("%s: rg keeps %q, the matcher %q", pattern, got, want)
 		}
 	}
+}
+
+func wantTree(t *testing.T, dir string, clean bool, branch string) {
+	t.Helper()
+
+	gotClean, gotBranch, err := ExecGit{Bin: "git"}.TreeState(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if gotClean != clean || gotBranch != branch {
+		t.Errorf("TreeState = %v, %q; want %v, %q", gotClean, gotBranch, clean, branch)
+	}
+}
+
+func TestTreeState(t *testing.T) {
+	// tree returns a clean checkout of the branch work with the tracked files a.go and .gitignore.
+	tree := func(t *testing.T) string {
+		t.Helper()
+
+		dir := repo(t, "")
+		writeAll(t, dir, "ignored.go\n", []string{".gitignore", "a.go"})
+		commitAll(t, dir, "")
+		git(t, dir, "checkout", "-q", "-b", "work")
+
+		return dir
+	}
+
+	t.Run("clean", func(t *testing.T) {
+		dir := tree(t)
+		wantTree(t, dir, true, "work")
+
+		writeAll(t, dir, "x\n", []string{"ignored.go"})
+		wantTree(t, dir, true, "work")
+	})
+
+	t.Run("edited file", func(t *testing.T) {
+		dir := tree(t)
+		writeAll(t, dir, "edited\n", []string{"a.go"})
+		wantTree(t, dir, false, "work")
+	})
+
+	t.Run("untracked file", func(t *testing.T) {
+		dir := tree(t)
+		writeAll(t, dir, "new\n", []string{"new/b.go"})
+		wantTree(t, dir, false, "work")
+
+		git(t, dir, "config", "status.showUntrackedFiles", "no")
+		wantTree(t, dir, false, "work")
+	})
+
+	t.Run("detached HEAD", func(t *testing.T) {
+		dir := tree(t)
+		git(t, dir, "checkout", "-q", "--detach")
+		wantTree(t, dir, true, "")
+	})
+
+	t.Run("changed submodule", func(t *testing.T) {
+		dir := tree(t)
+		sub := filepath.Join(dir, "sub")
+
+		git(t, dir, "init", "-q", sub)
+		writeAll(t, sub, "old\n", []string{"x.go"})
+		commitAll(t, sub, "")
+		commitAll(t, dir, "")
+		git(t, dir, "config", "diff.ignoreSubmodules", "all")
+		wantTree(t, dir, true, "work")
+
+		writeAll(t, sub, "new\n", []string{"x.go"})
+		wantTree(t, dir, false, "work")
+	})
+
+	t.Run("index is not rewritten", func(t *testing.T) {
+		dir := tree(t)
+		index := filepath.Join(dir, ".git", "index")
+
+		// The cached file times are stale now: a plain git status would refresh and rewrite the index.
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(dir, "a.go"), old, old); err != nil {
+			t.Fatal(err)
+		}
+
+		before, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		wantTree(t, dir, true, "work")
+
+		after, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !bytes.Equal(before, after) {
+			t.Error("TreeState rewrote the index")
+		}
+	})
+
+	t.Run("missing git", func(t *testing.T) {
+		if _, _, err := (ExecGit{Bin: "/nonexistent/git"}).TreeState(context.Background(), tree(t)); err == nil {
+			t.Error("want an error, not a state")
+		}
+	})
 }
