@@ -34,7 +34,7 @@ A program reads the plan, so headings and names are exact. The sections, in this
 - No task pushes, opens a pull request or switches the branch.
 - Every requirement of the spec belongs to a task.
 
-For a revision work in the findings of the plan check or of the reviewer, and keep the rest and the ids.
+For a revision, fix the findings of the plan check or of the reviewer. Keep everything else and the ids.
 
 ## Answer
 

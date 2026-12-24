@@ -227,6 +227,10 @@ test("the planner writes the sections and toolchain lines the parser reads", () 
   expect([...headings, ...lines].filter((part) => !planner.includes(part))).toEqual([]);
 });
 
+test.each(["agents/implementer.md", "skills/build/SKILL.md"])("%s forbids a way around a refused call", (file) => {
+  expect(text(file)).toMatch(/refused[^.\n]*(?:tool|command)[^.\n]*\. Never reach the same effect another way/);
+});
+
 test.each(["direct", "isolated", "BRANCH:", "ROOT:"])("the implementer names `%s`", (part) => {
   expect(text("agents/implementer.md")).toContain(`\`${part}`);
 });

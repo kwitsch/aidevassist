@@ -19,6 +19,7 @@ You drive the pipeline: call the tools and commands yourself, and start agents o
 - Give agents paths, ids and decisions, not content. They return the fixed lines of their role. Wait for the answers before the next step, with `run_in_background: false` where the Agent tool has that field. Start agents that work at the same time in one message.
 - An agent that answers in another form is asked once for its lines, if you can continue it. One without a usable answer is started once more only if it changed nothing (same `HEAD`, clean tree); otherwise stop.
 - `blocked` from the designer, the planner or a fixer (after a review, a gate or CI) stops the run; for tasks see `implement.reference.md`. After every fix `git status --porcelain` in its `ROOT` prints nothing, else stop and name the uncommitted files in the report.
+- The permission mode may have refused a tool or a command. Never reach the same effect another way, also not for an agent: use the fallback this skill names for it, else stop and name the refused call.
 - Never reset, stash, force-push, push to the base branch, merge the pull request or switch on auto-merge.
 - A stop ends the run with the report: what is done, where the work lies (branch, commits, worktrees, run files) and what the user has to do.
 
