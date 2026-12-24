@@ -6,12 +6,12 @@ packages:
 catalog:
   "@cloudflare/oxlint-config": 0.3.0
   "@interfere/landmines": 0.4.0
-  "@kwitsch/tsdown-preset-claude-code": 0.15.0
-  "@kwitsch/vitest-plugin-claude-code-mod": 0.53.2
+  "@kwitsch/tsdown-preset-claude-code": 0.16.1
+  "@kwitsch/vitest-plugin-claude-code-mod": 0.54.1
   "@types/node": 26.6.12
   oxlint: 1.98.0
   oxlint-tsgolint: 7.1.2000
-  tsdown: 0.23.10
+  tsdown: 0.23.11
   vitest: 5.1.2
 
 # pnpm 11 rejects releases younger than a day; the preset is installed minutes after its release.
