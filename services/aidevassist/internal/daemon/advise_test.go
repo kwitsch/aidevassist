@@ -53,7 +53,7 @@ func TestAdviseAnswersWritesTheFileAndTheJournal(t *testing.T) {
 	}
 
 	child, _ := os.ReadFile(log)
-	if !strings.Contains(string(child), "cwd="+repo+"\n") || !strings.Contains(string(child), "--model opus") || !strings.Contains(string(child), "git diff HEAD:") {
+	if !strings.Contains(string(child), "cwd="+repo+"\n") || !strings.Contains(string(child), "--model opus") || !strings.Contains(string(child), "git diff HEAD (without files of class C3):") {
 		t.Errorf("child = %s", child)
 	}
 
