@@ -70,7 +70,7 @@ printf 'Authorization: Bearer %s\n' "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/ai
 
 ## Run the public parts
 
-The decision model the daemon was developed against (`d1-3b` behind the alias `jev-latest`) is not publicly available. A public decision model is `LiquidAI/d1-3B-GGUF`; its model card serves it with `llama-server -hf LiquidAI/d1-3B-GGUF:Q8_0` and the `/v1/systemone` route, which the upstream llama.cpp server documents. **Not verified**: no request was sent to it, and whether its answers match the contract above was not checked. Without a service that fulfils the contract above, use `decide.backend = claude_p`.
+The daemon was developed against a decision model named `d1-3b` behind the alias `jev-latest`. In the live run on the gateway used for testing, the alias answered with model `d1-2b`, so the name `d1-3b` is **Not verified** for that gateway. A public decision model is `LiquidAI/d1-3B-GGUF` (a public Hugging Face repository with the tags `decision` and `system-one`); its model card serves it with `llama-server -hf LiquidAI/d1-3B-GGUF:Q8_0` and the `/v1/systemone` route, which the upstream llama.cpp server documents. **Not verified**: no request was sent to it, and whether its answers match the contract above was not checked. Without a service that fulfils the contract above, use `decide.backend = claude_p`.
 
 **Not verified** (Docker was not available): save as `compose.yaml` outside your repositories, then `docker compose up -d`; the first start downloads the models.
 
