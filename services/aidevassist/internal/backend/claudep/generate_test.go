@@ -50,7 +50,7 @@ func TestGenerateRunsAReadOnlyChildInTheRoot(t *testing.T) {
 
 	bin, dir := generateFake(t, `echo '{"type":"result","is_error":false,"result":"the summary"}'`)
 
-	got, err := runner(bin).Generate(context.Background(), root, "Summarize a.go")
+	got, err := runner(bin).Generate(context.Background(), root, "Summarize a.go", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestGenerateErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bin, _ := generateFake(t, c.body)
 
-			_, err := runner(bin).Generate(context.Background(), t.TempDir(), "p")
+			_, err := runner(bin).Generate(context.Background(), t.TempDir(), "p", nil)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
@@ -117,7 +117,7 @@ func TestGenerateStopsAtTheDeadline(t *testing.T) {
 
 	start := time.Now()
 
-	_, err := runner(bin).Generate(ctx, t.TempDir(), "p")
+	_, err := runner(bin).Generate(ctx, t.TempDir(), "p", nil)
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
 		t.Fatalf("err = %v after %v, want a deadline error", err, time.Since(start))
 	}
@@ -127,11 +127,44 @@ func TestGenerateStopsAtTheDeadline(t *testing.T) {
 func TestChildrenRunWithoutTheAdvisor(t *testing.T) {
 	bin, dir := generateFake(t, `echo '{"is_error":false,"result":"x"}'`)
 
-	if _, err := runner(bin).Generate(context.Background(), t.TempDir(), "x"); err != nil {
+	if _, err := runner(bin).Generate(context.Background(), t.TempDir(), "x", nil); err != nil {
 		t.Fatal(err)
 	}
 
 	if log, err := os.ReadFile(filepath.Join(dir, "log")); err != nil || !strings.Contains(string(log), "noadvisor=1\n") {
 		t.Errorf("log = %q, %v", log, err)
+	}
+}
+
+// The flag takes any number of values, so the rules are the end of the command line.
+func TestChildrenWithFileToolsGetTheDenyRules(t *testing.T) {
+	deny := []string{"**/.env*", "secrets/**"}
+	rules := []string{"--disallowedTools", "Read(./**/.env*)", "Read(./secrets/**)", "Read(./secrets)"}
+	want := slices.Concat(readOnlyWant, rules)
+
+	bin, dir := generateFake(t, `echo '{"is_error":false,"result":"{\"findings\":[]}"}'`)
+
+	if _, err := runner(bin).Generate(context.Background(), t.TempDir(), "p", deny); err != nil {
+		t.Fatal(err)
+	}
+
+	if args := decideArgs(t, dir); !slices.Equal(args, want) {
+		t.Errorf("Generate argv = %q\nwant %q", args, want)
+	}
+
+	if _, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", deny); err != nil {
+		t.Fatal(err)
+	}
+
+	if args := decideArgs(t, dir); !slices.Equal(args, want) {
+		t.Errorf("Ask argv = %q\nwant %q", args, want)
+	}
+
+	if _, err := runner(bin).Ask(context.Background(), t.TempDir(), "t", "q", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if args := decideArgs(t, dir); !slices.Equal(args, readOnlyWant) {
+		t.Errorf("Ask argv without patterns = %q", args)
 	}
 }

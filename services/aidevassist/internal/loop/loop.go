@@ -11,7 +11,8 @@
 // subagent. route runs no model at all: every call routes to claude with the reason policy, and it
 // has no size or file check. Before claude_p or external is used, a prompt and files over 1 MiB, or
 // a file that cannot be read as a regular file, is refused with ErrInvalidRequest; only a claude_p
-// call with Request.Subagent has no such limit.
+// call with Request.Subagent has no such limit. A named file of the data class C3 is refused with
+// ErrInvalidRequest for every backend: its content may go nowhere, so nobody is told to read it.
 package loop
 
 import (
@@ -27,13 +28,15 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/llm"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 // ErrInvalidRequest is a request the loop refuses before any child or egress check runs. It covers
-// a payload over the limit and a file that cannot be read, see egress.CheckPayload.
+// a payload over the limit, a file that cannot be read, see egress.CheckPayload, and a file of class C3.
 var ErrInvalidRequest = errors.New("loop: invalid request")
 
 // RouteClaude tells the caller that the controlling session does the work.
@@ -155,7 +158,7 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 
 	out.Backend = egress.BackendClaudeP
 
-	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req))
+	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req), projcfg.Rules(eff).C3)
 	if err != nil {
 		out.Route, out.Reason = RouteClaude, FailureClass(err)
 		// The error text is never logged: claude's stderr or an error result can echo the payload.
@@ -378,6 +381,10 @@ func validate(eff *api.EffectiveConfig, req Request) error {
 		if !filepath.IsLocal(p) || p != filepath.Clean(p) || strings.ContainsFunc(p, unicode.IsControl) {
 			return fmt.Errorf("%w: invalid file path %q", ErrInvalidRequest, p)
 		}
+	}
+
+	if reason := projcfg.Rules(eff).RefuseNamed(eff.Home, dataclass.C3, req.Files...); reason != "" {
+		return fmt.Errorf("%w: %s", ErrInvalidRequest, reason)
 	}
 
 	return nil

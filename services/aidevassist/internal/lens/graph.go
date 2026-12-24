@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -112,10 +113,17 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 
 	sort.SliceStable(found, func(i, j int) bool { return found[i].Hop < found[j].Hop })
 
+	var secrets []api.Evidence
+
+	p.secrets = &secrets
 	res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
 
-	if graph.Total > res.Total {
-		res.Total = graph.Total
+	// The graph cut and counted before a path was seen, so its total can hold C3 hits.
+	switch {
+	case len(secrets) == 0:
+		res.Total = max(res.Total, graph.Total)
+	case graph.Truncated:
+		res.Gaps = append(res.Gaps, lowerBoundGap)
 	}
 
 	if graph.Truncated {
@@ -126,11 +134,15 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 }
 
 // crossCheck asks the language server for the first hop and marks the graph's hits that it
-// confirms; hits only the server found are kept with their own source.
+// confirms; hits only the server found are kept with their own source. Its hits in C3 files are
+// kept too, unless the graph has the same place: the caller's finishEvidence drops and counts them.
 func (e *Env) crossCheck(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats, found []api.Evidence) ([]api.Evidence, api.LensResult) {
 	first := l
 	first.Depth = 1
 
+	var secrets []api.Evidence
+
+	p.secrets = &secrets
 	probe := api.LensResult{ID: res.ID, Kind: res.Kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
 	lspRes := e.runLanguage(ctx, p, first, kind, probe, st)
 
@@ -154,7 +166,18 @@ func (e *Env) crossCheck(ctx context.Context, p Params, l api.Lens, kind api.Kin
 		found = append(found, ev)
 	}
 
+	for _, ev := range secrets {
+		if !slices.ContainsFunc(found, func(f api.Evidence) bool { return samePlace(f, ev) }) {
+			found = append(found, ev)
+		}
+	}
+
 	return found, res
+}
+
+// samePlace reports whether a and b name the same declaration, at any hop.
+func samePlace(a, b api.Evidence) bool {
+	return a.Path == b.Path && (a.Line == b.Line || baseName(a.Symbol) == baseName(b.Symbol))
 }
 
 func matching(found []api.Evidence, ev api.Evidence) int {

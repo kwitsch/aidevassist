@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 var errNoAudit = errors.New("no egress audit is configured")
@@ -30,9 +32,9 @@ type auditEntry struct {
 	Result string `json:"result,omitempty"`
 }
 
-// Check runs every check of one outside call in this order: policy, origin (paths), payload size
-// of the text, origin (reads, with the file sizes), secrets, strict_public_remote, audit. It
-// returns the cleared payload or a *Blocked error. Every failure and every error blocks; nothing
+// Check runs every check of one outside call in this order: policy, origin (paths), data class,
+// origin (tracked), payload size of the text, origin (reads, with the file sizes), secrets,
+// strict_public_remote, audit. It returns the cleared payload or a *Blocked error. Every failure and every error blocks; nothing
 // falls back to another backend. Blocks after the policy step are audited too.
 func (g *Gate) Check(ctx context.Context, eff *api.EffectiveConfig, p Payload) (*Cleared, error) {
 	d := g.Policy(eff)
@@ -45,7 +47,7 @@ func (g *Gate) Check(ctx context.Context, eff *api.EffectiveConfig, p Payload) (
 		entry.TrustSHA256 = eff.FileSHA256
 	}
 
-	cleared, blocked := g.checks(ctx, eff.Home, p, &entry)
+	cleared, blocked := g.checks(ctx, eff, p, &entry)
 	if blocked = g.conclude(entry, blocked); blocked != nil {
 		return nil, blocked
 	}
@@ -88,13 +90,19 @@ func (g *Gate) Sent(c *Cleared, model, result string) error {
 }
 
 // checks runs the steps between policy and audit and records the payload bytes read so far.
-func (g *Gate) checks(ctx context.Context, home string, p Payload, entry *auditEntry) (*Cleared, *Blocked) {
+func (g *Gate) checks(ctx context.Context, eff *api.EffectiveConfig, p Payload, entry *auditEntry) (*Cleared, *Blocked) {
+	home := eff.Home
 	if home == "" {
 		return nil, &Blocked{Check: "origin", Reason: "no repository"}
 	}
 
 	if b := checkPaths(p.Files); b != nil {
 		return nil, b
+	}
+
+	// A path is enough to decide: neither git nor the file is touched before.
+	if reason := projcfg.Rules(eff).Refuse(dataclass.C2, p.Files...); reason != "" {
+		return nil, &Blocked{Check: "class", Reason: reason}
 	}
 
 	if b := g.checkTracked(ctx, home, p.Files); b != nil {

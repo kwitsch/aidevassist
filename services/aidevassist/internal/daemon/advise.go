@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
@@ -103,7 +105,7 @@ func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
 		defer release()
 
 		var root string
-		if root, err = resolveRoot(ctx, projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}, eff.Home, eff.CommonDir, scope, req.Input.Root); err == nil {
+		if root, err = adviseRoot(ctx, state, eff, scope, req.Input); err == nil {
 			r = r.WithContext(egress.WithCaller(ctx, "advise", eff.Home))
 			// The note goes in after the answer was stored, so a stored answer never holds one.
 			out := d.advise(r, state, eff, scope, root, nested, req.Input)
@@ -115,6 +117,27 @@ func (d *Daemon) handleAdvise(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeAdmitError(w, "advise", scope, err)
+}
+
+// adviseRoot returns the working tree of a consult. It adds the data classes of that tree to eff and
+// refuses a call that names a C3 file: every level and backend puts the names into its prompt.
+func adviseRoot(ctx context.Context, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, in api.AdviseInput) (string, error) {
+	git := projcfg.ExecGit{Bin: state.cfg.String("explore.bin.git")}
+
+	root, err := resolveRoot(ctx, git, eff.Home, eff.CommonDir, scope, in.Root)
+	if err != nil {
+		return "", err
+	}
+
+	if err := projcfg.AddRoot(eff, state.cfg, root); err != nil {
+		return "", err
+	}
+
+	if reason := projcfg.Rules(eff).RefuseNamed(root, dataclass.C3, in.Files...); reason != "" {
+		return "", badRequest("%s", reason)
+	}
+
+	return root, nil
 }
 
 func (d *Daemon) advise(r *http.Request, state *loadedConfig, eff *api.EffectiveConfig, scope api.Scope, root string, nested bool, in api.AdviseInput) *api.AdviseOutput {

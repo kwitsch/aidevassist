@@ -502,3 +502,46 @@ func TestGateSentWritesTheOutcomeLine(t *testing.T) {
 		t.Error("Sent without an audit returned no error")
 	}
 }
+
+func TestGateCheckBlocksRestrictedFiles(t *testing.T) {
+	s := newCheckSetup(t, "exit 0")
+
+	eff := effWith(s.home, api.SourceDaemon, BackendExternal, "")
+	eff.Entries = append(eff.Entries,
+		api.ConfigEntry{Key: "data_classes.c2", Value: []string{"docs"}},
+		api.ConfigEntry{Key: "data_classes.c3", Value: []string{"**/*.pem"}})
+
+	if _, err := s.gate.Check(context.Background(), eff, Payload{Text: "Summarize", Files: []string{"a.go"}}); err != nil {
+		t.Fatalf("a C1 file: %v", err)
+	}
+
+	// Neither file exists and git is missing: the class is decided before both are asked.
+	s.gate.Git.Bin = "/nonexistent/git"
+
+	for _, c := range []struct{ path, reason string }{
+		{"docs/c.md", "docs/c.md is C2 (data_classes.c2 pattern docs)"},
+		{"k/a.pem", "k/a.pem is C3 (data_classes.c3 pattern **/*.pem)"},
+	} {
+		cleared, err := s.gate.Check(context.Background(), eff, Payload{Text: "Summarize", Files: []string{"a.go", c.path}})
+		blockedBy(t, cleared, err, "class", c.reason)
+	}
+
+	lines := auditLines(t, s.audit)
+	if len(lines) != 3 {
+		t.Fatalf("audit lines = %v, want one per call", lines)
+	}
+
+	for _, l := range lines[1:] {
+		if l["verdict"] != "blocked" || l["check"] != "class" || l["bytes"] != float64(0) {
+			t.Errorf("audit line = %v", l)
+		}
+	}
+
+	if raw, err := os.ReadFile(s.audit); err != nil || strings.Contains(string(raw), "c.md") || strings.Contains(string(raw), "pem") {
+		t.Errorf("audit = %s (%v), want no path and no pattern", raw, err)
+	}
+
+	// An invalid path is still refused as such first.
+	cleared, err := s.gate.Check(context.Background(), eff, Payload{Text: "x", Files: []string{"docs/../../x"}})
+	blockedBy(t, cleared, err, "origin", "invalid path: docs/../../x")
+}

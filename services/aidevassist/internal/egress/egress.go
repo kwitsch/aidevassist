@@ -1,7 +1,7 @@
 // Package egress runs the checks of every call that sends repository data to a recipient other
-// than this machine and Claude (spec §5.2): policy, origin, payload size, secrets, public remote
-// and audit. Every check fails closed. The gate reads the payload files itself and returns exactly
-// the bytes it cleared. Texts for a remote decision endpoint pass CheckText: secrets and audit.
+// than this machine and Claude (spec §5.2): policy, origin, data class, payload size, secrets, public
+// remote and audit. Every check fails closed. The gate reads the payload files itself and returns
+// exactly the bytes it cleared. Texts for a remote decision endpoint pass CheckText: secrets and audit.
 package egress
 
 import (

@@ -25,6 +25,8 @@ type Consult struct {
 	ConfigDir string
 	Input     string
 	Schema    []byte
+	// Deny are patterns relative to Dir that the reviewer must not read; a fork has no tools and ignores them.
+	Deny []string
 }
 
 // Reply is the answer of a consult.
@@ -72,6 +74,10 @@ func (r *Runner) consultArgs(c Consult) []string {
 
 	if r.BudgetUSD > 0 {
 		args = append(args, "--max-budget-usd", strconv.FormatFloat(r.BudgetUSD, 'f', -1, 64))
+	}
+
+	if c.Transcript == "" {
+		args = append(args, denyArgs(c.Deny)...)
 	}
 
 	return args
