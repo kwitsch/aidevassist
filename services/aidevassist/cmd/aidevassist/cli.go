@@ -23,12 +23,12 @@ import (
 
 const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
-       aidevassist cli gate|rank|judge|size|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
+       aidevassist cli gate|rank|judge|size|triage|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli gates   (lists the gate catalog, no daemon)
        aidevassist cli measure [--journal <file>] [--format json|table] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
 
 // cliCommands are the subcommands of `aidevassist cli`.
-var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "size", "decide", "summarize", "draft", "run_task", "advise", "gates", "measure"}
+var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "size", "triage", "decide", "summarize", "draft", "run_task", "advise", "gates", "measure"}
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -167,8 +167,8 @@ func cliExplore(ctx context.Context, socket, project, inputPath string) (any, er
 	return c.Explore(ctx, api.ExploreRequest{Scope: scope, Input: in})
 }
 
-// cliDelegate runs one of gate, rank, judge, size, decide, summarize, draft, run_task and advise with the
-// typed input of that tool. summarize, draft and run_task print the out file's path, not the text; a
+// cliDelegate runs one of gate, rank, judge, size, triage, decide, summarize, draft, run_task and advise
+// with the typed input of that tool. summarize, draft and run_task print the out file's path, not the text; a
 // run_task the controlling session has to carry out itself prints the route to claude.
 func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (any, error) {
 	scope, err := cliScope(project)
@@ -191,6 +191,8 @@ func cliDelegate(ctx context.Context, tool, socket, project, inputPath string) (
 		return delegateCall(ctx, scope, inputPath, c.Judge)
 	case "size":
 		return delegateCall(ctx, scope, inputPath, c.Size)
+	case "triage":
+		return delegateCall(ctx, scope, inputPath, c.Triage)
 	case "decide":
 		return delegateCall(ctx, scope, inputPath, c.Decide)
 	case "summarize":

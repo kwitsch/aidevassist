@@ -1,22 +1,22 @@
 # `build-task`: which parts can be tools
 
-As of: 2026-12-24 · Status: analysis; `aidevassist flow plan_load`, `aidevassist flow verify`, `aidevassist flow ci`, `aidevassist flow merge` and the daemon tool `size` are implemented, the other specs are drafts · Looked at: taskflow 4.0.3 (`skills/build-task` with the skills, workflow scripts, agents and `bin/` scripts it runs)
+As of: 2026-12-24 · Status: analysis; `aidevassist flow plan_load`, `aidevassist flow verify`, `aidevassist flow ci`, `aidevassist flow merge` and the daemon tools `size` and `triage` are implemented, `triage` without its model parts · Looked at: taskflow 4.0.3 (`skills/build-task` with the skills, workflow scripts, agents and `bin/` scripts it runs)
 
-`build-task` of the taskflow plugin runs a task through design, spec, plan, implementation, review and ship. This page goes through its steps, says for each who does the work today, and names the steps that a tool of `aidevassist` can take over. Every proposed tool has a spec in [specs/](specs/); those of `plan_load`, `verify`, `size`, `ci` and `merge` are implemented, the others are drafts. The work items are in the open list of [handover.md](handover.md).
+`build-task` of the taskflow plugin runs a task through design, spec, plan, implementation, review and ship. This page goes through its steps, says for each who does the work today, and names the steps that a tool of `aidevassist` can take over. Every proposed tool has a spec in [specs/](specs/), and all of them are implemented. The remaining work items are in the open list of [handover.md](handover.md).
 
 ## Result
 
-| Tool                          | Kind            | Takes over                                                                                                         | Spec                            |
-| ----------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
-| `plan_load` (implemented)     | session command | the plan loader agent, the wave computation and the structural half of the plan check                              | [plan_load](specs/plan_load.md) |
-| `verify` (implemented)        | session command | the verification gate: two or three agent runs on Sonnet that run commands and copy their output                   | [verify](specs/verify.md)       |
-| `size` (implemented)          | daemon tool     | the size agent, taskflow's `size-task` tool with its jev-api dependency, and the planner's complexity hint         | [size](specs/size.md)           |
-| `ci` (implemented)            | session command | the CI monitor: up to six agent rounds that sleep, poll and copy logs                                              | [ci](specs/ci.md)               |
-| `merge` (implemented)         | session command | the merger agent of every wave with more than one task                                                             | [merge](specs/merge.md)         |
-| `triage`                      | daemon tool     | the mechanical part of the organize job: which findings lie in the diff, which are duplicates, how severe they are | [triage](specs/triage.md)       |
-| `explore` (already in `main`) | daemon tool     | scout and explorers of the design step, see [explore-training.md](explore-training.md)                             | [explore.md](explore.md)        |
+| Tool                          | Kind            | Takes over                                                                                                 | Spec                            |
+| ----------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `plan_load` (implemented)     | session command | the plan loader agent, the wave computation and the structural half of the plan check                      | [plan_load](specs/plan_load.md) |
+| `verify` (implemented)        | session command | the verification gate: two or three agent runs on Sonnet that run commands and copy their output           | [verify](specs/verify.md)       |
+| `size` (implemented)          | daemon tool     | the size agent, taskflow's `size-task` tool with its jev-api dependency, and the planner's complexity hint | [size](specs/size.md)           |
+| `ci` (implemented)            | session command | the CI monitor: up to six agent rounds that sleep, poll and copy logs                                      | [ci](specs/ci.md)               |
+| `merge` (implemented)         | session command | the merger agent of every wave with more than one task                                                     | [merge](specs/merge.md)         |
+| `triage` (implemented)        | daemon tool     | two hands steps of the organize job: which findings lie in the diff, and the git state                     | [triage](specs/triage.md)       |
+| `explore` (already in `main`) | daemon tool     | scout and explorers of the design step, see [explore-training.md](explore-training.md)                     | [explore.md](explore.md)        |
 
-The order of the table is the proposed order of work. `plan_load` comes first because `verify` reads the toolchain through it. `triage` comes last and only after a measurement, see its spec.
+The order of the table is the proposed order of work. `plan_load` comes first because `verify` reads the toolchain through it. `triage` came last, after a measurement that decided against its model parts, see its spec.
 
 What stays with models: writing the design, the spec and the plan, reviewing them, implementing, reviewing code and fixing. That is the work the pipeline exists for.
 
@@ -81,13 +81,13 @@ The reports of the explorers also describe patterns and pitfalls; `explore` retu
 
 ### Review (`review-task`, `review-task-stages`)
 
-| Step                                        | Today                        | Kind     | Proposal                                                                        |
-| ------------------------------------------- | ---------------------------- | -------- | ------------------------------------------------------------------------------- |
-| Branch guard, commit, size, level           | the session's model          | hands    | sizing: [`size`](specs/size.md); the rest is a few git commands                 |
-| Simplify, code review, optional review jobs | Sonnet, Opus, Haiku          | judgment | none                                                                            |
-| Organize                                    | 1 agent, Opus                | mixed    | [`triage`](specs/triage.md) does the mechanical part; verifying a finding stays |
-| Spec check                                  | Sonnet, 8 findings per job   | judgment | none: it needs the whole spec, which is too much text for the decision model    |
-| Fixer, rereview                             | Sonnet, Opus, up to 2 rounds | judgment | none                                                                            |
+| Step                                        | Today                        | Kind     | Proposal                                                                                                                      |
+| ------------------------------------------- | ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Branch guard, commit, size, level           | the session's model          | hands    | sizing: [`size`](specs/size.md); the rest is a few git commands                                                               |
+| Simplify, code review, optional review jobs | Sonnet, Opus, Haiku          | judgment | none                                                                                                                          |
+| Organize                                    | 1 agent, Opus                | mixed    | [`triage`](specs/triage.md) gives the git state and says which findings lie in the diff; merging, severity and verifying stay |
+| Spec check                                  | Sonnet, 8 findings per job   | judgment | none: it needs the whole spec, which is too much text for the decision model                                                  |
+| Fixer, rereview                             | Sonnet, Opus, up to 2 rounds | judgment | none                                                                                                                          |
 
 ### Ship (`build-task-ship`)
 
@@ -102,7 +102,7 @@ The reports of the explorers also describe patterns and pitfalls; `explore` retu
 
 ## Two kinds of tools
 
-**Daemon tools** work like `gate`, `rank` and `judge`: `POST /v1/delegate/<tool>` with `{scope, input}`, an MCP tool of `aidevassist mcp` and `aidevassist cli <tool>`. They read, ask the decision backend and answer. `size` and `triage` are of this kind.
+**Daemon tools** work like `gate`, `rank` and `judge`: `POST /v1/delegate/<tool>` with `{scope, input}`, an MCP tool of `aidevassist mcp` and `aidevassist cli <tool>`. They read and answer. `size` and `triage` are of this kind: `size` asks the decision backend, `triage` only reads git.
 
 **Session commands** are subcommands of the binary that a session runs through its Bash tool: `aidevassist flow <name>`. They read one JSON object from stdin and print one JSON object, like `aidevassist cli`. `plan_load`, `verify`, `merge` and `ci` are of this kind. They do not go through the daemon, except for one optional question of `ci` (see below), and are no MCP tools, for four reasons:
 
@@ -142,5 +142,5 @@ The files of a run live in the session scratchpad and are gone after the session
 ## What this does not show
 
 - No cost was measured. The table counts dispatches from the scripts; what a run really spends on the "hands" agents needs the transcripts of real runs.
-- The specs except those of `plan_load`, `verify`, `size`, `ci` and `merge` are drafts. Each one lists its open questions, and several of them are about Claude Code (sandbox, permissions of a Bash call) and must be settled with a live session before code is written.
+- All specs are implemented, but several of their statements about Claude Code (sandbox, permissions of a Bash call) still have to be checked in a live session, see the open list of [handover.md](handover.md).
 - Using the tools means changing taskflow, which lives in another repository. Until then a session can call them by hand.

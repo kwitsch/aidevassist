@@ -14,9 +14,9 @@ import (
 // wantNote is the note of the project file of newLoopEnv.
 const wantNote = ".aidevassist.toml is not trusted, so the daemon ignores what it sets for loop.backend. The user can approve the file with `aidevassist trust` in a terminal."
 
-// notePaths are the endpoints behind the nine MCP tools.
+// notePaths are the endpoints behind the ten MCP tools.
 var notePaths = []string{
-	"/v1/explore", "/v1/delegate/gate", "/v1/delegate/rank", "/v1/delegate/judge", "/v1/delegate/size",
+	"/v1/explore", "/v1/delegate/gate", "/v1/delegate/rank", "/v1/delegate/judge", "/v1/delegate/size", "/v1/delegate/triage",
 	"/v1/delegate/summarize", "/v1/delegate/draft", "/v1/delegate/run_task", "/v1/delegate/advise",
 }
 
@@ -37,6 +37,8 @@ func noteBody(path string, scope api.Scope, instructions string) any {
 		return api.DelegateRequest[api.JudgeInput]{Scope: scope, Input: sampleJudge}
 	case "/v1/delegate/size":
 		return api.DelegateRequest[api.SizeInput]{Scope: scope, Input: sampleSize}
+	case "/v1/delegate/triage":
+		return api.DelegateRequest[api.TriageInput]{Scope: scope, Input: sampleTriage}
 	case "/v1/decide":
 		return api.DelegateRequest[api.DecideInput]{Scope: scope, Input: sampleChoice}
 	case "/v1/delegate/advise":
