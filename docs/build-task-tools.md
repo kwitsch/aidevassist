@@ -117,6 +117,28 @@ The session wrapper stays as thin as it is: the code lives in the package `inter
 
 A workflow script still needs an agent to call a tool or run a command. That agent runs one call and returns its JSON, instead of following a procedure of many steps.
 
+## The skill `build`
+
+The plugin has a skill of its own, `/aidevassist:build <task>`, that rebuilds `build-task` with these tools and needs no other plugin. Its texts are in `plugins/aidevassist/assets/skills/build/`, its four roles in `plugins/aidevassist/assets/agents/`.
+
+| Step                                                        | Who does it                                                                              |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Size of the task, complexity of a plan task                 | `size`, called by the session                                                            |
+| Finding code                                                | `explore`, called by the agent that needs the places; `impact` with `base` in the review |
+| Reading and checking the plan, waves                        | `flow plan_load`                                                                         |
+| Gate before the first task, after the last, before the push | `flow verify`                                                                            |
+| Merging a parallel wave                                     | `flow merge`                                                                             |
+| Place of the review findings, state of the checkout         | `triage`                                                                                 |
+| CI                                                          | `flow ci`                                                                                |
+| Design and spec, plan, implementation and fixes, review     | the agents `designer`, `planner`, `implementer` and `reviewer`                           |
+| Branch, questions, sorting of findings, push, pull request  | the session, with git and `gh` or `glab`                                                 |
+
+The session is the engine, not a workflow script: a script can run no command and call no tool, so every step in the table that has a tool would again need an agent that only carries text. The Workflow tool may also be missing, and `flow` commands need the environment and the permissions of the session.
+
+The models by size and by complexity are those of taskflow. The split of the branch review into one to four perspectives by size is not: it is new in this skill. The effort levels of taskflow are dropped, because an Agent call sets only the model.
+
+`advise`, `gate`, `rank`, `judge`, `summarize`, `draft` and `run_task` are not used: the agents already give a second opinion and short answers, the decisions of the pipeline need whole documents, `draft` reads repository files only, and `run_task` returns text where an implementer has to test and commit.
+
 ## Files of a run
 
 Three agents of a run only copy text into a file or check that a file exists (`explore-scribe`, the result-file scribe, the result-files check), together with taskflow's `check-file` tool. No tool is proposed for them, because they fall away with the tools above:
@@ -125,7 +147,7 @@ Three agents of a run only copy text into a file or check that a file exists (`e
 - With `explore`, the designer asks for places itself and no exploration file is copied.
 - What is left is the implement result (a few kilobytes of JSON for the PR author), which a script can hand over in the prompt.
 
-The files of a run live in the session scratchpad and are gone after the session. Session commands write to `<git common dir>/aidevassist/out/` by default, where the daemon's out files already are, so that a gate result survives the session.
+The files of a run live in two places. The run directory in the session scratchpad holds design, spec, plan, state and the pull request text; it is gone after the session (the skill `build` uses `<scratchpad>/aidevassist-build/<slug>/`). The out directory `<git common dir>/aidevassist/out/`, where the daemon's out files already are, is the default of the session commands, so that a gate result survives the session.
 
 ## Not proposed
 
@@ -143,4 +165,4 @@ The files of a run live in the session scratchpad and are gone after the session
 
 - No cost was measured. The table counts dispatches from the scripts; what a run really spends on the "hands" agents needs the transcripts of real runs.
 - All specs are implemented, but several of their statements about Claude Code (sandbox, permissions of a Bash call) still have to be checked in a live session, see the open list of [handover.md](handover.md).
-- Using the tools means changing taskflow, which lives in another repository. Until then a session can call them by hand.
+- The plugin uses the tools itself, in the skill `build`. taskflow does not: that means changing another repository. What a `build` run costs against a `build-task` run is not measured.
