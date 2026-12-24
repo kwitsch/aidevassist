@@ -371,10 +371,11 @@ func checkURL(v any) error {
 	return nil
 }
 
-// checkAbsPathOrEmpty accepts an empty value or an absolute path.
+// checkAbsPathOrEmpty accepts an empty value or an absolute path. The error does not quote the value: it may be a
+// token pasted in place of the path of its file.
 func checkAbsPathOrEmpty(v any) error {
 	if p := v.(string); p != "" && !filepath.IsAbs(p) {
-		return fmt.Errorf("%q is not an absolute path", p)
+		return errors.New("not an absolute path")
 	}
 
 	return nil
