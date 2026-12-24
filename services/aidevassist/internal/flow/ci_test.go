@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
 // testCI returns short limits with a gap no test reaches.
@@ -718,8 +720,11 @@ func ciInput() CIInput {
 	return CIInput{Branch: "feature/x", WaitMs: ptr(int64(0)), Classify: ptr(false)}
 }
 
+// callCI runs ci with a decision backend that fails.
 func callCI(ctx context.Context, dir string, in CIInput, lim ciLimits) (*CIResult, error) {
-	return ci(ctx, dir, in, lim)
+	return ci(ctx, dir, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
+		return nil, errors.New("no backend")
+	}, lim)
 }
 
 // mustCI runs ci and checks what holds for every result.
@@ -1092,7 +1097,252 @@ func TestCIUsesTheRealLimits(t *testing.T) {
 	in := ciInput()
 	in.Branch = "main"
 
-	if res, err := CI(context.Background(), root, in); err != nil || res.Status != "blocked" {
+	if res, err := CI(context.Background(), root, in, nil); err != nil || res.Status != "blocked" {
 		t.Errorf("result = %+v, err = %v", res, err)
+	}
+}
+
+func TestCutLog(t *testing.T) {
+	const marker = "##[error]"
+
+	cases := []struct {
+		name, text  string
+		github      bool
+		lines       int
+		log, reason string
+	}{
+		{"empty", "", true, 50, "", ""},
+		{"last lines", "1\n2\n3\n", false, 2, "2\n3", ""},
+		{"fewer lines than wanted", "1\r\n2\r\n", false, 50, "1\r\n2", ""},
+		{"behind the last error", "a\n" + marker + "one\nb\nT " + marker + " two  words\r\ncleanup\n", true, 2, "b\nT " + marker + " two  words", "two words"},
+		{"the marker means nothing on GitLab", marker + "one\nb\n", false, 50, marker + "one\nb", ""},
+		{"invalid UTF-8", "a\xffb\n", false, 50, "a\uFFFDb", ""},
+		{"bytes, from the next line", strings.Repeat("a", 10) + "\n" + strings.Repeat("b", 15_990), false, 50, strings.Repeat("b", 15_990), ""},
+		{"bytes, at a line start", "x\n" + strings.Repeat("b", 16_000), false, 50, strings.Repeat("b", 16_000), ""},
+		{"bytes, inside a character of one line", strings.Repeat("ä", 8000) + "x", false, 50, strings.Repeat("ä", 7999) + "x", ""},
+		{"exactly the limit", strings.Repeat("a", 16_000), false, 50, strings.Repeat("a", 16_000), ""},
+		{"long reason", marker + strings.Repeat("r", 400), true, 50, marker + strings.Repeat("r", 400), strings.Repeat("r", 300)},
+	}
+
+	for _, c := range cases {
+		log, reason := cutLog(c.text, c.github, c.lines)
+		if log != c.log || reason != c.reason {
+			t.Errorf("%s: log = %.60q (%d bytes), reason = %.60q, want %.60q (%d bytes), %.60q", c.name, log, len(log), reason, c.log, len(c.log), c.reason)
+		}
+	}
+}
+
+// failedJob prepares a branch with a failed job 41 of the run 7 while the job lint still runs.
+func failedJob(t *testing.T) (f *fakeCLI, root, head string) {
+	t.Helper()
+
+	root, _ = pushedRepo(t, githubRemote)
+	head = runGit(t, root, "rev-parse", "HEAD")
+	f = newFakeCLI(t, "gh")
+	f.github(head, ghPoll{
+		runs:   workflow(7, "in_progress", ""),
+		checks: action(41, 7, "test", "completed", "failure") + "," + action(42, 7, "lint", "in_progress", ""),
+	})
+
+	return f, root, head
+}
+
+const logPath41 = "repos/owner/repo/actions/jobs/41/logs"
+
+func TestCIFinish(t *testing.T) {
+	const (
+		body = "start\n\x1b[31mred\x1b[0m\n##[error]Process completed with exit code 1.\ncleanup\n"
+		log  = "start\n\x1b[31mred\x1b[0m\n##[error]Process completed with exit code 1."
+	)
+
+	for _, old := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older gh: %v", old), func(t *testing.T) {
+			f, root, head := failedJob(t)
+			f.answer(logPath41, fakeAnswer{stdout: body})
+			f.answer("repos/owner/repo/commits/"+head+"/pulls?per_page=100", fakeAnswer{
+				stdout: `[{"html_url":"https://github.com/owner/repo/pull/11","state":"open","head":{"sha":"` + otherHead + `","ref":"feature/x"}},` +
+					`{"html_url":"https://github.com/owner/repo/pull/12","state":"open","head":{"sha":"` + head + `","ref":"feature/x"}}]`,
+			})
+
+			if old {
+				f.mode("old")
+			}
+
+			var asked []api.DecideInput
+
+			decide := func(_ context.Context, in api.DecideInput) (*api.DecideOutput, error) {
+				asked = append(asked, in)
+
+				return &api.DecideOutput{Choice: ptr("code-caused"), Probabilities: map[string]float64{"code-caused": 0.83, "flaky-infra": 0.17}}, nil
+			}
+
+			in := ciInput()
+			in.Classify = nil // on by default
+
+			res, err := ci(context.Background(), root, in, decide, testCI())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := []CIJob{
+				{
+					Name: "test", State: "failed", RerunID: "7", Reason: "Process completed with exit code 1.", Log: log,
+					Cause: "code-caused", P: ptr(0.83), run: "7", logPath: logPath41,
+				},
+				{Name: "lint", State: "running", run: "7"},
+			}
+			if res.Status != "failed" || res.URL != "https://github.com/owner/repo/pull/12" || res.Detail != "" || !reflect.DeepEqual(res.Jobs, want) {
+				t.Errorf("result = %+v, want jobs %+v", res, want)
+			}
+
+			question := []api.DecideInput{{
+				State: "Job: test\n\nLog:\n" + log, Type: "choice", Instructions: "Why did this CI job fail?",
+				Options: map[string]string{
+					"flaky-infra": "the runner, the network, a timeout or a service that was down",
+					"code-caused": "a test, the build, lint or types fail because of the change",
+				},
+			}}
+			if !reflect.DeepEqual(asked, question) {
+				t.Errorf("asked = %+v, want %+v", asked, question)
+			}
+
+			if out := encodeCI(t, res); !strings.Contains(out, `\u001b[31mred`) || strings.Contains(out, "\x1b") {
+				t.Errorf("output = %q, want the escape character encoded", out)
+			}
+
+			for _, call := range f.calls() {
+				if strings.Contains(call, "--allow-escape-sequences") && !strings.HasSuffix(call, "/logs") {
+					t.Errorf("call = %q, only a log call gets the flag", call)
+				}
+			}
+		})
+	}
+}
+
+func TestCIFinishGitLab(t *testing.T) {
+	const base = "projects/group%2Fsub%2Frepo/"
+
+	root, _ := pushedRepo(t, "git@gitlab.com:group/sub/repo.git")
+	head := runGit(t, root, "rev-parse", "HEAD")
+	f := newFakeCLI(t, "glab")
+	f.answer(base+"pipelines?sha="+head+"&per_page=100", fakeAnswer{stdout: `[{"id":1,"sha":"` + head + `","ref":"feature/x","status":"failed"}]`})
+	f.answer(base+"pipelines/1/jobs?per_page=100", fakeAnswer{stdout: `[{"id":11,"name":"test","status":"failed","failure_reason":"script_failure"}]`})
+	f.answer(base+"repository/commits/"+head+"/merge_requests?per_page=100",
+		fakeAnswer{stdout: `[{"web_url":"https://gitlab.com/group/sub/repo/-/merge_requests/3","state":"opened","sha":"` + head + `","source_branch":"feature/x"}]`})
+	f.answer(base+"jobs/11/trace", fakeAnswer{stdout: "1\n2\n\x1b[31m3\n"})
+
+	in := ciInput()
+	in.LogLines = ptr(2)
+
+	res := mustCI(t, root, in, testCI())
+	if res.Status != "failed" || res.Platform != "gitlab" || res.URL != "https://gitlab.com/group/sub/repo/-/merge_requests/3" || res.Detail != "" ||
+		len(res.Jobs) != 1 || res.Jobs[0].RerunID != "11" || res.Jobs[0].Reason != "script_failure" || res.Jobs[0].Log != "2\n\x1b[31m3" {
+		t.Errorf("result = %+v", res)
+	}
+
+	for _, call := range f.calls() {
+		if strings.Contains(call, "--allow-escape-sequences") {
+			t.Errorf("call = %q, glab does not know the flag", call)
+		}
+	}
+}
+
+func TestCIFinishFailuresAreNotes(t *testing.T) {
+	f, root, head := failedJob(t)
+	f.answer(logPath41, fakeAnswer{code: 1, stderr: "gone"})
+	f.answer("repos/owner/repo/commits/"+head+"/pulls?per_page=100", fakeAnswer{code: 1, stderr: "nope"})
+
+	in := ciInput()
+	in.Classify = ptr(true)
+
+	res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
+		t.Error("a job without a log must not be asked")
+
+		return nil, errors.New("asked")
+	}, testCI())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "the pull or merge request could not be read: gh api: exit 1: nope; " +
+		"1 of 1 logs could not be read, the first error: gh api: exit 1: gone; " +
+		"failed jobs without a log, not asked for a cause: 1"
+	if res.Status != "failed" || res.URL != "" || res.Detail != want || res.Jobs[0].Log != "" || res.Jobs[0].Reason != "failure" || res.Jobs[0].Cause != "" {
+		t.Errorf("result = %+v, want the detail %q", res, want)
+	}
+}
+
+func TestCICauseFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		answer *api.DecideOutput
+		err    error
+		want   string
+	}{
+		{"backend fails", nil, errors.New("daemon\nnot reachable"), "daemon not reachable"},
+		{"no choice", &api.DecideOutput{}, nil, "the answer names no known cause"},
+		{"unknown choice", &api.DecideOutput{Choice: ptr("other"), Probabilities: map[string]float64{"other": 1}}, nil, "the answer names no known cause"},
+		{"no probability", &api.DecideOutput{Choice: ptr("flaky-infra"), Probabilities: map[string]float64{"code-caused": 1}}, nil, "the answer has no probability"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, root, _ := failedJob(t)
+			f.answer(logPath41, fakeAnswer{stdout: "x\n"})
+
+			in := ciInput()
+			in.Classify = ptr(true)
+
+			res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) { return c.answer, c.err }, testCI())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if want := "1 questions about a cause failed, the first error: " + c.want; res.Status != "failed" || res.Detail != want {
+				t.Errorf("status = %q, detail = %q, want %q", res.Status, res.Detail, want)
+			}
+
+			if out := encodeCI(t, res); strings.Contains(out, `"cause"`) || strings.Contains(out, `"p"`) || !strings.Contains(out, `"log":"x"`) {
+				t.Errorf("output = %s, want the log without a cause", out)
+			}
+		})
+	}
+}
+
+func TestCIWithoutClassify(t *testing.T) {
+	f, root, _ := failedJob(t)
+	f.answer(logPath41, fakeAnswer{stdout: "x\n"})
+
+	res, err := ci(context.Background(), root, ciInput(), func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
+		t.Error("the backend was asked")
+
+		return nil, errors.New("asked")
+	}, testCI())
+	if err != nil || res.Detail != "" || res.Jobs[0].Log != "x" {
+		t.Errorf("result = %+v, err = %v", res, err)
+	}
+}
+
+func TestCILoginErrorSkipsTheFinish(t *testing.T) {
+	root, _ := pushedRepo(t, githubRemote)
+	f := newFakeCLI(t, "gh")
+	f.github(runGit(t, root, "rev-parse", "HEAD"), ghPoll{checks: external("c", "in_progress", "")}, ghPoll{fail: &fakeAnswer{code: 4, stderr: "log in"}})
+
+	in := ciInput()
+	in.WaitMs, in.Classify = ptr(int64(60_000)), ptr(true)
+
+	res, err := ci(context.Background(), root, in, func(context.Context, api.DecideInput) (*api.DecideOutput, error) {
+		t.Error("the backend was asked")
+
+		return nil, errors.New("asked")
+	}, testCI())
+	if err != nil || res.Status != "error" || res.Polls != 2 || jobList(res.Jobs) != "c=running" || !strings.Contains(res.Detail, "not logged in") {
+		t.Errorf("result = %+v, err = %v", res, err)
+	}
+
+	for _, call := range f.calls() {
+		if strings.Contains(call, "/pulls?") || strings.HasSuffix(call, "/logs") {
+			t.Errorf("call = %q after a login error", call)
+		}
 	}
 }

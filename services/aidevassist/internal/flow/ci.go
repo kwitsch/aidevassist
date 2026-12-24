@@ -8,14 +8,21 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
-	defaultWaitMs = 270_000
-	maxWaitMs     = 570_000
-	maxLogLines   = 200
+	defaultWaitMs   = 270_000
+	maxWaitMs       = 570_000
+	defaultLogLines = 50
+	maxLogLines     = 200
+	maxJobLog       = 16_000 // bytes of log per job
+
+	// errorMarker starts the message of a failed step in a log of GitHub Actions.
+	errorMarker = "##[error]"
 )
 
 // The states of a result besides those of a job.
@@ -73,10 +80,13 @@ func (in CIInput) Check() error {
 	return nil
 }
 
+// Decide asks the daemon one question; it is only called with classify.
+type Decide func(ctx context.Context, in api.DecideInput) (*api.DecideOutput, error)
+
 // CI waits for the CI of the pushed head commit of a branch of the checkout that contains dir. It
 // only reads. An error means that there is no result: no checkout, no git, or ctx ended.
-func CI(ctx context.Context, dir string, in CIInput) (*CIResult, error) {
-	return ci(ctx, dir, in, ciLimits{
+func CI(ctx context.Context, dir string, in CIInput, decide Decide) (*CIResult, error) {
+	return ci(ctx, dir, in, decide, ciLimits{
 		interval: 30 * time.Second,
 		gap:      90 * time.Second,
 		call:     30 * time.Second,
@@ -100,7 +110,7 @@ func (r *ciRun) note(format string, args ...any) {
 	r.notes = append(r.notes, fmt.Sprintf(format, args...))
 }
 
-func ci(ctx context.Context, dir string, in CIInput, lim ciLimits) (*CIResult, error) {
+func ci(ctx context.Context, dir string, in CIInput, decide Decide, lim ciLimits) (*CIResult, error) {
 	r := &ciRun{in: in, lim: lim, start: time.Now(), result: &CIResult{Jobs: []CIJob{}}}
 
 	// When work ends and ctx does not, the running call has failed; the end of ctx is an interruption.
@@ -119,8 +129,8 @@ func ci(ctx context.Context, dir string, in CIInput, lim ciLimits) (*CIResult, e
 	if status, detail := r.locate(work, root); status != "" {
 		r.result.Status = status
 		r.note("%s", detail)
-	} else {
-		r.poll(work)
+	} else if r.poll(work) {
+		r.finish(work, decide)
 	}
 
 	if ctx.Err() != nil {
@@ -393,4 +403,164 @@ func pause(ctx context.Context, d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// finish adds the pull request, and logs and causes of the failed jobs. A failure here is a note; the
+// status never changes.
+func (r *ciRun) finish(ctx context.Context, decide Decide) {
+	ctx, cancel := context.WithTimeout(ctx, r.lim.finish)
+	defer cancel()
+
+	url, err := r.repo.request(ctx, r.result.Head, r.in.Branch)
+	if err != nil {
+		r.note("the pull or merge request could not be read: %v", err)
+	}
+
+	r.result.URL = url
+	r.readLogs(ctx)
+
+	if r.in.Classify == nil || *r.in.Classify {
+		r.findCauses(ctx, decide)
+	}
+}
+
+func (r *ciRun) readLogs(ctx context.Context) {
+	lines := defaultLogLines
+	if r.in.LogLines != nil {
+		lines = *r.in.LogLines
+	}
+
+	var (
+		asked, failed int
+		first         error
+	)
+
+	for i := range r.result.Jobs {
+		job := &r.result.Jobs[i]
+		if job.State != stateFailed || job.logPath == "" {
+			continue
+		}
+
+		asked++
+
+		text, err := r.repo.log(ctx, job.logPath)
+		if err != nil {
+			failed++
+
+			if first == nil {
+				first = err
+			}
+
+			continue
+		}
+
+		log, reason := cutLog(text, r.repo.platform == platformGitHub, lines)
+
+		job.Log = log
+		if reason != "" {
+			job.Reason = reason
+		}
+	}
+
+	if failed > 0 {
+		r.note("%d of %d logs could not be read, the first error: %v", failed, asked, first)
+	}
+}
+
+// cutLog returns the last lines of a log, at most maxJobLog bytes. On GitHub the log ends with the
+// last error, because cleanup steps follow it, and the reason is the text of that error.
+func cutLog(text string, github bool, lines int) (log, reason string) {
+	text = strings.ToValidUTF8(text, "\uFFFD")
+
+	if i := strings.LastIndex(text, errorMarker); github && i >= 0 {
+		end := i + len(errorMarker)
+		line := firstLine(text[end:])
+		text, reason = text[:end+len(line)], oneLine(line, maxMessage)
+	}
+
+	all := strings.Split(strings.TrimRight(text, "\r\n"), "\n")
+	text = strings.Join(all[max(0, len(all)-lines):], "\n")
+
+	if len(text) <= maxJobLog {
+		return text, reason
+	}
+
+	// Begin at a line start when there is one, else at a whole character.
+	from := len(text) - maxJobLog
+	if i := strings.IndexByte(text[from-1:], '\n'); i >= 0 {
+		from += i
+	}
+
+	for !utf8.RuneStart(text[from]) {
+		from++
+	}
+
+	return text[from:], reason
+}
+
+// findCauses asks one question per failed job with a log; a name alone is no evidence.
+func (r *ciRun) findCauses(ctx context.Context, decide Decide) {
+	var (
+		silent, failed int
+		first          error
+	)
+
+	for i := range r.result.Jobs {
+		job := &r.result.Jobs[i]
+		if job.State != stateFailed {
+			continue
+		}
+
+		if job.Log == "" {
+			silent++
+
+			continue
+		}
+
+		if err := job.findCause(ctx, decide); err != nil {
+			failed++
+
+			if first == nil {
+				first = err
+			}
+		}
+	}
+
+	if failed > 0 {
+		r.note("%d questions about a cause failed, the first error: %s", failed, oneLine(first.Error(), maxMessage))
+	}
+
+	if silent > 0 {
+		r.note("failed jobs without a log, not asked for a cause: %d", silent)
+	}
+}
+
+func (j *CIJob) findCause(ctx context.Context, decide Decide) error {
+	options := map[string]string{
+		"flaky-infra": "the runner, the network, a timeout or a service that was down",
+		"code-caused": "a test, the build, lint or types fail because of the change",
+	}
+
+	out, err := decide(ctx, api.DecideInput{
+		State:        "Job: " + j.Name + "\n\nLog:\n" + j.Log,
+		Type:         "choice",
+		Instructions: "Why did this CI job fail?",
+		Options:      options,
+	})
+	if err != nil {
+		return err
+	}
+
+	if out.Choice == nil || options[*out.Choice] == "" {
+		return errors.New("the answer names no known cause")
+	}
+
+	p, ok := out.Probabilities[*out.Choice]
+	if !ok {
+		return errors.New("the answer has no probability")
+	}
+
+	j.Cause, j.P = *out.Choice, &p
+
+	return nil
 }

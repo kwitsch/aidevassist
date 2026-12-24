@@ -1,5 +1,6 @@
 // Package flow holds the session commands of `aidevassist flow`: deterministic steps of a
-// build-task run that a session starts through its Bash tool. They use no daemon.
+// build-task run that a session starts through its Bash tool. They need no daemon; only ci asks it
+// one optional question per failed job.
 package flow
 
 import (
