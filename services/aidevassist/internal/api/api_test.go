@@ -211,3 +211,11 @@ func TestLoopShapes(t *testing.T) {
 		t.Errorf("input = %+v (%v)", in, err)
 	}
 }
+
+// The daemon sets these variables for its children and the wrapper reads them back: the names are a
+// contract with every session, the plugin's hooks included.
+func TestSessionEnvironmentNames(t *testing.T) {
+	if EnvDepth != "EXPLORE_DEPTH" || EnvDecideChild != "AIDEVASSIST_DECIDE_CHILD" {
+		t.Errorf("EnvDepth = %q, EnvDecideChild = %q", EnvDepth, EnvDecideChild)
+	}
+}

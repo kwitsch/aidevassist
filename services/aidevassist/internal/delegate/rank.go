@@ -72,7 +72,7 @@ func checkRank(in api.RankInput) ([]string, error) {
 	}
 
 	if len(in.Items) == 0 || len(in.Items) > api.MaxRankItems {
-		return nil, invalid("items must hold 1 to %d entries", api.MaxRankItems)
+		return nil, Invalid("items must hold 1 to %d entries", api.MaxRankItems)
 	}
 
 	for k, item := range in.Items {
@@ -87,7 +87,7 @@ func checkRank(in api.RankInput) ([]string, error) {
 		}
 
 		if len(item) > api.MaxItemLength {
-			return nil, invalid("%s is longer than %d bytes", field, api.MaxItemLength)
+			return nil, Invalid("%s is longer than %d bytes", field, api.MaxItemLength)
 		}
 	}
 
@@ -102,7 +102,7 @@ func checkRank(in api.RankInput) ([]string, error) {
 	}
 
 	if n := len(rankState(in.Criterion, in.Items)); n > api.MaxRankState {
-		return nil, invalid("criterion and items take %d bytes, at most %d are allowed", n, api.MaxRankState)
+		return nil, Invalid("criterion and items take %d bytes, at most %d are allowed", n, api.MaxRankState)
 	}
 
 	return levels, nil
@@ -112,7 +112,7 @@ func checkRank(in api.RankInput) ([]string, error) {
 // lines of the state.
 func checkOneLine(field, s string) error {
 	if strings.ContainsAny(s, "\r\n") {
-		return invalid("%s must not contain line breaks", field)
+		return Invalid("%s must not contain line breaks", field)
 	}
 
 	return nil

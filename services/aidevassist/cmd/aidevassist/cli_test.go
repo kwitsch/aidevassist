@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -315,5 +317,21 @@ func TestDoctorTextOutput(t *testing.T) {
 
 	if !strings.Contains(out.String(), "fail  socket") {
 		t.Errorf("%q", out.String())
+	}
+}
+
+func TestReadLimited(t *testing.T) {
+	whole := strings.Repeat("x", maxCLIInput)
+
+	if data, err := readLimited(strings.NewReader(whole)); err != nil || string(data) != whole {
+		t.Errorf("at the limit: %d bytes, err = %v", len(data), err)
+	}
+
+	if _, err := readLimited(strings.NewReader(whole + "x")); err == nil || err.Error() != "the input is larger than 1 MiB" {
+		t.Errorf("above the limit: err = %v", err)
+	}
+
+	if _, err := readLimited(iotest.ErrReader(errors.New("broken"))); err == nil || err.Error() != "read the input: broken" {
+		t.Errorf("unreadable: err = %v", err)
 	}
 }

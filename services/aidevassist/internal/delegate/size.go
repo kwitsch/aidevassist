@@ -109,11 +109,11 @@ func checkSize(in api.SizeInput) error {
 	}
 
 	if _, ok := sizeScales[in.Scale]; !ok {
-		return invalid("scale must be %s or %s", api.ScaleTask, api.ScaleStep)
+		return Invalid("scale must be %s or %s", api.ScaleTask, api.ScaleStep)
 	}
 
 	if len(in.Subsystems) > api.MaxSizeSubsystems {
-		return invalid("subsystems must hold at most %d entries", api.MaxSizeSubsystems)
+		return Invalid("subsystems must hold at most %d entries", api.MaxSizeSubsystems)
 	}
 
 	for k, s := range in.Subsystems {
@@ -128,7 +128,7 @@ func checkSize(in api.SizeInput) error {
 		}
 
 		if len(s) > api.MaxSubsystemLength {
-			return invalid("%s is longer than %d bytes", field, api.MaxSubsystemLength)
+			return Invalid("%s is longer than %d bytes", field, api.MaxSubsystemLength)
 		}
 	}
 

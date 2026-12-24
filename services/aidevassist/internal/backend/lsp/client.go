@@ -111,7 +111,7 @@ type Client struct {
 // PATH and HOME of this process, then extra. The daemon, `aidevassist lsp warm` and `aidevassist
 // doctor` all use it, so that they work on the same npm and Go caches.
 func Environ(extra []string) []string {
-	return append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, extra...)
+	return proc.Env(extra...)
 }
 
 type pipes struct {

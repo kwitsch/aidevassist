@@ -103,7 +103,7 @@ type Params struct {
 // names a C3 file is refused, and no search looks into one.
 func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
 	if reason := namedSecret(p, l); reason != "" {
-		return api.LensResult{ID: l.ID, Kind: resolve(l), Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(reason)}}, Stats{}
+		return api.LensResult{ID: l.ID, Kind: Resolve(l), Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{clip(reason)}}, Stats{}
 	}
 
 	e = e.withoutSecrets(p.Classes.C3)
@@ -125,12 +125,12 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		if r := recover(); r != nil {
 			log.Printf("lens %s: panic: %v\n%s", l.ID, r, debug.Stack())
 
-			result = api.LensResult{ID: l.ID, Kind: resolve(l), Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{"internal error"}}
+			result = api.LensResult{ID: l.ID, Kind: Resolve(l), Status: api.LensError, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{"internal error"}}
 		}
 	}()
 
 	start := time.Now()
-	kind := resolve(l)
+	kind := Resolve(l)
 	res := api.LensResult{ID: l.ID, Kind: kind, Status: api.LensUnresolved, Backends: []string{}, Evidence: []api.Evidence{}, Gaps: []string{}}
 
 	finish := func(queueMs int64) (api.LensResult, Stats) {
@@ -308,8 +308,8 @@ func spread(hits []rg.Hit, limit int) []rg.Hit {
 	return out
 }
 
-// resolve turns auto into the kind the available backends can answer.
-func resolve(l api.Lens) api.Kind {
+// Resolve turns auto into the kind the available backends can answer.
+func Resolve(l api.Lens) api.Kind {
 	if l.Kind != api.KindAuto {
 		return l.Kind
 	}

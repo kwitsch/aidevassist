@@ -125,7 +125,7 @@ func Gate(ctx context.Context, d delegate.Decider, t delegate.Thresholds, in api
 func Rank(ctx context.Context, d delegate.Decider, in api.RankInput) (*api.RankOutput, error) {
 	if in.Catalog == "" {
 		if in.Context != "" {
-			return nil, invalid("context needs a catalog entry")
+			return nil, delegate.Invalid("context needs a catalog entry")
 		}
 
 		return delegate.Rank(ctx, d, in)
@@ -175,10 +175,6 @@ func Judge(ctx context.Context, d delegate.Decider, in api.JudgeInput) (*api.Jud
 	return out, nil
 }
 
-func invalid(format string, args ...any) error {
-	return &delegate.InputError{Msg: fmt.Sprintf(format, args...)}
-}
-
 // find returns the entry name of tool. own says that the caller also set its own question. The
 // errors list the tool's entries and leave out the unknown name, which may be as long as the body.
 func find(tool, name string, own bool) (Entry, error) {
@@ -203,9 +199,9 @@ func find(tool, name string, own bool) (Entry, error) {
 
 	switch {
 	case found.Name == "":
-		return Entry{}, invalid("unknown catalog entry; %s", list)
+		return Entry{}, delegate.Invalid("unknown catalog entry; %s", list)
 	case own:
-		return Entry{}, invalid("catalog replaces %s, set only one; %s", replaced[tool], list)
+		return Entry{}, delegate.Invalid("catalog replaces %s, set only one; %s", replaced[tool], list)
 	}
 
 	return found, nil
@@ -215,15 +211,15 @@ func find(tool, name string, own bool) (Entry, error) {
 // the field the caller set. A line break could forge item lines of the state.
 func (e Entry) checkContext(s string) error {
 	if strings.TrimSpace(s) == "" {
-		return invalid("context must not be blank with a catalog entry")
+		return delegate.Invalid("context must not be blank with a catalog entry")
 	}
 
 	if strings.ContainsAny(s, "\r\n") {
-		return invalid("context must not contain line breaks")
+		return delegate.Invalid("context must not contain line breaks")
 	}
 
 	if n := api.MaxInstructionLength - len(e.Criterion) + len(contextMark); len(s) > n {
-		return invalid("context is longer than %d bytes", n)
+		return delegate.Invalid("context is longer than %d bytes", n)
 	}
 
 	return nil

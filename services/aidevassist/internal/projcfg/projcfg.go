@@ -42,7 +42,7 @@ func (e *Error) Error() string {
 
 // Resolve returns the effective configuration for a session. With an empty projectDir it returns
 // the daemon configuration alone.
-func Resolve(ctx context.Context, cfg *config.Config, trust Trust, git Git, projectDir string) (*api.EffectiveConfig, error) {
+func Resolve(ctx context.Context, cfg *config.Config, trust Trust, git ExecGit, projectDir string) (*api.EffectiveConfig, error) {
 	eff := &api.EffectiveConfig{ProjectDir: projectDir}
 
 	for _, k := range config.Keys() {

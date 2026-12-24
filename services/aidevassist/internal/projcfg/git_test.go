@@ -131,7 +131,7 @@ func writeAll(t *testing.T, dir, content string, names []string) {
 func diffed(t *testing.T, diff string) []string {
 	t.Helper()
 
-	files, _, err := parseDiff(strings.NewReader(diff))
+	files, _, err := ParseDiff(strings.NewReader(diff))
 	if err != nil {
 		t.Fatalf("diff: %v\n%s", err, diff)
 	}

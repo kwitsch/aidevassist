@@ -20,9 +20,9 @@ func TestScope(t *testing.T) {
 		{"working directory without a project directory", nil, "/work", 0},
 		{"project directory of the session", map[string]string{EnvProjectDir: "/repo/"}, "/repo", 0},
 		{"relative project directory is ignored", map[string]string{EnvProjectDir: "repo"}, "/work", 0},
-		{"nested call", map[string]string{EnvDepth: "2"}, "/work", 2},
-		{"unreadable depth counts as nested", map[string]string{EnvDepth: "x"}, "/work", 1},
-		{"negative depth counts as nested", map[string]string{EnvDepth: "-1"}, "/work", 1},
+		{"nested call", map[string]string{api.EnvDepth: "2"}, "/work", 2},
+		{"unreadable depth counts as nested", map[string]string{api.EnvDepth: "x"}, "/work", 1},
+		{"negative depth counts as nested", map[string]string{api.EnvDepth: "-1"}, "/work", 1},
 	}
 
 	for _, c := range cases {
@@ -34,15 +34,11 @@ func TestScope(t *testing.T) {
 }
 
 func TestScopeMarksDecisionChildren(t *testing.T) {
-	if EnvDecideChild != "AIDEVASSIST_DECIDE_CHILD" {
-		t.Fatalf("EnvDecideChild = %q", EnvDecideChild)
-	}
-
 	// Any set value counts: the variable exists to stop recursion, so a doubt keeps the guard.
 	for value, want := range map[string]bool{"": false, "1": true, "yes": true} {
-		got := Scope(env(map[string]string{EnvDecideChild: value}), "/work", api.ClientCLI, 1)
+		got := Scope(env(map[string]string{api.EnvDecideChild: value}), "/work", api.ClientCLI, 1)
 		if got.DecideChild != want {
-			t.Errorf("%s=%q: DecideChild = %v, want %v", EnvDecideChild, value, got.DecideChild, want)
+			t.Errorf("%s=%q: DecideChild = %v, want %v", api.EnvDecideChild, value, got.DecideChild, want)
 		}
 	}
 }

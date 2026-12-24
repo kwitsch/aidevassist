@@ -46,7 +46,7 @@ func (d *Daemon) runLens(ctx context.Context, env *lens.Env, conn any, p lens.Pa
 	release, waited, left, err := acquireLens(ctx, d.lenses, conn, p.Timeout)
 	if err != nil {
 		res := invalidResult(l, "gave up waiting for a lens slot")
-		res.Kind = lensKind(l)
+		res.Kind = lens.Resolve(l)
 
 		return res, lens.Stats{QueueMs: waited.Milliseconds()}
 	}
@@ -59,18 +59,6 @@ func (d *Daemon) runLens(ctx context.Context, env *lens.Env, conn any, p lens.Pa
 	st.QueueMs += waited.Milliseconds()
 
 	return res, st
-}
-
-func lensKind(l api.Lens) api.Kind {
-	if l.Kind == api.KindAuto {
-		if l.Symbol != "" {
-			return api.KindSymbol
-		}
-
-		return api.KindText
-	}
-
-	return l.Kind
 }
 
 func d1Stats(c *d1.Client) api.D1Stats {

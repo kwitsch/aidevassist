@@ -14,13 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
-
-// EnvDepth marks a child so that its own explore calls start no further agents.
-const EnvDepth = "EXPLORE_DEPTH"
 
 const maxOutput = 1 << 20
 
@@ -51,7 +49,7 @@ type Runner struct {
 // Ask runs one question with cwd = root and returns the findings. deny are patterns relative to root
 // that the child must not read, see denyArgs. The wait for a child slot and the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error) {
-	out, err := r.run(ctx, root, append(os.Environ(), EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), prompt(task, query))
+	out, err := r.run(ctx, root, append(os.Environ(), api.EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), prompt(task, query))
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +94,7 @@ func denyArgs(patterns []string) []string {
 // AIDEVASSIST_DECIDE_CHILD=1 and no CLAUDECODE. Errors of the slot wait and the run keep ctx's
 // error, so callers can classify them.
 func (r *Runner) Generate(ctx context.Context, root, input string, deny []string) (string, error) {
-	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), input)
+	out, err := r.run(ctx, root, append(decideEnv(os.Environ()), api.EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), input)
 	if err != nil {
 		return "", err
 	}
@@ -145,20 +143,11 @@ func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin 
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
 
-	exited := make(chan struct{})
-	waited := make(chan error, 1)
+	if err := proc.Wait(ctx, cmd, r.Grace); err != nil {
+		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+			return nil, cause
+		}
 
-	go func() { waited <- cmd.Wait(); close(exited) }()
-
-	select {
-	case err = <-waited:
-	case <-ctx.Done():
-		proc.KillGroup(cmd, exited, r.Grace)
-
-		return nil, ctx.Err()
-	}
-
-	if err != nil {
 		return nil, fmt.Errorf("claude: %w%s", err, tail(errb.String()))
 	}
 

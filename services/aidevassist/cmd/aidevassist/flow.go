@@ -262,13 +262,9 @@ func readPlanInput(r io.Reader) (string, error) {
 // decodeFlowInput decodes one JSON object of at most 1 MiB into in and refuses unknown fields and
 // data after the object.
 func decodeFlowInput(r io.Reader, in any) error {
-	data, err := io.ReadAll(io.LimitReader(r, maxCLIInput+1))
+	data, err := readLimited(r)
 	if err != nil {
-		return fmt.Errorf("read the input: %w", err)
-	}
-
-	if len(data) > maxCLIInput {
-		return errors.New("the input is larger than 1 MiB")
+		return err
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(data))

@@ -225,3 +225,19 @@ func TestAPanicFailsOnlyTheLens(t *testing.T) {
 		t.Error("the slot was not released after the panic")
 	}
 }
+
+func TestResolveTurnsAutoIntoSymbolOrText(t *testing.T) {
+	for _, c := range []struct {
+		lens api.Lens
+		want api.Kind
+	}{
+		{api.Lens{Kind: api.KindAuto, Symbol: "Run"}, api.KindSymbol},
+		{api.Lens{Kind: api.KindAuto, Query: "run"}, api.KindText},
+		{api.Lens{Kind: api.KindOutline, Symbol: "Run"}, api.KindOutline},
+		{api.Lens{Kind: api.KindText, Symbol: "Run"}, api.KindText},
+	} {
+		if got := Resolve(c.lens); got != c.want {
+			t.Errorf("Resolve(%+v) = %s, want %s", c.lens, got, c.want)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package lsp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,19 +60,11 @@ func Output(ctx context.Context, spec Spec) (string, error) {
 		return "", fmt.Errorf("start %s: %w", spec.Bin, err)
 	}
 
-	exited := make(chan struct{})
+	if err := proc.Wait(ctx, cmd, spec.StopGrace); err != nil {
+		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+			return "", fmt.Errorf("%s did not find the server: %w", spec.Bin, cause)
+		}
 
-	go func() { err = cmd.Wait(); close(exited) }()
-
-	select {
-	case <-exited:
-	case <-ctx.Done():
-		proc.KillGroup(cmd, exited, spec.StopGrace)
-
-		return "", fmt.Errorf("%s did not find the server: %w", spec.Bin, ctx.Err())
-	}
-
-	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 
 		return "", fmt.Errorf("%s did not find the server: %w: %s", spec.Bin, err, msg[:min(len(msg), maxLocateError)])

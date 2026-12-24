@@ -10,10 +10,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-)
 
-// EnvDecideChild marks a decision child; a decision request from such a child is refused.
-const EnvDecideChild = "AIDEVASSIST_DECIDE_CHILD"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+)
 
 // Structured runs one schema-constrained answer: no tools, no MCP servers, no setting sources,
 // no session file, cwd a private empty temporary directory removed afterwards, prompt on stdin.
@@ -65,7 +64,7 @@ func decideEnv(base []string) []string {
 		env = append(env, kv)
 	}
 
-	return append(env, EnvDecideChild+"=1")
+	return append(env, api.EnvDecideChild+"=1")
 }
 
 // structuredOutput reads the structured_output of a claude JSON envelope.

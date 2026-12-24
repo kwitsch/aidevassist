@@ -34,7 +34,7 @@ func outOfScope(format string, args ...any) *requestError {
 // (same git common directory, so worktrees of subagents pass) or the top level of a repository
 // below one of the session's extra directories. The daemon enforces this; the wrapper only reports
 // the session's directories.
-func resolveRoot(ctx context.Context, git projcfg.Git, home, commonDir string, scope api.Scope, root string) (string, error) {
+func resolveRoot(ctx context.Context, git projcfg.ExecGit, home, commonDir string, scope api.Scope, root string) (string, error) {
 	if root == "" {
 		return home, nil
 	}

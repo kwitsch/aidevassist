@@ -97,10 +97,6 @@ func waitFile(t *testing.T, path string) {
 const decided = `{"type":"result","is_error":false,"result":"","structured_output":{"answers":{"q0":{"type":"noul","noul":0.9}}}}`
 
 func TestStructuredRunsAnIsolatedChild(t *testing.T) {
-	if EnvDecideChild != "AIDEVASSIST_DECIDE_CHILD" {
-		t.Fatalf("EnvDecideChild = %q", EnvDecideChild)
-	}
-
 	t.Setenv("CLAUDECODE", "1")
 
 	bin, dir := decideFake(t, "cat <<'EOF'\n"+decided+"\nEOF")

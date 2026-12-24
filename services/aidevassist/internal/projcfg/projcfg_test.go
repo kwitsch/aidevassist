@@ -359,16 +359,6 @@ func TestExecGitHeadFailsForAMissingBinary(t *testing.T) {
 	}
 }
 
-func TestGitEnvIgnoresTheCallersGitVariables(t *testing.T) {
-	t.Setenv("GIT_DIR", "/elsewhere")
-
-	for _, kv := range gitEnv() {
-		if strings.HasPrefix(kv, "GIT_") {
-			t.Errorf("git environment contains %s", kv)
-		}
-	}
-}
-
 // route is the most restrictive backend: a project selects it without trust, also over external.
 func TestProjectRouteNeedsNoTrust(t *testing.T) {
 	for _, daemon := range []string{"external", "claude_p"} {

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
 // Consult is one question to a reviewer model.
@@ -43,7 +45,7 @@ type Reply struct {
 // Consult asks a reviewer. No settings, plugins, hooks or MCP servers are loaded and no session
 // file is written; a forked session stays as it is.
 func (r *Runner) Consult(ctx context.Context, c Consult) (*Reply, error) {
-	env := append(decideEnv(os.Environ()), EnvDepth+"=1")
+	env := append(decideEnv(os.Environ()), api.EnvDepth+"=1")
 	if c.ConfigDir != "" {
 		env = append(env, "CLAUDE_CONFIG_DIR="+c.ConfigDir)
 	}

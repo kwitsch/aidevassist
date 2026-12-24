@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 const (
@@ -105,7 +107,7 @@ func (g *Gate) scanWindows(ctx context.Context, dir string, windows [][]byte) *B
 func (g *Gate) runGitleaks(ctx context.Context, dir string, window []byte) error {
 	cmd := exec.CommandContext(ctx, g.Gitleaks, "stdin", "--no-banner", "--log-level", "error", "--redact", "--exit-code", "3")
 	cmd.Dir = dir
-	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	cmd.Env = proc.Env("LC_ALL=C")
 	cmd.Stdin = gitleaksInput(window)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	// A child that keeps the output pipes open must not hold the call past the kill.

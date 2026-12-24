@@ -159,7 +159,7 @@ Lint (`.golangci.yml`, `depguard`), all in the repository:
 | only `internal/loop` imports `internal/llm`                                                                                                                                            |
 | only `cmd/aidevassist` imports `internal/flow`                                                                                                                                         |
 
-Note: the git lookups for the scope (`home`, `commonDir`) live in `internal/projcfg`. The scope check uses the same interface `projcfg.Git`; there is no separate package for it.
+Note: the git lookups for the scope (`home`, `commonDir`) live in `internal/projcfg`. The scope check uses the same type `projcfg.ExecGit`; there is no separate package for it.
 
 ## 5. Session wrapper (`aidevassist mcp`)
 
@@ -210,11 +210,11 @@ type Scope struct {
 
 The daemon derives per request (all in the repository):
 
-| Value         | Source                                                                                                         |
-| ------------- | -------------------------------------------------------------------------------------------------------------- |
-| `home`        | `projcfg.Git.Toplevel`: `git -C <dir> rev-parse --show-toplevel`, then `EvalSymlinks`                          |
-| `commonDir`   | `projcfg.Git.CommonDir`: `git -C <dir> rev-parse --path-format=absolute --git-common-dir`, then `EvalSymlinks` |
-| allowed roots | `home`, every working tree with the same `commonDir`, every git top level below `ExtraDirs`                    |
+| Value         | Source                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `home`        | `projcfg.ExecGit.Toplevel`: `git -C <dir> rev-parse --show-toplevel`, then `EvalSymlinks`                          |
+| `commonDir`   | `projcfg.ExecGit.CommonDir`: `git -C <dir> rev-parse --path-format=absolute --git-common-dir`, then `EvalSymlinks` |
+| allowed roots | `home`, every working tree with the same `commonDir`, every git top level below `ExtraDirs`                        |
 
 - git runs with a fixed environment (`LC_ALL`, `PATH`, `HOME`) and a 5 s timeout; a session's `GIT_DIR` has no effect.
 - The binary comes from `explore.bin.git`.

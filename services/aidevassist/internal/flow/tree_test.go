@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -698,16 +699,43 @@ printf 'x\n' > "q\"é"; printf 'y' > last; printf 'n\n' > $'n\nl'; git add -A; `
 	}
 }
 
-func TestParseChangedLinesRefusesBrokenDiffs(t *testing.T) {
+// fakeGitDiff puts a git on PATH that prints diff, with the escapes of printf %b, whatever it is asked.
+func fakeGitDiff(t *testing.T, diff string) string {
+	t.Helper()
+
+	bin := t.TempDir()
+	writeFile(t, bin, "git", "#!/bin/sh\nprintf '%b' '"+diff+"'\n")
+
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	return bin
+}
+
+// The cases of a broken diff are those of projcfg.ParseDiff; here a diff that git cannot have
+// written must end the call, not count as "no changed lines".
+func TestChangedLinesRefusesABrokenDiff(t *testing.T) {
+	dir := fakeGitDiff(t, `--- a/a\n+++ b/a\n@@ -1 +2,2 @@\n-a\n+b\n+c\n`)
+
+	lines, err := changedLines(context.Background(), dir, "base", "head")
+	if want := map[string][]int{"a": {2, 3}}; err != nil || !reflect.DeepEqual(lines, want) {
+		t.Fatalf("a sound diff: lines = %v, err = %v, want %v", lines, err, want)
+	}
+
 	for _, diff := range []string{
-		"@@ -1 +1 @@\n-a\n+b\n",
-		"+++ b/a\n@@ nonsense\n",
-		"+++ b/a\n@@ -1 +1,2 @@\n-a\n+b\n",
-		"+++ b/a\n@@ -1 +1 @@\n a\n",
-		"+++ \"b/a\n",
+		`@@ -1 +1 @@\n-a\n+b\n`,
+		`--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n-a\n+b\n`,
+		`--- a/a\n+++ b/a\n@@ -1 +1 @@\n a\n`,
 	} {
-		if lines, err := parseChangedLines(diff); err == nil {
-			t.Errorf("%q: lines = %v, want an error", diff, lines)
+		dir := fakeGitDiff(t, diff)
+
+		lines, err := changedLines(context.Background(), dir, "base", "head")
+		// The stand-in ran: the error is about what it printed.
+		if _, failed := errors.AsType[*exec.ExitError](err); err == nil || failed || !strings.HasPrefix(err.Error(), "git diff: ") {
+			t.Errorf("%q: lines = %v, err = %v, want an error about the diff", diff, lines, err)
 		}
 	}
 }

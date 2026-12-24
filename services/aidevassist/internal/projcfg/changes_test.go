@@ -425,12 +425,12 @@ func TestCommittedLinesReportsACanceledContextAsSuch(t *testing.T) {
 func TestParseDiff(t *testing.T) {
 	long := strings.Repeat("x", 200_000)
 
-	got, bare, err := parseDiff(strings.NewReader("diff --git a/m b/n\nsimilarity index 100%\nrename from m\nrename to n\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+" + long + "\n\\ No newline at end of file\n" +
+	got, bare, err := ParseDiff(strings.NewReader("diff --git a/m b/n\nsimilarity index 100%\nrename from m\nrename to n\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+" + long + "\n\\ No newline at end of file\n" +
 		"--- a/y\n+++ b/y\n@@ -1 +1 @@ func a()\n-a\n\\ No newline at end of file\n+b\n@@ -9,2 +8,0 @@\n-c\n-d\n"))
 
 	want := []ChangedFile{{Path: "x", Lines: []LineRange{{1, 1}}}, {Path: "y", Lines: []LineRange{{1, 1}, {First: 9, Last: 8}}}}
 	if err != nil || bare != 1 || !reflect.DeepEqual(got, want) {
-		t.Errorf("parseDiff = %+v, %v; want %+v", got, err, want)
+		t.Errorf("ParseDiff = %+v, %v; want %+v", got, err, want)
 	}
 
 	for _, bad := range []string{
@@ -438,9 +438,17 @@ func TestParseDiff(t *testing.T) {
 		"--- a//etc/passwd\n+++ /dev/null\n",
 		"--- a/x\n+++ \"b/x\n",
 		"@@ -1 +1 @@\n",
+		"@@ -1 +1 @@\n-a\n+b\n",
 		"--- a/x\n+++ b/x\n@@ nonsense\n",
+		"+++ b/a\n@@ nonsense\n",
+		"+++ \"b/a\n",
+		// The hunk announces more lines than follow.
+		"--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\n",
+		"--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\ndiff --git a/y b/y\n",
+		// A diff without context has no line that is neither removed nor added.
+		"--- a/x\n+++ b/x\n@@ -1 +1 @@\n a\n",
 	} {
-		if files, _, err := parseDiff(strings.NewReader(bad)); err == nil {
+		if files, _, err := ParseDiff(strings.NewReader(bad)); err == nil {
 			t.Errorf("%q: %+v, want an error", bad, files)
 		}
 	}

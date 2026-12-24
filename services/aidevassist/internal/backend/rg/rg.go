@@ -8,10 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 // maxScan bounds how many matches one search reads. Beyond it the search stops and Total is a lower bound.
@@ -96,7 +97,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (Result, error) {
 
 	cmd := exec.CommandContext(scanCtx, s.Bin, args...)
 	cmd.Dir = q.Root
-	cmd.Env = []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
+	cmd.Env = proc.Env("LC_ALL=C")
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

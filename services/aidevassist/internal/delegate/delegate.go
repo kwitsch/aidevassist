@@ -37,7 +37,8 @@ type InputError struct{ Msg string }
 
 func (e *InputError) Error() string { return e.Msg }
 
-func invalid(format string, args ...any) error {
+// Invalid returns an *InputError with the formatted message.
+func Invalid(format string, args ...any) error {
 	return &InputError{Msg: fmt.Sprintf(format, args...)}
 }
 
@@ -112,7 +113,7 @@ func Judge(ctx context.Context, d Decider, in api.JudgeInput) (*api.JudgeOutput,
 // askError names the tool of a failed decision. A text too long for the backend is the caller's to fix.
 func askError(tool, field string, err error) error {
 	if errors.Is(err, d1.ErrStateTooLong) {
-		return invalid("%s is longer than %d characters, the most the decision backend claude_p takes", field, d1.MaxStateRunes)
+		return Invalid("%s is longer than %d characters, the most the decision backend claude_p takes", field, d1.MaxStateRunes)
 	}
 
 	return fmt.Errorf("%s: %w", tool, err)
@@ -122,7 +123,7 @@ func askError(tool, field string, err error) error {
 // d1.MaxStateRunes when the decision backend is claude_p, which refuses a longer one (askError).
 func checkText(field, s string) error {
 	if strings.TrimSpace(s) == "" {
-		return invalid("%s must not be blank", field)
+		return Invalid("%s must not be blank", field)
 	}
 
 	return nil
@@ -135,7 +136,7 @@ func checkInstruction(field, s string) error {
 	}
 
 	if len(s) > api.MaxInstructionLength {
-		return invalid("%s is longer than %d bytes", field, api.MaxInstructionLength)
+		return Invalid("%s is longer than %d bytes", field, api.MaxInstructionLength)
 	}
 
 	return nil
@@ -144,7 +145,7 @@ func checkInstruction(field, s string) error {
 // checkLevels requires api.MinScoreLevels to api.MaxScoreLevels levels, each a valid instruction.
 func checkLevels(field string, levels []string) error {
 	if len(levels) < api.MinScoreLevels || len(levels) > api.MaxScoreLevels {
-		return invalid("%s must hold %d to %d levels", field, api.MinScoreLevels, api.MaxScoreLevels)
+		return Invalid("%s must hold %d to %d levels", field, api.MinScoreLevels, api.MaxScoreLevels)
 	}
 
 	for i, l := range levels {

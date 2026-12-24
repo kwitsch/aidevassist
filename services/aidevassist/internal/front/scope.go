@@ -13,11 +13,6 @@ import (
 const (
 	// EnvProjectDir is set by Claude Code for hooks and stdio MCP servers.
 	EnvProjectDir = "CLAUDE_PROJECT_DIR"
-	// EnvDepth is set by the daemon for the agents it starts, so that they cannot start more.
-	EnvDepth = "EXPLORE_DEPTH"
-	// EnvDecideChild is set by the daemon for its decision children, whose decision requests it
-	// refuses. It repeats claudep.EnvDecideChild because the wrapper imports no domain package.
-	EnvDecideChild = "AIDEVASSIST_DECIDE_CHILD"
 	// EnvSessionID is set by Claude Code for stdio MCP servers.
 	EnvSessionID = "CLAUDE_CODE_SESSION_ID"
 )
@@ -33,8 +28,8 @@ func Scope(getenv func(string) string, cwd, client string, pid int) api.Scope {
 
 	return api.Scope{
 		ProjectDir:  filepath.Clean(dir),
-		Depth:       depth(getenv(EnvDepth)),
-		DecideChild: getenv(EnvDecideChild) != "",
+		Depth:       depth(getenv(api.EnvDepth)),
+		DecideChild: getenv(api.EnvDecideChild) != "",
 		SessionID:   getenv(EnvSessionID),
 		Client:      client,
 		PID:         pid,

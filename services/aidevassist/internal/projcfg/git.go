@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 const (
@@ -24,25 +24,17 @@ const (
 // ErrNotRepo means the session's project directory is not inside a git repository.
 var ErrNotRepo = errors.New("not a git repository")
 
-// Git resolves the repository of a project directory.
-type Git interface {
-	// Toplevel returns the root of the working tree that contains dir.
-	Toplevel(ctx context.Context, dir string) (string, error)
-	// CommonDir returns the repository's shared git directory, the same for all of its worktrees.
-	CommonDir(ctx context.Context, dir string) (string, error)
-}
-
-// ExecGit implements Git with the git binary.
+// ExecGit asks the git binary about a repository.
 type ExecGit struct {
 	Bin string
 }
 
-// Toplevel implements Git.
+// Toplevel returns the root of the working tree that contains dir.
 func (g ExecGit) Toplevel(ctx context.Context, dir string) (string, error) {
 	return g.revParse(ctx, dir, "--show-toplevel")
 }
 
-// CommonDir implements Git.
+// CommonDir returns the repository's shared git directory, the same for all of its worktrees.
 func (g ExecGit) CommonDir(ctx context.Context, dir string) (string, error) {
 	return g.revParse(ctx, dir, "--path-format=absolute", "--git-common-dir")
 }
@@ -183,7 +175,8 @@ func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, 
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir}, args...)...)
-	cmd.Env = gitEnv()
+	// A fixed environment: GIT_DIR and friends of a calling session must not redirect git.
+	cmd.Env = proc.Env("LC_ALL=C")
 
 	out, err := cmd.Output()
 	if err != nil {
@@ -197,17 +190,12 @@ func (g ExecGit) runFor(ctx context.Context, timeout time.Duration, dir string, 
 	return strings.TrimRight(string(out), "\n"), nil
 }
 
-// gitEnv is a fixed environment: GIT_DIR and friends of a calling session must not redirect a lookup.
-func gitEnv() []string {
-	return []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
-}
-
 func (g ExecGit) revParse(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, g.Bin, append([]string{"-C", dir, "rev-parse"}, args...)...)
-	cmd.Env = gitEnv()
+	cmd.Env = proc.Env("LC_ALL=C")
 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -256,13 +256,9 @@ func readInput[T any](path string) (T, error) {
 		src = f
 	}
 
-	data, err := io.ReadAll(io.LimitReader(src, maxCLIInput+1))
+	data, err := readLimited(src)
 	if err != nil {
-		return in, fmt.Errorf("read the input: %w", err)
-	}
-
-	if len(data) > maxCLIInput {
-		return in, errors.New("the input is larger than 1 MiB")
+		return in, err
 	}
 
 	if err := json.Unmarshal(data, &in); err != nil {
@@ -270,4 +266,18 @@ func readInput[T any](path string) (T, error) {
 	}
 
 	return in, nil
+}
+
+// readLimited reads the whole input and refuses one of more than maxCLIInput bytes.
+func readLimited(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxCLIInput+1))
+	if err != nil {
+		return nil, fmt.Errorf("read the input: %w", err)
+	}
+
+	if len(data) > maxCLIInput {
+		return nil, errors.New("the input is larger than 1 MiB")
+	}
+
+	return data, nil
 }

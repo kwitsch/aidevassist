@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
 // Errors of ChangedLines and CommittedLines that come from the base a caller named.
@@ -195,7 +197,7 @@ func (g ExecGit) diffFrom(parent context.Context, dir string, commits ...string)
 	args = append(append(args, commits...), "--")
 
 	cmd := exec.CommandContext(ctx, g.Bin, args...)
-	cmd.Env = gitEnv()
+	cmd.Env = proc.Env("LC_ALL=C")
 
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -210,7 +212,7 @@ func (g ExecGit) diffFrom(parent context.Context, dir string, commits ...string)
 		return nil, 0, fmt.Errorf("run %s diff: %w", g.Bin, err)
 	}
 
-	files, bare, parseErr := parseDiff(out)
+	files, bare, parseErr := ParseDiff(out)
 	timedOut := ctx.Err() != nil
 
 	if parseErr != nil {
@@ -237,9 +239,11 @@ func (g ExecGit) diffFrom(parent context.Context, dir string, commits ...string)
 
 var hunkPattern = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
-// parseDiff reads the changed line ranges of a diff without context lines (-U0). Binary files, mode
-// changes, empty files and pure renames have none: they are not listed, and bare counts them.
-func parseDiff(r io.Reader) (files []ChangedFile, bare int, err error) {
+// ParseDiff reads the changed line ranges of a diff without context lines (-U0). Binary files, mode
+// changes, empty files and pure renames have none: they are not listed, and bare counts them. A hunk
+// with fewer lines than its header counts, or with a line that is neither removed nor added, is an
+// error. The errors leave out names and content, because errors are logged.
+func ParseDiff(r io.Reader) (files []ChangedFile, bare int, err error) {
 	var (
 		old     string
 		content int
@@ -254,6 +258,10 @@ func parseDiff(r io.Reader) (files []ChangedFile, bare int, err error) {
 
 		switch {
 		case errors.Is(err, io.EOF):
+			if content > 0 {
+				return nil, 0, errors.New("incomplete hunk")
+			}
+
 			if pending {
 				bare++
 			}
@@ -264,7 +272,11 @@ func parseDiff(r io.Reader) (files []ChangedFile, bare int, err error) {
 		case strings.HasPrefix(line, `\`):
 			// "\ No newline at end of file" is not counted by the hunk header.
 		case content > 0:
-			// Content is never looked at: an added line "++ b/x" is not a header.
+			// Only the first byte of content is looked at: an added line "++ b/x" is not a header.
+			if !strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "-") {
+				return nil, 0, errors.New("unexpected line in a hunk")
+			}
+
 			content--
 		case strings.HasPrefix(line, "diff --git "):
 			if pending {

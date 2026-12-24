@@ -7,7 +7,6 @@ package advise
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -89,30 +88,26 @@ type Result struct {
 
 // Check validates an input. Its error is a *delegate.InputError.
 func Check(in api.AdviseInput) error {
-	bad := func(format string, args ...any) error {
-		return &delegate.InputError{Msg: fmt.Sprintf(format, args...)}
-	}
-
 	switch in.Stage {
 	case api.StagePlan, api.StageStuck, api.StageVerify:
 	default:
-		return bad("stage must be plan, stuck or verify")
+		return delegate.Invalid("stage must be plan, stuck or verify")
 	}
 
 	switch {
 	case strings.TrimSpace(in.Question) == "":
-		return bad("question must not be blank")
+		return delegate.Invalid("question must not be blank")
 	case len(in.Question) > api.MaxAdviseQuestion:
-		return bad("question is longer than %d bytes", api.MaxAdviseQuestion)
+		return delegate.Invalid("question is longer than %d bytes", api.MaxAdviseQuestion)
 	case len(in.Context) > api.MaxAdviseContext:
-		return bad("context is longer than %d bytes", api.MaxAdviseContext)
+		return delegate.Invalid("context is longer than %d bytes", api.MaxAdviseContext)
 	case len(in.Files) > api.MaxAdviseFiles:
-		return bad("files must hold at most %d entries", api.MaxAdviseFiles)
+		return delegate.Invalid("files must hold at most %d entries", api.MaxAdviseFiles)
 	}
 
 	for _, p := range in.Files {
 		if !filepath.IsLocal(p) || p != filepath.Clean(p) || strings.ContainsFunc(p, unicode.IsControl) {
-			return bad("invalid file path %q: files are relative to the root", p)
+			return delegate.Invalid("invalid file path %q: files are relative to the root", p)
 		}
 	}
 
@@ -253,7 +248,7 @@ func (a *Advisor) full(ctx context.Context, c Call, model string) (*Result, stri
 	})
 	if err != nil {
 		if deadline, ok := ctx.Deadline(); ctx.Err() == nil && ok && time.Until(deadline) > minRetry {
-			log.Printf("advise: forking the session failed: %s", class(err))
+			log.Printf("advise: forking the session failed: %s", loop.FailureClass(err))
 
 			return nil, "level brief: the session could not be forked"
 		}
@@ -304,7 +299,7 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 
 		return unavailable(res, api.AdviseEgress), ""
 	case err != nil:
-		log.Printf("advise: external: %s", class(err))
+		log.Printf("advise: external: %s", loop.FailureClass(err))
 
 		return unavailable(res, api.AdviseUpstream), ""
 	case out.Check != "":
@@ -383,7 +378,7 @@ func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
 
 func (a *Advisor) failed(err error, level, model string) *Result {
 	// The class only: the error text can quote the conversation.
-	log.Printf("advise: %s: %s", level, class(err))
+	log.Printf("advise: %s: %s", level, loop.FailureClass(err))
 
 	res := &Result{Out: api.AdviseOutput{Level: level, Backend: backendClaudeP, Model: model}}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
@@ -391,17 +386,6 @@ func (a *Advisor) failed(err error, level, model string) *Result {
 	}
 
 	return unavailable(res, api.AdviseChild)
-}
-
-func class(err error) string {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	default:
-		return "failed"
-	}
 }
 
 func unavailable(res *Result, reason string) *Result {

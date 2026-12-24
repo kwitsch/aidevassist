@@ -10,12 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 const (
@@ -646,95 +647,21 @@ func changedLines(ctx context.Context, root, base, head string) (map[string][]in
 		return nil, err
 	}
 
-	return parseChangedLines(out)
-}
-
-var hunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
-
-// parseChangedLines follows the counts of each hunk header, so that a changed line is never read as
-// a header.
-func parseChangedLines(diff string) (map[string][]int, error) {
-	var (
-		lines                = map[string][]int{}
-		file                 string
-		removed, added, next int // left in the current hunk, and the number of the next added line
-	)
-
-	for text := range strings.SplitSeq(diff, "\n") {
-		if removed > 0 || added > 0 {
-			switch {
-			case added > 0 && strings.HasPrefix(text, "+"):
-				lines[file] = append(lines[file], next)
-				next++
-				added--
-			case removed > 0 && strings.HasPrefix(text, "-"):
-				removed--
-			case strings.HasPrefix(text, `\`): // no line break at the end of the file
-			default:
-				return nil, fmt.Errorf("git diff: unexpected line in a hunk of %q", file)
-			}
-
-			continue
-		}
-
-		switch {
-		case strings.HasPrefix(text, "+++ "):
-			name, err := diffName(strings.TrimPrefix(text, "+++ "))
-			if err != nil {
-				return nil, err
-			}
-
-			file = name
-		case strings.HasPrefix(text, "@@ "):
-			var err error
-			if removed, next, added, err = hunkCounts(text); err != nil || file == "" {
-				return nil, fmt.Errorf("git diff: unexpected hunk header %q", text)
-			}
-		}
+	files, _, err := projcfg.ParseDiff(strings.NewReader(out))
+	if err != nil {
+		return nil, fmt.Errorf("git diff: %w", err)
 	}
 
-	if removed > 0 || added > 0 {
-		return nil, fmt.Errorf("git diff: the last hunk of %q is incomplete", file)
+	lines := map[string][]int{}
+
+	for _, f := range files {
+		for _, r := range f.Lines {
+			// A range of removed lines only is empty.
+			for n := r.First; n <= r.Last; n++ {
+				lines[f.Path] = append(lines[f.Path], n)
+			}
+		}
 	}
 
 	return lines, nil
-}
-
-// diffName reads the name of a file header. git quotes special characters as Go does, and ends a
-// name that contains a space with a tab.
-func diffName(text string) (string, error) {
-	name := strings.TrimSuffix(text, "\t")
-
-	if strings.HasPrefix(name, `"`) {
-		unquoted, err := strconv.Unquote(name)
-		if err != nil {
-			return "", fmt.Errorf("git diff: unreadable file name %s", name)
-		}
-
-		name = unquoted
-	}
-
-	return strings.TrimPrefix(name, "b/"), nil
-}
-
-func hunkCounts(text string) (removed, start, added int, err error) {
-	m := hunkHeader.FindStringSubmatch(text)
-	if m == nil {
-		return 0, 0, 0, errors.New("no hunk header")
-	}
-
-	count := func(s string) int {
-		if s == "" {
-			return 1 // git leaves out a count of one
-		}
-
-		n, atoiErr := strconv.Atoi(s)
-		err = errors.Join(err, atoiErr)
-
-		return n
-	}
-
-	removed, start, added = count(m[1]), count(m[2]), count(m[3])
-
-	return removed, start, added, err
 }
