@@ -5,12 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, expect, test } from "vitest";
 
-import { pickRandom, planned, wordLenses } from "./arms.ts";
+import { ARMS, dumpName, dumpOf, pickRandom, planned, replayed, wordLenses } from "./arms.ts";
 import { frequentFiles, readCases } from "./main.ts";
 import { baseUrl } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
 import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
-import type { Case, Truth } from "./types.ts";
+import { NO_USAGE, NOTHING } from "./types.ts";
+import type { Case, Lens, Truth } from "./types.ts";
 import { gitIn, toml } from "./workspace.ts";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-training-"));
@@ -103,6 +104,44 @@ test("every run of a planner sends its own prompt", async () => {
   }
 
   expect(new Set(prompts).size).toBe(2);
+});
+
+test("a dump keeps the plan of a run, and the arm replay runs it again", async () => {
+  const folder = mkdtempSync(path.join(tmp, "dump-"));
+  const lenses: Array<Lens> = [{ id: "l1", kind: "outline", query: "structure of a.go", at: { path: "a.go", line: 1 } }];
+  const truth: Truth = { tracked: ["a.go", "b.go"], core: ["a.go"], companion: [], targets: [] };
+  const answer = JSON.stringify({ plan: { lenses }, lenses: [] });
+
+  writeFileSync(path.join(folder, dumpName("tool", "c", 2)), dumpOf(truth, { found: { ...NOTHING, text: answer }, usage: NO_USAGE }));
+
+  writeFileSync(path.join(folder, dumpName("claude_p", "d", 1)), dumpOf(truth, { found: { ...NOTHING, text: "{}" }, usage: NO_USAGE, lenses }));
+
+  writeFileSync(path.join(folder, dumpName("tool", "e", 1)), dumpOf(truth, { found: NOTHING, usage: NO_USAGE, error: "failed" }));
+
+  expect(readFileSync(path.join(folder, dumpName("tool", "c", 2)), "utf8")).not.toContain("b.go");
+  expect(replayed(folder, "c", 2)).toEqual(lenses);
+  expect(replayed(folder, "d", 1)).toEqual(lenses);
+  expect(() => replayed(folder, "c", 1)).toThrow("no dump of c run 1");
+  expect(() => replayed(folder, "e", 1)).toThrow("holds no plan");
+
+  const asked: Array<Array<Lens>> = [];
+
+  const daemon = {
+    explore: async (_cwd: string, _task: string, given: Array<Lens>) => {
+      asked.push(given);
+
+      return await Promise.resolve(NOTHING);
+    },
+  };
+
+  const candidate = { template: "", maxLenses: 12, files: "paths" as const, claude_p: { model: "m" }, external: { reasoningEffort: "low" }, budget: {}, config: {} };
+  const context = { task: { id: "c", split: "train" as const, base: "", change: "", task: "t" }, truth, cwd: "", daemon, frequent: [], run: 2 };
+
+  await ARMS["replay"]?.({ ...context, candidate: { ...candidate, replay: folder } });
+
+  expect(asked).toEqual([lenses]);
+
+  await expect(ARMS["replay"]?.({ ...context, candidate })).rejects.toThrow("needs `replay`");
 });
 
 test("settings of the candidate go into the daemon configuration", () => {

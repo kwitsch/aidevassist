@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
 import { describe } from "./map.ts";
 import { askClaude, askExternal } from "./models.ts";
 import type { Answer } from "./models.ts";
@@ -20,6 +23,8 @@ export interface Candidate {
   budget: { tokensPerLens?: number; timeoutMs?: number };
   /** Daemon settings by their dotted key, for example explore.evidence_per_lens. */
   config: Record<string, string | number | boolean>;
+  /** Folder of dumps (`--dump`) whose plans the arm `replay` runs again, to compare two binaries on equal plans. */
+  replay?: string;
 }
 
 export interface Context {
@@ -33,7 +38,7 @@ export interface Context {
   run: number;
 }
 
-type Result = Omit<Exploration, "ms">;
+export type Result = Omit<Exploration, "ms">;
 
 type Arm = (context: Context) => Promise<Result>;
 
@@ -125,11 +130,45 @@ export const pickRandom = (files: ReadonlyArray<string>, count: number, seed: st
   return files.toSorted((a, b) => weight(a) - weight(b)).slice(0, count);
 };
 
+/** The file name of the dump of one run. */
+export const dumpName = (arm: string, id: string, run: number): string => `${arm}-${id}-${run}.json`;
+
+/** What `--dump` keeps of one run: the solution without the file list, the plan and the whole answer. */
+export const dumpOf = ({ core, companion, targets }: Truth, { found, lenses, error }: Result): string => JSON.stringify({ truth: { core, companion, targets }, lenses, error, answer: found.text });
+
+/** The lenses an earlier run planned for this case and run, read from its dump. */
+export const replayed = (folder: string, id: string, run: number): Array<Lens> => {
+  const file = readdirSync(folder).find((name) => name.endsWith(`-${id}-${run}.json`));
+
+  if (file === undefined) {
+    throw new Error(`no dump of ${id} run ${run} in ${folder}`);
+  }
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a dump this package wrote
+  const dump = JSON.parse(readFileSync(path.join(folder, file), "utf8")) as { lenses?: Array<Lens>; answer: string };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the daemon's documented output
+  const answer = (dump.answer === "" ? {} : JSON.parse(dump.answer)) as { plan?: { lenses: Array<Lens> } };
+  const lenses = answer.plan?.lenses ?? dump.lenses;
+
+  if (lenses === undefined || lenses.length === 0) {
+    throw new Error(`the dump ${file} holds no plan`);
+  }
+
+  return lenses;
+};
+
 export const ARMS: Record<string, Arm> = {
   reference: async ({ task, truth, cwd }) => await reference(task, truth, cwd),
   claude_p: planned(async ({ cwd, candidate }, prompt) => await askClaude({ cwd, prompt, ...candidate.claude_p, timeoutMs: PLAN_TIMEOUT_MS })),
   external: planned(async ({ candidate }, prompt) => await askExternal({ prompt, ...candidate.external, timeoutMs: PLAN_TIMEOUT_MS })),
   tool: async ({ daemon, cwd, task }) => ({ found: await daemon.explore(cwd, task.task, [], {}), usage: NO_USAGE }),
+  replay: async (context) => {
+    if (context.candidate.replay === undefined) {
+      throw new Error("the arm replay needs `replay` in the candidate: the folder of an earlier --dump");
+    }
+
+    return await explore(context, replayed(context.candidate.replay, context.task.id, context.run));
+  },
   oracle: async (context) => await explore(context, context.truth.core.slice(0, context.candidate.maxLenses).map((path, index) => outline(path, index))),
   words: async (context) => await explore(context, wordLenses(context.task.task, context.candidate.maxLenses)),
   frequent: async (context) => await explore(context, context.frequent.filter((path) => context.truth.tracked.includes(path)).slice(0, CONTROL_FILES).map((path, index) => outline(path, index))),

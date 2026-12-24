@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { ARMS } from "./arms.ts";
+import { ARMS, dumpName, dumpOf } from "./arms.ts";
 import type { Candidate, Context } from "./arms.ts";
 import { compare, summary } from "./report.ts";
 import { score } from "./score.ts";
@@ -17,7 +17,7 @@ const home = fileURLToPath(new URL("..", import.meta.url));
 
 const USAGE = `usage:
   main.ts run --arm <name>[,<name>] --bin <aidevassist> --work <dir> --out <file>
-              [--split train|holdout|all] [--cases <id>,<id>] [--runs <n>] [--jobs <n>] [--candidate <file>]
+              [--split train|holdout|all] [--cases <id>,<id>] [--runs <n>] [--jobs <n>] [--candidate <file>] [--dump <dir>]
   main.ts compare <before.json> <after.json> [--arm <name>]
 arms: ${Object.keys(ARMS).join(", ")}`;
 
@@ -31,10 +31,10 @@ const readCandidate = (file: string): Candidate => {
 
   const read = (prompt: string) => readFileSync(path.resolve(path.dirname(file), prompt), "utf8");
 
-  return { ...raw, template: read(raw.prompt), followUp: raw.followUp === undefined ? undefined : read(raw.followUp) };
+  return { ...raw, template: read(raw.prompt), followUp: raw.followUp === undefined ? undefined : read(raw.followUp), replay: raw.replay === undefined ? undefined : path.resolve(path.dirname(file), raw.replay) };
 };
 
-const measure = async (arm: string, context: Context): Promise<Row> => {
+const measure = async (arm: string, context: Context, dump?: string): Promise<Row> => {
   const start = Date.now();
   const explorer = ARMS[arm];
 
@@ -48,6 +48,10 @@ const measure = async (arm: string, context: Context): Promise<Row> => {
     result = await explorer(context);
   } catch (error) {
     result = { found: NOTHING, usage: NO_USAGE, error: error instanceof Error ? error.message : String(error) };
+  }
+
+  if (dump !== undefined) {
+    writeFileSync(path.join(dump, dumpName(arm, context.task.id, context.run)), dumpOf(context.truth, result));
   }
 
   const row: Row = {
@@ -111,6 +115,7 @@ interface Flags {
   runs: string;
   jobs: string;
   candidate?: string;
+  dump?: string;
 }
 
 const runArms = async (flags: Flags): Promise<void> => {
@@ -134,10 +139,16 @@ const runArms = async (flags: Flags): Promise<void> => {
 
   mkdirSync(work, { recursive: true });
 
+  const dump = flags.dump === undefined ? undefined : path.resolve(flags.dump);
+
+  if (dump !== undefined) {
+    mkdirSync(dump, { recursive: true });
+  }
+
   const daemon = await Daemon.start(path.resolve(required("bin", flags.bin)), work, candidate.config);
 
   try {
-    const jobs = arms.flatMap((arm) => Array.from({ length: Number(flags.runs) }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => async () => save(await measure(arm, { task, truth, run, daemon, candidate, cwd: checkout(home, work, task), frequent: frequentFiles(task, truths) })))));
+    const jobs = arms.flatMap((arm) => Array.from({ length: Number(flags.runs) }, (_, index) => index + 1).flatMap((run) => chosen.map(([task, truth]) => async () => save(await measure(arm, { task, truth, run, daemon, candidate, cwd: checkout(home, work, task), frequent: frequentFiles(task, truths) }, dump)))));
 
     await pool(jobs, Number(flags.jobs));
 
@@ -164,6 +175,7 @@ const main = async (): Promise<void> => {
       runs: { type: "string", default: "1" },
       jobs: { type: "string", default: "2" },
       candidate: { type: "string" },
+      dump: { type: "string" },
     },
   });
 
