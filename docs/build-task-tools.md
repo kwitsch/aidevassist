@@ -1,8 +1,8 @@
 # `build-task`: which parts can be tools
 
-As of: 2026-12-23 · Status: analysis; `aidevassist flow plan_load`, `aidevassist flow verify` and the daemon tool `size` are implemented, the other specs are drafts · Looked at: taskflow 4.0.3 (`skills/build-task` with the skills, workflow scripts, agents and `bin/` scripts it runs)
+As of: 2026-12-23 · Status: analysis; `aidevassist flow plan_load`, `aidevassist flow verify`, `aidevassist flow ci` and the daemon tool `size` are implemented, the other specs are drafts · Looked at: taskflow 4.0.3 (`skills/build-task` with the skills, workflow scripts, agents and `bin/` scripts it runs)
 
-`build-task` of the taskflow plugin runs a task through design, spec, plan, implementation, review and ship. This page goes through its steps, says for each who does the work today, and names the steps that a tool of `aidevassist` can take over. Every proposed tool has a spec in [specs/](specs/); those of `plan_load`, `verify` and `size` are implemented, the others are drafts. The work items are in the open list of [handover.md](handover.md).
+`build-task` of the taskflow plugin runs a task through design, spec, plan, implementation, review and ship. This page goes through its steps, says for each who does the work today, and names the steps that a tool of `aidevassist` can take over. Every proposed tool has a spec in [specs/](specs/); those of `plan_load`, `verify`, `size` and `ci` are implemented, the others are drafts. The work items are in the open list of [handover.md](handover.md).
 
 ## Result
 
@@ -11,7 +11,7 @@ As of: 2026-12-23 · Status: analysis; `aidevassist flow plan_load`, `aidevassis
 | `plan_load` (implemented)     | session command | the plan loader agent, the wave computation and the structural half of the plan check                              | [plan_load](specs/plan_load.md) |
 | `verify` (implemented)        | session command | the verification gate: two or three agent runs on Sonnet that run commands and copy their output                   | [verify](specs/verify.md)       |
 | `size` (implemented)          | daemon tool     | the size agent, taskflow's `size-task` tool with its jev-api dependency, and the planner's complexity hint         | [size](specs/size.md)           |
-| `ci`                          | session command | the CI monitor: up to six agent rounds that sleep, poll and copy logs                                              | [ci](specs/ci.md)               |
+| `ci` (implemented)            | session command | the CI monitor: up to six agent rounds that sleep, poll and copy logs                                              | [ci](specs/ci.md)               |
 | `merge`                       | session command | the merger agent of every wave with more than one task                                                             | [merge](specs/merge.md)         |
 | `triage`                      | daemon tool     | the mechanical part of the organize job: which findings lie in the diff, which are duplicates, how severe they are | [triage](specs/triage.md)       |
 | `explore` (already in `main`) | daemon tool     | scout and explorers of the design step, see [explore-training.md](explore-training.md)                             | [explore.md](explore.md)        |
@@ -104,7 +104,7 @@ The reports of the explorers also describe patterns and pitfalls; `explore` retu
 
 **Daemon tools** work like `gate`, `rank` and `judge`: `POST /v1/delegate/<tool>` with `{scope, input}`, an MCP tool of `aidevassist mcp` and `aidevassist cli <tool>`. They read, ask the decision backend and answer. `size` and `triage` are of this kind.
 
-**Session commands** are subcommands of the binary that a session runs through its Bash tool: `aidevassist flow <name>`. They read one JSON object from stdin and print one JSON object, like `aidevassist cli`. `plan_load`, `verify`, `merge` and `ci` are of this kind. They do not go through the daemon and are no MCP tools, for four reasons:
+**Session commands** are subcommands of the binary that a session runs through its Bash tool: `aidevassist flow <name>`. They read one JSON object from stdin and print one JSON object, like `aidevassist cli`. `plan_load`, `verify`, `merge` and `ci` are of this kind. They do not go through the daemon, except for one optional question of `ci` (see below), and are no MCP tools, for four reasons:
 
 | Reason      | Detail                                                                                                                                                                                                                     |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -142,5 +142,5 @@ The files of a run live in the session scratchpad and are gone after the session
 ## What this does not show
 
 - No cost was measured. The table counts dispatches from the scripts; what a run really spends on the "hands" agents needs the transcripts of real runs.
-- The specs except those of `plan_load`, `verify` and `size` are drafts. Each one lists its open questions, and several of them are about Claude Code (sandbox, permissions of a Bash call) and must be settled with a live session before code is written.
+- The specs except those of `plan_load`, `verify`, `size` and `ci` are drafts. Each one lists its open questions, and several of them are about Claude Code (sandbox, permissions of a Bash call) and must be settled with a live session before code is written.
 - Using the tools means changing taskflow, which lives in another repository. Until then a session can call them by hand.
