@@ -1105,3 +1105,31 @@ func TestDocsDirValues(t *testing.T) {
 		}
 	}
 }
+
+func TestDebugKeys(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Bool("debug.collect") || cfg.Int("debug.max_mb") != 100 || cfg.Int("debug.keep_days") != 30 {
+		t.Errorf("defaults = %v, %d, %d", cfg.Bool("debug.collect"), cfg.Int("debug.max_mb"), cfg.Int("debug.keep_days"))
+	}
+
+	for name, high := range map[string]int64{"debug.max_mb": 10000, "debug.keep_days": 365} {
+		k, _ := Lookup(name)
+		if k.Class != Strict || k.Kind != KindInt || k.Min != 1 || k.Max != high {
+			t.Errorf("%s = %+v, want strict int with bounds 1..%d", name, k, high)
+		}
+
+		for value, ok := range map[int64]bool{0: false, 1: true, high: true, high + 1: false} {
+			if err := InRange(k, value); (err == nil) != ok {
+				t.Errorf("%s = %d: %v", name, value, err)
+			}
+		}
+	}
+
+	if k, _ := Lookup("debug.collect"); k.Class != Strict || k.Kind != KindBool {
+		t.Errorf("debug.collect = %+v", k)
+	}
+}
