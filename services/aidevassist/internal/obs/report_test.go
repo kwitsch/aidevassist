@@ -1,7 +1,9 @@
 package obs
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -226,5 +228,27 @@ func (fullDisk) Write([]byte) (int, error) { return 0, errFull }
 func TestWriteTableReturnsTheWriteError(t *testing.T) {
 	if err := (Report{}).WriteTable(fullDisk{}); !errors.Is(err, errFull) {
 		t.Errorf("err = %v, want the write error", err)
+	}
+}
+
+func TestPercentileIsNearestRank(t *testing.T) {
+	if got := Percentile(nil, 0.5); got != 0 {
+		t.Errorf("empty set = %d, want 0", got)
+	}
+
+	if p50, p95 := Percentile([]int64{30, 10, 20}, 0.5), Percentile([]int64{30, 10, 20}, 0.95); p50 != 20 || p95 != 30 {
+		t.Errorf("p50 %d, p95 %d; want 20 and 30", p50, p95)
+	}
+}
+
+func TestReadLineReturnsTheLastLineWithEOF(t *testing.T) {
+	br := bufio.NewReader(strings.NewReader("a\nb"))
+
+	if line, long, err := ReadLine(br, nil); string(line) != "a" || long || err != nil {
+		t.Errorf("first line = %q, %v, %v", line, long, err)
+	}
+
+	if line, long, err := ReadLine(br, nil); string(line) != "b" || long || !errors.Is(err, io.EOF) {
+		t.Errorf("last line = %q, %v, %v", line, long, err)
 	}
 }

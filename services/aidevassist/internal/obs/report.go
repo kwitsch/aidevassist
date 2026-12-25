@@ -98,7 +98,7 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 			err  error
 		)
 
-		line, long, err = readLine(br, line)
+		line, long, err = ReadLine(br, line)
 
 		switch {
 		case errors.Is(err, io.EOF):
@@ -166,7 +166,7 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 	rep.GraphCache.rate()
 	rep.VerdictCache.rate()
 
-	rep.P50Ms, rep.P95Ms, rep.P95QueueMs = percentile(took, 0.5), percentile(took, 0.95), percentile(queue, 0.95)
+	rep.P50Ms, rep.P95Ms, rep.P95QueueMs = Percentile(took, 0.5), Percentile(took, 0.95), Percentile(queue, 0.95)
 
 	if base.SubagentMs > 0 || base.ColdStartMs > 0 {
 		rep.Savings = &Savings{
@@ -182,9 +182,9 @@ func Summarize(r io.Reader, base Baseline) (Report, error) {
 	return rep, nil
 }
 
-// readLine reads the next line into buf and returns it without its line break. long is true for a
+// ReadLine reads the next line into buf and returns it without its line break. long is true for a
 // line over maxLine bytes: it is read to its end and dropped. The last line comes with io.EOF.
-func readLine(br *bufio.Reader, buf []byte) (line []byte, long bool, err error) {
+func ReadLine(br *bufio.Reader, buf []byte) (line []byte, long bool, err error) {
 	line = buf[:0]
 
 	for {
@@ -205,8 +205,8 @@ func readLine(br *bufio.Reader, buf []byte) (line []byte, long bool, err error) 
 	}
 }
 
-// percentile is the nearest-rank percentile; an empty set gives 0.
-func percentile(v []int64, p float64) int64 {
+// Percentile is the nearest-rank percentile; an empty set gives 0.
+func Percentile(v []int64, p float64) int64 {
 	if len(v) == 0 {
 		return 0
 	}
