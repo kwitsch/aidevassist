@@ -49,6 +49,17 @@ func TestSummarizeNothing(t *testing.T) {
 	}
 }
 
+func TestSummarizeSkipsAnOverLongLine(t *testing.T) {
+	record := `{"v":1,"ts":"2026-12-25T10:00:00Z","tool":"gate","status":200,"ms":1}` + "\n"
+	// Over the bound of obs.ReadLine, 4 MB.
+	long := strings.Replace(record, `"tool":"gate"`, `"tool":"gate","request":"`+strings.Repeat("x", 4<<20)+`"`, 1)
+
+	s, err := Summarize(strings.NewReader(long + record))
+	if err != nil || s.Skipped != 1 || s.Calls["gate"] != 1 {
+		t.Errorf("summary = %+v, %v; want one skipped and one call", s, err)
+	}
+}
+
 func TestSummarizeKeepsTenMessages(t *testing.T) {
 	var b strings.Builder
 	for i := range 12 {

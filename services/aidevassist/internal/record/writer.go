@@ -127,14 +127,25 @@ func (w *Writer) Submit(e Entry, c *Call) {
 	w.seq++
 	j.entry.Seq = w.seq
 
-	if w.closed || len(w.queue) >= maxQueued || w.queuedBytes+j.size > maxQueuedBytes {
+	late := w.closed
+
+	switch {
+	case late:
+	case len(w.queue) >= maxQueued || w.queuedBytes+j.size > maxQueuedBytes:
 		w.dropped++
-	} else {
+	default:
 		w.queue = append(w.queue, j)
 		w.queuedBytes += j.size
 	}
 
 	w.mu.Unlock()
+
+	if late {
+		// Nothing counts drops any more.
+		log.Print("debug records: 1 records dropped")
+
+		return
+	}
 
 	w.signal()
 }
@@ -296,7 +307,14 @@ func (w *Writer) check(t task) string {
 		return withheldFailed
 	}
 
-	err := t.scan(w.ctx, t.job.scanText())
+	text, ok := t.job.scanText()
+	if !ok {
+		log.Print("debug records: the decoded form of a record is too large, its content is withheld")
+
+		return withheldFailed
+	}
+
+	err := t.scan(w.ctx, text)
 
 	switch {
 	case err == nil:
@@ -334,6 +352,9 @@ func (w *Writer) write(line []byte, limits Limits) {
 
 	if err := obs.Open(w.path).Write(json.RawMessage(line)); err != nil {
 		log.Printf("debug records: %v", err)
+
+		// The segment may end in a fragment now: the next record must not be glued to it.
+		w.path = ""
 
 		return
 	}

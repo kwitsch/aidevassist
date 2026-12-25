@@ -557,3 +557,132 @@ func TestQueuedRecordsAreWrittenOnStopAndAfterAFailedDrain(t *testing.T) {
 		})
 	}
 }
+
+// debug.max_mb counts megabytes and debug.keep_days days, at the start and after a reload.
+func TestTheRecordLimitsReachTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	config, debugPath := filepath.Join(dir, "config.toml"), filepath.Join(dir, "debug")
+
+	if err := os.MkdirAll(debugPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+
+	for i, s := range []struct {
+		days int
+		size int64
+	}{{10, 1}, {5, 1}, {3, 3 << 20}, {2, 3 << 20}, {1, 1 << 20}} {
+		at := time.Now().UTC().Add(-time.Duration(s.days) * 24 * time.Hour)
+		names = append(names, fmt.Sprintf("calls-%s-%d.jsonl", at.Format("20060102T150405Z"), i+1))
+		path := filepath.Join(debugPath, names[i])
+		writeFile(t, path, "")
+
+		if err := os.Truncate(path, s.size); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	left := func(want []string) {
+		t.Helper()
+
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			entries, err := os.ReadDir(debugPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for _, e := range entries {
+				got = append(got, e.Name())
+			}
+
+			slices.Sort(got)
+
+			sorted := slices.Sorted(slices.Values(want))
+			if slices.Equal(got, sorted) {
+				return
+			}
+
+			if time.Now().After(deadline) {
+				t.Fatalf("segments = %v, want %v", got, sorted)
+			}
+		}
+	}
+
+	writeFile(t, config, "[debug]\nmax_mb = 8\nkeep_days = 7\n")
+
+	d, err := New(Options{ConfigPath: config, DebugPath: debugPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(d.pool.Close)
+	t.Cleanup(func() { d.closeRecorder(context.Background()) })
+
+	left(names[1:])
+
+	writeFile(t, config, "[debug]\nmax_mb = 5\nkeep_days = 4\n")
+	d.reload()
+
+	// The age takes the second, the size the third.
+	left(names[3:])
+}
+
+// A body of unknown length counts as the bytes that were read.
+func TestAnOversizedChunkedBodyIsMarked(t *testing.T) {
+	scanner, _ := decideScanner(t)
+	in := start(t, fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner)+collecting)
+
+	// Behind the MultiReader the client knows no length.
+	req, err := http.NewRequest(http.MethodPost, "http://daemon/v1/delegate/gate", io.MultiReader(strings.NewReader(strings.Repeat("a", maxRequestBody+100))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if req.ContentLength != 0 {
+		t.Fatalf("content length %d, want none", req.ContentLength)
+	}
+
+	resp, err := in.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", resp.StatusCode)
+	}
+
+	got := in.recorded(t)
+	if len(got) != 1 || got[0]["truncated"] != true || got[0]["request"].(map[string]any)["omittedBytes"] != float64(maxRequestBody) {
+		t.Errorf("records = %.300v", got)
+	}
+}
+
+// Past record.MaxCaptured a successful body is only counted; that of an error is kept.
+func TestCopiedBodiesPastTheCap(t *testing.T) {
+	chunk := bytes.Repeat([]byte("a"), record.MaxCaptured/2+1)
+
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		client := httptest.NewRecorder()
+		out := &copied{ResponseWriter: client, status: http.StatusOK}
+		out.WriteHeader(status)
+
+		for range 3 {
+			if n, err := out.Write(chunk); n != len(chunk) || err != nil {
+				t.Fatalf("Write = %d, %v", n, err)
+			}
+		}
+
+		size := 3 * len(chunk)
+		if client.Body.Len() != size || out.size != int64(size) {
+			t.Errorf("%d: the client got %d bytes, size %d, want %d", status, client.Body.Len(), out.size, size)
+		}
+
+		failed := status == http.StatusInternalServerError
+		if out.left == failed || (failed && out.body.Len() != size) || (!failed && out.body.Len() != 0) {
+			t.Errorf("%d: left %v, %d bytes kept", status, out.left, out.body.Len())
+		}
+	}
+}

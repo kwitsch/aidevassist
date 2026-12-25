@@ -435,7 +435,7 @@ Records hold repository content: diffs and status of advise briefs, the file dig
 
 Not recorded are what a child reads with its own tools, the files appended to a request to `llm.url`, requests to `embed.url`, inputs that `aidevassist cli` refuses itself, and the session commands `flow plan_load`, `flow verify` and `flow merge`.
 
-Before a record is written, all of it is scanned for secrets with gitleaks (`explore.bin.gitleaks`), uncut, also when `egress.gitleaks` is false. A finding or a `gitleaks:allow` marker gives `withheld: "secret"`; a missing or failing gitleaks gives `withheld: "scan_failed"`. The limits:
+Before a record is written, all of it is scanned for secrets with gitleaks (`explore.bin.gitleaks`), uncut, also when `egress.gitleaks` is false. A finding or a `gitleaks:allow` marker gives `withheld: "secret"`; a missing or failing gitleaks gives `withheld: "scan_failed"`. Content whose decoded form grows beyond four times its size plus 1 MiB is not scanned and is withheld as `scan_failed` too. The limits:
 
 - Secrets are scanned, confidential text is not.
 - Protection of C3 content in the output of models is best effort, see [Data classes](#data-classes).

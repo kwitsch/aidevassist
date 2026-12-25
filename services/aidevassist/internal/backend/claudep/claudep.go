@@ -163,8 +163,8 @@ func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin 
 // child acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
 // A call that ends while it waits for the slot returns ErrSlotWait around the error of ctx.
 // On ctx.Done it kills the process group (SIGTERM, SIGKILL after r.Grace) and returns ctx.Err().
-// A non-zero exit returns "claude: <err>: <tail of stderr>". What the child printed is returned
-// with an error too.
+// A non-zero exit returns "claude: <err>: <tail of stderr>". With an error after the start, what
+// the child printed is returned too; a failed slot wait or start returns no output.
 func (r *Runner) child(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
 	release, err := r.Limit.Acquire(ctx, nil)
 	if err != nil {

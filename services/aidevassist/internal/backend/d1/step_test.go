@@ -57,7 +57,8 @@ func TestDecisionStep(t *testing.T) {
 				t.Errorf("err = %v, step = %.300v", err, step)
 			}
 
-			if step["state"] == "" || step["questions"].(map[string]any)["q0"] == nil {
+			questions, _ := step["questions"].(map[string]any)
+			if step["state"] == "" || questions["q0"] == nil {
 				t.Errorf("step = %.300v, want state and questions", step)
 			}
 

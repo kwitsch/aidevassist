@@ -158,3 +158,29 @@ func TestOversizedReportsAreMarked(t *testing.T) {
 		t.Errorf("small = %+v", got)
 	}
 }
+
+func TestAnOversizedRefusalIsReportedWithAMarker(t *testing.T) {
+	d := delegateFake()
+	s, wait := reporting(t, d, true)
+
+	args := map[string]any{"question": "q", "txt": strings.Repeat("a", maxReport)}
+	if !callTool(t, s, GateTool, args).IsError {
+		t.Fatal("the misspelt call was accepted")
+	}
+
+	wait()
+
+	if len(d.rejected) != 1 {
+		t.Fatalf("%d reports, want 1", len(d.rejected))
+	}
+
+	got := d.rejected[0]
+
+	var marker struct {
+		Bytes int `json:"omittedBytes"`
+	}
+
+	if err := json.Unmarshal(got.Arguments, &marker); err != nil || marker.Bytes <= maxReport || !got.Truncated {
+		t.Errorf("arguments = %.100s, truncated %v, %v", got.Arguments, got.Truncated, err)
+	}
+}

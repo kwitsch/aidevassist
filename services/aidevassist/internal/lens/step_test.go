@@ -14,10 +14,11 @@ import (
 func TestFilterStep(t *testing.T) {
 	hits := rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}}, Total: 2}
 
-	filtered := func(j *fakeJudge) (map[string]any, api.LensResult) {
+	filtered := func(j Judge) (map[string]any, api.LensResult) {
 		t.Helper()
 
-		e, p := judged(&fakeSearch{res: hits}, j)
+		e, p := judged(&fakeSearch{res: hits}, nil)
+		e.Judge = j
 
 		var res api.LensResult
 
@@ -44,4 +45,16 @@ func TestFilterStep(t *testing.T) {
 	if step["error"] != "decision model: status 500" || step["scores"] != nil || fmt.Sprint(step["dropped"]) != "[]" || res.Filtered || len(res.Evidence) != 2 {
 		t.Errorf("failed judge: step = %v, result = %+v", step, res)
 	}
+
+	step, res = filtered(shortJudge{})
+	if step["error"] != "decision model answered 1 scores for 2 items" || fmt.Sprint(step["scores"]) != "[0.1]" || fmt.Sprint(step["dropped"]) != "[]" || res.Filtered || len(res.Evidence) != 2 {
+		t.Errorf("score count mismatch: step = %v, result = %+v", step, res)
+	}
+}
+
+// shortJudge answers one score whatever it is asked.
+type shortJudge struct{}
+
+func (shortJudge) Score(context.Context, string, string, []string) ([]float64, int, error) {
+	return []float64{0.1}, 0, nil
 }

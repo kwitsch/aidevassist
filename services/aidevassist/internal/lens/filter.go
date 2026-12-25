@@ -88,7 +88,8 @@ type filterStep struct {
 	Ms      int64  `json:"ms"`
 }
 
-// recordFilter captures one filter of the call in ctx. A failed judge has no scores and drops nothing.
+// recordFilter captures one filter of the call in ctx. A failed judge drops nothing; the scores are
+// recorded as they came.
 func recordFilter(ctx context.Context, query string, items []string, scores []float64, reject float64, err error, took time.Duration) {
 	step := filterStep{Query: query, Items: items, Scores: scores, Reject: reject, Dropped: []int{}, Ms: took.Milliseconds()}
 

@@ -16,7 +16,11 @@ func TestScanTextHoldsRawBytesAndDecodedLines(t *testing.T) {
 		Guard(ctx, "guarded text")
 	})
 
-	text := j.scanText()
+	text, ok := j.scanText()
+	if !ok {
+		t.Fatal("the scan text is over its bound")
+	}
+
 	for _, want := range []string{request, "\nnot json\n", "api_key: first\n", "api_key: secret\n", "\nn\n", "\nlist\n", "\nx\n", "inner: y\n", "password: p<w\n", "token: t\n", "guarded text"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the scan text lacks %q:\n%s", want, text)
@@ -93,6 +97,26 @@ func TestALongLineLosesStepsThenResponseThenRequest(t *testing.T) {
 	m, _ = decoded(t, finished(t, Entry{Request: whole, Response: whole}, nil), "")
 	if !marked(m["request"]) || !marked(m["response"]) {
 		t.Error("both have to go")
+	}
+}
+
+func TestTheCapKeepsTheSizesOfOmittedValues(t *testing.T) {
+	big := strings.Repeat("b", MaxCaptured)
+	response := json.RawMessage(`"` + big + `"`)
+
+	m, _ := decoded(t, finished(t, Entry{Request: manyStrings(t, 18), Response: response}, func(ctx context.Context, _ *Call) {
+		Step(ctx, "child", map[string]any{"stdout": big})
+	}), "")
+
+	step := m["steps"].([]any)[0].(map[string]any)
+	got := m["response"].(map[string]any)
+
+	if step["omittedBytes"] != float64(len(`{"stdout":""}`)+len(big)) || got["omittedBytes"] != float64(len(response)) {
+		t.Errorf("step = %v, response = %v", step, got)
+	}
+
+	if m["request"].(map[string]any)["omittedBytes"] == nil {
+		t.Error("the line was not too long")
 	}
 }
 

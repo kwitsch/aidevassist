@@ -73,7 +73,7 @@ func TestStepEncodesAtOnceAndStopsAfterTheCall(t *testing.T) {
 		t.Errorf("line = %s", line)
 	}
 
-	if strings.Contains(j.scanText(), "late") {
+	if text, _ := j.scanText(); strings.Contains(text, "late") {
 		t.Error("a step or a guarded text after the call reached the record")
 	}
 

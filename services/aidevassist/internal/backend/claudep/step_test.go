@@ -18,6 +18,7 @@ func TestChildStep(t *testing.T) {
 
 	good, _ := fake(t, "echo answer")
 	failing, _ := fake(t, "echo partial; echo broken >&2; exit 3")
+	hanging, _ := fake(t, "echo partial; exec sleep 30")
 	loud, _ := fake(t, fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x", maxOutput+10))
 
 	full := runner(good)
@@ -38,6 +39,7 @@ func TestChildStep(t *testing.T) {
 		"exit error":   {runner(failing), "partial\n", true},
 		"failed start": {runner("/nonexistent/claude"), "", true},
 		"slot wait":    {full, "", true},
+		"killed":       {runner(hanging), "partial\n", true},
 		"cut stdout":   {runner(loud), map[string]any{"omittedBytes": float64(maxOutput)}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -49,7 +51,12 @@ func TestChildStep(t *testing.T) {
 			env := []string{"PATH=" + os.Getenv("PATH"), "PRIVATE=" + private}
 
 			got := recordtest.Run(t, func(ctx context.Context) {
-				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				limit := 10 * time.Second
+				if name == "killed" {
+					limit = time.Second
+				}
+
+				ctx, cancel := context.WithTimeout(ctx, limit)
 				defer cancel()
 
 				if name == "slot wait" {
@@ -75,6 +82,10 @@ func TestChildStep(t *testing.T) {
 
 			if name == "slot wait" && !errors.Is(err, ErrSlotWait) {
 				t.Errorf("err = %v, want ErrSlotWait", err)
+			}
+
+			if name == "killed" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want the deadline", err)
 			}
 
 			if strings.Contains(got.Scanned, private) {

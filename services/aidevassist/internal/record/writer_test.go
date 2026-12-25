@@ -520,3 +520,60 @@ func TestDroppedRecordsAreLoggedOnceAMinute(t *testing.T) {
 		t.Errorf("log = %q", logged)
 	}
 }
+
+// A segment grows to a tenth of the directory's limit, here 2 MB.
+func TestASegmentEndsAtATenthOfTheLimit(t *testing.T) {
+	w := open(t, newClock().now)
+	w.Configure(Limits{MaxBytes: 20 << 20, Keep: month.Keep}, clean)
+
+	big := string(manyStrings(t, 15)) // 900 kB
+	for i, want := range []int{1, 1, 1, 2} {
+		w.Submit(call(big), nil)
+		settle(t, w)
+
+		if n := len(segments(t, w.dir)); n != want {
+			t.Fatalf("%d segments after record %d, want %d", n, i+1, want)
+		}
+	}
+}
+
+func TestAFailedAppendStartsANewSegment(t *testing.T) {
+	captureLog(t)
+
+	w := open(t, newClock().now)
+	w.Configure(month, clean)
+	w.Submit(call(`1`), nil)
+	settle(t, w)
+
+	// A directory in place of the segment makes the append fail, for root too.
+	first := segments(t, w.dir)[0]
+	if err := errors.Join(os.Remove(first), os.Mkdir(first, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Submit(call(`2`), nil)
+	settle(t, w)
+	w.Submit(call(`3`), nil)
+	closeWriter(w)
+
+	paths := segments(t, w.dir)
+	if len(paths) != 2 {
+		t.Fatalf("segments = %v, want a second one", paths)
+	}
+
+	if raw, err := os.ReadFile(paths[1]); err != nil || !strings.Contains(string(raw), `"request":3`) {
+		t.Errorf("%s: %q, %v", paths[1], raw, err)
+	}
+}
+
+func TestSubmitAfterCloseIsLogged(t *testing.T) {
+	logged := captureLog(t)
+	w := open(t, newClock().now)
+	w.Configure(month, clean)
+	closeWriter(w)
+	w.Submit(call(`"content"`), nil)
+
+	if text := logged.String(); !strings.Contains(text, "1 records dropped") || strings.Contains(text, "content") {
+		t.Errorf("log = %q", text)
+	}
+}

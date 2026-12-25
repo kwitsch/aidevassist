@@ -23,98 +23,6 @@ type job struct {
 	size              int64
 }
 
-// scanText is everything the scan has to clear: the values as raw bytes, because a scanner may need
-// their form, then decoded with one line per string, because escapes hide a secret, then the
-// guarded texts.
-func (j *job) scanText() string {
-	values := [][]byte{j.request, j.response}
-
-	for _, s := range j.steps {
-		if s.data != nil {
-			values = append(values, s.data)
-		}
-	}
-
-	var b strings.Builder
-
-	for _, v := range values {
-		b.Write(v)
-		b.WriteByte('\n')
-	}
-
-	for _, v := range values {
-		if json.Valid(v) {
-			writeStrings(&b, v)
-		} else {
-			b.Write(v)
-			b.WriteByte('\n')
-		}
-	}
-
-	for _, text := range j.guards {
-		b.WriteString(text)
-		b.WriteByte('\n')
-	}
-
-	return b.String()
-}
-
-// writeStrings writes one line per string of the valid JSON raw: "key: value" for a string member,
-// the key alone for any other member, the string for anything else. It walks over the tokens, so
-// that every member of a duplicate key counts. A string that is JSON itself is decoded too.
-func writeStrings(b *strings.Builder, raw []byte) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-
-	var (
-		objects []bool // the open containers; true for an object
-		key     string
-		named   bool // key is set and waits for its value
-	)
-
-	line := func(text string) {
-		b.WriteString(text)
-		b.WriteByte('\n')
-	}
-
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			return // the end: raw is valid
-		}
-
-		text, isText := token.(string)
-		delim, isDelim := token.(json.Delim)
-
-		if isText && !named && len(objects) > 0 && objects[len(objects)-1] {
-			key, named = text, true
-
-			continue
-		}
-
-		switch {
-		case isDelim && (delim == '}' || delim == ']'):
-			objects = objects[:len(objects)-1]
-		case isText && named:
-			line(key + ": " + text)
-		case isText:
-			line(text)
-		case named:
-			line(key)
-		}
-
-		named = false
-
-		if isDelim && (delim == '{' || delim == '[') {
-			objects = append(objects, delim == '{')
-		}
-
-		if inner := strings.TrimSpace(text); isText && inner != "" && strings.ContainsRune(`{["`, rune(inner[0])) && json.Valid([]byte(inner)) {
-			writeStrings(b, []byte(inner))
-		}
-	}
-}
-
 // encode returns the line of the record without its line break. With a withheld reason it holds no
 // request, no response and of each step only kind and ms.
 func (j *job) encode(withheld string) ([]byte, error) {
@@ -174,13 +82,18 @@ func (j *job) fit(e Entry) ([]byte, error) {
 	}
 
 	replace := func(value *json.RawMessage, marker json.RawMessage) {
-		if over > 0 && len(marker) < len(*value) {
+		if over > 0 && len(marker) < len(*value) && !markerForm.Match(*value) {
 			over -= len(*value) - len(marker)
 			*value = marker
 		}
 	}
 
+	// What is left out already keeps the size it had.
 	for i := len(e.Steps) - 1; i >= 0; i-- {
+		if j.steps[i].data == nil {
+			continue
+		}
+
 		marker, err := omittedStep(j.steps[i], int64(len(j.steps[i].data)))
 		if err != nil {
 			return nil, err
