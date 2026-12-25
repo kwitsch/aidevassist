@@ -48,9 +48,12 @@ const (
 type scopeFunc func(context.Context, *mcp.CallToolRequest) api.Scope
 
 // handler returns the handler of the tool name: it sends the input to the daemon with the scope of
-// the call and turns an error or a missing answer into a tool error.
+// the call and turns an error or a missing answer into a tool error. It marks the call as one the
+// daemon was asked about, see reporter.
 func handler[I, O any](name string, scope scopeFunc, call func(context.Context, api.DelegateRequest[I]) (*O, error)) mcp.ToolHandlerFor[I, O] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in I) (*mcp.CallToolResult, O, error) {
+		markAsked(ctx)
+
 		var zero O
 
 		out, err := call(ctx, api.DelegateRequest[I]{Scope: scope(ctx, req), Input: in})
