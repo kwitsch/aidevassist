@@ -577,3 +577,44 @@ func TestSubmitAfterCloseIsLogged(t *testing.T) {
 		t.Errorf("log = %q", text)
 	}
 }
+
+// On a full disk the file of a segment is made and the write fails.
+func TestFailedAppendsLeaveNoEmptySegment(t *testing.T) {
+	captureLog(t)
+
+	var written string // what reaches the file before the failure
+
+	w := open(t, newClock().now)
+	w.appendLine = func(path string, _ []byte) error {
+		err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(written), 0o600))
+
+		return errors.Join(err, errors.New("no space left on device"))
+	}
+	w.Configure(month, clean)
+
+	for range 3 {
+		w.Submit(call(`{}`), nil)
+		settle(t, w)
+	}
+
+	if paths := segments(t, w.dir); len(paths) != 0 {
+		t.Errorf("segments = %v, want none", paths)
+	}
+
+	written = `{"v":1,`
+	w.Submit(call(`{}`), nil)
+	settle(t, w)
+
+	written = ""
+	w.Submit(call(`{}`), nil)
+	settle(t, w)
+
+	paths := segments(t, w.dir)
+	if len(paths) != 1 {
+		t.Fatalf("segments = %v, want the one with content", paths)
+	}
+
+	if raw, err := os.ReadFile(paths[0]); err != nil || string(raw) != `{"v":1,` {
+		t.Errorf("%s: %q, %v", paths[0], raw, err)
+	}
+}

@@ -35,17 +35,30 @@ func (b *scanBuffer) line(text string) {
 	b.WriteByte('\n')
 }
 
-// unescaped adds the forms of text with its escapes resolved, one per pass until a pass changes
-// nothing, because escapes nest. Every pass is added, so the limit bounds the passes too.
+// unescaped adds the lines of text with their escapes resolved, one form per pass until a pass
+// resolves nothing, because escapes nest. A pass adds only the lines it changed, the others are in
+// the scan text already. So the limit bounds the passes too.
 func (b *scanBuffer) unescaped(text string) {
-	for !b.over {
-		next := unescape(text)
-		if len(next) == len(text) { // every escape is longer than what it stands for
-			return
+	for pending := []string{text}; len(pending) > 0; {
+		var changed []string
+
+		for _, chunk := range pending {
+			for line := range strings.SplitSeq(chunk, "\n") {
+				if b.over {
+					return
+				}
+
+				next := unescape(line)
+				if len(next) == len(line) { // every escape is longer than what it stands for
+					continue
+				}
+
+				b.line(next)
+				changed = append(changed, next)
+			}
 		}
 
-		text = next
-		b.line(text)
+		pending = changed
 	}
 }
 

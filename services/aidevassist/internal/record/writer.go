@@ -74,6 +74,9 @@ type Writer struct {
 	dropped     int64 // since the last log line
 	lastLog     time.Time
 
+	// appendLine appends one line to a segment; tests make it fail as on a full disk.
+	appendLine func(path string, line []byte) error
+
 	// The current segment and the counter of segments; only the goroutine uses them.
 	path  string
 	day   string
@@ -86,12 +89,14 @@ func NewWriter(dir string) *Writer { return newWriter(dir, time.Now) }
 
 func newWriter(dir string, now func() time.Time) *Writer {
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &Writer{dir: dir, now: now, wake: make(chan struct{}, 1), done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	w := &Writer{dir: dir, now: now, wake: make(chan struct{}, 1), done: make(chan struct{}), ctx: ctx, cancel: cancel, appendLine: appendLine}
 
 	go w.run()
 
 	return w
 }
+
+func appendLine(path string, line []byte) error { return obs.Open(path).Write(json.RawMessage(line)) }
 
 func (w *Writer) signal() {
 	select {
@@ -350,16 +355,30 @@ func (w *Writer) write(line []byte, limits Limits) {
 		w.day, w.size = day, 0
 	}
 
-	if err := obs.Open(w.path).Write(json.RawMessage(line)); err != nil {
+	if err := w.appendLine(w.path, line); err != nil {
 		log.Printf("debug records: %v", err)
 
 		// The segment may end in a fragment now: the next record must not be glued to it.
+		removeEmpty(w.path)
 		w.path = ""
 
 		return
 	}
 
 	w.size += int64(len(line)) + 1
+}
+
+// removeEmpty removes the segment at path, a name that write made, if a failed append left it empty:
+// on a full disk the file is made and the write fails, and the size rule of prune would keep it.
+func removeEmpty(path string) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+		return
+	}
+
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("debug records: %v", err)
+	}
 }
 
 // prune removes the segments older than limits.Keep, then the oldest ones until the rest holds at

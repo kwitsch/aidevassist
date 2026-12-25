@@ -125,6 +125,41 @@ func TestAnOrdinaryNestedChildStdoutIsScanned(t *testing.T) {
 	}
 }
 
+// A pass adds only the lines it changed: the others are in the scan text already.
+func TestOneEscapedLineAddsOnlyThatLine(t *testing.T) {
+	plain := strings.Repeat("an ordinary line\n", 1000)
+	escaped := `a\\\\nb` // three passes
+
+	for name, entry := range map[string]func(text string) (Entry, string){
+		"guarded text":     func(text string) (Entry, string) { return call(`{}`), text },
+		"no JSON":          func(text string) (Entry, string) { return call("x " + text), "" },
+		"a decoded string": func(text string) (Entry, string) { return call(`{"s":` + jsonString(t, text) + `}`), "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			scanned := func(text string) string {
+				e, guard := entry(text)
+				j := finished(t, e, func(ctx context.Context, _ *Call) { Guard(ctx, guard) })
+
+				out, ok := j.scanText()
+				if !ok {
+					t.Fatal("the scan text is over its bound")
+				}
+
+				return out
+			}
+
+			got := scanned(plain + escaped)
+			if !strings.Contains(got, "a\nb") {
+				t.Error("the resolved line is missing")
+			}
+
+			if extra := len(got) - len(scanned(plain)); extra > 20*len(escaped) {
+				t.Errorf("one escaped line adds %d bytes", extra)
+			}
+		})
+	}
+}
+
 func TestUnescape(t *testing.T) {
 	for in, want := range map[string]string{
 		`a\n\r\t\b\f\"\\\/b`: "a\n\r\t\b\f\"\\/b",
