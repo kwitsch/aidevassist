@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"context"
 	"log"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
 
 // tuningKeys are the effective values whose source the journal records.
@@ -75,7 +77,8 @@ type journalLens struct {
 }
 
 // journal writes the entry of one call. A failing journal never fails the call.
-func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *trace, err error, took time.Duration) {
+// The entry is a step of the debug record too.
+func (d *Daemon) journal(ctx context.Context, req api.ExploreRequest, out *api.ExploreOutput, tr *trace, err error, took time.Duration) {
 	e := journalEntry{
 		Time: time.Now().UTC().Format(time.RFC3339Nano), Client: req.Scope.Client, PID: req.Scope.PID, Depth: req.Scope.Depth,
 		TaskBytes: len(req.Input.Task), Ms: took.Milliseconds(),
@@ -101,6 +104,8 @@ func (d *Daemon) journal(req api.ExploreRequest, out *api.ExploreOutput, tr *tra
 			})
 		}
 	}
+
+	record.Step(ctx, "journal", e)
 
 	if err := d.log.Write(e); err != nil {
 		log.Printf("journal: %v", err)
