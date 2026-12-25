@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/secret"
 )
 
@@ -277,15 +278,51 @@ func (c *Client) Score(ctx context.Context, task, query string, items []string) 
 	return scores, hits, nil
 }
 
-// request answers body through the configured backend. With the typesafe backend and Fallback, an
-// HTTP 4xx/5xx (and the cooldown it opens) is answered by Claude within the time left of Timeout.
-// Check runs first, before the cooldown fallback too: a blocked text must not reach Claude only
-// because the endpoint is down. Claude never gets a shortened state: BackendClaudeP refuses one over
-// MaxStateRunes with ErrStateTooLong, cooldown or not, and the fallback does not step in for it.
+// The backend a decision step names.
+const (
+	askedEndpoint = "endpoint"
+	askedFallback = "fallback"
+)
+
+// decisionStep is what a debug record holds of one request.
+type decisionStep struct {
+	State     string                  `json:"state"`
+	Questions map[string]wireQuestion `json:"questions"`
+	Answers   map[string]Answer       `json:"answers,omitempty"`
+	Model     string                  `json:"model,omitempty"`
+	// Backend is endpoint, claude_p or fallback, empty when none was asked.
+	Backend string `json:"backend,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Ms      int64  `json:"ms"`
+}
+
+// request answers body, see answer, and adds the step to the debug record of the call.
 func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, error) {
+	start := time.Now()
+	resp, backend, err := c.answer(ctx, body)
+
+	step := decisionStep{State: body.State, Questions: body.Questions, Model: body.Model, Backend: backend, Ms: time.Since(start).Milliseconds()}
+	if err != nil {
+		step.Error = err.Error()
+	} else {
+		step.Answers, step.Model = resp.Answers, resp.Model
+	}
+
+	record.Step(ctx, "decision", step)
+
+	return resp, err
+}
+
+// answer answers body through the configured backend; backend names who was asked, "" when nobody
+// was. With the typesafe backend and Fallback, an HTTP 4xx/5xx (and the cooldown it opens) is
+// answered by Claude within the time left of Timeout. Check runs first, before the cooldown
+// fallback too: a blocked text must not reach Claude only because the endpoint is down. Claude never
+// gets a shortened state: BackendClaudeP refuses one over MaxStateRunes with ErrStateTooLong, cooldown
+// or not, and the fallback does not step in for it.
+func (c *Client) answer(ctx context.Context, body wireRequest) (resp *wireResponse, backend string, err error) {
 	tooLong := utf8.RuneCountInString(body.State) > MaxStateRunes
 	if tooLong && c.Backend == BackendClaudeP {
-		return nil, ErrStateTooLong
+		return nil, "", ErrStateTooLong
 	}
 
 	// Whether Claude may answer for the endpoint.
@@ -296,12 +333,12 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	c.mu.Unlock()
 
 	if closed {
-		return nil, ErrCoolingDown
+		return nil, "", ErrCoolingDown
 	}
 
 	if c.Backend != BackendClaudeP && c.Check != nil {
 		if err := c.clearText(ctx, payload(body)); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
 
@@ -310,7 +347,7 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	if c.closed(stepIn) {
 		c.mu.Unlock()
 
-		return nil, ErrCoolingDown
+		return nil, "", ErrCoolingDown
 	}
 
 	c.Counters.requests.Add(1)
@@ -318,36 +355,36 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	c.mu.Unlock()
 
 	if viaClaude {
-		return c.fallback(ctx, body, time.Now().Add(c.Timeout))
+		return c.fallback(ctx, body, time.Now().Add(c.Timeout), "")
 	}
 
 	if c.Backend == BackendClaudeP {
-		resp, err := c.ask(ctx, body, time.Now().Add(c.Timeout))
-		if err != nil {
-			// A caller that gave up says nothing about the backend, and neither does a call that got
-			// no child slot before its deadline: no child ran.
-			if ctx.Err() == nil && !errors.Is(err, claudep.ErrSlotWait) {
-				c.fail(false)
-			}
-
-			return nil, err
+		resp, err = c.ask(ctx, body, time.Now().Add(c.Timeout))
+		if errors.Is(err, claudep.ErrSlotWait) {
+			// No child ran before the deadline: that says nothing about the backend.
+			return nil, "", err
 		}
 
-		return resp, nil
+		// Neither does a caller that gave up.
+		if err != nil && ctx.Err() == nil {
+			c.fail(false)
+		}
+
+		return resp, BackendClaudeP, err
 	}
 
 	select {
 	case c.sem <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	}
 
 	start := time.Now()
-	resp, err := c.post(ctx, body)
+	resp, err = c.post(ctx, body)
 	<-c.sem
 
 	if err == nil {
-		return resp, nil
+		return resp, askedEndpoint, nil
 	}
 
 	var se *StatusError
@@ -365,10 +402,10 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 	}
 
 	if stepIn && isStatus {
-		return c.fallback(ctx, body, start.Add(c.Timeout))
+		return c.fallback(ctx, body, start.Add(c.Timeout), askedEndpoint)
 	}
 
-	return nil, err
+	return nil, askedEndpoint, err
 }
 
 // closed reports whether a cooldown keeps the client from answering at all: the backend failed
@@ -445,30 +482,32 @@ func payload(body wireRequest) string {
 
 // fallback answers through Claude after the endpoint failed with a status. A failed answer counts
 // as a failure and closes the fallback for its own cooldown; the endpoint's cooldown stays as it is.
-func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.Time) (*wireResponse, error) {
+// asked is the backend that was asked before; it stays the result when no child runs here.
+func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.Time, asked string) (resp *wireResponse, backend string, err error) {
 	c.mu.Lock()
 	open := time.Now().Before(c.fallbackDownTill)
 	c.mu.Unlock()
 
 	if open {
-		return nil, ErrCoolingDown
+		return nil, asked, ErrCoolingDown
 	}
 
-	resp, err := c.ask(ctx, body, deadline)
-	if err != nil {
-		// As for the backend: a call that got no child slot says nothing about Claude.
-		if ctx.Err() == nil && !errors.Is(err, claudep.ErrSlotWait) {
-			c.Counters.failures.Add(1)
+	resp, err = c.ask(ctx, body, deadline)
 
-			c.mu.Lock()
-			c.fallbackDownTill = time.Now().Add(c.cooldown())
-			c.mu.Unlock()
-		}
-
-		return nil, err
+	// As for the backend: a call that got no child slot says nothing about Claude.
+	if errors.Is(err, claudep.ErrSlotWait) {
+		return nil, asked, err
 	}
 
-	return resp, nil
+	if err != nil && ctx.Err() == nil {
+		c.Counters.failures.Add(1)
+
+		c.mu.Lock()
+		c.fallbackDownTill = time.Now().Add(c.cooldown())
+		c.mu.Unlock()
+	}
+
+	return resp, askedFallback, err
 }
 
 // fail counts a failure and closes the backend for the cooldown; status says whether an HTTP
