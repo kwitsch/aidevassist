@@ -217,3 +217,13 @@ func TestSessionEnvironmentNames(t *testing.T) {
 		t.Errorf("EnvDepth = %q, EnvDecideChild = %q", EnvDepth, EnvDecideChild)
 	}
 }
+
+func TestRejectedCallWireNames(t *testing.T) {
+	checkWire(t, map[string]wireCase{
+		"minimal": {RejectedCall{Scope: Scope{ProjectDir: "/p"}, Tool: "gate", Error: "e"}, `{"scope":{"projectDir":"/p"},"tool":"gate","error":"e"}`},
+		"full": {
+			RejectedCall{Scope: Scope{ProjectDir: "/p"}, Tool: "gate", Arguments: json.RawMessage(`{"a":1}`), Error: "e", Truncated: true},
+			`{"scope":{"projectDir":"/p"},"tool":"gate","arguments":{"a":1},"error":"e","truncated":true}`,
+		},
+	})
+}
