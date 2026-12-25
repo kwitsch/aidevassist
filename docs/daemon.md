@@ -359,6 +359,19 @@ After the checks pass, the loop sends the chat request to `llm.url` (`POST /v1/c
 
 An audit line holds `ts`, `tool` (decision requests only), `repo`, `model`, `bytes`, `files`, `source`, `trustSha256` (the approved file hash when the source is `project`), `verdict` and, depending on the verdict, `check` or `result`. `verdict` is `allowed` (every check passed; `model` is `llm.models[0]`), `blocked` (with the blocking `check`) or `sent`: the outcome of a cleared call, written after the request, with the `model` that answered (or the requested one when no answer came) and `result` `accepted`, `rejected`, `judge_failed` or `llm_failed`. `llm_failed` does not prove that the payload reached the endpoint: an unreadable token file fails before the request. A `sent` line that cannot be written is logged and does not change the answer. Blocked calls are written too, except policy blocks. No audit line, log message or block reason contains payload text, file content, secrets, tokens, answers, gitleaks output, remote URLs or the error text of the endpoint or Claude. This holds with `debug.collect` on too.
 
+### Decision requests
+
+With an active check (`decide.egress`, see [Configuration](#configuration)) every request to `decide.url` is checked before it is sent: `gate`, `rank`, `judge`, `size`, `/v1/decide`, the filter and the `local` planner of `explore`, and the judge of `summarize`, `draft`, `run_task` and `advise`. Verdicts from the cache send nothing and are not checked. `size` cuts a long task before it asks and has the whole text checked first, so that a secret across the cut is found. There is no policy, origin or remote check, because a decision request carries text and no files. Hits in C2 files are left out of a request to a remote `decide.url` before this check, see [Data classes](#data-classes).
+
+1. `secrets`: the state, the instructions and the criteria of the request are scanned as they are, before JSON escaping, with the gitleaks call of step 7 above. An inline `gitleaks:allow` marker blocks before gitleaks runs. A finding, a missing or failing gitleaks and a scan that does not finish within `decide.timeout_ms` all block.
+2. `audit`: one line in `egress.jsonl`, written before the request. If it cannot be written, the request is blocked.
+
+Requests that arrive while gitleaks runs wait for the next run and share it: at most 8 requests and 90,000 bytes per run, so that a run stays inside one chunk of gitleaks and sharing hides no secret. A larger text is scanned alone, in the windows of step 7: 1 MiB takes about 4 s on a small machine. A run is stopped once all of its requests have given up, so that a hanging gitleaks does not hold up later requests. When a shared run has a finding, its requests are scanned alone, up to 8 at once, and only the one with the secret is blocked for the secret; the others pass unless these scans run past their `decide.timeout_ms`. Sharing bounds the number of processes.
+
+A blocked request sends nothing, opens no cooldown and is never answered by Claude instead, also not with `decide.fallback = "claude_p"`. `gate`, `rank`, `judge`, `size` and `/v1/decide` return the error (`upstream`), the filter of `explore` keeps the hits with a gap, and the `local` planner ranks by similarity and by the words of the task. When the judge of an external answer is blocked, the task has already gone to `llm.url`: the call ends with `route: "claude"`, `fallback: "judge_failed"` and the `check` and `reason` of the block, no Claude child starts and the unjudged answer is not returned. `advise` answers `unavailable` with the reason `egress`.
+
+The audit line of a decision request names the `tool` (`gate`, `rank`, `judge`, `size`, `decide`, `explore`, `summarize`, `draft`, `run_task` or `advise`). Its `source` is `daemon`, `files` is 0, `model` is `decide.model`, `bytes` counts the scanned text, and the verdict is `allowed` or `blocked`; there is no `sent` line. `allowed` means cleared, not received: the request may still fail.
+
 ## Session data
 
 With `debug.collect = true` the daemon keeps what a session sent, what it got back and the steps in between, so that you can debug a session and improve the tools with real data. It is off by default, and then the daemon writes nothing of this and the session wrapper sends no extra request.
@@ -422,7 +435,7 @@ Records hold repository content: diffs and status of advise briefs, the file dig
 
 Not recorded are what a child reads with its own tools, the files appended to a request to `llm.url`, requests to `embed.url`, inputs that `aidevassist cli` refuses itself, and the session commands `flow plan_load`, `flow verify` and `flow merge`.
 
-Before a record is written, all of it is scanned for secrets with gitleaks (`explore.bin.gitleaks`), uncut and also with `egress.gitleaks = false`. A finding or a `gitleaks:allow` marker gives `withheld: "secret"`; a missing or failing gitleaks gives `withheld: "scan_failed"`. The limits:
+Before a record is written, all of it is scanned for secrets with gitleaks (`explore.bin.gitleaks`), uncut, also when `egress.gitleaks` is false. A finding or a `gitleaks:allow` marker gives `withheld: "secret"`; a missing or failing gitleaks gives `withheld: "scan_failed"`. The limits:
 
 - Secrets are scanned, confidential text is not.
 - Protection of C3 content in the output of models is best effort, see [Data classes](#data-classes).
@@ -433,16 +446,3 @@ Audit lines and log messages still hold no payload text, nothing new leaves the 
 ### Summary
 
 `aidevassist cli debug [--dir <dir>] [--format json|table]` reads the directory without the daemon: `calls` and `rejected` per tool, `errorCodes`, `p50Ms` and `p95Ms` (without refused calls), the ten most frequent `errorMessages`, and the number of `withheld`, `truncated` and `skipped` (unreadable) lines.
-
-### Decision requests
-
-With an active check (`decide.egress`, see [Configuration](#configuration)) every request to `decide.url` is checked before it is sent: `gate`, `rank`, `judge`, `size`, `/v1/decide`, the filter and the `local` planner of `explore`, and the judge of `summarize`, `draft`, `run_task` and `advise`. Verdicts from the cache send nothing and are not checked. `size` cuts a long task before it asks and has the whole text checked first, so that a secret across the cut is found. There is no policy, origin or remote check, because a decision request carries text and no files. Hits in C2 files are left out of a request to a remote `decide.url` before this check, see [Data classes](#data-classes).
-
-1. `secrets`: the state, the instructions and the criteria of the request are scanned as they are, before JSON escaping, with the gitleaks call of step 7 above. An inline `gitleaks:allow` marker blocks before gitleaks runs. A finding, a missing or failing gitleaks and a scan that does not finish within `decide.timeout_ms` all block.
-2. `audit`: one line in `egress.jsonl`, written before the request. If it cannot be written, the request is blocked.
-
-Requests that arrive while gitleaks runs wait for the next run and share it: at most 8 requests and 90,000 bytes per run, so that a run stays inside one chunk of gitleaks and sharing hides no secret. A larger text is scanned alone, in the windows of step 7: 1 MiB takes about 4 s on a small machine. A run is stopped once all of its requests have given up, so that a hanging gitleaks does not hold up later requests. When a shared run has a finding, its requests are scanned alone, up to 8 at once, and only the one with the secret is blocked for the secret; the others pass unless these scans run past their `decide.timeout_ms`. Sharing bounds the number of processes.
-
-A blocked request sends nothing, opens no cooldown and is never answered by Claude instead, also not with `decide.fallback = "claude_p"`. `gate`, `rank`, `judge`, `size` and `/v1/decide` return the error (`upstream`), the filter of `explore` keeps the hits with a gap, and the `local` planner ranks by similarity and by the words of the task. When the judge of an external answer is blocked, the task has already gone to `llm.url`: the call ends with `route: "claude"`, `fallback: "judge_failed"` and the `check` and `reason` of the block, no Claude child starts and the unjudged answer is not returned. `advise` answers `unavailable` with the reason `egress`.
-
-The audit line of a decision request names the `tool` (`gate`, `rank`, `judge`, `size`, `decide`, `explore`, `summarize`, `draft`, `run_task` or `advise`). Its `source` is `daemon`, `files` is 0, `model` is `decide.model`, `bytes` counts the scanned text, and the verdict is `allowed` or `blocked`; there is no `sent` line. `allowed` means cleared, not received: the request may still fail.
