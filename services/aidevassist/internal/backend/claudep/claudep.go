@@ -18,6 +18,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
 
@@ -126,11 +127,45 @@ func generated(raw []byte) (string, error) {
 	return env.Result, nil
 }
 
-// run acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
+// childStep is what a debug record holds of one child. It never holds the environment.
+type childStep struct {
+	Args  []string `json:"args"`
+	Stdin string   `json:"stdin"`
+	// Stdout is the text, or record.Omitted when it reached maxOutput and is therefore cut.
+	Stdout any    `json:"stdout"`
+	Error  string `json:"error,omitempty"`
+	Ms     int64  `json:"ms"`
+}
+
+// run runs one child, see child, and adds the step to the debug record of the call.
+func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
+	start := time.Now()
+	out, err := r.child(ctx, dir, env, args, stdin)
+
+	step := childStep{Args: append([]string{}, args...), Stdin: stdin, Stdout: string(out), Ms: time.Since(start).Milliseconds()}
+	if len(out) >= maxOutput {
+		step.Stdout = record.Omitted{Bytes: maxOutput}
+	}
+
+	if err != nil {
+		step.Error = err.Error()
+	}
+
+	record.Step(ctx, "child", step)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// child acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
 // A call that ends while it waits for the slot returns ErrSlotWait around the error of ctx.
 // On ctx.Done it kills the process group (SIGTERM, SIGKILL after r.Grace) and returns ctx.Err().
-// A non-zero exit returns "claude: <err>: <tail of stderr>".
-func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
+// A non-zero exit returns "claude: <err>: <tail of stderr>". With an error after the start, what
+// the child printed is returned too; a failed slot wait or start returns no output.
+func (r *Runner) child(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
 	release, err := r.Limit.Acquire(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSlotWait, err)
@@ -155,10 +190,10 @@ func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin 
 	// exec.ErrWaitDelay means just that: the child exited cleanly and its answer is complete.
 	if err := proc.Wait(ctx, cmd, r.Grace); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
-			return nil, cause
+			return out.Bytes(), cause
 		}
 
-		return nil, fmt.Errorf("claude: %w%s", err, tail(errb.String()))
+		return out.Bytes(), fmt.Errorf("claude: %w%s", err, tail(errb.String()))
 	}
 
 	return out.Bytes(), nil

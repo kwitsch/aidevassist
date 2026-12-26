@@ -26,10 +26,11 @@ const cliUsage = `usage: aidevassist cli health [--socket <path>]
        aidevassist cli explore [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli gate|rank|judge|size|triage|decide|summarize|draft|run_task|advise [--project <dir>] [--input <file>] [--socket <path>]   (input: JSON, default stdin)
        aidevassist cli gates   (lists the gate catalog, no daemon)
-       aidevassist cli measure [--journal <file>] [--format json|table] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)`
+       aidevassist cli measure [--journal <file>] [--format json|table] [--subagent-ms <n>] [--cold-start-ms <n>]   (reads the journal, no daemon)
+       aidevassist cli debug [--dir <dir>] [--format json|table]   (summarizes the debug records, no daemon)`
 
 // cliCommands are the subcommands of `aidevassist cli`.
-var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "size", "triage", "decide", "summarize", "draft", "run_task", "advise", "gates", "measure"}
+var cliCommands = []string{"health", "explore", "gate", "rank", "judge", "size", "triage", "decide", "summarize", "draft", "run_task", "advise", "gates", "measure", "debug"}
 
 // maxCLIInput bounds the JSON read from stdin or a file; the daemon accepts less.
 const maxCLIInput = 1 << 20
@@ -54,7 +55,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	input := flags.String("input", "-", "file with the tool input as JSON, - for stdin")
 
 	journal := flags.String("journal", "", "explore journal (default: the daemon's state directory)")
-	format := flags.String("format", "json", "output of measure: json or table")
+	dir := flags.String("dir", "", "directory of the debug records (default: debug in the daemon's state directory)")
+	format := flags.String("format", "json", "output of measure and debug: json or table")
 	subagentMs := flags.Int64("subagent-ms", 0, "measured wall time of one explore subagent, for the savings estimate")
 	coldMs := flags.Int64("cold-start-ms", 0, "measured cold start of a session without the daemon, for the savings estimate")
 
@@ -82,13 +84,15 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		out = gates.All()
 	case "measure":
 		out, err = cliMeasure(*journal, obs.Baseline{SubagentMs: *subagentMs, ColdStartMs: *coldMs})
+	case "debug":
+		out, err = cliDebug(*dir)
 	default:
 		out, err = cliDelegate(args[0], *socket, *project, *input)
 	}
 
 	if err == nil {
-		if rep, ok := out.(obs.Report); ok && *format == "table" {
-			err = rep.WriteTable(stdout)
+		if table, ok := out.(interface{ WriteTable(io.Writer) error }); ok && *format == "table" {
+			err = table.WriteTable(stdout)
 		} else {
 			err = json.NewEncoder(stdout).Encode(out)
 		}

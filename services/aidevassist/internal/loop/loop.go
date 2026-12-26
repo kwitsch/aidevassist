@@ -33,6 +33,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/llm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
 
 // ErrInvalidRequest is a request the loop refuses before any child or egress check runs. It covers
@@ -266,8 +267,37 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 	return l.fallback(ctx, eff, req, out), nil
 }
 
-// ask sends the cleared bytes with their fixed framing to llm.url as one user message.
+// externalStep is what a debug record holds of one request to llm.url: not the files appended to it.
+type externalStep struct {
+	Prompt string `json:"prompt"`
+	Answer string `json:"answer,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Ms     int64  `json:"ms"`
+}
+
+// ask sends the cleared bytes, see chat, and adds the step to the debug record of the call.
 func (l *Loop) ask(ctx context.Context, cleared *egress.Cleared) (*llm.Reply, error) {
+	start := time.Now()
+	reply, err := l.chat(ctx, cleared)
+
+	step := externalStep{Prompt: cleared.Text, Model: l.Gate.Model, Ms: time.Since(start).Milliseconds()}
+	if err != nil {
+		step.Error = err.Error()
+	} else {
+		step.Answer = reply.Content
+		if reply.Model != "" {
+			step.Model = reply.Model
+		}
+	}
+
+	record.Step(ctx, "external", step)
+
+	return reply, err
+}
+
+// chat sends the cleared bytes with their fixed framing to llm.url as one user message.
+func (l *Loop) chat(ctx context.Context, cleared *egress.Cleared) (*llm.Reply, error) {
 	client, err := llm.New(l.LLM.URL, l.LLM.TokenFile)
 	if err != nil {
 		return nil, err

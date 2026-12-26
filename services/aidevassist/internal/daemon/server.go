@@ -30,6 +30,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/plan"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/trust"
 )
@@ -51,6 +52,8 @@ type Options struct {
 	AuditPath string
 	// AdvisePath is the journal of the advise tool (JSONL). Empty disables it.
 	AdvisePath string
+	// DebugPath is the directory of the debug records (debug.collect). Empty disables them.
+	DebugPath string
 	// Reload asks for a configuration reload with every value received (SIGHUP).
 	Reload <-chan struct{}
 }
@@ -90,6 +93,8 @@ type Daemon struct {
 	adviseLog *obs.Log
 	// running counts the explore calls being answered.
 	running atomic.Int32
+	// recorder writes the debug records; nil when Options.DebugPath is empty.
+	recorder *record.Writer
 }
 
 type loadedConfig struct {
@@ -233,6 +238,12 @@ func New(opts Options) (*Daemon, error) {
 	d.handBacks = newHandBacks(handBackKeep)
 	d.trustNoted = newHandBacks(trustNoteKeep)
 	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions))
+
+	if opts.DebugPath != "" {
+		d.recorder = record.NewWriter(opts.DebugPath)
+	}
+
+	d.configureRecorder(cfg)
 	d.idle.since = now
 
 	return d, nil
@@ -252,6 +263,31 @@ func (d *Daemon) reload() {
 
 	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
+	d.configureRecorder(cfg)
+}
+
+// post is the handler of one POST route and the tool name of its debug record.
+type post struct {
+	tool   string
+	handle http.HandlerFunc
+}
+
+// posts are the POST routes by path. The route for refused calls has no tool: the report names it.
+func (d *Daemon) posts() map[string]post {
+	return map[string]post{
+		"/v1/explore":            {"explore", d.handleExplore},
+		"/v1/delegate/gate":      {"gate", serveDelegate(d, "gate", d.gate)},
+		"/v1/delegate/rank":      {"rank", serveDelegate(d, "rank", d.rank)},
+		"/v1/delegate/judge":     {"judge", serveDelegate(d, "judge", d.judge)},
+		"/v1/delegate/size":      {"size", serveDelegate(d, "size", d.size)},
+		"/v1/delegate/triage":    {"triage", d.handleTriage},
+		"/v1/delegate/summarize": {"summarize", serveLoop(d, "summarize", summarizeLead, false)},
+		"/v1/delegate/draft":     {"draft", serveLoop(d, "draft", draftLead, false)},
+		"/v1/delegate/run_task":  {"run_task", serveLoop(d, "run_task", runTaskLead, true)},
+		"/v1/delegate/advise":    {"advise", d.handleAdvise},
+		"/v1/decide":             {"decide", serveDelegate(d, "decide", d.decide)},
+		rejectedPath:             {"", d.handleRejected},
+	}
 }
 
 // Handler returns the daemon's HTTP handler.
@@ -260,19 +296,13 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/health", d.handleHealth)
 	mux.HandleFunc("GET /v1/status", d.handleStatus)
 	mux.HandleFunc("GET /v1/config", d.handleConfig)
-	mux.HandleFunc("POST /v1/explore", d.handleExplore)
-	mux.HandleFunc("POST /v1/delegate/gate", serveDelegate(d, "gate", d.gate))
-	mux.HandleFunc("POST /v1/delegate/rank", serveDelegate(d, "rank", d.rank))
-	mux.HandleFunc("POST /v1/delegate/judge", serveDelegate(d, "judge", d.judge))
-	mux.HandleFunc("POST /v1/delegate/size", serveDelegate(d, "size", d.size))
-	mux.HandleFunc("POST /v1/delegate/triage", d.handleTriage)
-	mux.HandleFunc("POST /v1/delegate/summarize", serveLoop(d, "summarize", summarizeLead, false))
-	mux.HandleFunc("POST /v1/delegate/draft", serveLoop(d, "draft", draftLead, false))
-	mux.HandleFunc("POST /v1/delegate/run_task", serveLoop(d, "run_task", runTaskLead, true))
-	mux.HandleFunc("POST /v1/delegate/advise", d.handleAdvise)
-	mux.HandleFunc("POST /v1/decide", serveDelegate(d, "decide", d.decide))
 
-	return checkProtocol(mux)
+	posts := d.posts()
+	for path, p := range posts {
+		mux.HandleFunc("POST "+path, p.handle)
+	}
+
+	return d.recorded(posts, checkProtocol(mux))
 }
 
 // checkProtocol refuses clients that speak another protocol version. A wrapper of a session that
@@ -414,6 +444,9 @@ func (d *Daemon) Serve(ctx context.Context, ln net.Listener) error {
 	if d.cbm != nil {
 		defer d.cbm.Close()
 	}
+
+	// After the drain, on every way out.
+	defer d.closeRecorder(ctx)
 
 	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: readHeaderTimeout, ConnState: d.idle.track, ConnContext: tagConn}
 	failed := make(chan error, 1)

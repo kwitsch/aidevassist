@@ -354,20 +354,29 @@ func TestSnapshotCountsTheMemoryOfChildren(t *testing.T) {
 
 	defer lp.Release()
 
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", lp.PID()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The child is a `sleep`. The snapshot may see it right after exec, before its pages are mapped,
+	// and the server's own size may still move by a few pages: read both until the sum shows the child.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/statm", lp.PID()))
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	var size, own int
-	if _, err := fmt.Sscan(string(data), &size, &own); err != nil {
-		t.Fatal(err)
-	}
+		var size, own int
+		if _, err := fmt.Sscan(string(data), &size, &own); err != nil {
+			t.Fatal(err)
+		}
 
-	// The child is a `sleep`; the server's own size may still move by a few pages.
-	ownKB := own * os.Getpagesize() / 1024
-	if got := parent.Snapshot()[0].RSSKB; got < ownKB+500 {
-		t.Errorf("instance with a child = %d KB, the server alone %d KB (without a child %d KB)", got, ownKB, alone.Snapshot()[0].RSSKB)
+		ownKB := own * os.Getpagesize() / 1024
+
+		got := parent.Snapshot()[0].RSSKB
+		if got >= ownKB+500 {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("instance with a child = %d KB, the server alone %d KB (without a child %d KB)", got, ownKB, alone.Snapshot()[0].RSSKB)
+		}
 	}
 }
 

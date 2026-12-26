@@ -82,13 +82,12 @@ func errorClass(err error) string {
 // maxRequestBody bounds the body of every POST request.
 const maxRequestBody = 1 << 20
 
-// decodeDelegate reads an api.DelegateRequest[I]: the whole body (at most maxRequestBody) before
-// any work starts, unknown fields rejected, nothing but whitespace after the object. A bad body is
-// answered with 400 bad_request here; ok is false then. The body is read to its end first because
-// net/http notices a client that went away, and cancels the request context, only once nothing is
-// left to read.
-func decodeDelegate[I any](w http.ResponseWriter, r *http.Request) (api.DelegateRequest[I], bool) {
-	var req api.DelegateRequest[I]
+// decodeBody reads a request body of type T: the whole body (at most maxRequestBody) before any work
+// starts, unknown fields rejected, nothing but whitespace after the object. A bad body is answered
+// with 400 bad_request here; ok is false then. The body is read to its end first because net/http
+// notices a client that went away, and cancels the request context, only once nothing is left to read.
+func decodeBody[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
+	var req T
 
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	if err == nil {
@@ -109,6 +108,11 @@ func decodeDelegate[I any](w http.ResponseWriter, r *http.Request) (api.Delegate
 	}
 
 	return req, true
+}
+
+// decodeDelegate is decodeBody for an api.DelegateRequest[I].
+func decodeDelegate[I any](w http.ResponseWriter, r *http.Request) (api.DelegateRequest[I], bool) {
+	return decodeBody[api.DelegateRequest[I]](w, r)
 }
 
 // admitDelegate settles everything before the work, in this order: an absolute project directory,
