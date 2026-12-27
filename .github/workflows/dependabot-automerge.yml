@@ -15,8 +15,9 @@ jobs:
       - id: meta
         uses: dependabot/fetch-metadata@v3
       # Everything except major updates (patch, minor, pin/digest) merges once the required checks are green;
-      # major updates wait for a manual merge.
-      - if: steps.meta.outputs.update-type != 'version-update:semver-major'
+      # major updates wait for a manual merge. So does every update of Betterleaks: it changes the rules of the
+      # secret scan, and a person looks for rules that newly need a second value or a word elsewhere.
+      - if: steps.meta.outputs.update-type != 'version-update:semver-major' && !contains(steps.meta.outputs.dependency-names, 'github.com/betterleaks/betterleaks')
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
