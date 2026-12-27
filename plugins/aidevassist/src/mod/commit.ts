@@ -14,7 +14,7 @@ const CUT = "\n[cut]\n";
  * @param output - What it printed.
  * @returns The hash, or undefined when the command made no commit or printed no summary line.
  */
-export const commitIn = (command: string, output: unknown): string | undefined => {
+export const commitIn = (command: string, output: unknown) => {
   if (typeof output !== "string" || !COMMIT_COMMAND.test(command)) {
     return undefined;
   }
@@ -29,7 +29,7 @@ export const commitIn = (command: string, output: unknown): string | undefined =
  * @param sha - The hash of the commit.
  * @returns The command and its arguments.
  */
-export const showArgs = (sha: string): ReadonlyArray<string> => ["git", "show", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--format=%B%x00", sha];
+export const showArgs = (sha: string) => ["git", "show", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--format=%B%x00", sha];
 
 /**
  * The JSON input of `cli gate`. A long text is cut, because the decision model takes longer for a longer text (docs/llm-endpoints.md).
@@ -37,7 +37,7 @@ export const showArgs = (sha: string): ReadonlyArray<string> => ["git", "show", 
  * @param shown - What git printed for `showArgs`.
  * @returns The input, or undefined when message or diff is empty or the commit is a merge: git shows only the resolved conflicts of a merge.
  */
-export const gateInput = (shown: string): string | undefined => {
+export const gateInput = (shown: string) => {
   const end = shown.indexOf("\u0000");
   const message = shown.slice(0, Math.max(end, 0)).trim();
   const diff = shown.slice(end + 1).trim();
@@ -58,7 +58,7 @@ export const gateInput = (shown: string): string | undefined => {
  * @param stderr - What the CLI printed to stderr.
  * @returns The reason, free of text of the commit.
  */
-export const gateFailure = (exitCode: number, stderr: string): string => {
+export const gateFailure = (exitCode: number, stderr: string) => {
   const code = ERROR_CODE.exec(stderr)?.[1];
 
   return `cli gate exited with ${exitCode}${code === undefined ? "" : ` (${code})`}`;
@@ -71,7 +71,7 @@ export const gateFailure = (exitCode: number, stderr: string): string => {
  * @param stdout - What `cli gate` printed.
  * @returns The note, or undefined for any other verdict.
  */
-export const rejection = (sha: string, stdout: string): string | undefined => {
+export const rejection = (sha: string, stdout: string) => {
   const { verdict, p } = readAnswer(stdout);
 
   if (verdict === "accept" || verdict === "uncertain") {

@@ -3,8 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { replayed } from "./arms.ts";
-import type { Case, Lens } from "./types.ts";
+import type { Case } from "./case.ts";
+import { replayed } from "./dump.ts";
+import type { Lens } from "./found.ts";
 
 /** The answer of a planner that chose these lenses, in the form the daemon reads. */
 export const planOf = (lenses: ReadonlyArray<Lens>) => ({
@@ -37,7 +38,7 @@ export const nextPlan = (prompt: string, cases: ReadonlyArray<Case>, folder: str
   return planOf(replayed(folder, task.id, run));
 };
 
-const main = (): void => {
+const main = () => {
   const folder = process.env["AIDEVASSIST_TRAIN_REPLAY"];
   const state = process.env["AIDEVASSIST_TRAIN_REPLAY_STATE"];
 

@@ -1,4 +1,4 @@
-import type { Case, Target, Truth } from "./types.ts";
+import type { Case, Target, Truth } from "./case.ts";
 
 /** Runs git in the repository that holds the history and returns its output. */
 export type Git = (...args: Array<string>) => string;
@@ -12,11 +12,11 @@ const DECLARATIONS = [
   /^(?<name>\w+)\(\) ?\{/,
 ];
 
-const lines = (text: string): Array<string> => text.split("\n").filter((line) => line !== "");
+const lines = (text: string) => text.split("\n").filter((line) => line !== "");
 
-export const isCompanion = (path: string): boolean => COMPANION.test(path);
+export const isCompanion = (path: string) => COMPANION.test(path);
 
-const declared = (line: string): string | undefined => {
+const declared = (line: string) => {
   for (const pattern of DECLARATIONS) {
     const name = pattern.exec(line)?.groups?.["name"];
 
@@ -29,7 +29,7 @@ const declared = (line: string): string | undefined => {
 };
 
 /** The top-level declarations of a source text with their 1-based line ranges. */
-export const declarations = (path: string, source: string): Array<Target> => {
+export const declarations = (path: string, source: string) => {
   const rows = source.split("\n");
   const found: Array<Target> = [];
 
@@ -50,15 +50,17 @@ export const declarations = (path: string, source: string): Array<Target> => {
 };
 
 /** The old-side line ranges of a zero-context diff; an insertion is the line it follows. */
-export const oldRanges = (diff: string): Array<[number, number]> =>
+export const oldRanges = (diff: string) =>
   [...diff.matchAll(/^@@ -(?<start>\d+)(?:,(?<count>\d+))? /gm)].map((match) => {
     const start = Number(match.groups?.["start"]);
     const count = Number(match.groups?.["count"] ?? 1);
 
-    return [start, start + Math.max(count, 1) - 1];
+    const range: [number, number] = [start, start + Math.max(count, 1) - 1];
+
+    return range;
   });
 
-const targetsOf = (git: Git, task: Case, path: string): Array<Target> => {
+const targetsOf = (git: Git, task: Case, path: string) => {
   const ranges = oldRanges(git("diff", "-U0", task.base, task.change, "--", path));
 
   return declarations(path, git("show", `${task.base}:${path}`))
@@ -66,7 +68,7 @@ const targetsOf = (git: Git, task: Case, path: string): Array<Target> => {
 };
 
 /** Reads what the change of a case touched. Files the change created cannot be found and do not count, nor does a declaration that only got a new neighbor behind its closing line. */
-export const readTruth = (git: Git, task: Case): Truth => {
+export const readTruth = (git: Git, task: Case) => {
   const tracked = lines(git("ls-tree", "-r", "--name-only", task.base));
   const changed = lines(git("diff", "--no-renames", "--diff-filter=MD", "--name-only", task.base, task.change));
   const core = changed.filter((path) => !isCompanion(path));
@@ -75,10 +77,12 @@ export const readTruth = (git: Git, task: Case): Truth => {
     throw new Error(`${task.id}: the change touches no source file that existed before, or git does not run at the top level`);
   }
 
-  return {
+  const truth: Truth = {
     tracked,
     core,
     companion: changed.filter((path) => isCompanion(path)),
     targets: core.flatMap((path) => targetsOf(git, task, path)),
   };
+
+  return truth;
 };

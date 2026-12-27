@@ -6,24 +6,29 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import type { Case } from "./case.ts";
 import { fromExplore } from "./extract.ts";
+import type { Lens } from "./found.ts";
 import { baseUrl, run } from "./models.ts";
 import type { Git } from "./truth.ts";
-import type { Case, Found, Lens } from "./types.ts";
 
 const EXPLORE_TIMEOUT_MS = 120_000;
 const START_TRIES = 50;
 
 /** Writes the run of a case that is being measured into the state folder of a replay. */
-export const markRun = (state: string, id: string, run: number): void => {
+export const markRun = (state: string, id: string, run: number) => {
   mkdirSync(state, { recursive: true });
 
   writeFileSync(path.join(state, id), String(run));
 };
 
-export const gitIn = (dir: string): Git => (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+export const gitIn = (dir: string) => {
+  const git: Git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
-const checkedOut = (dir: string, base: string): boolean => {
+  return git;
+};
+
+const checkedOut = (dir: string, base: string) => {
   if (!existsSync(path.join(dir, ".git"))) {
     return false;
   }
@@ -41,7 +46,7 @@ const checkedOut = (dir: string, base: string): boolean => {
  * HEAD to the base commit only after it wrote the files, so a checkout whose HEAD is elsewhere was
  * left unfinished by an earlier run and is done again.
  */
-export const checkout = (repo: string, work: string, task: Case): string => {
+export const checkout = (repo: string, work: string, task: Case) => {
   const dir = path.join(work, "repos", task.id);
 
   if (!checkedOut(dir, task.base)) {
@@ -73,8 +78,8 @@ export const toml = (settings: Record<string, string | number | boolean>, decide
 /** The script that stands in for claude in a replay: it answers the planner prompt with a stored plan. */
 export const replayStub = (node: string, script: string) => `#!/bin/sh\nexec '${node}' '${script}'\n`;
 
-const acceptsConnections = async (socket: string): Promise<boolean> =>
-  await new Promise((resolve) => {
+const acceptsConnections = async (socket: string) =>
+  await new Promise<boolean>((resolve) => {
     const connection = connect(socket);
 
     connection.once("connect", () => {
@@ -103,12 +108,12 @@ export class Daemon {
   }
 
   /** Says which run of a case the next call measures, for the stored planner of a replay. Runs of one case must not overlap. */
-  markRun(id: string, run: number): void {
+  markRun(id: string, run: number) {
     markRun(this.#state, id, run);
   }
 
   /** With `replay`, the folder of a dump, the daemon plans with the stored plans of that dump in place of claude. */
-  static async start(bin: string, work: string, given: Record<string, string | number | boolean>, replay?: string): Promise<Daemon> {
+  static async start(bin: string, work: string, given: Record<string, string | number | boolean>, replay?: string) {
     const config = path.join(work, "config", "aidevassist");
     const socket = path.join(work, "daemon.sock");
     const stub = path.join(work, "replay-claude");
@@ -151,7 +156,7 @@ export class Daemon {
     throw new Error("the daemon did not open its socket");
   }
 
-  async explore(cwd: string, task: string, lenses: Array<Lens>, budget: object): Promise<Found> {
+  async explore(cwd: string, task: string, lenses: Array<Lens>, budget: object) {
     return fromExplore(
       await run({
         bin: this.#bin,
@@ -163,7 +168,7 @@ export class Daemon {
     );
   }
 
-  stop(): void {
+  stop() {
     this.#child.kill();
   }
 }

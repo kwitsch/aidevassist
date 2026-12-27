@@ -3,16 +3,21 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 
-import { ARMS, dumpName, dumpOf, pickRandom, planned, replayed, wordLenses } from "./arms.ts";
+import { ARMS } from "./arms.ts";
+import type { Case, Truth } from "./case.ts";
+import { pickRandom, wordLenses } from "./controls.ts";
+import { dumpName, dumpOf, replayed } from "./dump.ts";
+import { NOTHING } from "./found.ts";
+import type { Lens } from "./found.ts";
 import { frequentFiles, inTurn, readCases, runPlan } from "./main.ts";
 import { baseUrl } from "./models.ts";
 import { fillPrompt, parsePlan } from "./plan.ts";
+import { planned } from "./planned.ts";
 import { nextPlan, planOf } from "./replay-planner.ts";
 import { declarations, isCompanion, oldRanges, readTruth } from "./truth.ts";
-import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Case, Lens, Truth } from "./types.ts";
+import { NO_USAGE } from "./usage.ts";
 import { gitIn, markRun, replayStub, toml } from "./workspace.ts";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-training-"));
@@ -40,7 +45,9 @@ test("tests, documents and manifests are companions", () => {
   expect(["a/b.go", "install/install.sh", ".github/workflows/pr.yml", "a/latest.go"].filter((file) => isCompanion(file))).toEqual([]);
 });
 
-test("the truth leaves out created files and declarations that only got a new neighbor", () => {
+const truths: Array<Truth> = [];
+
+beforeAll(() => {
   const git = gitIn(tmp);
 
   const commit = (files: Record<string, string>): string => {
@@ -59,10 +66,12 @@ test("the truth leaves out created files and declarations that only got a new ne
 
   const base = commit({ "a.go": "func Keep() {\n\told()\n}\n\nfunc Edit() {\n\told()\n}\n", "a_test.go": "x\n" });
   const change = commit({ "a.go": "func Keep() {\n\told()\n}\n\nfunc Added() {\n}\n\nfunc Edit() {\n\tnewer()\n}\n", "a_test.go": "y\n", "b.go": "func New() {\n}\n" });
-  const truth = readTruth(git, { id: "t", split: "train", base, change, task: "" });
 
-  expect(truth).toMatchObject({ tracked: ["a.go", "a_test.go"], core: ["a.go"], companion: ["a_test.go"] });
-  expect(truth.targets.map(({ symbol }) => symbol)).toEqual(["Edit"]);
+  truths.push(readTruth(git, { id: "t", split: "train", base, change, task: "" }));
+});
+
+test("the truth leaves out created files and declarations that only got a new neighbor", () => {
+  expect(truths).toMatchObject([{ tracked: ["a.go", "a_test.go"], core: ["a.go"], companion: ["a_test.go"], targets: [{ symbol: "Edit" }] }]);
 });
 
 test("a plan becomes lenses; fences, unknown kinds, duplicates and the surplus are dropped", () => {
@@ -207,11 +216,16 @@ test("a stored plan is given to the daemon as the answer of its planner, run by 
   expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no run of pr-2 is marked");
 
   markRun(state, "pr-2", 2);
+
   expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
   expect(nextPlan(prompt, cases, folder, state)).toEqual({ lenses: [{ kind: "text", target: "retry_ms" }] });
+
   markRun(state, "pr-2", 1);
+
   expect(nextPlan(prompt, cases, folder, state)).toEqual(planOf(plans[0] ?? []));
+
   markRun(state, "pr-2", 3);
+
   expect(() => nextPlan(prompt, cases, folder, state)).toThrow("no dump of pr-2 run 3");
   expect(() => nextPlan("Task:\nsomething else", cases, folder, state)).toThrow("no case");
 });
@@ -286,7 +300,9 @@ test("jobs with the same key run one after the other", async () => {
 
   const jobs = inTurn(["a1", "b1", "a2"], (item) => item.charAt(0), async (item) => {
     log.push(`start ${item}`);
+
     await Promise.resolve();
+
     log.push(`end ${item}`);
   });
 

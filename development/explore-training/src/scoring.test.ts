@@ -5,13 +5,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
-import { dumpOf } from "./arms.ts";
+import type { Truth } from "./case.ts";
+import { dumpOf } from "./dump.ts";
 import { fromExplore, fromReport, merge, resolvePath } from "./extract.ts";
+import { NOTHING } from "./found.ts";
+import type { Exploration } from "./found.ts";
 import { readCases, rescored } from "./main.ts";
 import { compare, guards, minstd, summary } from "./report.ts";
+import type { Row } from "./row.ts";
 import { score } from "./score.ts";
-import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Exploration, Row, Truth } from "./types.ts";
+import { NO_USAGE } from "./usage.ts";
 
 const truth: Truth = {
   tracked: ["a/main.go", "b/main.go", "a/run.go", "a/run_test.go", "docs/x.md", ".github/pr.yml"],

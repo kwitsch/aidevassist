@@ -1,8 +1,7 @@
+import type { Case, Truth } from "./case.ts";
 import { fromReport } from "./extract.ts";
 import { askClaude } from "./models.ts";
-import type { Answer } from "./models.ts";
-import { addUsage } from "./types.ts";
-import type { Case, Exploration, Truth } from "./types.ts";
+import { addUsage } from "./usage.ts";
 
 const MODEL = "haiku";
 const MAX_LENSES = 4;
@@ -28,7 +27,7 @@ interface Subsystem {
   focus: string;
 }
 
-const scoutPrompt = (task: string): string =>
+const scoutPrompt = (task: string) =>
   `${NO_NARRATION}\n\nYou are a read-only scout (never edit anything). Task to be designed:\n${task}\n
 Survey the repository just enough to answer:
 1. subsystems — the 1-${MAX_LENSES} lenses an explorer should each dig into
@@ -37,7 +36,7 @@ Survey the repository just enough to answer:
    task, return exactly one subsystem covering the whole task.
 Do not design anything. Structured output only.`;
 
-const explorerPrompt = (task: string, lens: Subsystem): string =>
+const explorerPrompt = (task: string, lens: Subsystem) =>
   `${NO_NARRATION}\n\nYou are a read-only codebase explorer (never edit anything). Task being
 designed:\n${task}\n\n
 Your lens: ${lens.name} — ${lens.focus}
@@ -47,7 +46,7 @@ design must match, recent related commits, constraints and pitfalls you can
 see in the code. Dense and exact — file paths and symbol names, not prose
 generalities. Structured output only.`;
 
-const explorer = async (cwd: string, prompt: string, schema: object): Promise<Answer> => await askClaude({ cwd, prompt, schema, model: MODEL, agent: "Explore", timeoutMs: TIMEOUT_MS });
+const explorer = async (cwd: string, prompt: string, schema: object) => await askClaude({ cwd, prompt, schema, model: MODEL, agent: "Explore", timeoutMs: TIMEOUT_MS });
 
 /**
  * The part of the taskflow design workflow that explore is meant to replace: a scout picks 1 to 4
@@ -56,7 +55,7 @@ const explorer = async (cwd: string, prompt: string, schema: object): Promise<An
  * (build-task-design.workflow.js, path without graphmind). The scribe and size stages are left
  * out: they add nothing to what is found.
  */
-export const reference = async (task: Case, truth: Truth, cwd: string): Promise<Omit<Exploration, "ms">> => {
+export const reference = async (task: Case, truth: Truth, cwd: string) => {
   const scout = await explorer(cwd, scoutPrompt(task.task), SCOUT_SCHEMA);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the CLI enforces the schema

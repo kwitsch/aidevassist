@@ -1,8 +1,8 @@
-import type { Row } from "./types.ts";
+import type { Row } from "./row.ts";
 
-export const mean = (values: ReadonlyArray<number>): number => (values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length);
+const mean = (values: ReadonlyArray<number>) => (values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length);
 
-const deviation = (values: ReadonlyArray<number>): number => {
+const deviation = (values: ReadonlyArray<number>) => {
   if (values.length < 2) {
     return 0;
   }
@@ -12,13 +12,12 @@ const deviation = (values: ReadonlyArray<number>): number => {
   return Math.sqrt(values.reduce((sum, value) => sum + (value - average) ** 2, 0) / (values.length - 1));
 };
 
-/** The total of every run over all its cases, so that runs can be compared with each other. */
-export const runTotals = (rows: ReadonlyArray<Row>): Array<number> => [...Map.groupBy(rows, (row) => row.run).values()].map((run) => mean(run.map((row) => row.score.total)));
+const runTotals = (rows: ReadonlyArray<Row>) => [...Map.groupBy(rows, (row) => row.run).values()].map((run) => mean(run.map((row) => row.score.total)));
 
-const fixed = (value: number, digits = 2): string => value.toFixed(digits);
+const fixed = (value: number, digits = 2) => value.toFixed(digits);
 
-const line = ([arm, all]: [string, Array<Row>]): string => {
-  const average = (pick: (row: Row) => number): number => mean(all.map((row) => pick(row)));
+const line = ([arm, all]: [string, Array<Row>]) => {
+  const average = (pick: (row: Row) => number) => mean(all.map((row) => pick(row)));
   const totals = runTotals(all);
 
   const cells = [
@@ -42,8 +41,8 @@ const line = ([arm, all]: [string, Array<Row>]): string => {
   return `| ${cells.join(" | ")} |`;
 };
 
-/** One Markdown table line per arm; `±` is the standard deviation of the run totals. */
-export const summary = (rows: ReadonlyArray<Row>): string => {
+/** One Markdown table line per arm; `±` is the standard deviation of the run totals, each taken over all cases of the run. */
+export const summary = (rows: ReadonlyArray<Row>) => {
   const head = "| arm | runs | failed | total | core recall | precision | targets | with range | all files recall | files | output tokens | Claude tokens | USD | external tokens | seconds |";
 
   return [head, head.replaceAll(/[^|]+/g, " --- "), ...[...Map.groupBy(rows, (row) => row.arm)].map((entry) => line(entry))].join("\n");
@@ -74,7 +73,7 @@ const verdictOf = (difference: number, low: number, high: number, least: number)
  * The generator MINSTD (multiplier 48271, modulus 2^31 - 1): the same values in (0, 1) for the same
  * seed. The product stays below 2^53, so it is exact in a double.
  */
-export const minstd = (seed: number): () => number => {
+export const minstd = (seed: number) => {
   let state = seed;
 
   return () => {
@@ -88,12 +87,12 @@ export const minstd = (seed: number): () => number => {
  * Compares two sets of rows case by case with a paired bootstrap over the cases (fixed seed).
  * `least` is the smallest difference that counts; replays of the same plans have no planner noise and can use less.
  */
-export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, least = MIN_DIFFERENCE): Comparison => {
+export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, least = MIN_DIFFERENCE) => {
   if ([...before, ...after].some((row) => (row.score.targetRange as number | undefined) === undefined)) {
     throw new Error("a result holds rows without targetRange: they were scored by an older rule and cannot be compared");
   }
 
-  const perCase = (rows: ReadonlyArray<Row>): Map<string, number> => new Map([...Map.groupBy(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
+  const perCase = (rows: ReadonlyArray<Row>) => new Map([...Map.groupBy(rows, (row) => row.caseId)].map(([id, all]) => [id, mean(all.map((row) => row.score.total))]));
   const old = perCase(before);
 
   const differences = [...perCase(after)].flatMap(([id, total]) => {
@@ -114,15 +113,17 @@ export const compare = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>, l
 
   const difference = mean(differences);
 
-  return { difference, low, high, verdict: verdictOf(difference, low, high, least) };
+  const comparison: Comparison = { difference, low, high, verdict: verdictOf(difference, low, high, least) };
+
+  return comparison;
 };
 
 /** The measures a gain in `total` must not pay for: found source files and found files of any kind. */
-export const guards = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>): string => {
+export const guards = (before: ReadonlyArray<Row>, after: ReadonlyArray<Row>) => {
   const old = new Set(before.map((row) => row.caseId));
   const shared = new Set(after.flatMap(({ caseId }) => (old.has(caseId) ? [caseId] : [])));
-  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number): string => mean([...Map.groupBy(rows.filter((row) => shared.has(row.caseId)), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
-  const change = (name: string, pick: (row: Row) => number): string => `${name} ${of(before, pick)} to ${of(after, pick)}`;
+  const of = (rows: ReadonlyArray<Row>, pick: (row: Row) => number) => mean([...Map.groupBy(rows.filter((row) => shared.has(row.caseId)), (row) => row.caseId).values()].map((all) => mean(all.map((row) => pick(row))))).toFixed(3);
+  const change = (name: string, pick: (row: Row) => number) => `${name} ${of(before, pick)} to ${of(after, pick)}`;
 
   return `${change("core recall", (row) => row.score.coreRecall)}, ${change("all files recall", (row) => row.score.recall)}`;
 };

@@ -2,14 +2,14 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Usage } from "./types.ts";
+import type { Usage } from "./usage.ts";
 
 export interface Answer {
   text: string;
   usage: Usage;
 }
 
-export interface ClaudeOptions {
+interface ClaudeOptions {
   cwd: string;
   prompt: string;
   model: string;
@@ -35,7 +35,7 @@ interface Envelope {
   modelUsage: Record<string, ModelUsage>;
 }
 
-export interface Command {
+interface Command {
   bin: string;
   args: Array<string>;
   cwd: string;
@@ -48,7 +48,7 @@ export interface Command {
  * Runs a command to its end and returns stdout; a non-zero exit or the timeout rejects. A child
  * that ends before it read its input breaks the pipe: its exit code reports that, not the pipe.
  */
-export const run = async ({ bin, args, cwd, env, stdin, timeoutMs }: Command): Promise<string> => {
+export const run = async ({ bin, args, cwd, env, stdin, timeoutMs }: Command) => {
   const child = spawn(bin, args, { cwd, env: env ?? process.env, stdio: ["pipe", "pipe", "pipe"], timeout: timeoutMs });
   const out: Array<string> = [];
   const err: Array<string> = [];
@@ -75,7 +75,7 @@ export const run = async ({ bin, args, cwd, env, stdin, timeoutMs }: Command): P
 };
 
 /** Asks a `claude -p` child without user settings, MCP servers or memory. */
-export const askClaude = async (options: ClaudeOptions): Promise<Answer> => {
+export const askClaude = async (options: ClaudeOptions) => {
   const { cwd, prompt, model, effort, agent, schema, timeoutMs } = options;
   const args = ["-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", "", "--permission-mode", "dontAsk", "--model", model];
 
@@ -107,7 +107,7 @@ export const askClaude = async (options: ClaudeOptions): Promise<Answer> => {
   };
 };
 
-export interface ExternalOptions {
+interface ExternalOptions {
   prompt: string;
   reasoningEffort: string;
   timeoutMs: number;
@@ -121,7 +121,7 @@ interface ChatAnswer {
 const RETRIES = [2000, 10_000];
 const TRANSIENT = new Set([429, 502, 503, 504]);
 
-const required = (name: string): string => {
+const required = (name: string) => {
   const value = process.env[name];
 
   if (value === undefined || value === "") {
@@ -132,10 +132,10 @@ const required = (name: string): string => {
 };
 
 /** The base URL of an endpoint without a trailing slash or /v1, as the daemon reads it. */
-export const baseUrl = (url: string): string => url.replace(/\/+$/, "").replace(/\/v1$/, "");
+export const baseUrl = (url: string) => url.replace(/\/+$/, "").replace(/\/v1$/, "");
 
 /** Asks the external endpoint the way the daemon's LLM client does: same request, same retries. */
-export const askExternal = async ({ prompt, reasoningEffort, timeoutMs }: ExternalOptions): Promise<Answer> => {
+export const askExternal = async ({ prompt, reasoningEffort, timeoutMs }: ExternalOptions) => {
   const tokenFile = process.env["AIDEVASSIST_TRAIN_LLM_TOKEN_FILE"];
   const headers: Record<string, string> = { "Content-Type": "application/json" };
 
@@ -151,7 +151,7 @@ export const askExternal = async ({ prompt, reasoningEffort, timeoutMs }: Extern
 
   const signal = AbortSignal.timeout(timeoutMs);
 
-  const send = async (): Promise<Response> => await fetch(`${baseUrl(required("AIDEVASSIST_TRAIN_LLM_URL"))}/v1/chat/completions`, { method: "POST", headers, body, signal, redirect: "manual" });
+  const send = async () => await fetch(`${baseUrl(required("AIDEVASSIST_TRAIN_LLM_URL"))}/v1/chat/completions`, { method: "POST", headers, body, signal, redirect: "manual" });
 
   let response = await send();
 
