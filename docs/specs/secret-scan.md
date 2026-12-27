@@ -31,13 +31,13 @@ It serves three callers: the egress check of a payload (`Gate.Check`), decision 
 
 ## Rules
 
-Betterleaks has 506 rules, gitleaks 8.30.1 has 222. Every id of gitleaks is covered, and none needs a second value or a word elsewhere in the text that gitleaks does not need. Twenty-two rules of gitleaks are added for that, with the ids `gitleaks-<id>`, the expressions, descriptions and keywords unchanged (MIT, named in the source) and the entropy as a filter:
+Betterleaks has 506 rules, gitleaks 8.30.1 has 222. Every id of gitleaks is covered, and none needs a second value or a word elsewhere in the text that gitleaks does not need. Twenty-two rules of gitleaks are added for that (corrections 4 and 8 of the nine), with the ids `gitleaks-<id>`, the expressions, descriptions and keywords unchanged (MIT, named in the source) and the entropy as a filter:
 
-| Reason                                                | Rules                                                                                                                                                                                                                                                 |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| missing (4)                                           | `adobe-client-id`, `bittrex-secret-key`, `cloudflare-api-key`, `datadog-access-token`, `etsy-access-token`, `flutterwave-public-key`, `jfrog-api-key`, `jfrog-identity-token`, `lob-pub-api-key`                                                      |
-| reported only together with another value or word (8) | `alibaba-access-key-id`, `algolia-api-key`, `alibaba-secret-key`, `artifactory-api-key`, `artifactory-reference-token`, `azure-ad-client-secret`, `clickhouse-cloud-api-secret-key`, `planetscale-api-token`, `twilio-api-key`, `vault-service-token` |
-| known with fewer formats (8)                          | `atlassian-api-token`, `flyio-access-token`, `sourcegraph-access-token`                                                                                                                                                                               |
+| Reason                                                 | Rules                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| missing: nine                                          | `adobe-client-id`, `bittrex-secret-key`, `cloudflare-api-key`, `datadog-access-token`, `etsy-access-token`, `flutterwave-public-key`, `jfrog-api-key`, `jfrog-identity-token`, `lob-pub-api-key`                                                      |
+| reported only together with another value or word: ten | `alibaba-access-key-id`, `algolia-api-key`, `alibaba-secret-key`, `artifactory-api-key`, `artifactory-reference-token`, `azure-ad-client-secret`, `clickhouse-cloud-api-secret-key`, `planetscale-api-token`, `twilio-api-key`, `vault-service-token` |
+| known with fewer formats: three                        | `atlassian-api-token`, `flyio-access-token`, `sourcegraph-access-token`                                                                                                                                                                               |
 
 The rule `generic-credential-uri` is stricter than gitleaks: a password in a URL is a finding, except on hosts such as `example.com`. It stays on. The test values of this repository are put together at run time, and a test scans every Go file of the module.
 
@@ -52,7 +52,7 @@ Measured with the sample generator of gitleaks 8.30.1 (19,104 samples of 215 rul
 | `explore.bin.gitleaks` | removed                                                   |
 | `egress.gitleaks`      | renamed to `egress.scan_secrets` (strict, default `true`) |
 
-Whoever had set `egress.gitleaks = false` gets the default back, which is the stricter value. The release notes consist of the titles of the pull requests (7), so the title names the new key and the description explains the reset.
+The daemon does not start while a removed key is in `config.toml`. `install.sh` removes it after a question, or without one with `--yes`; otherwise `aidevassist config unset <key>` does. The default applies after that: whoever had set `egress.gitleaks = false` gets `true` back, which is the stricter value. The release notes consist of the titles of the pull requests (7), so the title names the new key and the description explains the reset.
 
 ## Measurements
 

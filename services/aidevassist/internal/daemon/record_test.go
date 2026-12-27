@@ -14,10 +14,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
@@ -449,6 +451,86 @@ func TestTheRecordKnowsEveryName(t *testing.T) {
 		if r["tool"] != names[i] || r["code"] != codes[i%len(codes)] || r["client"] == nil {
 			t.Errorf("record = %v, want tool %s and code %s", r, names[i], codes[i%len(codes)])
 		}
+	}
+}
+
+// The records are scanned one at a time: a scan that was given up keeps its place until it has ended,
+// so that large records never take the scans of payloads and decisions.
+func TestRecordScansRunOneAtATime(t *testing.T) {
+	var calls atomic.Int32
+
+	started, release := make(chan struct{}, 4), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	// It ignores its context, like a slow rule of the library.
+	scan := func(context.Context, string) (bool, error) {
+		calls.Add(1)
+		started <- struct{}{}
+		<-release
+
+		return false, nil
+	}
+
+	d, err := New(Options{
+		ConfigPath: filepath.Join(t.TempDir(), "absent.toml"),
+		newScanner: func() (egress.ScanFunc, error) { return scan, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(d.pool.Close)
+
+	scanFor := func(limit time.Duration) <-chan error {
+		done := make(chan error, 1)
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
+			defer cancel()
+
+			done <- d.scanRecord(ctx, "a record")
+		}()
+
+		return done
+	}
+
+	// The limit leaves the scan time to start.
+	first := scanFor(time.Second)
+
+	<-started
+
+	if err := <-first; err == nil {
+		t.Error("a scan that was given up counts as clean")
+	}
+
+	if err := <-scanFor(20 * time.Millisecond); err == nil {
+		t.Error("a scan that never started counts as clean")
+	}
+
+	select {
+	case <-started:
+		t.Fatal("a second scan started while the first one was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d scans started, want 1", n)
+	}
+
+	release <- struct{}{} // the first scan ends
+
+	second := scanFor(10 * time.Second)
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no scan started after the first one had ended")
+	}
+
+	release <- struct{}{}
+
+	if err := <-second; err != nil {
+		t.Errorf("the scan after the first one: %v", err)
 	}
 }
 

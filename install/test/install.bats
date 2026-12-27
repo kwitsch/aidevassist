@@ -2826,7 +2826,9 @@ PLUGIN_WARNING='warning: claude plugin list failed, so the plugin may still be i
 
 @test "uninstall: --purge removes a gitleaks that an earlier version installed" {
   seed_installed
+  put_file "$HOME/.local/bin/gitleaks" 'logged gitleaks'
   seed_log gitleaks 8.30.1 "$HOME/.local/bin/gitleaks"
+  [ -f "$HOME/.local/bin/gitleaks" ]
   install --uninstall --purge --yes
   [ "$status" -eq 0 ]
   [ ! -e "$HOME/.local/bin/gitleaks" ]
