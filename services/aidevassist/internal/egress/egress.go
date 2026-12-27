@@ -24,11 +24,11 @@ const (
 type Gate struct {
 	// Git runs git with Bin = explore.bin.git.
 	Git projcfg.ExecGit
-	// Gitleaks is explore.bin.gitleaks.
-	Gitleaks string
+	// Scanner looks for secrets. Nil fails every scan.
+	Scanner ScanFunc
 	// TrackedOnly is egress.tracked_only.
 	TrackedOnly bool
-	// ScanSecrets is egress.gitleaks.
+	// ScanSecrets is egress.scan_secrets.
 	ScanSecrets bool
 	// StrictPublicRemote is llm.strict_public_remote.
 	StrictPublicRemote bool
@@ -44,10 +44,6 @@ type Gate struct {
 	Audit *obs.Log
 	// Model is recorded in the audit: the first entry of llm.models, "" when it is empty.
 	Model string
-
-	// scans merges the scans of small decision texts that wait at the same time (CheckText). A Gate
-	// is used by pointer only.
-	scans scanQueue
 }
 
 // Decision is the backend that applies to one call and the source recorded for it.

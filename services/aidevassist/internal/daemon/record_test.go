@@ -90,9 +90,9 @@ func (in *instance) noRecords(t *testing.T) {
 
 func TestCollectingChangesNoAnswer(t *testing.T) {
 	url, _ := typedD1(t)
-	scanner, _ := decideScanner(t)
-	config := d1Config(url) + fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner)
-	off, on := start(t, config), start(t, config+collecting)
+	scanner := &fakeScanner{}
+	config := d1Config(url)
+	off, on := startScanned(t, config, scanner.build), startScanned(t, config+collecting, scanner.build)
 	repo := repoWithCommit(t)
 
 	oversized := []byte(`{"scope":{"projectDir":"/r"},"input":{"text":"` + strings.Repeat("a", maxRequestBody) + `"}}`)
@@ -166,7 +166,6 @@ func TestCollectingChangesNoAnswer(t *testing.T) {
 // Every kind of step reaches the records, and the text of an out file with it.
 func TestRecordsHoldTheSteps(t *testing.T) {
 	url, _ := typedD1(t)
-	scanner, _ := decideScanner(t)
 
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"model":"real-model","choices":[{"message":{"role":"assistant","content":"` + externalAnswer + `"}}]}`))
@@ -175,7 +174,7 @@ func TestRecordsHoldTheSteps(t *testing.T) {
 
 	claude, _ := scriptedClaude(t, "#!/bin/sh\ncat >/dev/null\n"+`echo '{"is_error":false,"structured_output":{"verdict":"adjust","advice":"look at main.go"}}'`+"\n")
 
-	in := start(t, d1Config(url)+fmt.Sprintf("[loop]\nbackend = \"external\"\n[llm]\nurl = %q\nmodels = [\"m1\"]\n[advise]\nmode = \"brief\"\n[explore.bin]\nclaude = %q\ngitleaks = %q\n", llm.URL, claude, scanner)+collecting)
+	in := startScanned(t, d1Config(url)+fmt.Sprintf("[loop]\nbackend = \"external\"\n[llm]\nurl = %q\nmodels = [\"m1\"]\n[advise]\nmode = \"brief\"\n[explore.bin]\nclaude = %q\n", llm.URL, claude)+collecting, (&fakeScanner{}).build)
 	repo := d1Repo(t)
 
 	exploreOK(t, in, request(repo, "", textLensOf("n", "needle")))
@@ -225,9 +224,8 @@ func TestRecordsHoldTheSteps(t *testing.T) {
 
 // A secret in the part of the diff that is cut away for the reviewer withholds the record.
 func TestASecretInTheCutDiffWithholdsTheRecord(t *testing.T) {
-	scanner, _ := decideScanner(t)
 	claude, _ := scriptedClaude(t, "#!/bin/sh\ncat >/dev/null\n"+`echo '{"is_error":false,"structured_output":{"verdict":"adjust","advice":"fine"}}'`+"\n")
-	in := start(t, fmt.Sprintf("[advise]\nmode = \"brief\"\n[advise.brief]\ndiff_bytes = 1000\n[explore.bin]\nclaude = %q\ngitleaks = %q\n", claude, scanner)+collecting)
+	in := startScanned(t, fmt.Sprintf("[advise]\nmode = \"brief\"\n[advise.brief]\ndiff_bytes = 1000\n[explore.bin]\nclaude = %q\n", claude)+collecting, (&fakeScanner{}).build)
 
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "a.ts"), strings.Repeat("// line\n", 300)+"// "+testSecret+"\n"+strings.Repeat("// line\n", 300))
@@ -249,7 +247,7 @@ func TestASecretInTheCutDiffWithholdsTheRecord(t *testing.T) {
 
 func TestAMissingScannerWithholdsAndChangesNoAnswer(t *testing.T) {
 	url, _ := typedD1(t)
-	in := start(t, d1Config(url)+"[explore.bin]\ngitleaks = \"/nonexistent/gitleaks\"\n"+collecting)
+	in := startScanned(t, d1Config(url)+collecting, noScanner)
 
 	var out api.GateOutput
 	if code := in.post(t, "/v1/delegate/gate", delegateReq(repoWithCommit(t), sampleGate), &out); code != http.StatusOK || out.Verdict != api.VerdictAccept {
@@ -263,8 +261,7 @@ func TestAMissingScannerWithholdsAndChangesNoAnswer(t *testing.T) {
 
 func TestAnUnwritableDirectoryChangesNoAnswer(t *testing.T) {
 	url, _ := typedD1(t)
-	scanner, _ := decideScanner(t)
-	in := start(t, d1Config(url)+fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner)+collecting)
+	in := startScanned(t, d1Config(url)+collecting, (&fakeScanner{}).build)
 
 	if err := os.MkdirAll(filepath.Dir(in.debugPath()), 0o700); err != nil {
 		t.Fatal(err)
@@ -293,8 +290,7 @@ func TestAProjectFileCannotSwitchCollectingOn(t *testing.T) {
 
 // A rejected project file is an error of a recorded call.
 func TestAConfigRefusalIsRecorded(t *testing.T) {
-	scanner, _ := decideScanner(t)
-	in := start(t, fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner)+collecting)
+	in := startScanned(t, collecting, (&fakeScanner{}).build)
 	repo := gittest.Repo(t)
 	writeFile(t, filepath.Join(repo, ".aidevassist.toml"), "[debug]\nmax_mb = 1\n")
 
@@ -306,9 +302,8 @@ func TestAConfigRefusalIsRecorded(t *testing.T) {
 }
 
 func TestReloadSwitchesCollecting(t *testing.T) {
-	scanner, _ := decideScanner(t)
-	bins := withoutRealBinaries(fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner))
-	in := start(t, bins)
+	bins := withoutRealBinaries("")
+	in := startScanned(t, bins, (&fakeScanner{}).build)
 
 	switchTo := func(toml string, want bool) {
 		t.Helper()
@@ -383,8 +378,7 @@ func TestTheLogNamesTheRecordDirectory(t *testing.T) {
 }
 
 func TestARefusalWithASecretKeepsOnlyItsHeader(t *testing.T) {
-	scanner, _ := decideScanner(t)
-	in := start(t, fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner)+collecting)
+	in := startScanned(t, collecting, (&fakeScanner{}).build)
 
 	calls := []api.RejectedCall{
 		{Scope: api.Scope{SessionID: testSession, Client: api.ClientMCP, PID: 3}, Tool: "explore", Arguments: json.RawMessage(`{"lense": [1]}`), Error: "unexpected \"lense\"", Truncated: true},
@@ -458,20 +452,17 @@ func TestTheRecordKnowsEveryName(t *testing.T) {
 	}
 }
 
-// slowDaemon returns a daemon, not serving, whose secret scan takes the given seconds.
-func slowDaemon(t *testing.T, seconds string) (d *Daemon, debugPath string) {
+// slowDaemon returns a daemon, not serving, whose secret scan takes the time wait.
+func slowDaemon(t *testing.T, wait time.Duration) (d *Daemon, debugPath string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	scanner := filepath.Join(dir, "gitleaks")
-	writeExec(t, scanner, "#!/bin/sh\ncat >/dev/null\nsleep "+seconds+"\nexit 0\n")
-
 	config := filepath.Join(dir, "config.toml")
-	writeFile(t, config, withoutRealBinaries(fmt.Sprintf("[daemon]\ndrain_timeout_ms = 1000\n[explore.bin]\ngitleaks = %q\n", scanner)+collecting))
+	writeFile(t, config, withoutRealBinaries("[daemon]\ndrain_timeout_ms = 1000\n"+collecting))
 
 	debugPath = filepath.Join(dir, "debug")
 
-	d, err := New(Options{ConfigPath: config, TrustPath: filepath.Join(dir, "trust.json"), DebugPath: debugPath})
+	d, err := New(Options{ConfigPath: config, TrustPath: filepath.Join(dir, "trust.json"), DebugPath: debugPath, newScanner: (&fakeScanner{wait: wait}).build})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +475,7 @@ func queueOne(d *Daemon) {
 }
 
 func TestQueuedRecordsAreWrittenWhenServingFails(t *testing.T) {
-	d, dir := slowDaemon(t, "0.5")
+	d, dir := slowDaemon(t, 500*time.Millisecond)
 
 	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "d.sock"))
 	if err != nil {
@@ -507,11 +498,11 @@ func TestQueuedRecordsAreWrittenWhenServingFails(t *testing.T) {
 func TestQueuedRecordsAreWrittenOnStopAndAfterAFailedDrain(t *testing.T) {
 	for name, c := range map[string]struct {
 		hang bool
-		scan string // seconds
+		scan time.Duration
 	}{
-		"stop": {false, "0.5"},
+		"stop": {false, 500 * time.Millisecond},
 		// Longer than the drain of 1 s, shorter than drain and flush together.
-		"drain": {true, "1.5"},
+		"drain": {true, 1500 * time.Millisecond},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, dir := slowDaemon(t, c.scan)
@@ -631,8 +622,7 @@ func TestTheRecordLimitsReachTheWriter(t *testing.T) {
 
 // A body of unknown length counts as the bytes that were read.
 func TestAnOversizedChunkedBodyIsMarked(t *testing.T) {
-	scanner, _ := decideScanner(t)
-	in := start(t, fmt.Sprintf("[explore.bin]\ngitleaks = %q\n", scanner)+collecting)
+	in := startScanned(t, collecting, (&fakeScanner{}).build)
 
 	// Behind the MultiReader the client knows no length.
 	req, err := http.NewRequest(http.MethodPost, "http://daemon/v1/delegate/gate", io.MultiReader(strings.NewReader(strings.Repeat("a", maxRequestBody+100))))

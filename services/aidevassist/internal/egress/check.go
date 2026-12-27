@@ -121,10 +121,6 @@ func (g *Gate) checks(ctx context.Context, eff *api.EffectiveConfig, p Payload, 
 	}
 
 	if g.ScanSecrets {
-		if b := g.checkMarker(p.Text, files); b != nil {
-			return nil, b
-		}
-
 		if b := g.scanSecrets(ctx, p.Text, files); b != nil {
 			return nil, b
 		}

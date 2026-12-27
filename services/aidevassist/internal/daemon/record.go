@@ -31,17 +31,17 @@ func (d *Daemon) configureRecorder(cfg *config.Config) {
 	}
 
 	limits := record.Limits{MaxBytes: cfg.Int("debug.max_mb") << 20, Keep: time.Duration(cfg.Int("debug.keep_days")) * 24 * time.Hour}
-	d.recorder.Configure(limits, recordScan(cfg.String("explore.bin.gitleaks")))
+	d.recorder.Configure(limits, d.scanRecord)
 
 	if cfg.Bool("debug.collect") {
 		log.Printf("debug.collect is on: every call is recorded in %s", d.opts.DebugPath)
 	}
 }
 
-// recordScan is the secret scan of the records. It does not depend on egress.gitleaks, which is about
-// data that leaves the machine.
-func recordScan(gitleaks string) record.ScanFunc {
-	gate := &egress.Gate{Gitleaks: gitleaks}
+// recordScan is the secret scan of the records. It does not depend on egress.scan_secrets, which is
+// about data that leaves the machine.
+func recordScan(scanner egress.ScanFunc) record.ScanFunc {
+	gate := &egress.Gate{Scanner: scanner}
 
 	return func(ctx context.Context, text string) error {
 		err := gate.Scan(ctx, text)

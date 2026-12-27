@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
@@ -53,6 +54,13 @@ func withoutRealBinaries(toml string) string {
 func start(t *testing.T, configTOML string) *instance {
 	t.Helper()
 
+	return startScanned(t, configTOML, nil)
+}
+
+// startScanned is start with a constructor for the secret scanner; nil means the real one.
+func startScanned(t *testing.T, configTOML string, newScanner func() (egress.ScanFunc, error)) *instance {
+	t.Helper()
+
 	dir := t.TempDir()
 	in := &instance{
 		socket:     filepath.Join(dir, "run", "daemon.sock"),
@@ -66,7 +74,7 @@ func start(t *testing.T, configTOML string) *instance {
 
 	state := filepath.Dir(in.logPath)
 
-	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, AuditPath: filepath.Join(state, "egress.jsonl"), AdvisePath: filepath.Join(state, "advise.jsonl"), DebugPath: filepath.Join(state, "debug"), Reload: in.reload})
+	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, AuditPath: filepath.Join(state, "egress.jsonl"), AdvisePath: filepath.Join(state, "advise.jsonl"), DebugPath: filepath.Join(state, "debug"), Reload: in.reload, newScanner: newScanner})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

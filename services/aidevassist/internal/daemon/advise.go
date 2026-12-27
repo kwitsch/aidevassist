@@ -23,8 +23,8 @@ import (
 // maxAdvisors is the number of reviewer children at once over all sessions.
 const maxAdvisors = 2
 
-func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, store projcfg.Trust, audit *obs.Log) *advise.Advisor {
-	external := newLoop(cfg, nil, judge, store, audit)
+func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, store projcfg.Trust, audit *obs.Log, scanner egress.ScanFunc) *advise.Advisor {
+	external := newLoop(cfg, nil, judge, store, audit, scanner)
 	external.Gate.DaemonBackend, external.Gate.Fixed = cfg.String("advise.backend"), true
 	external.LLM.Effort = cfg.String("advise.external.reasoning_effort")
 

@@ -11,29 +11,30 @@ import (
 )
 
 func TestScan(t *testing.T) {
-	good, _ := fakeGitleaks(t, "exit 0")
-	bad, _ := fakeGitleaks(t, "exit 1")
-
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
+	good, bad := (&fakeScanner{}).scan, (&fakeScanner{err: errors.New("broken")}).scan
+
 	for name, c := range map[string]struct {
-		ctx    context.Context
-		bin    string
-		text   string
-		secret bool
-		ok     bool
+		ctx     context.Context
+		scanner ScanFunc
+		text    string
+		secret  bool
+		ok      bool
 	}{
-		"clean":   {context.Background(), good, "a text", false, true},
-		"finding": {context.Background(), good, "key " + secretMarker, true, false},
-		"marker":  {context.Background(), good, "x // gitleaks:allow", true, false},
-		"failing": {context.Background(), bad, "a text", false, false},
-		"missing": {context.Background(), "/nonexistent/gitleaks", "a text", false, false},
-		"ctx":     {canceled, good, "a text", false, false},
+		"clean":          {context.Background(), good, "a text", false, true},
+		"finding":        {context.Background(), good, "key " + secretMarker, true, false},
+		"a marker alone": {context.Background(), good, "x // gitleaks:allow", false, true},
+		"failing":        {context.Background(), bad, "a text", false, false},
+		"no scanner":     {context.Background(), nil, "a text", false, false},
+		"ctx":            {canceled, good, "a text", false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			captureLog(t)
+
 			audit := filepath.Join(t.TempDir(), "egress.jsonl")
-			g := &Gate{Gitleaks: c.bin, Audit: obs.Open(audit)}
+			g := &Gate{Scanner: c.scanner, Audit: obs.Open(audit)}
 
 			err := g.Scan(c.ctx, c.text)
 			if (err == nil) != c.ok || errors.Is(err, ErrSecret) != c.secret {

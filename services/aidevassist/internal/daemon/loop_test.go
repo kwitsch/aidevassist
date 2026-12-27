@@ -33,7 +33,7 @@ const externalAnswer = "an external draft"
 
 // loopEnv is a daemon (not serving) whose [llm] endpoint answers (or fails with 500 while llmFail
 // is set), counts requests and keeps the last body, whose decision endpoint is typedD1 (accepts
-// with 0.9), and whose claude and gitleaks are stand-ins, plus a repository (a.ts tracked) whose
+// with 0.9), and whose claude and secret scanner are stand-ins, plus a repository (a.ts tracked) whose
 // project file asks for external. llmHook may hold a func(*http.Request) that the [llm] stand-in
 // runs once it has read the request.
 type loopEnv struct {
@@ -110,15 +110,11 @@ func newLoopEnv(t *testing.T, audit bool) *loopEnv {
 	claude := filepath.Join(dir, "claude")
 	writeExec(t, claude, "#!/bin/sh\necho ran >> "+shQuote(e.claudeLog)+"\ncat > "+shQuote(e.claudeIn)+"\necho '{\"type\":\"result\",\"is_error\":false,\"result\":\"a summary\"}'\n")
 
-	gitleaksIn := filepath.Join(dir, "gitleaks.in")
-	gitleaks := filepath.Join(dir, "gitleaks")
-	writeExec(t, gitleaks, "#!/bin/sh\ncat > "+shQuote(gitleaksIn)+"\ngrep -q AKIA_FAKE_SECRET "+shQuote(gitleaksIn)+" && exit 3\nexit 0\n")
-
 	configPath := filepath.Join(dir, "config.toml")
-	writeFile(t, configPath, fmt.Sprintf("[llm]\nurl = %q\nmodels = [\"m1\"]\n\n[decide]\nurl = %q\n\n[explore.bin]\nclaude = %q\ngitleaks = %q\ngit = \"git\"\ncbm = \"/nonexistent/cbm\"\nnpx = \"/nonexistent/npx\"\n\n[loop.claude_p]\nmax_children = 1\n",
-		llm.URL, decideURL, claude, gitleaks))
+	writeFile(t, configPath, fmt.Sprintf("[llm]\nurl = %q\nmodels = [\"m1\"]\n\n[decide]\nurl = %q\n\n[explore.bin]\nclaude = %q\ngit = \"git\"\ncbm = \"/nonexistent/cbm\"\nnpx = \"/nonexistent/npx\"\n\n[loop.claude_p]\nmax_children = 1\n",
+		llm.URL, decideURL, claude))
 
-	opts := Options{ConfigPath: configPath, TrustPath: e.trustPath}
+	opts := Options{ConfigPath: configPath, TrustPath: e.trustPath, newScanner: (&fakeScanner{}).build}
 	if audit {
 		e.audit = filepath.Join(dir, "state", "egress.jsonl")
 		opts.AuditPath = e.audit

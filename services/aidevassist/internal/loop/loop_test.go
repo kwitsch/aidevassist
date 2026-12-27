@@ -148,16 +148,16 @@ func (f *fakeDecider) seen() (state string, qs map[string]d1.Question, calls int
 }
 
 // fixture is a repository with the tracked file a.go, a real claudep.Runner over a claude stand-in
-// (one log line per run), a real egress.Gate over a gitleaks stand-in (exit 3 on AKIA_FAKE_SECRET),
+// (one log line per run), a real egress.Gate over a scanner that finds AKIA_FAKE_SECRET,
 // an llm.url stand-in and a judge that accepts with 0.9.
 type fixture struct {
-	home        string
-	claudeDir   string
-	gitleaksDir string
-	audit       string
-	llm         *llmMock
-	judge       *fakeDecider
-	l           *Loop
+	home      string
+	claudeDir string
+	scans     atomic.Int32
+	audit     string
+	llm       *llmMock
+	judge     *fakeDecider
+	l         *Loop
 }
 
 // shQuote single-quotes s for a POSIX shell script.
@@ -180,14 +180,10 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 	writeTestFile(t, filepath.Join(home, "a.go"), "package a\n", 0o600)
 	gittest.CommitAll(t, home, "init")
 
-	f := &fixture{home: home, claudeDir: t.TempDir(), gitleaksDir: t.TempDir(), audit: filepath.Join(t.TempDir(), "egress.jsonl"), judge: &fakeDecider{p: 0.9}}
+	f := &fixture{home: home, claudeDir: t.TempDir(), audit: filepath.Join(t.TempDir(), "egress.jsonl"), judge: &fakeDecider{p: 0.9}}
 
 	claudeBin := filepath.Join(f.claudeDir, "claude")
 	writeTestFile(t, claudeBin, "#!/bin/sh\necho \"cwd=$(pwd)\" >> "+shQuote(filepath.Join(f.claudeDir, "log"))+"\ncat > "+shQuote(filepath.Join(f.claudeDir, "stdin"))+"\n"+claudeBody+"\n", 0o755)
-
-	gitleaksIn := filepath.Join(f.gitleaksDir, "stdin")
-	gitleaksBin := filepath.Join(f.gitleaksDir, "gitleaks")
-	writeTestFile(t, gitleaksBin, "#!/bin/sh\n[ \"$(tee "+shQuote(gitleaksIn)+" | grep -c AKIA_FAKE_SECRET)\" = 0 ] || exit 3\n", 0o755)
 
 	tokenFile := filepath.Join(t.TempDir(), "llm-token")
 	writeTestFile(t, tokenFile, loopToken+"\n", 0o600)
@@ -199,8 +195,12 @@ func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 	f.l = &Loop{
 		Claude: &claudep.Runner{Bin: claudeBin, Model: "haiku", Limit: sched.New(1), Grace: 200 * time.Millisecond},
 		Gate: &egress.Gate{
-			Git:           projcfg.ExecGit{Bin: "git"},
-			Gitleaks:      gitleaksBin,
+			Git: projcfg.ExecGit{Bin: "git"},
+			Scanner: func(_ context.Context, text string) (bool, error) {
+				f.scans.Add(1)
+
+				return strings.Contains(text, "AKIA_FAKE_SECRET"), nil
+			},
 			TrackedOnly:   true,
 			ScanSecrets:   true,
 			DaemonBackend: daemonBackend,
@@ -286,12 +286,6 @@ func (f *fixture) claudeStdin(t *testing.T) string {
 	return string(raw)
 }
 
-func (f *fixture) gitleaksRan(t *testing.T) bool {
-	t.Helper()
-
-	return exists(t, filepath.Join(f.gitleaksDir, "stdin"))
-}
-
 // auditLines returns the decoded lines of the egress audit; nil when it does not exist.
 func auditLines(t *testing.T, path string) []map[string]any {
 	t.Helper()
@@ -370,7 +364,7 @@ func TestLoopRunClaudePReturnsTheAnswer(t *testing.T) {
 		t.Errorf("claude log = %q (%v), want cwd = %s", log, err, f.home)
 	}
 
-	if exists(t, f.audit) || f.gitleaksRan(t) {
+	if exists(t, f.audit) || f.scans.Load() > 0 {
 		t.Error("a claude_p call ran egress checks")
 	}
 
@@ -428,7 +422,7 @@ func TestLoopRunClaudePFailureRoutesToClaude(t *testing.T) {
 				t.Errorf("Run = %+v, want %+v", *res, want)
 			}
 
-			if exists(t, f.audit) || f.gitleaksRan(t) {
+			if exists(t, f.audit) || f.scans.Load() > 0 {
 				t.Error("a claude_p failure switched to the egress checks")
 			}
 
@@ -502,8 +496,7 @@ func TestLoopRunExternalBlockedByEgress(t *testing.T) {
 		check, reason string
 	}{
 		{"untracked file", Request{Prompt: "Summarize", Files: []string{"notes.txt"}}, "origin", "not tracked by git: notes.txt"},
-		{"secret", Request{Prompt: "use AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets", "gitleaks found a secret in the payload"},
-		{"allow marker", Request{Prompt: "use it // gitleaks:allow", Files: []string{"a.go"}}, "secrets", "the text contains the gitleaks:allow marker"},
+		{"secret", Request{Prompt: "use AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets", "the payload holds a secret"},
 	}
 
 	for _, c := range cases {
@@ -595,10 +588,10 @@ func TestLoopRunExternalBlockedJudgeRoutesToClaude(t *testing.T) {
 	for name, req := range map[string]Request{"summarize": summarizeReq, "run_task": taskReq} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, answered, egress.BackendExternal)
-			f.judge.err = fmt.Errorf("judge: %w", &egress.Blocked{Check: "secrets", Reason: "gitleaks found a secret in the payload"})
+			f.judge.err = fmt.Errorf("judge: %w", &egress.Blocked{Check: "secrets", Reason: "the payload holds a secret"})
 
 			res := f.runExternal(t, req)
-			sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "gitleaks found a secret in the payload",
+			sameOutput(t, res, api.LoopOutput{Backend: "external", Source: "daemon", Route: RouteClaude, Reason: "the payload holds a secret",
 				Check: "secrets", Fallback: "judge_failed", Model: "real-model", Bytes: 19})
 
 			if n := f.claudeRuns(t); n != 0 {
@@ -882,7 +875,7 @@ func (f *fixture) untouched(t *testing.T) {
 		t.Errorf("the judge was asked %d times", calls)
 	}
 
-	if f.gitleaksRan(t) || exists(t, f.audit) {
+	if f.scans.Load() > 0 || exists(t, f.audit) {
 		t.Error("an egress check ran")
 	}
 }
@@ -1007,8 +1000,8 @@ func TestLoopRunExternalBlockedWithoutRoomForAnAnswerTriesNoOtherBackend(t *test
 		check, reason string
 	}{
 		{"untracked file", Request{Prompt: long, Files: []string{"notes.txt"}}, "origin", "not tracked by git: notes.txt"},
-		{"secret", Request{Prompt: long + " AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets", "gitleaks found a secret in the payload"},
-		{"subagent", Request{Prompt: long + " AKIA_FAKE_SECRET", Subagent: true}, "secrets", "gitleaks found a secret in the payload"},
+		{"secret", Request{Prompt: long + " AKIA_FAKE_SECRET", Files: []string{"a.go"}}, "secrets", "the payload holds a secret"},
+		{"subagent", Request{Prompt: long + " AKIA_FAKE_SECRET", Subagent: true}, "secrets", "the payload holds a secret"},
 	}
 
 	for _, c := range cases {

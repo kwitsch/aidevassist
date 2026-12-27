@@ -22,13 +22,13 @@ const reasonPolicy = "effective loop.backend is not external with source daemon 
 // checkSetup is a repository with the tracked files a.go and b.txt and a gate that allows the
 // daemon's external backend with every check on except strict_public_remote.
 type checkSetup struct {
-	home     string
-	audit    string
-	gitleaks string // directory of the gitleaks stand-in
-	gate     *Gate
+	home    string
+	audit   string
+	scanner *fakeScanner
+	gate    *Gate
 }
 
-func newCheckSetup(t *testing.T, gitleaksBody string) *checkSetup {
+func newCheckSetup(t *testing.T) *checkSetup {
 	t.Helper()
 
 	home := gittest.Repo(t)
@@ -36,12 +36,12 @@ func newCheckSetup(t *testing.T, gitleaksBody string) *checkSetup {
 	put(t, home, "b.txt", "hello\n")
 	gittest.CommitAll(t, home, "c")
 
-	bin, dir := fakeGitleaks(t, gitleaksBody)
+	scanner := &fakeScanner{}
 	audit := filepath.Join(t.TempDir(), "state", "egress.jsonl")
 
-	return &checkSetup{home: home, audit: audit, gitleaks: dir, gate: &Gate{
+	return &checkSetup{home: home, audit: audit, scanner: scanner, gate: &Gate{
 		Git:           projcfg.ExecGit{Bin: "git"},
-		Gitleaks:      bin,
+		Scanner:       scanner.scan,
 		TrackedOnly:   true,
 		ScanSecrets:   true,
 		DaemonBackend: BackendExternal,
@@ -58,11 +58,7 @@ func (s *checkSetup) check(t *testing.T, text string, files ...string) (*Cleared
 	return s.gate.Check(context.Background(), effWith(s.home, api.SourceDaemon, BackendExternal, ""), Payload{Text: text, Files: files})
 }
 
-func (s *checkSetup) gitleaksRan() bool {
-	_, err := os.Stat(filepath.Join(s.gitleaks, "log"))
-
-	return err == nil
-}
+func (s *checkSetup) scanned() bool { return len(s.scanner.seen()) > 0 }
 
 // auditLines returns the decoded lines of the audit file; nil when it does not exist.
 func auditLines(t *testing.T, path string) []map[string]any {
@@ -105,7 +101,7 @@ func blockedBy(t *testing.T, cleared *Cleared, err error, check, reason string) 
 }
 
 func TestGateCheckClearsAndAuditsTheExactBytes(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	s.gate.DaemonBackend, s.gate.Trust = BackendClaudeP, fixedTrust{ok: true}
 	eff := effWith(s.home, api.SourceProject, BackendExternal, "abc123")
 
@@ -150,7 +146,7 @@ func TestGateCheckClearsAndAuditsTheExactBytes(t *testing.T) {
 }
 
 func TestGateCheckDaemonSourceRecordsNoTrustHash(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 
 	if _, err := s.check(t, "Summarize", "a.go"); err != nil {
 		t.Fatal(err)
@@ -167,7 +163,7 @@ func TestGateCheckDaemonSourceRecordsNoTrustHash(t *testing.T) {
 }
 
 func TestGateCheckPolicyBlocksWithoutAnAuditLine(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	s.gate.DaemonBackend = BackendClaudeP
 
 	for name, eff := range map[string]*api.EffectiveConfig{
@@ -185,13 +181,13 @@ func TestGateCheckPolicyBlocksWithoutAnAuditLine(t *testing.T) {
 		t.Errorf("policy blocks wrote audit lines: %v", lines)
 	}
 
-	if s.gitleaksRan() {
-		t.Error("gitleaks ran for a policy block")
+	if s.scanned() {
+		t.Error("the scanner ran for a policy block")
 	}
 }
 
 func TestGateCheckBlocksAtOrigin(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	outside := t.TempDir()
 
 	put(t, outside, "outside.txt", "outside\n")
@@ -237,20 +233,20 @@ func TestGateCheckBlocksAtOrigin(t *testing.T) {
 		}
 	}
 
-	if s.gitleaksRan() {
-		t.Error("gitleaks ran for an origin block")
+	if s.scanned() {
+		t.Error("the scanner ran for an origin block")
 	}
 }
 
 func TestGateCheckWithoutRepositoryBlocks(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 
 	cleared, err := s.gate.Check(context.Background(), effWith("", api.SourceDaemon, BackendExternal, ""), Payload{Text: "x"})
 	blockedBy(t, cleared, err, "origin", "no repository")
 }
 
 func TestGateCheckBlocksAnOversizedPayload(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 
 	cleared, err := s.check(t, strings.Repeat("x", maxPayload+1))
 	blockedBy(t, cleared, err, "payload", reasonTooLarge)
@@ -266,21 +262,21 @@ func TestGateCheckBlocksAnOversizedPayload(t *testing.T) {
 		t.Errorf("audit lines = %v", lines)
 	}
 
-	if s.gitleaksRan() {
-		t.Error("gitleaks ran for an oversized payload")
+	if s.scanned() {
+		t.Error("the scanner ran for an oversized payload")
 	}
 }
 
 func TestGateCheckBlocksSecretsWithoutLeakingThem(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	put(t, s.home, "keys.txt", "aws = "+secretMarker+"\n")
 	gittest.CommitAll(t, s.home, "c")
 
 	cleared, err := s.check(t, "use "+secretMarker)
-	inText := blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
+	inText := blockedBy(t, cleared, err, "secrets", reasonSecret)
 
 	cleared, err = s.check(t, "Summarize", "keys.txt")
-	inFile := blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
+	inFile := blockedBy(t, cleared, err, "secrets", reasonSecret)
 
 	raw, err := os.ReadFile(s.audit)
 	if err != nil {
@@ -294,32 +290,22 @@ func TestGateCheckBlocksSecretsWithoutLeakingThem(t *testing.T) {
 	}
 }
 
-func TestGateCheckFailsClosedWhenGitleaksFails(t *testing.T) {
-	s := newCheckSetup(t, "exit 2")
+func TestGateCheckFailsClosedWhenTheScanFails(t *testing.T) {
+	captureLog(t)
+
+	s := newCheckSetup(t)
+	s.scanner.err = errors.New("broken")
 
 	cleared, err := s.check(t, "Summarize", "a.go")
-	blockedBy(t, cleared, err, "secrets", "gitleaks failed")
+	blockedBy(t, cleared, err, "secrets", reasonScanFailed)
 
-	s.gate.Gitleaks = "/nonexistent/gitleaks"
+	s.gate.Scanner = nil
 	cleared, err = s.check(t, "Summarize", "a.go")
-	blockedBy(t, cleared, err, "secrets", "gitleaks failed")
-}
-
-func TestGateCheckWithGitleaksOffNeverRunsIt(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
-	s.gate.ScanSecrets = false
-
-	if _, err := s.check(t, "use "+secretMarker, "a.go"); err != nil {
-		t.Fatal(err)
-	}
-
-	if s.gitleaksRan() {
-		t.Error("gitleaks ran with egress.gitleaks = false")
-	}
+	blockedBy(t, cleared, err, "secrets", reasonScanFailed)
 }
 
 func TestGateCheckWithTrackedOnlyOffAllowsAnUntrackedFile(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	put(t, s.home, "notes.txt", "draft\n")
 	s.gate.TrackedOnly = false
 
@@ -330,7 +316,7 @@ func TestGateCheckWithTrackedOnlyOffAllowsAnUntrackedFile(t *testing.T) {
 }
 
 func TestGateCheckStrictPublicRemote(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	s.gate.StrictPublicRemote = true
 
 	if _, err := s.check(t, "Summarize", "a.go"); err != nil {
@@ -358,7 +344,7 @@ func TestGateCheckStrictPublicRemote(t *testing.T) {
 }
 
 func TestGateCheckBlocksWhenTheAuditCannotBeWritten(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	s.gate.Audit = nil
 
 	cleared, err := s.check(t, "Summarize", "a.go")
@@ -379,76 +365,8 @@ func TestGateCheckBlocksWhenTheAuditCannotBeWritten(t *testing.T) {
 	blockedBy(t, cleared, err, "audit", "the egress audit could not be written")
 }
 
-// The stand-in honors the marker like gitleaks, so without the marker check these payloads pass.
-func TestGateCheckBlocksTheMarkerInText(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
-
-	cleared, err := s.check(t, "use "+secretMarker+" // gitleaks:allow", "a.go")
-	msg := blockedBy(t, cleared, err, "secrets", "the text contains the gitleaks:allow marker")
-
-	if strings.Contains(msg, secretMarker) {
-		t.Errorf("block reason leaks the payload: %q", msg)
-	}
-
-	if s.gitleaksRan() {
-		t.Error("gitleaks ran although the marker blocked")
-	}
-
-	lines := auditLines(t, s.audit)
-	if len(lines) != 1 || lines[0]["verdict"] != "blocked" || lines[0]["check"] != "secrets" {
-		t.Errorf("audit lines = %v", lines)
-	}
-}
-
-func TestGateCheckBlocksTheMarkerInFiles(t *testing.T) {
-	for _, trackedOnly := range []bool{true, false} {
-		s := newCheckSetup(t, "exit 0")
-		put(t, s.home, "keys.txt", "aws = "+secretMarker+"\n")
-		gittest.CommitAll(t, s.home, "c")
-		// An uncommitted edit of a tracked file adds the marker.
-		put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
-		s.gate.TrackedOnly = trackedOnly
-
-		cleared, err := s.check(t, "Summarize", "a.go", "keys.txt")
-		msg := blockedBy(t, cleared, err, "secrets", "file keys.txt contains the gitleaks:allow marker")
-
-		if strings.Contains(msg, secretMarker) || strings.Contains(msg, "aws = ") {
-			t.Errorf("block reason leaks file content: %q", msg)
-		}
-
-		if s.gitleaksRan() {
-			t.Error("gitleaks ran although the marker blocked")
-		}
-	}
-
-	s := newCheckSetup(t, "exit 0")
-	put(t, s.home, "notes.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
-	s.gate.TrackedOnly = false
-
-	cleared, err := s.check(t, "Summarize", "a.go", "notes.txt")
-	blockedBy(t, cleared, err, "secrets", "file notes.txt contains the gitleaks:allow marker")
-}
-
-func TestGateCheckMarkerCheckRunsOnlyWithGitleaks(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
-	s.gate.ScanSecrets = false
-
-	if _, err := s.check(t, "keep // gitleaks:allow", "a.go"); err != nil {
-		t.Fatalf("egress.gitleaks = false still checked the marker: %v", err)
-	}
-}
-
-// Only the exact lowercase marker blocks before gitleaks; another case is left to gitleaks, which
-// (like the stand-in) does not honor it.
-func TestGateCheckMarkerIsCaseSensitive(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
-
-	cleared, err := s.check(t, "use "+secretMarker+" // GITLEAKS:ALLOW")
-	blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
-}
-
 func TestGateSentWritesTheOutcomeLine(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 	s.gate.DaemonBackend, s.gate.Trust = BackendClaudeP, fixedTrust{ok: true}
 	eff := effWith(s.home, api.SourceProject, BackendExternal, "abc123")
 
@@ -502,7 +420,7 @@ func TestGateSentWritesTheOutcomeLine(t *testing.T) {
 }
 
 func TestGateCheckBlocksRestrictedFiles(t *testing.T) {
-	s := newCheckSetup(t, "exit 0")
+	s := newCheckSetup(t)
 
 	eff := effWith(s.home, api.SourceDaemon, BackendExternal, "")
 	eff.Entries = append(eff.Entries,
