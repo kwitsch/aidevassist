@@ -20,6 +20,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
@@ -61,7 +62,7 @@ type Options struct {
 }
 
 // binaries are the configured child processes, in the order of the report.
-var binaries = []string{"git", "rg", "cbm", "npx", "node", "claude", "gitleaks"}
+var binaries = []string{"git", "rg", "cbm", "npx", "node", "claude"}
 
 // checkTimeout bounds one check.
 const checkTimeout = 20 * time.Second
@@ -112,7 +113,7 @@ func run(ctx context.Context, o Options, limit time.Duration) Report {
 
 	timed(func(cctx context.Context) Check { return checkGo(cctx, o.Config.String("explore.bin.go")) })
 	add(checkServerCaches(ctx, o.Config)...)
-	add(checkLoop(o.Config), checkAdvise(o.Config), checkDecideEgress(o.Config))
+	add(checkSecretScan(egress.SecretScanner), checkLoop(o.Config), checkAdvise(o.Config), checkDecideEgress(o.Config))
 	timed(func(cctx context.Context) Check {
 		return checkCBM(cctx, o.Config.String("explore.bin.cbm"), os.TempDir())
 	})
@@ -473,6 +474,19 @@ func checkAdvise(cfg *config.Config) Check {
 	return Check{"advise", OK, fmt.Sprintf("mode %s, backend %s, reviewer %s, %d calls per session", mode, cfg.String("advise.backend"), cfg.String("advise.claude_p.model"), cfg.Int("advise.max_calls"))}
 }
 
+// checkSecretScan builds the secret scanner as the daemon does. The rules are part of the binary, so
+// this process gets the same result. It does not see a daemon whose scanner is off after a panic; the
+// log of the daemon says that.
+func checkSecretScan(build func() (egress.ScanFunc, error)) Check {
+	const name = "secret scan"
+
+	if _, err := build(); err != nil {
+		return Check{name, Fail, err.Error()}
+	}
+
+	return Check{name, OK, "built in, the rules load"}
+}
+
 // checkDecideEgress reports whether requests to the decision endpoint are checked, and why. It asks
 // nothing and never names the endpoint.
 func checkDecideEgress(cfg *config.Config) Check {
@@ -482,7 +496,7 @@ func checkDecideEgress(cfg *config.Config) Check {
 
 	switch {
 	case cfg.DecideEgress():
-		return Check{name, OK, fmt.Sprintf("active (decide.egress = %s): requests to decide.url are scanned with gitleaks and audited", mode)}
+		return Check{name, OK, fmt.Sprintf("active (decide.egress = %s): requests to decide.url are scanned for secrets and audited", mode)}
 	case cfg.String("decide.backend") == "claude_p":
 		return Check{name, Skip, "not active: decide.backend is claude_p, so nothing goes to decide.url"}
 	case mode == "off":

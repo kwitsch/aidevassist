@@ -117,7 +117,7 @@ var schema = []Key{
 	{Name: "advise.external.reasoning_effort", Class: Strict, Default: "low", Enum: []string{"low", "medium", "high"}},
 	{Name: "advise.external.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "egress.tracked_only", Class: Strict, Kind: KindBool, Default: true},
-	{Name: "egress.gitleaks", Class: Strict, Kind: KindBool, Default: true},
+	{Name: "egress.scan_secrets", Class: Strict, Kind: KindBool, Default: true},
 	{Name: "data_classes.c2", Class: Restrict, Kind: KindStrings, Default: []string{}, check: checked(checkPatterns)},
 	{Name: "data_classes.c3", Class: Restrict, Kind: KindStrings, Default: []string{"**/.env*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa*", "**/id_dsa*", "**/id_ecdsa*", "**/id_ed25519*"}, check: checked(checkPatterns)},
 	{Name: "project.file", Class: Strict, Default: ".aidevassist.toml", check: checked(checkFileName)},
@@ -162,7 +162,6 @@ var schema = []Key{
 	{Name: "explore.bin.node", Class: Strict, Default: "node", check: checked(checkCommand)},
 	{Name: "explore.bin.go", Class: Strict, Default: "go", check: checked(checkCommand)},
 	{Name: "explore.bin.claude", Class: Strict, Default: "claude", check: checked(checkCommand)},
-	{Name: "explore.bin.gitleaks", Class: Strict, Default: "gitleaks", check: checked(checkCommand)},
 }
 
 var byName = func() map[string]Key {

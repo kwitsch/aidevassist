@@ -22,6 +22,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/daemon"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
@@ -245,8 +246,12 @@ func TestRunWithoutDaemon(t *testing.T) {
 	find(t, r, "lsp.shell")
 	find(t, r, "decide.egress")
 
+	if c := find(t, r, "secret scan"); c.Status != OK {
+		t.Errorf("secret scan: %+v", c)
+	}
+
 	for _, c := range r.Checks {
-		if c.Name == "bin.tsls" {
+		if c.Name == "bin.tsls" || c.Name == "bin.gitleaks" {
 			t.Errorf("unexpected check: %+v", c)
 		}
 	}
@@ -735,8 +740,8 @@ func TestDecideEgressCheck(t *testing.T) {
 		status     Status
 		detail     string
 	}{
-		{"remote", "url = \"http://decide.example:8080\"\n", OK, "active (decide.egress = auto): requests to decide.url are scanned with gitleaks and audited"},
-		{"on", "url = \"http://127.0.0.1:8080\"\negress = \"on\"\n", OK, "active (decide.egress = on): requests to decide.url are scanned with gitleaks and audited"},
+		{"remote", "url = \"http://decide.example:8080\"\n", OK, "active (decide.egress = auto): requests to decide.url are scanned for secrets and audited"},
+		{"on", "url = \"http://127.0.0.1:8080\"\negress = \"on\"\n", OK, "active (decide.egress = on): requests to decide.url are scanned for secrets and audited"},
 		{"claude_p", "url = \"http://decide.example:8080\"\nbackend = \"claude_p\"\negress = \"on\"\n", Skip, "not active: decide.backend is claude_p, so nothing goes to decide.url"},
 		{"off", "url = \"http://decide.example:8080\"\negress = \"off\"\n", Skip, "not active: decide.egress is off, so requests go to decide.url unchecked"},
 		{"loopback", "url = \"http://127.0.0.1:8080\"\n", Skip, "not active: decide.egress is auto and decide.url is a loopback address"},
@@ -751,6 +756,17 @@ func TestDecideEgressCheck(t *testing.T) {
 				t.Errorf("check = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestSecretScanCheck(t *testing.T) {
+	if got, want := checkSecretScan(egress.SecretScanner), (Check{"secret scan", OK, "built in, the rules load"}); got != want {
+		t.Errorf("check = %+v, want %+v", got, want)
+	}
+
+	broken := func() (egress.ScanFunc, error) { return nil, errors.New("rule 7 is broken") }
+	if got, want := checkSecretScan(broken), (Check{"secret scan", Fail, "rule 7 is broken"}); got != want {
+		t.Errorf("check = %+v, want %+v", got, want)
 	}
 }
 

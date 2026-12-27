@@ -252,14 +252,14 @@ func TestNavigation(t *testing.T) {
 
 func TestSearch(t *testing.T) {
 	m, _ := open(t, "")
-	m = send(t, m, "/", "GITL")
+	m = send(t, m, "/", "MAX_BUD")
 
 	if got := len(m.visible()); got != 2 {
-		t.Fatalf("%d rows match, want egress.gitleaks and explore.bin.gitleaks", got)
+		t.Fatalf("%d rows match, want the budgets of loop and advise", got)
 	}
 
 	m = send(t, m, "down")
-	if r, _ := m.current(); r.name != "explore.bin.gitleaks" {
+	if r, _ := m.current(); r.name != "advise.claude_p.max_budget_usd" {
 		t.Errorf("down in the search: %s", r.name)
 	}
 
@@ -273,7 +273,7 @@ func TestSearch(t *testing.T) {
 		t.Errorf("esc clears the filter: %d rows", len(next.visible()))
 	}
 
-	if r, _ := next.current(); r.name != "explore.bin.gitleaks" {
+	if r, _ := next.current(); r.name != "advise.claude_p.max_budget_usd" {
 		t.Errorf("the cursor left its key: %s", r.name)
 	}
 
@@ -285,7 +285,7 @@ func TestSearch(t *testing.T) {
 	m = send(t, m, "/")
 	m, _ = update(t, m, tea.PasteMsg{Content: "egress"})
 
-	// decide.egress, egress.tracked_only, egress.gitleaks
+	// decide.egress, egress.tracked_only, egress.scan_secrets
 	if got := len(m.visible()); got != 3 {
 		t.Errorf("a pasted filter matches %d rows, want 3", got)
 	}
