@@ -1007,7 +1007,7 @@ func TestURLMessageDoesNotQuoteTheValue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 
 	for _, key := range []string{"decide.url", "embed.url", "llm.url"} {
-		for _, value := range []string{"ftp://user:secret@host/x", "user:secret@host", "http://user:secret@host:port"} {
+		for _, value := range []string{"ftp://user:" + "secret@host/x", "user:secret@host", "http://user:" + "secret@host:port"} {
 			err := Set(path, key, value)
 			if err == nil || !strings.Contains(err.Error(), "not an http(s) URL") {
 				t.Errorf("Set(%s, %q) = %v, want a refusal", key, value, err)

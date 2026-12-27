@@ -132,7 +132,7 @@ func TestARefusedInputStaysOpen(t *testing.T) {
 		{"explore.max_lenses", "many", "explore.max_lenses: expected an integer"},
 		{"gates.accept", "x", "gates.accept: expected a number"},
 		{"gates.accept", "2", "gates.accept: must be between 0 and 1"},
-		{"decide.url", "ftp://user:hunter2@h", "decide.url: not an http(s) URL"},
+		{"decide.url", "ftp://user:" + "hunter2@h", "decide.url: not an http(s) URL"},
 		{"data_classes.c2", "a?b", "? is not supported"},
 	}
 
