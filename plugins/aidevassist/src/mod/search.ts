@@ -20,7 +20,7 @@ const FILE = /\.\w+$/;
  * @param call - The tool and its arguments.
  * @returns True for a search that `explore` answers in one call.
  */
-export const isBroadSearch = ({ tool, command, path, pattern }: ToolCallFields): boolean => {
+export const isBroadSearch = ({ tool, command, path, pattern }: ToolCallFields) => {
   if (tool === "Grep") {
     return path === undefined || (typeof path === "string" && !FILE.test(path));
   }
@@ -38,7 +38,7 @@ export const isBroadSearch = ({ tool, command, path, pattern }: ToolCallFields):
  * @param type - The name of the subagent type, with or without a plugin prefix.
  * @returns True for `Explore` and types named explorer.
  */
-export const isExploreAgent = (type: string): boolean => /\bexplorer?\b/i.test(type);
+export const isExploreAgent = (type: string) => /\bexplorer?\b/i.test(type);
 
 const isBroadCommand = (command: string) => {
   const [text] = command.split("<<", 1);

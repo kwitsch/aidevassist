@@ -1,4 +1,4 @@
-import type { Lens } from "./types.ts";
+import type { Lens } from "./found.ts";
 
 export const LENS_KINDS = new Set(["outline", "symbol", "text"]);
 
@@ -10,10 +10,10 @@ interface Fields {
 
 const isRecord = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
 
-const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
 /** Fills the planner template; `$` in a value has no special meaning. */
-export const fillPrompt = (template: string, values: Record<string, string>): string =>
+export const fillPrompt = (template: string, values: Record<string, string>) =>
   template.replaceAll(/\{\{(?<name>\w+)\}\}/g, (_, name: string) => {
     const value = values[name];
 
@@ -24,7 +24,7 @@ export const fillPrompt = (template: string, values: Record<string, string>): st
     return value;
   });
 
-const toLens = (raw: unknown, id: string): Lens | undefined => {
+const toLens = (raw: unknown, id: string) => {
   if (!isRecord(raw) || !LENS_KINDS.has(text(raw.kind))) {
     return undefined;
   }

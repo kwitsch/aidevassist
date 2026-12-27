@@ -28,6 +28,7 @@ export const register: Register = (on, options) => {
 
   on("session.start", async ($, e, next) => {
     hinted = false;
+
     unavailable = false;
 
     const started = await next(e);
@@ -40,12 +41,15 @@ export const register: Register = (on, options) => {
 
     try {
       const bin = binaryIn(await $.env.get("HOME"));
+
       const { stdout } = await $.process.run([bin, "version", "--json"], { timeoutMs: TIMEOUT_MS });
 
       problem = versionProblem(stdout);
     } catch (error) {
       unavailable = true;
+
       problem = "the binary ~/.local/bin/aidevassist cannot be run";
+
       $.ui.log(`${problem}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
     }
 
@@ -131,6 +135,7 @@ export const register: Register = (on, options) => {
       step = "cli gate could not start or took over 8 s";
 
       const bin = binaryIn(await $.env.get("HOME"));
+
       const asked = await $.process.run([bin, "cli", "gate"], { stdin, timeoutMs: GATE_TIMEOUT_MS });
 
       if (asked.exitCode !== 0) {

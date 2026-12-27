@@ -4,14 +4,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { ARMS, dumpName, dumpOf } from "./arms.ts";
-import type { Candidate, Context, Dump } from "./arms.ts";
+import { ARMS } from "./arms.ts";
+import type { Case, Truth } from "./case.ts";
+import type { Candidate, Context } from "./context.ts";
+import { dumpName, dumpOf } from "./dump.ts";
+import type { Dump } from "./dump.ts";
 import { fromExplore, merge } from "./extract.ts";
+import { NOTHING } from "./found.ts";
+import type { Exploration } from "./found.ts";
 import { compare, guards, summary } from "./report.ts";
+import type { Row } from "./row.ts";
 import { score } from "./score.ts";
 import { readTruth } from "./truth.ts";
-import { NO_USAGE, NOTHING } from "./types.ts";
-import type { Case, Exploration, Found, Row, Truth } from "./types.ts";
+import { NO_USAGE } from "./usage.ts";
 import { checkout, Daemon, gitIn } from "./workspace.ts";
 
 const home = fileURLToPath(new URL("..", import.meta.url));
@@ -24,11 +29,11 @@ const USAGE = `usage:
 arms: ${Object.keys(ARMS).join(", ")}`;
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- files of this package or written by it
-const readJson = <T>(file: string): T => JSON.parse(readFileSync(file, "utf8")) as T;
+const readJson = <T>(file: string) => JSON.parse(readFileSync(file, "utf8")) as T;
 
-export const readCases = (): Array<Case> => readJson<{ cases: Array<Case> }>(path.join(home, "cases.json")).cases;
+export const readCases = () => readJson<{ cases: Array<Case> }>(path.join(home, "cases.json")).cases;
 
-const readCandidate = (file: string): Candidate => {
+const readCandidate = (file: string) => {
   const raw = readJson<Omit<Candidate, "template" | "followUp"> & { prompt: string; followUp?: string }>(file);
 
   const read = (prompt: string) => readFileSync(path.resolve(path.dirname(file), prompt), "utf8");
@@ -36,7 +41,7 @@ const readCandidate = (file: string): Candidate => {
   return { ...raw, template: read(raw.prompt), followUp: raw.followUp === undefined ? undefined : read(raw.followUp), replay: raw.replay === undefined ? undefined : path.resolve(path.dirname(file), raw.replay) };
 };
 
-const measure = async (arm: string, context: Context, dump?: string): Promise<Row> => {
+const measure = async (arm: string, context: Context, dump?: string) => {
   const start = Date.now();
   const explorer = ARMS[arm];
 
@@ -74,7 +79,7 @@ const measure = async (arm: string, context: Context, dump?: string): Promise<Ro
   return row;
 };
 
-const foundIn = ({ answer, answers, report }: Dump): Found => {
+const foundIn = ({ answer, answers, report }: Dump) => {
   if (report !== undefined) {
     return { ...report, text: answer, prose: true };
   }
@@ -87,7 +92,7 @@ const foundIn = ({ answer, answers, report }: Dump): Found => {
 };
 
 /** Scores the dump of one run again, as `run` would have: the way to apply a changed scorer to stored answers. */
-export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>): Row => {
+export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>) => {
   const [, arm = "", caseId = "", run = ""] = /^(?<arm>.+)-(?<id>pr-\d+)-(?<run>\d+)\.json$/.exec(name) ?? [];
   const split = cases.find(({ id }) => id === caseId)?.split;
 
@@ -100,7 +105,7 @@ export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>)
   const { truth, error } = stored;
   const found = foundIn(stored);
 
-  return {
+  const row: Row = {
     arm,
     caseId,
     split,
@@ -111,10 +116,12 @@ export const rescored = (name: string, dump: string, cases: ReadonlyArray<Case>)
     files: found.files.toSorted(),
     ...(error === undefined ? null : { error }),
   };
+
+  return row;
 };
 
 /** The changed source files of the training cases except `task`, most often changed first. */
-export const frequentFiles = (task: Case, truths: ReadonlyMap<Case, Truth>): Array<string> => {
+export const frequentFiles = (task: Case, truths: ReadonlyMap<Case, Truth>) => {
   const counts = new Map<string, number>();
 
   for (const [other, truth] of truths) {
@@ -129,7 +136,7 @@ export const frequentFiles = (task: Case, truths: ReadonlyMap<Case, Truth>): Arr
 };
 
 /** Makes one job of the jobs with the same key, which runs them one after the other. */
-export const inTurn = <T>(items: ReadonlyArray<T>, key: (item: T) => string, job: (item: T) => Promise<void>): Array<() => Promise<void>> => {
+export const inTurn = <T>(items: ReadonlyArray<T>, key: (item: T) => string, job: (item: T) => Promise<void>) => {
   const queues = new Map<string, Array<T>>();
 
   for (const item of items) {
@@ -143,7 +150,7 @@ export const inTurn = <T>(items: ReadonlyArray<T>, key: (item: T) => string, job
   });
 };
 
-const pool = async (jobs: Array<() => Promise<void>>, size: number): Promise<void> => {
+const pool = async (jobs: Array<() => Promise<void>>, size: number) => {
   const queue = jobs.values();
 
   await Promise.all(Array.from({ length: size }, async () => {
@@ -153,7 +160,7 @@ const pool = async (jobs: Array<() => Promise<void>>, size: number): Promise<voi
   }));
 };
 
-const required = (name: string, value: string | undefined): string => {
+const required = (name: string, value: string | undefined) => {
   if (value === undefined) {
     throw new Error(`--${name} is missing\n${USAGE}`);
   }
@@ -176,7 +183,7 @@ interface Flags {
 
 const SPLITS = ["train", "holdout", "all"];
 
-const count = (name: string, value: string): number => {
+const count = (name: string, value: string) => {
   if (!/^[1-9]\d*$/.test(value)) {
     throw new Error(`--${name} needs a whole number of at least 1, got "${value}"\n${USAGE}`);
   }
@@ -185,7 +192,7 @@ const count = (name: string, value: string): number => {
 };
 
 /** The checked flags of a run. A wrong one is a usage error before anything is started or written. */
-export const runPlan = (flags: Pick<Flags, "arm" | "split" | "runs" | "jobs">): { arms: Array<string>; split: string; runs: number; jobs: number } => {
+export const runPlan = (flags: Pick<Flags, "arm" | "split" | "runs" | "jobs">) => {
   const arms = required("arm", flags.arm).split(",");
   const unknown = arms.filter((arm) => !Object.hasOwn(ARMS, arm));
 
@@ -200,7 +207,7 @@ export const runPlan = (flags: Pick<Flags, "arm" | "split" | "runs" | "jobs">): 
   return { arms, split: flags.split, runs: count("runs", flags.runs), jobs: count("jobs", flags.jobs) };
 };
 
-const runArms = async (flags: Flags): Promise<void> => {
+const runArms = async (flags: Flags) => {
   const { arms, split, runs, jobs: size } = runPlan(flags);
   const work = path.resolve(required("work", flags.work));
   const out = path.resolve(required("out", flags.out));
@@ -211,9 +218,9 @@ const runArms = async (flags: Flags): Promise<void> => {
   const candidate = readCandidate(path.resolve(flags.candidate ?? path.join(home, "candidate.json")));
 
   const rows: Array<Row> = [];
-  const writeRows = (): void => writeFileSync(out, `${JSON.stringify(rows, undefined, 1)}\n`);
+  const writeRows = () => writeFileSync(out, `${JSON.stringify(rows, undefined, 1)}\n`);
 
-  const save = (row: Row): void => {
+  const save = (row: Row) => {
     rows.push(row);
 
     writeRows();
@@ -251,7 +258,7 @@ const runArms = async (flags: Flags): Promise<void> => {
   }
 };
 
-const main = async (): Promise<void> => {
+const main = async () => {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -274,7 +281,7 @@ const main = async (): Promise<void> => {
   if (command === "run") {
     await runArms(values);
   } else if (command === "compare" && before !== undefined && after !== undefined) {
-    const pick = (file: string): Array<Row> => readJson<Array<Row>>(file).filter((row) => values.arm === undefined || row.arm === values.arm);
+    const pick = (file: string) => readJson<Array<Row>>(file).filter((row) => values.arm === undefined || row.arm === values.arm);
     const { difference, low, high, verdict } = compare(pick(before), pick(after), values.min === undefined ? undefined : Number(values.min));
 
     console.log(`${verdict}: ${difference >= 0 ? "+" : ""}${difference.toFixed(3)} total (90 % interval ${low.toFixed(3)} to ${high.toFixed(3)}); ${guards(pick(before), pick(after))}`);

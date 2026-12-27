@@ -9,13 +9,15 @@ const NO_VERSION = "the binary does not report a version";
  * @param stdout - What the binary printed.
  * @returns What is wrong, or undefined when the version is new enough or a development build.
  */
-export const versionProblem = (stdout: string): string | undefined => {
+export const versionProblem = (stdout: string) => {
   const version = readVersion(stdout);
+
   if (version === "dev") {
     return undefined;
   }
 
   const have = parts(version);
+
   if (have === undefined) {
     return NO_VERSION;
   }
@@ -23,7 +25,7 @@ export const versionProblem = (stdout: string): string | undefined => {
   return isOlder(have, parts(MIN_VERSION) ?? []) ? `the binary is ${version}, the plugin needs ${MIN_VERSION} or newer` : undefined;
 };
 
-const readVersion = (stdout: string): string => {
+const readVersion = (stdout: string) => {
   let answer: unknown;
 
   try {

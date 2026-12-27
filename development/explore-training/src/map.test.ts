@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, expect, test } from "vitest";
 
-import { outlineOf, planned } from "./arms.ts";
+import type { Lens } from "./found.ts";
 import { describe as describeFiles, summaryOf } from "./map.ts";
-import type { Lens } from "./types.ts";
+import { outlineOf, planned } from "./planned.ts";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "explore-map-"));
 

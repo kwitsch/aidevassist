@@ -9,6 +9,10 @@ const debt = {
   "landmines/no-github-scripts": "off",
 } as const;
 
+const onlyForTurboMonorepos = {
+  "landmines/declared-test-inputs": "off",
+} as const;
+
 const relaxedInTests = {
   "landmines/no-explicit-return-types": "off",
   "typescript/no-unsafe-member-access": "off",
@@ -34,6 +38,7 @@ export default defineConfig({
   ],
   rules: {
     ...debt,
+    ...onlyForTurboMonorepos,
     "vitest/expect-expect": ["error", { assertFunctionNames: ["expect", "expect*", "assert", "assert.*"] }],
     "no-case-declarations": "error",
     "no-empty": ["error", { allowEmptyCatch: true }],
@@ -69,10 +74,6 @@ export default defineConfig({
     "typescript/no-misused-spread": "off",
   },
   overrides: [
-    {
-      files: ["plugins/*/vitest.config.ts", "development/scripts/test/ships.test.ts"],
-      rules: { "landmines/declared-test-inputs": "off" },
-    },
     {
       files: ["development/scripts/test/ships.test.ts", "development/scripts/test/pins.test.ts"],
       rules: { "landmines/no-cold-start-in-test": "off" },
