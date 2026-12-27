@@ -43,12 +43,14 @@ func newSecretScanner() (ScanFunc, error) {
 	return stopAfterPanic(libraryScan(s)), nil
 }
 
-// secretRules are the rules of the scanner. No file is read.
+// secretRules are the default rules of the library and the own ones. No file is read.
 func secretRules() (*config.Config, error) {
 	cfg, err := config.Default()
 	if err != nil {
 		return nil, fmt.Errorf("load the secret rules: %w", err)
 	}
+
+	cfg.Rules = append(cfg.Rules, ownRules()...)
 
 	return cfg, nil
 }
