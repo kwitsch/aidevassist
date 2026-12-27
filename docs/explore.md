@@ -28,9 +28,12 @@ Nothing. The MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) is in `go.mod
 
 ### B. Not implemented yet
 
-| Milestone        | Open work                                         | Spec section |
-| ---------------- | ------------------------------------------------- | ------------ |
-| no milestone yet | the rg, scope, anchor and repository-state caches | §7.7         |
+| Milestone        | Open work                                                                               | Spec section |
+| ---------------- | --------------------------------------------------------------------------------------- | ------------ |
+| no milestone yet | the rg, scope, anchor and repository-state caches                                       | §7.7         |
+| step 2           | text search without `rg` ([text-search](specs/text-search.md))                          | §8.3         |
+| step 3           | shell files without `bash-language-server` ([shell-index](specs/shell-index.md))        | §8.2         |
+| steps 4a, 4b     | call graph over the language servers instead of CBM ([call-graph](specs/call-graph.md)) | §8.1         |
 
 ### C. Questions to verify
 

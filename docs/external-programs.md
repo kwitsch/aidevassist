@@ -1,0 +1,87 @@
+# External programs: what the daemon can do itself
+
+As of: 2026-12-27 · Status: planned, nothing implemented · Looked at: every program the binary starts, on `main` at `c9a9fd9`
+
+The binary starts `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
+
+## Result
+
+| Step | Program                | Replacement                                                       | Spec                                |
+| ---- | ---------------------- | ----------------------------------------------------------------- | ----------------------------------- |
+| 1    | `gitleaks`             | the Go library Betterleaks v2                                     | [secret-scan](specs/secret-scan.md) |
+| 2    | `rg`                   | an own package that searches the files git lists                  | [text-search](specs/text-search.md) |
+| 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3`                 | [shell-index](specs/shell-index.md) |
+| 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM | [call-graph](specs/call-graph.md)   |
+| 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed   | [call-graph](specs/call-graph.md)   |
+| 5    | `mv`                   | a move across file systems in Go                                  | [below](#step-5-mv)                 |
+
+Every step is one pull request, with its tests first and a live test before the pull request is opened. Step 4a needs step 3, and step 4b needs 4a and its acceptance numbers. Steps 1, 2, 3 and 5 are independent of each other.
+
+## Rules for every step
+
+- **One change removes the old way.** Below 1.0.0 there is no migration path: the pull request that brings the replacement removes the old adapter, its keys and its fixtures. Step 4 is split only because its result has to be measured first.
+- **Removed keys.** The daemon refuses a configuration with an unknown key. `install.sh` already finds such keys and removes them after asking, or with `--yes`; no key gets an alias. The step checks this on an installation of the previous release.
+- **Installer.** A tool that is no longer needed leaves `TOOLS`, `CONFIG_TOOL_KEYS`, `CONFIG_PATH_KEYS` and the pins. A copy that an earlier version installed stays in `installed-tools.tsv`, and `--uninstall --purge` must still remove it.
+- **Everything that names the tool goes with it:** the check in `doctor`, `pin-update.sh`, `pin-pr.sh`, `pin-update.yml`, `pins.yml`, the installation in `pr.yml` and `install-e2e.sh`, their tests, and the documentation.
+- **Plugin.** A change to a build input of `plugins/aidevassist` needs a version bump there.
+
+## What stays external
+
+| Program              | Reason                                                                                                                                                                  |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `git`                | `flow merge` and `flow verify` depend on merges, linked worktrees, hooks and filters exactly as git runs them. A partial library would add a second behavior next to it |
+| `gopls` through `go` | its packages are `internal`, and it needs the Go toolchain anyway                                                                                                       |
+| TypeScript 7         | its language server lives in `internal` packages; only unofficial forks export them. `npx` finds the package, so `node` stays, which the plugin needs too               |
+| `claude`             | the backend itself                                                                                                                                                      |
+| `gh`, `glab`         | they hold the user's sign-in for `flow ci`                                                                                                                              |
+| `bash`               | `flow verify` runs the commands of a plan                                                                                                                               |
+
+## Go or Rust
+
+The daemon stays in Go. A move to Rust was considered because `rg` is written in it and its parts are libraries.
+
+- **Search:** a plain Go search took 236 ms over 151 MB of Go sources, `rg --sort path` 239 ms. On this repository it was faster, because no process starts.
+- **Secrets:** gitleaks and Betterleaks are Go libraries. Kingfisher, the closest Rust library, has its own rules.
+- **Graph:** CBM is a program written in C and documents no library interface for either language.
+- **git** would stay external in Rust as well.
+- **Cost:** about 31,000 lines of Go and 43,000 lines of tests.
+
+This is desk research on the Rust side; no Rust prototype was built. Look at it again when step 4 misses its acceptance numbers and only a Rust library would close the gap.
+
+## Measurements
+
+Taken on 2026-12-27 on a development machine with four cores, with throwaway programs that are not in the repository. They justify the plan; each step measures again.
+
+| What                                        | Today                                    | Replacement                                                   |
+| ------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
+| secret scan of 22 KB                        | 0.9 to 1.2 s (a `gitleaks` process)      | 2 to 13 ms (Betterleaks), 21 to 37 ms (gitleaks as a library) |
+| secret scan of 1 MB                         | 1.3 s                                    | 0.6 to 0.7 s                                                  |
+| start of the scanner                        | part of every scan                       | about 0.1 to 0.2 s, once                                      |
+| size of a static program with the scanner   | –                                        | 11.9 MB, an empty program has 1.6 MB; the daemon has 13.9 MB  |
+| text search in this repository              | 23 to 30 ms                              | 11 to 24 ms                                                   |
+| parsing `install/install.sh` (83 functions) | not measured                             | 5 to 7 ms                                                     |
+| direct callers of 10 Go functions           | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
+| direct callers of `cbm.Service.Trace`       | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
+
+A graph built only from names, with tree-sitter, is ruled out: for `open`, `write` and `post` it found every real caller (1 to 4) and 47 or 48 wrong ones each.
+
+## Step 5: `mv`
+
+`moveAcross` in `internal/flow/tree.go` runs `mv` when a rename fails with `EXDEV`. It becomes Go code in the same package.
+
+- It moves regular files, directories and symbolic links. A link is recreated, never followed.
+- Mode and modification time are kept. Anything else (a socket, a device, a named pipe) is an error, and the source stays.
+- It copies to a temporary name next to the target, syncs, renames, and removes the source last. A move that ends early leaves the source complete and no partial target.
+- The three tests of `moveAcross` stay as they are, except for the one that expects the message of `mv`. New tests cover a tree with links, an executable file, a cancelled context and a file that cannot be read.
+- Live test: `aidevassist flow verify` in a repository on another file system than its git directory, with a command that leaves a stray directory with a link in it.
+
+## Decisions to confirm
+
+The owner has seen both and not confirmed them; the specs are written for the proposal.
+
+1. **Languages without a language server lose the graph.** CBM parses many languages. After step 4b, callers and impact in Python, Rust or Java come from the text search with status `partial`. Proposed: accept it. A further language is added through its language server, not through a second graph. The alternative keeps CBM as an optional backend.
+2. **The new secret rules are stricter.** Betterleaks also reports passwords in URLs. Proposed: keep the rule on. The alternative is gitleaks v8 as a library: the same rules as today, slower, and by its own README limited to security patches from now on.
+
+## Sources
+
+[Betterleaks](https://github.com/betterleaks/betterleaks) (MIT) · [gitleaks](https://github.com/gitleaks/gitleaks) · [mvdan.cc/sh](https://github.com/mvdan/sh) · [gotreesitter](https://github.com/odvcencio/gotreesitter) · [Kingfisher](https://github.com/mongodb/kingfisher) · [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) · [typescript-go](https://github.com/microsoft/typescript-go)
