@@ -258,22 +258,6 @@ func TestGateScanSecretsScansALargeInputInWindows(t *testing.T) {
 	})
 }
 
-// fakeKey is an armored private key block of n bytes without key material, on request with the blank
-// line of a PGP block or an encrypted PEM block. Its ends are assembled at run time so that no
-// scanner flags this source file.
-func fakeKey(n int, blank bool) string {
-	const line = "no key material, a filler line of the armored block for tests 0123\n"
-
-	head, foot := "-----BEGIN PGP PRIVATE"+" KEY BLOCK-----\n", "-----END PGP PRIVATE"+" KEY BLOCK-----\n"
-	if blank {
-		head += "Version: none\n\n"
-	}
-
-	fill := n - len(head) - len(foot)
-
-	return head + strings.Repeat(line, fill/len(line)+1)[:fill-1] + "\n" + foot
-}
-
 // gitleaks reports a private key only when its header and its footer lie in one input, and two
 // windows share windowOverlap bytes only: a longer block across a window end must not pass.
 func TestGateScanSecretsBlocksAKeyThatNoWindowHoldsWhole(t *testing.T) {

@@ -18,10 +18,6 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-// liveToken has the shape of a GitHub token. It is assembled at run time so that no scanner flags
-// this source file.
-var liveToken = "gh" + "p_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
-
 // liveGitleaks returns the gitleaks binary named by AIDEVASSIST_LIVE_GITLEAKS and skips the test
 // without one.
 func liveGitleaks(t *testing.T) string {
@@ -87,30 +83,6 @@ func TestLiveGitleaksMarkerCase(t *testing.T) {
 	if b == nil || b.Reason != "gitleaks found a secret in the payload" {
 		t.Fatalf("upper-case marker: %+v; want a finding (gitleaks matches the marker case-insensitively: make checkMarker case-insensitive)", b)
 	}
-}
-
-// liveText is n bytes of plain lines without a blank line that hold token at offset at. A neutral
-// "see " goes in front of the token, except at offset 0. An empty token gives a clean text.
-func liveText(n, at int, token string) string {
-	const line = "plain words that no rule of a scanner knows\n"
-
-	fill := func(n int) string { return strings.Repeat(line, n/len(line)+1)[:n] }
-
-	if token == "" {
-		return fill(n)
-	}
-
-	head := ""
-	if at > 0 {
-		head = fill(at-len("see ")) + "see "
-	}
-
-	rest := n - at - len(token)
-	if rest == 0 {
-		return head + token
-	}
-
-	return head + token + "\n" + fill(rest-1)
 }
 
 func liveInput(t *testing.T, jobs []*scanJob) string {
