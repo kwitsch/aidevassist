@@ -1,5 +1,5 @@
 /** The oldest binary whose tools this plugin works with. Raise it when the plugin starts to use something newer. */
-export const MIN_VERSION = "0.3.0";
+export const MIN_VERSION = "0.4.0";
 
 const NO_VERSION = "the binary does not report a version";
 

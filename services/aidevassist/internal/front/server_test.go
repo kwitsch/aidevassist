@@ -39,6 +39,25 @@ type fakeDaemon struct {
 	triage    *api.TriageOutput
 	loop      *api.LoopOutput
 	advise    *api.AdviseOutput
+
+	// rejected holds the reports of refused calls; rejectErr answers them, rejectHang waits for their context.
+	rejected   []api.RejectedCall
+	rejectErr  error
+	rejectHang bool
+}
+
+func (f *fakeDaemon) Rejected(ctx context.Context, req api.RejectedCall) error {
+	f.mu.Lock()
+	f.rejected = append(f.rejected, req)
+	f.mu.Unlock()
+
+	if f.rejectHang {
+		<-ctx.Done()
+
+		return ctx.Err()
+	}
+
+	return f.rejectErr
 }
 
 func (f *fakeDaemon) Explore(ctx context.Context, req api.ExploreRequest) (*api.ExploreOutput, error) {
@@ -158,6 +177,9 @@ type sessionOptions struct {
 	roots   []string
 	// receive wraps the handler of the client for requests of the server; nil leaves it as it is.
 	receive mcp.Middleware
+	report  bool
+	// wait receives the wait function of the server.
+	wait *func()
 }
 
 // openSession serves d to a client on an in-memory transport and returns the client side.
@@ -167,7 +189,10 @@ func openSession(t *testing.T, d Daemon, o sessionOptions) *mcp.ClientSession {
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	server := NewServer(d, o.scope, o.advise, o.catalog)
+	server, wait := NewServer(d, o.scope, o.advise, o.catalog, o.report)
+	if o.wait != nil {
+		*o.wait = wait
+	}
 
 	go func() { _ = server.Run(ctx, serverTransport) }()
 

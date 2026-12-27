@@ -36,6 +36,7 @@ type Daemon interface {
 	Draft(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	RunTask(ctx context.Context, req api.DelegateRequest[api.LoopInput]) (*api.LoopOutput, error)
 	Advise(ctx context.Context, req api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)
+	Rejected(ctx context.Context, req api.RejectedCall) error
 }
 
 // NewServer returns the MCP server of one session with the tools explore, gate, rank, judge, size,
@@ -43,13 +44,15 @@ type Daemon interface {
 // explore and triage extend it by the client's roots. The server holds no domain logic. With advise
 // the server also offers the tool advise and says in its instructions when to use it. catalog holds,
 // per tool name, a text that is appended to the description of gate, rank and judge; nil adds nothing.
-func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string) *mcp.Server {
+// With report the server tells the daemon about calls it refused itself; wait returns when those
+// reports are done, at the latest after a second.
+func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string, report bool) (server *mcp.Server, wait func()) {
 	opts := &mcp.ServerOptions{}
 	if advise {
 		opts.Instructions = adviseInstructions
 	}
 
-	server := mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, opts)
+	server = mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, opts)
 
 	t := &session{scope: scope}
 
@@ -83,7 +86,14 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 		addAdvise(server, t.fixed, d.Advise)
 	}
 
-	return server
+	if !report {
+		return server, func() {}
+	}
+
+	r := &reporter{send: d.Rejected, scope: scope}
+	server.AddReceivingMiddleware(r.middleware)
+
+	return server, r.wait
 }
 
 // session holds the scope of one session and the roots its client reported.

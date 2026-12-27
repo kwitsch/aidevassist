@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
@@ -176,22 +176,9 @@ func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {
 func newFixture(t *testing.T, claudeBody, daemonBackend string) *fixture {
 	t.Helper()
 
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	git := func(args ...string) {
-		cmd := exec.Command("git", append([]string{"-C", home, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-
-	git("init", "-q")
+	home := gittest.Repo(t)
 	writeTestFile(t, filepath.Join(home, "a.go"), "package a\n", 0o600)
-	git("add", "a.go")
-	git("commit", "-q", "-m", "init")
+	gittest.CommitAll(t, home, "init")
 
 	f := &fixture{home: home, claudeDir: t.TempDir(), gitleaksDir: t.TempDir(), audit: filepath.Join(t.TempDir(), "egress.jsonl"), judge: &fakeDecider{p: 0.9}}
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // put writes and stages name in repo.
@@ -26,7 +27,7 @@ func put(t *testing.T, repo, name, content string) {
 	}
 
 	writeFile(t, path, content)
-	git(t, repo, "add", "-f", name)
+	gittest.Run(t, repo, "add", "-f", name)
 }
 
 func textLensOf(id, query string) api.Lens { return api.Lens{ID: id, Kind: api.KindText, Query: query} }
@@ -155,7 +156,7 @@ func TestAdviseRefusesSecretFilesAndHidesTheirDiff(t *testing.T) {
 	in, repo, log := adviseDaemon(t, "[advise]\nmode = \"brief\"\n")
 	put(t, repo, "keys/a.pem", "old\n")
 	put(t, repo, "open.txt", "old\n")
-	git(t, repo, "commit", "-q", "-m", "keys")
+	gittest.Run(t, repo, "commit", "-q", "-m", "keys")
 	writeFile(t, filepath.Join(repo, "keys", "a.pem"), "lantern\n")
 	writeFile(t, filepath.Join(repo, "open.txt"), "visible\n")
 

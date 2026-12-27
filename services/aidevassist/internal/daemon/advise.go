@@ -16,6 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
 
@@ -149,6 +150,8 @@ func (d *Daemon) advise(ctx context.Context, state *loadedConfig, eff *api.Effec
 	}
 
 	if res.Full != "" {
+		record.Step(ctx, "answer", answerStep{Text: res.Full})
+
 		path, err := writeOut(eff.CommonDir, "advise", adviceFile(in, res))
 		if err != nil {
 			log.Printf("advise: out file: %v", err)
@@ -175,6 +178,9 @@ func (d *Daemon) advise(ctx context.Context, state *loadedConfig, eff *api.Effec
 		Model: res.Out.Model, CallerModel: in.CallerModel, Subagent: in.AgentID != "", QuestionBytes: len(in.Question) + len(in.Context),
 		AdviceBytes: len(res.Full), CostUSD: res.CostUSD, Ms: res.Out.Ms,
 	}
+
+	record.Step(ctx, "journal", entry)
+
 	if err := d.adviseLog.Write(entry); err != nil {
 		log.Printf("advise: journal: %v", err)
 	}

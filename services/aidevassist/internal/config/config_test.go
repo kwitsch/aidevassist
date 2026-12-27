@@ -1038,3 +1038,98 @@ func TestLocalPlanModeIsExternal(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckValue(t *testing.T) {
+	k, ok := Lookup("explore.max_lenses")
+	if !ok {
+		t.Fatal("no key")
+	}
+
+	if v, err := CheckValue(k, "7"); err != nil || v != int64(7) {
+		t.Errorf("7 = %v, %v", v, err)
+	}
+
+	for value, want := range map[string]string{
+		"99":   "explore.max_lenses: 99 is outside 1..12",
+		"many": "explore.max_lenses: expected an integer",
+	} {
+		v, err := CheckValue(k, value)
+		if v != nil || err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s = %v, %v, want %q", value, v, err, want)
+		}
+	}
+}
+
+const docsDirMessage = "build.docs_dir: must be empty or a directory relative to the repository root: " +
+	"at most 128 characters A-Z a-z 0-9 . _ - and /, no element that is ., .. or .git or starts with -"
+
+func TestDocsDirKey(t *testing.T) {
+	k, ok := Lookup("build.docs_dir")
+	if !ok || k.Class != Policy || k.Kind != KindString || k.Default != "" || len(k.External) != 0 {
+		t.Fatalf("build.docs_dir = %+v, %v", k, ok)
+	}
+
+	if all := names(Keys()); !strings.Contains(all, "project.require_trust,build.docs_dir,") {
+		t.Errorf("build.docs_dir does not follow project.require_trust: %s", all)
+	}
+}
+
+func TestDocsDirValues(t *testing.T) {
+	for _, value := range []string{"", "docs", "docs/build", ".ai/runs", "a_b/c-d.e", strings.Repeat("a", 128)} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := Set(path, "build.docs_dir", value); err != nil {
+			t.Errorf("Set %q: %v", value, err)
+
+			continue
+		}
+
+		if cfg, err := Load(path); err != nil || cfg.String("build.docs_dir") != value {
+			t.Errorf("%q does not round-trip: %v", value, err)
+		}
+	}
+
+	refused := []string{
+		"/docs", "..", "../x", "a/../b", ".", "./a", "a/", "a//b", ".git", ".git/x", "a/.GIT/b", "~/x", "-a", "a/-b",
+		"a b", "a\\b", "$(x)", "a\nb", "a\n", "ä", strings.Repeat("a", 129),
+	}
+
+	for _, value := range refused {
+		path := filepath.Join(t.TempDir(), "config.toml")
+
+		if err := Set(path, "build.docs_dir", value); err == nil || err.Error() != docsDirMessage {
+			t.Errorf("Set %q: %v, want %q", value, err, docsDirMessage)
+		}
+
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("the refused value %q created the file", value)
+		}
+	}
+}
+
+func TestDebugKeys(t *testing.T) {
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Bool("debug.collect") || cfg.Int("debug.max_mb") != 100 || cfg.Int("debug.keep_days") != 30 {
+		t.Errorf("defaults = %v, %d, %d", cfg.Bool("debug.collect"), cfg.Int("debug.max_mb"), cfg.Int("debug.keep_days"))
+	}
+
+	for name, high := range map[string]int64{"debug.max_mb": 10000, "debug.keep_days": 365} {
+		k, _ := Lookup(name)
+		if k.Class != Strict || k.Kind != KindInt || k.Min != 1 || k.Max != high {
+			t.Errorf("%s = %+v, want strict int with bounds 1..%d", name, k, high)
+		}
+
+		for value, ok := range map[int64]bool{0: false, 1: true, high: true, high + 1: false} {
+			if err := InRange(k, value); (err == nil) != ok {
+				t.Errorf("%s = %d: %v", name, value, err)
+			}
+		}
+	}
+
+	if k, _ := Lookup("debug.collect"); k.Class != Strict || k.Kind != KindBool {
+		t.Errorf("debug.collect = %+v", k)
+	}
+}

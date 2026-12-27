@@ -366,3 +366,31 @@ func TestRunTaskSendsScopeInputAndProtocol(t *testing.T) {
 		t.Errorf("protocol headers = %q, want %q", got.protocols, want)
 	}
 }
+
+func TestRejectedNeedsNoAnswerBody(t *testing.T) {
+	var path string
+
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		path = r.Method + " " + r.URL.Path
+
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	if err := c.Rejected(context.Background(), api.RejectedCall{Tool: "gate", Error: "e"}); err != nil || path != "POST /v1/debug/rejected" {
+		t.Errorf("Rejected = %v on %s", err, path)
+	}
+}
+
+func TestRejectedReturnsTheDaemonsError(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"bad_request","message":"m"}}`))
+	})
+
+	err := c.Rejected(context.Background(), api.RejectedCall{})
+
+	var rpcErr *Error
+	if !errors.As(err, &rpcErr) || rpcErr.Status != http.StatusBadRequest || rpcErr.Code != api.CodeBadRequest {
+		t.Errorf("err = %#v, want bad_request with status 400", err)
+	}
+}

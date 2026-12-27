@@ -9,9 +9,11 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
 
 // Judge scores how relevant each item is for a task and query, in [0,1], in the order given. The
@@ -74,6 +76,36 @@ func item(ev api.Evidence) string {
 	return s
 }
 
+// filterStep is what a debug record holds of one filter.
+type filterStep struct {
+	Query  string    `json:"query"`
+	Items  []string  `json:"items"`
+	Scores []float64 `json:"scores,omitempty"`
+	Reject float64   `json:"reject"`
+	// Dropped are indices into Items.
+	Dropped []int  `json:"dropped"`
+	Error   string `json:"error,omitempty"`
+	Ms      int64  `json:"ms"`
+}
+
+// recordFilter captures one filter of the call in ctx. A failed judge drops nothing; the scores are
+// recorded as they came.
+func recordFilter(ctx context.Context, query string, items []string, scores []float64, reject float64, err error, took time.Duration) {
+	step := filterStep{Query: query, Items: items, Scores: scores, Reject: reject, Dropped: []int{}, Ms: took.Milliseconds()}
+
+	if err != nil {
+		step.Error = err.Error()
+	} else {
+		for i, s := range scores {
+			if s <= reject {
+				step.Dropped = append(step.Dropped, i)
+			}
+		}
+	}
+
+	record.Step(ctx, "filter", step)
+}
+
 // filter drops the hits the judge finds irrelevant and gives the others their score. Hits in C2 files
 // are not sent to a remote judge: they stay in their place without a score.
 func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) api.LensResult {
@@ -98,15 +130,19 @@ func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		return res
 	}
 
+	start := time.Now()
 	scores, hits, err := e.Judge.Score(ctx, p.Task, l.Query, items)
+	took := time.Since(start)
 	st.VerdictHits += hits
 	st.VerdictMisses += len(items) - hits
 
-	if err != nil || len(scores) != len(items) {
-		if err == nil {
-			err = fmt.Errorf("decision model answered %d scores for %d items", len(scores), len(items))
-		}
+	if err == nil && len(scores) != len(items) {
+		err = fmt.Errorf("decision model answered %d scores for %d items", len(scores), len(items))
+	}
 
+	recordFilter(ctx, l.Query, items, scores, p.Reject, err, took)
+
+	if err != nil {
 		res.Gaps = append(res.Gaps, clip("not filtered: "+reason(err, p.Timeout)))
 
 		return res

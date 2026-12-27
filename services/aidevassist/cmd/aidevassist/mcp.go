@@ -42,9 +42,10 @@ func runMCP(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// adviseOn asks the daemon whether the tool advise is switched on. A tool that only refuses would
-// waste context, so it is left out when it is off or the daemon does not answer in time.
-func adviseOn(ctx context.Context, c *rpc.Client, stderr io.Writer) bool {
+// switches asks the daemon once whether the tool advise is switched on and whether it wants reports
+// of refused calls (debug.collect). A tool that only refuses would waste context, so advise is left
+// out when it is off or the daemon does not answer in time; then nothing is reported either.
+func switches(ctx context.Context, c *rpc.Client, stderr io.Writer) (advise, report bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
@@ -52,17 +53,18 @@ func adviseOn(ctx context.Context, c *rpc.Client, stderr io.Writer) bool {
 	if err != nil {
 		fmt.Fprintf(stderr, "aidevassist mcp: the tool advise is not offered: %v\n", err)
 
-		return false
+		return false, false
 	}
 
 	mode, ok := cfg.Entry("advise.mode")
+	collect, _ := cfg.Entry("debug.collect")
 
-	return ok && mode.Value != "off"
+	return ok && mode.Value != "off", collect.Value == true
 }
 
 // serveMCP runs the session's MCP server on t until the client goes away or ctx ends. The daemon
-// is contacted per call, and once at the start for the switch of advise, so a session starts even
-// when the daemon is down.
+// is contacted per call, and once at the start for the switches of advise and debug.collect, so a
+// session starts even when the daemon is down.
 func serveMCP(ctx context.Context, socket string, t mcp.Transport, stderr io.Writer) error {
 	scope, err := cliScope("")
 	if err != nil {
@@ -77,7 +79,14 @@ func serveMCP(ctx context.Context, socket string, t mcp.Transport, stderr io.Wri
 	}
 	defer c.Close()
 
-	err = front.NewServer(c, scope, adviseOn(ctx, c, stderr), gates.Notes()).Run(ctx, t)
+	advise, report := switches(ctx, c, stderr)
+	server, wait := front.NewServer(c, scope, advise, gates.Notes(), report)
+
+	err = server.Run(ctx, t)
+
+	// Before the client is closed.
+	wait()
+
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

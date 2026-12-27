@@ -61,7 +61,7 @@ The secret scan is gitleaks with its default rules, and it has gaps: an invented
 1. The plugin's `PreToolUse` hook runs `aidevassist hook advise`. It drops the reference fields the model wrote, sets the real ones (`session_id`, `transcript_path`, `agent_id`, `caller_model`, `tool_use_id`) and allows the call. It never blocks: on any problem it prints nothing.
 2. The MCP server forwards the call with the session's scope to `POST /v1/delegate/advise`.
 3. `internal/advise` applies the rules and starts the reviewer. The child loads no settings, plugins, hooks or MCP servers.
-4. The daemon writes the out file below `.git/aidevassist/out/` and one line to `~/.local/state/aidevassist/advise.jsonl`: session, stage, status, verdict, level, model, the caller's model, time and the cost of the reviewer, but no question, advice or file name.
+4. The daemon writes the out file below `.git/aidevassist/out/` and one line to `~/.local/state/aidevassist/advise.jsonl`: session, stage, status, verdict, level, model, the caller's model, time and the cost of the reviewer, but no question, advice or file name (unless `debug.collect` is on, see [Session data](daemon.md#session-data)).
 
 `aidevassist doctor` shows the setup without asking a model.
 

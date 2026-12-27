@@ -134,6 +134,11 @@ func (c *Client) Advise(ctx context.Context, req api.DelegateRequest[api.AdviseI
 	return call[api.AdviseOutput](ctx, c, http.MethodPost, "/v1/delegate/advise", req)
 }
 
+// Rejected reports a call the wrapper refused: POST /v1/debug/rejected. The answer has no body.
+func (c *Client) Rejected(ctx context.Context, req api.RejectedCall) error {
+	return c.do(ctx, http.MethodPost, "/v1/debug/rejected", req, nil)
+}
+
 // Config returns the configuration of the daemon, without a project.
 func (c *Client) Config(ctx context.Context) (*api.EffectiveConfig, error) {
 	return call[api.EffectiveConfig](ctx, c, http.MethodGet, "/v1/config", nil)
@@ -146,6 +151,7 @@ func call[O any](ctx context.Context, c *Client, method, path string, in any) (*
 	return &out, c.do(ctx, method, path, in, &out)
 }
 
+// do sends in, if any, and decodes the answer into out; a nil out expects no body.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 
@@ -198,6 +204,10 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		}
 
 		return &Error{Status: resp.StatusCode, Code: failed.Error.Code, Message: failed.Error.Message}
+	}
+
+	if out == nil {
+		return nil
 	}
 
 	if err := json.Unmarshal(data, out); err != nil {

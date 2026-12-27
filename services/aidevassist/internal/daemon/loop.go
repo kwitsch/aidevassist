@@ -21,6 +21,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
 
 const (
@@ -140,6 +141,8 @@ func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req 
 	}
 
 	if out.Text != "" {
+		record.Step(ctx, "answer", answerStep{Text: out.Text})
+
 		path, werr := writeOut(eff.CommonDir, tool, out.Text)
 		if werr != nil {
 			// The text is never logged; the caller keeps it inline.
@@ -152,6 +155,11 @@ func (d *Daemon) runLoop(ctx context.Context, tool string, scope api.Scope, req 
 	d.noteTrust(ctx, scope, eff, &out.Note)
 
 	return out, nil
+}
+
+// answerStep is what a debug record holds of an answer whose text goes to an out file.
+type answerStep struct {
+	Text string `json:"text"`
 }
 
 // writeOut writes text to <commonDir>/aidevassist/out/<tool>-<UTC time>-<8 hex>.md through an

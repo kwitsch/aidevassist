@@ -5,40 +5,21 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
-
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-
-	return strings.TrimSpace(string(out))
-}
 
 // repoWithCommit returns the resolved path of a new repository with one commit.
 func repoWithCommit(t *testing.T) string {
 	t.Helper()
 
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	git(t, dir, "init", "-q")
+	dir := gittest.Repo(t)
 	writeFile(t, filepath.Join(dir, "a.ts"), "export const a = 1;\n")
-	git(t, dir, "add", ".")
-	git(t, dir, "commit", "-q", "-m", "init")
+	gittest.CommitAll(t, dir, "init")
 
 	return dir
 }
@@ -101,7 +82,7 @@ func TestExploreDefaultsToTheSessionRepository(t *testing.T) {
 		t.Fatalf("status = %d, want 200", code)
 	}
 
-	if out.Root != repo || out.Head != git(t, repo, "rev-parse", "HEAD") || out.Index.Fresh {
+	if out.Root != repo || out.Head != gittest.Run(t, repo, "rev-parse", "HEAD") || out.Index.Fresh {
 		t.Errorf("output = %+v, want root %s with its HEAD and no fresh index", out, repo)
 	}
 
@@ -121,8 +102,7 @@ func TestExploreDefaultsToTheSessionRepository(t *testing.T) {
 
 func TestExploreWithoutCommits(t *testing.T) {
 	in := start(t, "")
-	repo := t.TempDir()
-	git(t, repo, "init", "-q")
+	repo := gittest.Repo(t)
 
 	var out api.ExploreOutput
 	if code := in.post(t, "/v1/explore", request(repo, ""), &out); code != http.StatusOK || out.Head != "" {
@@ -136,7 +116,7 @@ func TestExploreScope(t *testing.T) {
 	foreign := repoWithCommit(t)
 
 	worktree := filepath.Join(filepath.Dir(repo), filepath.Base(repo)+"-wt")
-	git(t, repo, "worktree", "add", "-q", worktree)
+	gittest.Run(t, repo, "worktree", "add", "-q", worktree)
 	t.Cleanup(func() { _ = os.RemoveAll(worktree) })
 
 	nested := filepath.Join(repo, "nested")

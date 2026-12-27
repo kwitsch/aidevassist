@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -30,10 +31,10 @@ type checkSetup struct {
 func newCheckSetup(t *testing.T, gitleaksBody string) *checkSetup {
 	t.Helper()
 
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, "a.go", "package a\n")
 	put(t, home, "b.txt", "hello\n")
-	commitAll(t, home)
+	gittest.CommitAll(t, home, "c")
 
 	bin, dir := fakeGitleaks(t, gitleaksBody)
 	audit := filepath.Join(t.TempDir(), "state", "egress.jsonl")
@@ -197,7 +198,7 @@ func TestGateCheckBlocksAtOrigin(t *testing.T) {
 	put(t, s.home, "dir/x.go", "package dir\n")
 	mustSymlink(t, filepath.Join(outside, "outside.txt"), filepath.Join(s.home, "out.link"))
 	mustSymlink(t, "secret.txt", filepath.Join(s.home, "in.link"))
-	commitAll(t, s.home)
+	gittest.CommitAll(t, s.home, "c")
 	put(t, s.home, "secret.txt", "inside only\n")
 	put(t, s.home, "notes.txt", "untracked\n")
 
@@ -255,7 +256,7 @@ func TestGateCheckBlocksAnOversizedPayload(t *testing.T) {
 	blockedBy(t, cleared, err, "payload", reasonTooLarge)
 
 	put(t, s.home, "big.txt", strings.Repeat("y", maxPayload-5))
-	commitAll(t, s.home)
+	gittest.CommitAll(t, s.home, "c")
 
 	cleared, err = s.check(t, "ten bytes!", "big.txt")
 	blockedBy(t, cleared, err, "payload", reasonTooLarge)
@@ -273,7 +274,7 @@ func TestGateCheckBlocksAnOversizedPayload(t *testing.T) {
 func TestGateCheckBlocksSecretsWithoutLeakingThem(t *testing.T) {
 	s := newCheckSetup(t, "exit 0")
 	put(t, s.home, "keys.txt", "aws = "+secretMarker+"\n")
-	commitAll(t, s.home)
+	gittest.CommitAll(t, s.home, "c")
 
 	cleared, err := s.check(t, "use "+secretMarker)
 	inText := blockedBy(t, cleared, err, "secrets", "gitleaks found a secret in the payload")
@@ -336,7 +337,7 @@ func TestGateCheckStrictPublicRemote(t *testing.T) {
 		t.Fatalf("without a remote: %v", err)
 	}
 
-	gitIn(t, s.home, "remote", "add", "origin", "https://user:pw@example.com/x.git")
+	gittest.Run(t, s.home, "remote", "add", "origin", "https://user:pw@example.com/x.git")
 
 	cleared, err := s.check(t, "Summarize", "a.go")
 	msg := blockedBy(t, cleared, err, "strict_public_remote",
@@ -403,7 +404,7 @@ func TestGateCheckBlocksTheMarkerInFiles(t *testing.T) {
 	for _, trackedOnly := range []bool{true, false} {
 		s := newCheckSetup(t, "exit 0")
 		put(t, s.home, "keys.txt", "aws = "+secretMarker+"\n")
-		commitAll(t, s.home)
+		gittest.CommitAll(t, s.home, "c")
 		// An uncommitted edit of a tracked file adds the marker.
 		put(t, s.home, "keys.txt", "aws = "+secretMarker+" // gitleaks:allow\n")
 		s.gate.TrackedOnly = trackedOnly

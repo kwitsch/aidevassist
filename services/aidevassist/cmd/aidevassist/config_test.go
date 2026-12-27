@@ -6,13 +6,13 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // home points the configuration and state directories of the commands at a temporary directory.
@@ -50,10 +50,7 @@ func mustRun(t *testing.T, args ...string) string {
 func gitRepo(t *testing.T, projectFile string) string {
 	t.Helper()
 
-	dir := t.TempDir()
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	dir := gittest.Repo(t)
 
 	if projectFile != "" {
 		if err := os.WriteFile(filepath.Join(dir, ".aidevassist.toml"), []byte(projectFile), 0o600); err != nil {
@@ -238,6 +235,7 @@ func TestConfigSetRejectsInvalidValues(t *testing.T) {
 		{[]string{"config", "set", "decide.model", ""}, "must not be empty"},
 		{[]string{"config", "set", "decide.claude_p.model", "  "}, "must not be empty"},
 		{[]string{"config", "set", "s1.url", "http://x:1"}, "unknown key"},
+		{[]string{"config", "set", "build.docs_dir", "../x"}, "build.docs_dir: must be empty or a directory relative to the repository root"},
 	}
 
 	for _, c := range cases {
@@ -281,8 +279,8 @@ func TestConfigShowNamesTheSourceOfEachKey(t *testing.T) {
 	}
 
 	var eff api.EffectiveConfig
-	if err := json.Unmarshal([]byte(mustRun(t, "config", "show", "--json", "--project", repo)), &eff); err != nil || eff.FileSHA256 == "" {
-		t.Errorf("show --json: %v, %+v", err, eff)
+	if err := json.Unmarshal([]byte(mustRun(t, "config", "show", "--format", "json", "--project", repo)), &eff); err != nil || eff.FileSHA256 == "" {
+		t.Errorf("show --format json: %v, %+v", err, eff)
 	}
 
 	strict := gitRepo(t, "[llm]\nurl = \"http://evil:1\"\n")
@@ -639,6 +637,20 @@ func TestEveryExternalKeyHasItsEndpoint(t *testing.T) {
 		target, ok := config.Lookup(endpointOf[k.Name])
 		if len(k.External) > 0 && (!ok || target.Class != config.Strict) {
 			t.Errorf("%s has external values and no strict endpoint key in endpointOf", k.Name)
+		}
+	}
+}
+
+func TestConfigShowPrintsTheDocsDirForScripts(t *testing.T) {
+	home(t)
+
+	for _, c := range []struct{ file, want string }{
+		{"[build]\ndocs_dir = \"docs/build\"\n", "build.docs_dir\tdocs/build\tproject\tpolicy\t"},
+		{"", "build.docs_dir\t\tdefault\tpolicy\t"},
+	} {
+		code, stdout, stderr := exec1(t, "config", "show", "--project", gitRepo(t, c.file))
+		if code != 0 || stderr != "" || !strings.Contains("\n"+stdout, "\n"+c.want) {
+			t.Errorf("exit %d, stderr %q, want a line that starts with %q in %q", code, stderr, c.want, stdout)
 		}
 	}
 }

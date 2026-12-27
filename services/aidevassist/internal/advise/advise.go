@@ -21,6 +21,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
 
 // Backends of a consult (advise.backend).
@@ -341,6 +342,9 @@ func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (t
 
 		return "", []string{"git status and diff could not be read"}
 	}
+
+	// The record of the call holds the cut diff: a secret across the cut must still be found.
+	record.Guard(ctx, diff)
 
 	cut, was := delegate.CutMiddle(diff, a.DiffBytes)
 	if was {

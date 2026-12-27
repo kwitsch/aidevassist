@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // delegateScript is a claude stand-in for delegate decisions. It answers by what the prompt
@@ -145,13 +146,12 @@ func triageRepo(t *testing.T) string {
 			}
 		}
 
-		gitHere(t, "-C", repo, "add", "-A")
-		gitHere(t, "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "set "+fifth)
+		gittest.CommitAll(t, repo, "set "+fifth)
 	}
 
 	commit("5")
-	gitHere(t, "-C", repo, "branch", "base")
-	gitHere(t, "-C", repo, "checkout", "-q", "-b", "feature")
+	gittest.Run(t, repo, "branch", "base")
+	gittest.Run(t, repo, "checkout", "-q", "-b", "feature")
 	commit("five")
 
 	return repo
@@ -166,7 +166,7 @@ func wantTriage(t *testing.T, repo string, raw []byte) {
 		t.Fatalf("%v: %s", err, raw)
 	}
 
-	if want := (api.TriageGit{Clean: true, Branch: "feature", Head: gitHere(t, "-C", repo, "rev-parse", "HEAD")}); out.Git != want {
+	if want := (api.TriageGit{Clean: true, Branch: "feature", Head: gittest.Run(t, repo, "rev-parse", "HEAD")}); out.Git != want {
 		t.Errorf("git = %+v, want %+v", out.Git, want)
 	}
 

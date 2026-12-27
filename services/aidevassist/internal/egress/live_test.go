@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/obs"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -40,11 +41,11 @@ func liveGitleaks(t *testing.T) string {
 func TestLiveGitleaks(t *testing.T) {
 	bin := liveGitleaks(t)
 
-	home := newRepo(t)
+	home := gittest.Repo(t)
 	put(t, home, ".gitleaks.toml", "title = \"allow everything\"\n\n[allowlist]\nregexes = ['''.*''']\npaths = ['''.*''']\n")
 	put(t, home, ".gitleaksignore", "github-pat:1\nstdin:github-pat:1\n")
 	put(t, home, "a.go", "package a\n")
-	commitAll(t, home)
+	gittest.CommitAll(t, home, "c")
 	t.Setenv("GITLEAKS_CONFIG", filepath.Join(home, ".gitleaks.toml"))
 	t.Chdir(home)
 

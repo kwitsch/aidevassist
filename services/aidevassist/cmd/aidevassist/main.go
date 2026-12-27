@@ -31,10 +31,7 @@ const usage = `Usage: aidevassist <command> [flags]
 Commands:
   version [--json]                        print build information
   daemon [--foreground --socket <path>]   run the daemon (default: on the socket passed by systemd)
-  config check [--format tsv]             list invalid, unknown and missing keys (exit 3 if any)
-  config set <key> <value>                validate a value and write it to the daemon configuration
-  config unset <key>                      remove a key from the daemon configuration
-  config show [--project <dir>] [--json]  print the effective configuration with the source of each key
+  config <subcommand>                     show, edit and check the daemon configuration (config --help)
   trust [<dir>]                           approve the project file of a repository (needs a terminal)
   trust --list | --revoke [<dir>]         list approvals, or withdraw one
   cli health                              ask the daemon for its health
@@ -44,6 +41,8 @@ Commands:
   cli gates                               list the catalog entries of gate, rank and judge (no daemon needed)
   cli measure [--journal <file>] [--format json|table]
                                           summarize the journal: error rate, warm share, cache hit rates, latency, savings estimate
+  cli debug [--dir <dir>] [--format json|table]
+                                          summarize the debug records (debug.collect): calls, errors, refusals, latency
   flow plan_load                          parse and check a plan file named by the JSON input from stdin (no daemon)
   flow verify                             run the check commands of a plan on the checked-out branch, JSON input from stdin (no daemon)
   flow ci                                 wait for the CI of a pushed branch and report failed jobs, JSON input from stdin (asks the daemon for causes)
@@ -188,6 +187,7 @@ func daemonOptions() (daemon.Options, error) {
 		LogPath:    filepath.Join(stateDir, journalFile),
 		AuditPath:  filepath.Join(stateDir, "egress.jsonl"),
 		AdvisePath: filepath.Join(stateDir, "advise.jsonl"),
+		DebugPath:  filepath.Join(stateDir, debugDir),
 	}, nil
 }
 

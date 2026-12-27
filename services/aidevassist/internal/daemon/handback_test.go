@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 )
 
@@ -195,7 +196,7 @@ func TestServeRunTaskRefusesARepeatedHandBack(t *testing.T) {
 
 	// A worktree of the repository is the same repository.
 	worktree := filepath.Join(t.TempDir(), "wt")
-	git(t, e.repo, "worktree", "add", "-q", worktree)
+	gittest.Run(t, e.repo, "worktree", "add", "-q", worktree)
 	e.refusesRepeat(t, loopBody(worktree, "add a test", "a.ts"))
 
 	other := loopBody(e.repo, "add a test", "a.ts")

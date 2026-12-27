@@ -10,17 +10,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // commitAll commits everything in dir and tags the commit when tag is set.
 func commitAll(t *testing.T, dir, tag string) {
 	t.Helper()
 
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "change")
+	gittest.CommitAll(t, dir, "change")
 
 	if tag != "" {
-		git(t, dir, "tag", tag)
+		gittest.Run(t, dir, "tag", tag)
 	}
 }
 
@@ -51,7 +52,7 @@ func TestChangedLinesCoversCommittedStagedUnstagedAndUntracked(t *testing.T) {
 	commitAll(t, dir, "")
 
 	writeFile(t, file("staged.go"), "one\ntwo\nthree\n")
-	git(t, dir, "add", "staged.go")
+	gittest.Run(t, dir, "add", "staged.go")
 	writeFile(t, file("unstaged.go"), "1\n")
 	writeFile(t, file("untracked.go"), "new\n")
 	writeFile(t, file("ignored.go"), "new\n")
@@ -61,7 +62,7 @@ func TestChangedLinesCoversCommittedStagedUnstagedAndUntracked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	git(t, file("nested"), "init", "-q")
+	gittest.Run(t, file("nested"), "init", "-q")
 	writeFile(t, file("nested/x.go"), "x\n")
 	commitAll(t, file("nested"), "")
 
@@ -78,7 +79,7 @@ func TestChangedLinesListsAFileThatOnlyLeftTheIndexOnce(t *testing.T) {
 
 	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
 	commitAll(t, dir, "base")
-	git(t, dir, "rm", "-q", "--cached", "a.go")
+	gittest.Run(t, dir, "rm", "-q", "--cached", "a.go")
 
 	wantChanges(t, dir, "base", []ChangedFile{{Path: "a.go", Lines: []LineRange{{1, math.MaxInt}}}})
 }
@@ -94,11 +95,11 @@ func forked(t *testing.T) string {
 	writeFile(t, filepath.Join(dir, "b.go"), "b\n")
 	commitAll(t, dir, "")
 
-	git(t, dir, "checkout", "-q", "-b", "upstream")
+	gittest.Run(t, dir, "checkout", "-q", "-b", "upstream")
 	writeFile(t, filepath.Join(dir, "b.go"), "changed upstream\n")
 	commitAll(t, dir, "")
 
-	git(t, dir, "checkout", "-q", "-")
+	gittest.Run(t, dir, "checkout", "-q", "-")
 	writeFile(t, filepath.Join(dir, "a.go"), "changed here\n")
 	commitAll(t, dir, "")
 
@@ -167,7 +168,7 @@ func TestChangedLinesReadsUnusualNamesAndIgnoresPrefixConfiguration(t *testing.T
 	wantChanges(t, dir, "base", want)
 
 	// The configuration of the temporary repository, never the user's.
-	git(t, dir, "config", "--local", "diff.noprefix", "true")
+	gittest.Run(t, dir, "config", "--local", "diff.noprefix", "true")
 	wantChanges(t, dir, "base", want)
 }
 
@@ -206,7 +207,7 @@ func wantNoMergeBase(t *testing.T, lines func(dir string) error) {
 	writeFile(t, filepath.Join(dir, "a.go"), "a\n")
 	commitAll(t, dir, "base")
 
-	git(t, dir, "checkout", "-q", "--orphan", "other")
+	gittest.Run(t, dir, "checkout", "-q", "--orphan", "other")
 
 	if err := lines(dir); !errors.Is(err, ErrNoMergeBase) {
 		t.Errorf("unborn branch: %v, want ErrNoMergeBase", err)
@@ -300,7 +301,7 @@ func TestCommittedLinesCountsCommitsOnly(t *testing.T) {
 	commitAll(t, dir, "")
 
 	writeFile(t, file("staged.go"), "staged\n")
-	git(t, dir, "add", "staged.go")
+	gittest.Run(t, dir, "add", "staged.go")
 	writeFile(t, file("unstaged.go"), "unstaged\n")
 	writeFile(t, file("edited.go"), "1\n2\n3\n")
 	writeFile(t, file("untracked.go"), "new\n")
@@ -347,7 +348,7 @@ func TestCommittedLinesNamesPathsWithoutLines(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	git(t, dir, "init", "-q", sub)
+	gittest.Run(t, dir, "init", "-q", sub)
 	writeFile(t, filepath.Join(sub, "x.go"), "x\n")
 	commitAll(t, sub, "")
 	commitAll(t, dir, "")

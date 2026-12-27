@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // fakeTrust trusts exactly one hash per common directory.
@@ -29,24 +29,10 @@ func (brokenTrust) Trusted(string, string) (bool, error) {
 	return true, errors.New("store unreadable")
 }
 
-func git(t *testing.T, dir string, args ...string) {
-	t.Helper()
-
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
 func repo(t *testing.T, projectFile string) string {
 	t.Helper()
 
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	git(t, dir, "init", "-q")
+	dir := gittest.Repo(t)
 
 	if projectFile != "" {
 		writeFile(t, filepath.Join(dir, ".aidevassist.toml"), projectFile)
@@ -132,6 +118,9 @@ func TestProjectFileIsRejectedAsAWhole(t *testing.T) {
 		"strict may-set":    {"[loop]\nproject_may_set = [\"external\"]\n", "loop.project_may_set: strict key"},
 		"strict trust rule": {"[project]\nrequire_trust = false\n", "project.require_trust: strict key"},
 		"strict egress":     {"[decide]\negress = \"off\"\n", "decide.egress: strict key"},
+		"strict collect":    {"[debug]\ncollect = true\n", "debug.collect: strict key"},
+		"strict max_mb":     {"[debug]\nmax_mb = 5\n", "debug.max_mb: strict key"},
+		"strict keep_days":  {"[debug]\nkeep_days = 5\n", "debug.keep_days: strict key"},
 		"unknown key":       {"[loop]\nbackends = \"external\"\n", "loop.backends: unknown key"},
 		"bad value":         {"[loop]\nbackend = \"cloud\"\n", "loop.backend"},
 		"wrong type":        {"[explore]\ntokens_per_lens = \"many\"\n", "explore.tokens_per_lens"},
@@ -201,11 +190,10 @@ func TestExternalBackendNeedsTrust(t *testing.T) {
 
 func TestTrustCoversWorktreesWithTheSameFile(t *testing.T) {
 	dir := repo(t, "[loop]\nbackend = \"external\"\n")
-	git(t, dir, "add", ".")
-	git(t, dir, "commit", "-q", "-m", "init")
+	gittest.CommitAll(t, dir, "init")
 
 	worktree := filepath.Join(filepath.Dir(dir), filepath.Base(dir)+"-wt")
-	git(t, dir, "worktree", "add", "-q", worktree)
+	gittest.Run(t, dir, "worktree", "add", "-q", worktree)
 	t.Cleanup(func() { _ = os.RemoveAll(worktree) })
 
 	cfg := config.Defaults()
@@ -409,14 +397,10 @@ func TestExecGitHead(t *testing.T) {
 		t.Errorf("Head() before the first commit = %q, %v", head, err)
 	}
 
-	git(t, dir, "commit", "-q", "--allow-empty", "-m", "m")
+	gittest.Run(t, dir, "commit", "-q", "--allow-empty", "-m", "m")
 
-	want, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if head, err := g.Head(context.Background(), dir); err != nil || head != strings.TrimSpace(string(want)) {
+	want := gittest.Run(t, dir, "rev-parse", "HEAD")
+	if head, err := g.Head(context.Background(), dir); err != nil || head != want {
 		t.Errorf("Head() = %q, %v; want %q", head, err, want)
 	}
 }
@@ -623,5 +607,24 @@ func TestARestrictKeyThatIsNoListIsRejected(t *testing.T) {
 
 	if len(m.problems) != 1 || m.problems[0] != "x: a restrict key must be a list of strings" {
 		t.Errorf("problems = %v", m.problems)
+	}
+}
+
+func TestDocsDirOfAProjectNeedsNoTrust(t *testing.T) {
+	cfg := daemonConfig(t, "[build]\ndocs_dir = \"docs/daemon\"\n")
+
+	for _, want := range []string{"docs/build", ""} {
+		eff := resolve(t, cfg, fakeTrust{}, repo(t, "[build]\ndocs_dir = \""+want+"\"\n"))
+
+		if e := entry(t, eff, "build.docs_dir"); e.Value != want || e.Source != api.SourceProject || e.Requested != nil {
+			t.Errorf("project value %q: %+v", want, e)
+		}
+	}
+
+	_, err := Resolve(context.Background(), cfg, fakeTrust{}, ExecGit{Bin: "git"}, repo(t, "[build]\ndocs_dir = \"../x\"\n"))
+
+	var cfgErr *Error
+	if !errors.As(err, &cfgErr) || !strings.Contains(err.Error(), "build.docs_dir") {
+		t.Errorf("err = %v, want a config error that names build.docs_dir", err)
 	}
 }

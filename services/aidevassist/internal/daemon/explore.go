@@ -31,7 +31,7 @@ func (d *Daemon) handleExplore(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	out, tr, err := d.explore(r.Context(), req)
 
-	d.journal(req, out, tr, err, time.Since(start))
+	d.journal(r.Context(), req, out, tr, err, time.Since(start))
 
 	if err != nil {
 		writeAdmitError(w, "explore", req.Scope, err)

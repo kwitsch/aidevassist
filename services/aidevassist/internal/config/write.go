@@ -20,17 +20,9 @@ func Set(path, name, value string) error {
 		return fmt.Errorf("%s: unknown key", name)
 	}
 
-	v, err := ParseValue(k, value)
-	if err == nil {
-		v, err = Coerce(k, v)
-	}
-
-	if err == nil {
-		err = InRange(k, v)
-	}
-
+	v, err := CheckValue(k, value)
 	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return err
 	}
 
 	tree, err := readTree(path)
@@ -46,6 +38,24 @@ func Set(path, name, value string) error {
 	}
 
 	return writeTree(path, tree)
+}
+
+// CheckValue returns the value Set would write for value, in the type of the key, or the error of Set.
+func CheckValue(k Key, value string) (any, error) {
+	v, err := ParseValue(k, value)
+	if err == nil {
+		v, err = Coerce(k, v)
+	}
+
+	if err == nil {
+		err = InRange(k, v)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", k.Name, err)
+	}
+
+	return v, nil
 }
 
 // Unset removes a key from the configuration file. The key need not be in the schema and other keys may be invalid.

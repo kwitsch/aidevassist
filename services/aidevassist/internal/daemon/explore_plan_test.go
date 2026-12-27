@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // planningClaude is a claude stand-in that logs a run and answers a plan for keep.go.
@@ -35,7 +36,7 @@ func planRepo(t *testing.T) string {
 
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "keep.go"), "// Package keep holds the needle.\npackage keep\n\nfunc Keep() {}\n")
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	return repo
 }
@@ -90,7 +91,7 @@ func TestExploreFiltersOnlyLensesOfTheCaller(t *testing.T) {
 
 	repo := planRepo(t)
 	writeFile(t, filepath.Join(repo, "noise.txt"), "needle\n")
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	out := exploreOK(t, in, taskOnly(repo))
 	planned := out.Lenses[1]
@@ -116,7 +117,7 @@ func TestExploreLeavesOutTestsOutsideThePlan(t *testing.T) {
 	repo := planRepo(t)
 	writeFile(t, filepath.Join(repo, "keep_test.go"), "package keep\n\n// needle\n")
 	writeFile(t, filepath.Join(repo, "other_test.go"), "package keep\n\n// needle\n")
-	git(t, repo, "add", ".")
+	gittest.Run(t, repo, "add", ".")
 
 	files := func(l api.LensResult) string {
 		var out []string

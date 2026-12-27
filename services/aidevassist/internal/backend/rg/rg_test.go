@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // fixture builds a git repository with a few files and returns its path.
@@ -21,10 +23,7 @@ func fixture(t *testing.T, files map[string]string) string {
 		t.Skip("rg is not installed")
 	}
 
-	dir := t.TempDir()
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	dir := gittest.Repo(t)
 
 	for name, content := range files {
 		path := filepath.Join(dir, name)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 type instance struct {
@@ -65,7 +66,7 @@ func start(t *testing.T, configTOML string) *instance {
 
 	state := filepath.Dir(in.logPath)
 
-	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, AuditPath: filepath.Join(state, "egress.jsonl"), AdvisePath: filepath.Join(state, "advise.jsonl"), Reload: in.reload})
+	d, err := New(Options{ConfigPath: in.configPath, TrustPath: filepath.Join(dir, "trust.json"), LogPath: in.logPath, AuditPath: filepath.Join(state, "egress.jsonl"), AdvisePath: filepath.Join(state, "advise.jsonl"), DebugPath: filepath.Join(state, "debug"), Reload: in.reload})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -152,6 +153,9 @@ func (in *instance) configValue(t *testing.T, key string) any {
 
 	return e.Value
 }
+
+// debugPath is the directory of the debug records.
+func (in *instance) debugPath() string { return filepath.Join(filepath.Dir(in.logPath), "debug") }
 
 // waitConfig waits until the daemon's value of key is want: a reload applies a moment after it
 // was asked for.
@@ -266,8 +270,7 @@ func TestNewRejectsAnInvalidConfiguration(t *testing.T) {
 func TestConfigEndpointMergesTheProjectFile(t *testing.T) {
 	in := start(t, "")
 
-	repo := t.TempDir()
-	git(t, repo, "init", "-q")
+	repo := gittest.Repo(t)
 
 	query := "/v1/config?projectDir=" + url.QueryEscape(repo)
 

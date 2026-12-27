@@ -7,10 +7,15 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -269,5 +274,92 @@ func TestMCPOffersAdviseWhenItIsOn(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: advise listed = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// One request at the start gives the switches of advise and of the reports.
+func TestMCPReadsBothSwitchesWithOneRequest(t *testing.T) {
+	for name, c := range map[string]struct {
+		collect string
+		reports int
+	}{"on": {"true", 1}, "off": {"false", 0}} {
+		t.Run(name, func(t *testing.T) {
+			var (
+				mu   sync.Mutex
+				seen []string
+			)
+
+			socket := filepath.Join(t.TempDir(), "d.sock")
+
+			ln, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.URL.Path)
+				mu.Unlock()
+
+				if r.URL.Path != "/v1/config" {
+					w.WriteHeader(http.StatusNoContent)
+
+					return
+				}
+
+				_, _ = w.Write([]byte(`{"entries":[{"key":"advise.mode","value":"brief"},{"key":"debug.collect","value":` + c.collect + `}]}`))
+			})}
+
+			go func() { _ = srv.Serve(ln) }()
+
+			t.Cleanup(func() { _ = srv.Close() })
+
+			ctx := t.Context()
+
+			t.Setenv("CLAUDE_PROJECT_DIR", gitRepo(t, ""))
+
+			serverSide, clientSide := mcp.NewInMemoryTransports()
+			done := make(chan error, 1)
+
+			go func() { done <- serveMCP(ctx, socket, serverSide, io.Discard) }()
+
+			s, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, clientSide, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			list, err := s.ListTools(ctx, nil)
+			if err != nil || !slices.ContainsFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == front.AdviseTool }) {
+				t.Errorf("advise is not listed (%v)", err)
+			}
+
+			if !callTool(t, s, front.GateTool, map[string]any{"question": "q", "txt": "t"}).IsError {
+				t.Error("the misspelt call was accepted")
+			}
+
+			_ = s.Close()
+
+			// serveMCP waits for the report before it returns.
+			if err := <-done; err != nil {
+				t.Errorf("serveMCP: %v", err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			count := func(path string) (n int) {
+				for _, p := range seen {
+					if p == path {
+						n++
+					}
+				}
+
+				return n
+			}
+
+			if count("/v1/config") != 1 || count("/v1/debug/rejected") != c.reports || len(seen) != 1+c.reports {
+				t.Errorf("requests = %v, want one for the configuration and %d reports", seen, c.reports)
+			}
+		})
 	}
 }
