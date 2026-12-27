@@ -30,14 +30,9 @@ readonly PIN_CBM_VERSION="0.13.0"
 readonly PIN_CBM_SHA256_AMD64="1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
 readonly PIN_CBM_SHA256_ARM64="499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
 
-readonly PIN_GITLEAKS_VERSION="8.30.1"
-readonly PIN_GITLEAKS_SHA256_AMD64="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-readonly PIN_GITLEAKS_SHA256_ARM64="e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
-
 # Tools the stack needs: "<command>|<level>|<installable>".
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
-#                plugin: required unless --no-plugin; node is plugin-level because only the plugin and npx-based language servers need it;
-#                optional: only some features need it
+#                plugin: required unless --no-plugin; node is plugin-level because only the plugin and npx-based language servers need it
 #   installable  yes: the script can install it into ~/.local after asking; no: it only prints a hint
 #                (claude is never installed: the script aborts when Claude Code is missing)
 readonly TOOLS=(
@@ -54,7 +49,6 @@ readonly TOOLS=(
   "codebase-memory-mcp|required|yes"
   "claude|plugin|no"
   "node|plugin|yes"
-  "gitleaks|optional|yes"
 )
 
 # Tool paths written into the daemon configuration: "<tool in the installed-tools log>|<file name>|<config key>".
@@ -63,7 +57,6 @@ readonly TOOLS=(
 readonly CONFIG_TOOL_KEYS=(
   "rg|rg|explore.bin.rg"
   "codebase-memory-mcp|codebase-memory-mcp|explore.bin.cbm"
-  "gitleaks|gitleaks|explore.bin.gitleaks"
   "node|node|explore.bin.node"
   "node|npx|explore.bin.npx"
 )
@@ -76,7 +69,6 @@ readonly CONFIG_PATH_KEYS=(
   "codebase-memory-mcp|explore.bin.cbm"
   "node|explore.bin.node"
   "claude|explore.bin.claude"
-  "gitleaks|explore.bin.gitleaks"
   "npx|explore.bin.npx"
   "go|explore.bin.go"
 )
@@ -213,7 +205,6 @@ pin_version() {
   node) printf '%s\n' "$PIN_NODE_VERSION" ;;
   rg) printf '%s\n' "$PIN_RG_VERSION" ;;
   codebase-memory-mcp) printf '%s\n' "$PIN_CBM_VERSION" ;;
-  gitleaks) printf '%s\n' "$PIN_GITLEAKS_VERSION" ;;
   esac
 }
 
@@ -248,15 +239,6 @@ tool_source() {
     esac
     SRC_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$SRC_VERSION/$token"
     SRC_MEMBER=codebase-memory-mcp
-    ;;
-  gitleaks)
-    SRC_VERSION=$PIN_GITLEAKS_VERSION
-    case $ARCH in
-    amd64) token=x64 SRC_SHA256=$PIN_GITLEAKS_SHA256_AMD64 ;;
-    arm64) token=arm64 SRC_SHA256=$PIN_GITLEAKS_SHA256_ARM64 ;;
-    esac
-    SRC_URL="https://github.com/gitleaks/gitleaks/releases/download/v$SRC_VERSION/gitleaks_${SRC_VERSION}_linux_$token.tar.gz"
-    SRC_MEMBER=gitleaks
     ;;
   *) die "$EXIT_USAGE" "no source for $1" ;;
   esac
@@ -447,13 +429,8 @@ check_tools() {
       logged=$(log_entry "$tool")
       logged=${logged%%$'\t'*}
       if [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Update $tool from $logged to $(pin_version "$tool")?"; then
-        if plan_tool "$tool"; then continue; fi
         # A refused update is a failed plan, not a declined one: same rules as a missing tool.
-        if [ "$level" = optional ]; then
-          warn "$tool stays at $logged; the update was not planned"
-        else
-          blocking+=("$tool")
-        fi
+        plan_tool "$tool" || blocking+=("$tool")
         continue
       fi
       log "keeping $tool $logged"
@@ -461,11 +438,8 @@ check_tools() {
     fi
     if [ "$installable" = yes ] && [ "$INSTALL_TOOLS" = 1 ] && ask_yes_no "Install $tool $(pin_version "$tool") into ~/.local?" && plan_tool "$tool"; then
       continue
-    elif [ "$level" = optional ]; then
-      warn "$tool is $state; features that need it stay off"
-    else
-      blocking+=("$tool")
     fi
+    blocking+=("$tool")
   done
   if [ ${#blocking[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "required tools are missing or outdated: ${blocking[*]}"; fi
 }
@@ -644,18 +618,6 @@ check_unit() {
   APPROVED_UNIT_STATE[i]=$(unit_state "$target")
 }
 
-# tool_level <tool>: prints the level of a tool from TOOLS.
-tool_level() {
-  local entry tool level
-  for entry in "${TOOLS[@]}"; do
-    IFS='|' read -r tool level _ <<<"$entry"
-    if [ "$tool" = "$1" ]; then
-      printf '%s\n' "$level"
-      return 0
-    fi
-  done
-}
-
 # archive_complete <tool>: the unpacked archive in $DL_DIR/<tool> holds SRC_MEMBER (for node: bin/node, bin/npm and bin/npx below it).
 archive_complete() {
   local root="$DL_DIR/$1/$SRC_MEMBER" x
@@ -674,33 +636,19 @@ sha256_of() {
 }
 
 # fetch_tools: downloads every planned tool into DL_DIR (created by fetch_release), checks it against its pinned sha256
-# and unpacks it there. Writes nothing below HOME. Optional tools that fail are dropped from TO_INSTALL.
+# and unpacks it there. Writes nothing below HOME. A tool that fails ends the run.
 fetch_tools() {
-  local tool level planned=()
+  local tool
   [ ${#TO_INSTALL[@]} -gt 0 ] || return 0
   for tool in "${TO_INSTALL[@]}"; do
-    level=$(tool_level "$tool")
     tool_source "$tool"
-    if ! curl -fsSL --proto '=https' --tlsv1.2 -o "$DL_DIR/$SRC_FILE" "$SRC_URL" </dev/null; then
-      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "download of $tool failed: $SRC_URL"
-      warn "download of $tool failed; features that need it stay off"
-      continue
-    fi
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$DL_DIR/$SRC_FILE" "$SRC_URL" </dev/null ||
+      die "$EXIT_MISSING_TOOL" "download of $tool failed: $SRC_URL"
     [ "$(sha256_of "$DL_DIR/$SRC_FILE")" = "$SRC_SHA256" ] || die "$EXIT_MISSING_TOOL" "checksum mismatch for $SRC_FILE"
     mkdir "$DL_DIR/$tool"
-    if ! tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null; then
-      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "cannot unpack $SRC_FILE"
-      warn "cannot unpack $SRC_FILE; features that need $tool stay off"
-      continue
-    fi
-    if ! archive_complete "$tool"; then
-      [ "$level" = optional ] || die "$EXIT_MISSING_TOOL" "unexpected archive content for $tool"
-      warn "unexpected archive content for $tool; features that need it stay off"
-      continue
-    fi
-    planned+=("$tool")
+    tar -xf "$DL_DIR/$SRC_FILE" -C "$DL_DIR/$tool" </dev/null || die "$EXIT_MISSING_TOOL" "cannot unpack $SRC_FILE"
+    archive_complete "$tool" || die "$EXIT_MISSING_TOOL" "unexpected archive content for $tool"
   done
-  TO_INSTALL=("${planned[@]}")
 }
 
 # place_tool <tool>: stages the fetched tool next to its target, checks the staged version, then moves it into place

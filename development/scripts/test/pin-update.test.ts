@@ -41,7 +41,6 @@ const NODE_INDEX = "https://nodejs.org/dist/index.json";
 const NODE_DIR = "https://nodejs.org/dist/v26.10.0";
 const RG_DIR = "https://github.com/BurntSushi/ripgrep/releases/download/10.0.0";
 const CBM_DIR = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.10.0";
-const GITLEAKS_DIR = "https://github.com/gitleaks/gitleaks/releases/download/v8.10.0";
 const RG_AMD64 = `${RG_DIR}/ripgrep-10.0.0-x86_64-unknown-linux-musl.tar.gz`;
 const RG_ARM64_FILE = "ripgrep-10.0.0-aarch64-unknown-linux-gnu.tar.gz";
 const RG_ARM64 = `${RG_DIR}/${RG_ARM64_FILE}`;
@@ -91,18 +90,6 @@ const UPDATED = [
     sums: [`${CBM_DIR}/checksums.txt`, `${CBM_DIR}/checksums.txt`],
     first: [],
     gh: [releasesCall("DeusData/codebase-memory-mcp")],
-  },
-  {
-    tool: "gitleaks",
-    key: "GITLEAKS",
-    run: update("gitleaks", { before: setPin(real, "GITLEAKS_VERSION", "8.9.0"), releases: [release("v8.10.0")] }),
-    line: "8.9.0 8.10.0 https://github.com/gitleaks/gitleaks/releases/tag/v8.10.0\n",
-    version: "8.10.0",
-    amd64: `${GITLEAKS_DIR}/gitleaks_8.10.0_linux_x64.tar.gz`,
-    arm64: `${GITLEAKS_DIR}/gitleaks_8.10.0_linux_arm64.tar.gz`,
-    sums: [`${GITLEAKS_DIR}/gitleaks_8.10.0_checksums.txt`, `${GITLEAKS_DIR}/gitleaks_8.10.0_checksums.txt`],
-    first: [],
-    gh: [releasesCall("gitleaks/gitleaks")],
   },
 ];
 

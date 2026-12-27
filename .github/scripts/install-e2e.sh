@@ -172,10 +172,10 @@ diff_before=$(docker diff "$NAME")
 sort <<<"$diff_before" >"$work/diff.before"
 
 run install1 0 --version "$TAG" --yes --no-plugin
-expect_rows install1 "rg installed" "codebase-memory-mcp installed" "gitleaks installed" "aidevassist installed" "units installed" "config updated"
+expect_rows install1 "rg installed" "codebase-memory-mcp installed" "aidevassist installed" "units installed" "config updated"
 calls=$(cx cat "$STUB_DIR/calls.log")
 grep -qxF -- '--user enable --now aidevassist.socket' <<<"$calls" || fail "install1: the socket was not enabled"
-for f in .local/bin/aidevassist .local/bin/rg .local/bin/codebase-memory-mcp .local/bin/gitleaks .config/systemd/user/aidevassist.socket .config/systemd/user/aidevassist.service; do
+for f in .local/bin/aidevassist .local/bin/rg .local/bin/codebase-memory-mcp .config/systemd/user/aidevassist.socket .config/systemd/user/aidevassist.service; do
   cx test -f "$HOME_DIR/$f" || fail "install1: $HOME_DIR/$f is missing"
 done
 pid=$(cx cat "$STUB_DIR/pid") || fail "install1: no daemon PID in $STUB_DIR/pid"

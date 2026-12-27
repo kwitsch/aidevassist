@@ -46,11 +46,5 @@ https://nodejs.org/dist/index.json) cat "$STUB_DIR/index.json" ;;
   sum codebase-memory-mcp-linux-amd64-portable.tar.gz '*'
   sum codebase-memory-mcp-linux-arm64-portable.tar.gz '*'
   ;;
-*/gitleaks_*_checksums.txt)
-  name=${url##*/}
-  name=${name%_checksums.txt}
-  sum "${name}_linux_x64.tar.gz"
-  sum "${name}_linux_arm64.tar.gz"
-  ;;
 *) printf '%s\n' "$url" ;;
 esac >"$out"

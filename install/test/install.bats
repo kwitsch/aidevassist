@@ -10,7 +10,7 @@ setup() {
   mkdir -p "$BIN" "$HOME" "$TMPDIR"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
   stub id 'echo 1000'
-  for tool in curl systemctl git rg claude gitleaks; do stub "$tool" 'exit 0'; done
+  for tool in curl systemctl git rg claude; do stub "$tool" 'exit 0'; done
   stub codebase-memory-mcp "echo codebase-memory-mcp $(pin CBM_VERSION)"
   stub node 'echo v26.1.0'
   stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
@@ -133,7 +133,7 @@ release_src() {
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default);
 #                       stderr + exit 1 while fake.show-fail exists or fake.invalid has lines
-#   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node,
+#   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.node,
 #                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config, where one trailing "/" of the
@@ -160,7 +160,7 @@ fake_release() {
     cat <<'EOF'
 echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
-schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.gitleaks explore.bin.node"
+schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.node"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
 cfg="$T/fake.config"
 
@@ -409,13 +409,12 @@ fake_tool() {
   node) name=NODE ;;
   rg) name=RG ;;
   codebase-memory-mcp) name=CBM ;;
-  gitleaks) name=GITLEAKS ;;
   esac
   version=$(pin "${name}_VERSION")
   report=${report:-$version}
   case $tool:$arch in
-  node:amd64 | gitleaks:amd64) token=x64 ;;
-  node:arm64 | gitleaks:arm64) token=arm64 ;;
+  node:amd64) token=x64 ;;
+  node:arm64) token=arm64 ;;
   rg:amd64) token=x86_64-unknown-linux-musl ;;
   rg:arm64) token=aarch64-unknown-linux-gnu ;;
   codebase-memory-mcp:amd64) token=codebase-memory-mcp-linux-amd64-portable.tar.gz ;;
@@ -433,10 +432,6 @@ fake_tool() {
   codebase-memory-mcp)
     url="github.com/DeusData/codebase-memory-mcp/releases/download/v$version/$token"
     member=codebase-memory-mcp
-    ;;
-  gitleaks)
-    url="github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_$token.tar.gz"
-    member=gitleaks
     ;;
   esac
   dir="$BATS_TEST_TMPDIR/src/$tool-$arch"
@@ -528,13 +523,6 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
   [ "$status" -eq 0 ]
   [[ "$output" != *"  node "* ]]
   [[ "$output" != *"  claude "* ]]
-}
-
-@test "a missing optional tool only warns" {
-  rm "$BIN/gitleaks"
-  install
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"warning: gitleaks is missing"* ]]
 }
 
 @test "the installer no longer checks the TypeScript language server" {
@@ -676,7 +664,7 @@ esac"
 
 @test "every tool has a pinned version, node stays on major 26" {
   local name
-  for name in NODE RG CBM GITLEAKS; do
+  for name in NODE RG CBM; do
     [[ "$(pin "${name}_VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
   done
   [[ "$(pin NODE_VERSION)" == 26.* ]]
@@ -717,14 +705,14 @@ esac"
 }
 
 @test "a logged tool at another version is an update; a logged codebase-memory-mcp at another version is outdated" {
-  rm "$BIN/gitleaks" "$BIN/codebase-memory-mcp"
-  put_file "$HOME/.local/bin/gitleaks" 'old gitleaks'
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/rg" 'old rg'
   put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
-  seed_log gitleaks 0.0.1 "$HOME/.local/bin/gitleaks"
+  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
   seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
   install
   [ "$status" -eq 2 ]
-  row gitleaks update
+  row rg update
   row codebase-memory-mcp outdated
 }
 
@@ -748,16 +736,6 @@ esac"
   [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
   [ "$(home_snapshot)" = "$before" ]
   [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
-}
-
-@test "a foreign file at an optional tool's target only warns" {
-  rm "$BIN/gitleaks"
-  put_file "$HOME/.local/bin/gitleaks" 'foreign gitleaks'
-  install --yes
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"$HOME/.local/bin/gitleaks exists and was not installed by this script"* ]]
-  [ "$(cat "$HOME/.local/bin/gitleaks")" = 'foreign gitleaks' ]
-  refute_grep 'gitleaks' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "a declined update keeps the logged tool and does not block" {
@@ -811,8 +789,8 @@ esac"
 
 @test "every pin is a plain readonly line: a version and two 64-digit sha256 values per tool" {
   local name
-  [ "$(grep -cE '^readonly PIN_(NODE|RG|CBM|GITLEAKS)_(VERSION|SHA256_AMD64|SHA256_ARM64)=' "$SCRIPT")" -eq 12 ]
-  for name in NODE RG CBM GITLEAKS; do
+  [ "$(grep -cE '^readonly PIN_(NODE|RG|CBM)_(VERSION|SHA256_AMD64|SHA256_ARM64)=' "$SCRIPT")" -eq 9 ]
+  for name in NODE RG CBM; do
     [[ "$(pin "${name}_SHA256_AMD64")" =~ ^[0-9a-f]{64}$ ]]
     [[ "$(pin "${name}_SHA256_ARM64")" =~ ^[0-9a-f]{64}$ ]]
   done
@@ -825,14 +803,6 @@ esac"
   [ "$status" -eq 2 ]
   [ "$(home_snapshot)" = "$before" ]
   [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
-}
-
-@test "a missing optional tool without a terminal warns and downloads nothing" {
-  rm "$BIN/gitleaks"
-  install
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"warning: gitleaks is missing"* ]]
-  refute_grep '(BurntSushi|DeusData|gitleaks|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
@@ -859,16 +829,16 @@ esac"
   [ -z "$(ls -A "$TMPDIR")" ]
 }
 
-@test "a tampered optional archive stops the run before a verified required tool is placed" {
-  rm "$BIN/codebase-memory-mcp" "$BIN/gitleaks"
+@test "a tampered archive stops the run before a verified tool is placed" {
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  fake_tool rg
   fake_tool codebase-memory-mcp
-  fake_tool gitleaks
   tamper "$WEB_FILE"
   patched_script
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  [[ "$output" == *"checksum mismatch for gitleaks_"* ]]
+  [[ "$output" == *"checksum mismatch for codebase-memory-mcp-linux-amd64-portable.tar.gz"* ]]
   [ "$(home_snapshot)" = "$before" ]
 }
 
@@ -879,13 +849,6 @@ esac"
   [ "$status" -eq 2 ]
   [[ "$output" == *"download of rg failed: https://github.com/BurntSushi/ripgrep/releases/download/"* ]]
   [ "$(home_snapshot)" = "$before" ]
-}
-
-@test "a failed download of an optional tool only warns" {
-  rm "$BIN/gitleaks"
-  install --yes
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"download of gitleaks failed; features that need it stay off"* ]]
 }
 
 # unpackable <NAME>: replaces the fake archive in WEB_FILE with bytes that tar cannot unpack and records their sha256 as the pin of <NAME>.
@@ -906,16 +869,18 @@ unpackable() {
   [ "$(home_snapshot)" = "$before" ]
 }
 
-@test "a verified archive of an optional tool that cannot be unpacked only warns" {
-  rm "$BIN/gitleaks"
-  fake_tool gitleaks
-  unpackable GITLEAKS
+@test "a verified archive without the tool exits 2 naming it, without writing below HOME" {
+  rm "$BIN/rg"
+  fake_tool rg
+  printf 'no tool\n' >"$BATS_TEST_TMPDIR/readme"
+  tar -czf "$WEB_FILE" -C "$BATS_TEST_TMPDIR" readme
+  printf 'RG_SHA256_AMD64 %s\n' "$(file_sha "$WEB_FILE")" >>"$BATS_TEST_TMPDIR/shas"
   patched_script
+  before=$(home_snapshot)
   install --yes
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"warning: cannot unpack gitleaks_$(pin GITLEAKS_VERSION)_linux_x64.tar.gz; features that need gitleaks stay off"* ]]
-  [ ! -e "$HOME/.local/bin/gitleaks" ]
-  [[ "$output" == *"Summary:"* ]]
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"error: unexpected archive content for rg"* ]]
+  [ "$(home_snapshot)" = "$before" ]
 }
 
 @test "aarch64 downloads the arm64 archives" {
@@ -990,7 +955,7 @@ unpackable() {
   # the latest lookup, the release tarball and checksums.txt; no tool archive
   [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" -eq $((calls + 3)) ]
   tail -n 3 "$BATS_TEST_TMPDIR/curl.log" >"$BATS_TEST_TMPDIR/curl.last"
-  refute_grep '(BurntSushi|DeusData|gitleaks|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.last"
+  refute_grep '(BurntSushi|DeusData|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.last"
   [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
 }
 
@@ -1731,10 +1696,9 @@ calls_of() {
 }
 
 @test "configure writes the paths of the tools this script installed, node by its link and never explore.bin.tsls" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/gitleaks" "$BIN/node"
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/node"
   fake_tool rg
   fake_tool codebase-memory-mcp
-  fake_tool gitleaks
   fake_tool node
   patched_script
   install --yes
@@ -1742,7 +1706,6 @@ calls_of() {
   calls="$BATS_TEST_TMPDIR/aidevassist.calls"
   grep -qx "config set explore.bin.rg $HOME/.local/bin/rg" "$calls"
   grep -qx "config set explore.bin.cbm $HOME/.local/bin/codebase-memory-mcp" "$calls"
-  grep -qx "config set explore.bin.gitleaks $HOME/.local/bin/gitleaks" "$calls"
   grep -qx "config set explore.bin.node $HOME/.local/bin/node" "$calls"
   refute_grep 'explore.bin.tsls' "$calls"
   refute_grep 'explore.bin.npx' "$calls"
@@ -1753,7 +1716,7 @@ calls_of() {
   install
   [ "$status" -eq 0 ]
   calls="$BATS_TEST_TMPDIR/aidevassist.calls"
-  for k in git:git claude:claude rg:rg cbm:codebase-memory-mcp node:node gitleaks:gitleaks; do
+  for k in git:git claude:claude rg:rg cbm:codebase-memory-mcp node:node; do
     grep -qx "config set explore.bin.${k%%:*} $BIN/${k#*:}" "$calls"
   done
   refute_grep 'explore.bin.tsls' "$calls"
@@ -1847,7 +1810,7 @@ calls_of() {
   install --yes --no-plugin --set decide.url=http://x
   [ "$status" -eq 0 ]
   first=$(calls_of '^config set')
-  [ "$first" -eq 7 ]
+  [ "$first" -eq 6 ]
   touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
   : >"$BATS_TEST_TMPDIR/systemctl.log"
   install --yes --no-plugin --set decide.url=http://x
@@ -2151,6 +2114,26 @@ tty_install() {
   [ "$(calls_of '^config unset')" -eq 0 ]
 }
 
+@test "repair: an upgrade removes the two keys of the former gitleaks process and keeps its logged copy" {
+  local log="$HOME/.local/state/aidevassist/installed-tools.tsv"
+  put_file "$HOME/.local/bin/gitleaks" 'old gitleaks'
+  seed_log gitleaks 8.30.1 "$HOME/.local/bin/gitleaks"
+  seed_invalid explore.bin.gitleaks 'unknown key'
+  seed_invalid egress.gitleaks 'unknown key'
+  install
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"invalid configuration keys: explore.bin.gitleaks egress.gitleaks (run the installer"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+  install --yes
+  [ "$status" -eq 0 ]
+  grep -qxF '  removed explore.bin.gitleaks' <<<"$output"
+  grep -qxF '  removed egress.gitleaks' <<<"$output"
+  refute_grep '^config set .*gitleaks' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  grep -qx 'old gitleaks' "$HOME/.local/bin/gitleaks"
+  grep -qxF "$(printf 'gitleaks\t8.30.1\t%s' "$HOME/.local/bin/gitleaks")" "$log"
+  step config updated
+}
+
 @test "repair: on a terminal Enter removes the invalid keys" {
   command -v script >/dev/null || skip "util-linux script is not installed"
   seed_invalid s1.url 'unknown key'
@@ -2293,10 +2276,9 @@ install_fake_node() {
 }
 
 @test "a full --yes run configures, warms the language servers, installs the plugin last, verifies and summarizes" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/gitleaks" "$BIN/node"
+  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/node"
   fake_tool rg
   fake_tool codebase-memory-mcp
-  fake_tool gitleaks
   fake_tool node
   patched_script
   touch "$BATS_TEST_TMPDIR/fake.npx-key"
@@ -2840,6 +2822,16 @@ PLUGIN_WARNING='warning: claude plugin list failed, so the plugin may still be i
   step state removed
   [[ "$output" != *"Kept:"* ]]
   [[ "$output" == *"remove it with: rm -rf ~/.npm/_npx"* ]]
+}
+
+@test "uninstall: --purge removes a gitleaks that an earlier version installed" {
+  seed_installed
+  seed_log gitleaks 8.30.1 "$HOME/.local/bin/gitleaks"
+  install --uninstall --purge --yes
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/.local/bin/gitleaks" ]
+  [ -e "$HOME/.local/bin/other" ]
+  step tools removed
 }
 
 @test "uninstall: without a terminal --purge lists configuration, state and tool paths and removes nothing" {

@@ -340,7 +340,7 @@ test("pin-update.yml has one matrix job per installable tool of install.sh", () 
   const installable = [...real.matchAll(/^ {2}"([^|"]+)\|[^|"]+\|yes"$/gm)].map((match) => match[1]);
   const matrix = /^ {8}tool: \[([^\]]+)\]$/m.exec(workflow("pin-update.yml"))?.[1]?.split(", ") ?? [];
 
-  assert.equal(installable.length, 4);
+  assert.equal(installable.length, 3);
 
   assert.equal(matrix.length, installable.length);
 
