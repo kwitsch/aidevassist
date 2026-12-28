@@ -38,8 +38,8 @@ jobs:
           for arch in amd64 arm64; do
             stage=$(mktemp -d)
             (cd services/aidevassist && GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$flags" -o "$stage/aidevassist" ./cmd/aidevassist)
-            cp -r units LICENSE "$stage/"
-            tar -C "$stage" -czf "dist/aidevassist_${VERSION#v}_linux_$arch.tar.gz" aidevassist units LICENSE
+            cp -r units LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+            tar -C "$stage" -czf "dist/aidevassist_${VERSION#v}_linux_$arch.tar.gz" aidevassist units LICENSE THIRD_PARTY_NOTICES.md
           done
           cp install/install.sh dist/install.sh
           (cd dist && sha256sum -- *.tar.gz install.sh > checksums.txt)

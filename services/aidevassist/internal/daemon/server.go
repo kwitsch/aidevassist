@@ -56,6 +56,8 @@ type Options struct {
 	DebugPath string
 	// Reload asks for a configuration reload with every value received (SIGHUP).
 	Reload <-chan struct{}
+	// newScanner builds the secret scanner; nil means egress.SecretScanner. Only tests set it.
+	newScanner func() (egress.ScanFunc, error)
 }
 
 // Daemon is the per-user daemon.
@@ -68,9 +70,13 @@ type Daemon struct {
 	log   *obs.Log
 	// audit is the egress audit; nil when Options.AuditPath is empty.
 	audit *obs.Log
-	pool  *lsp.Pool
-	cbm   *cbm.Frontends // nil in cli mode
-	graph *cbm.Service
+	// scanner looks for secrets for every gate, scanRecord for the debug records, one at a time. Both are
+	// built at start, and a reload keeps them. A nil scanner blocks everything that needs a scan.
+	scanner    egress.ScanFunc
+	scanRecord record.ScanFunc
+	pool       *lsp.Pool
+	cbm        *cbm.Frontends // nil in cli mode
+	graph      *cbm.Service
 	// lenses and calls schedule work over all sessions (see sessionKey). Their sizes are read at start: a
 	// reload does not resize them, so that the limits stay global while old and new calls overlap.
 	lenses *sched.Sched
@@ -121,7 +127,7 @@ func millis(cfg *config.Config, key string) time.Duration {
 	return time.Duration(cfg.Int(key)) * time.Millisecond
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters, scanner egress.ScanFunc) *loadedConfig {
 	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 	judge := &d1.Client{
 		Counters:  decisions,
@@ -142,9 +148,9 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		},
 	}
 
-	// One gate per configuration, like the client, so that all tools share its scan queue.
+	// One gate per configuration, like the client.
 	if cfg.DecideEgress() {
-		gate := &egress.Gate{Gitleaks: cfg.String("explore.bin.gitleaks"), Audit: audit, Model: cfg.String("decide.model")}
+		gate := &egress.Gate{Scanner: scanner, Audit: audit, Model: cfg.String("decide.model")}
 		judge.Check = gate.CheckText
 	}
 
@@ -167,7 +173,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 		DecideRemote: cfg.DecideRemote(),
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit), loop: newLoop(cfg, concept, judge, store, audit), lenses: &lens.Env{
+	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, judge, store, audit, scanner), lenses: &lens.Env{
 		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
@@ -237,7 +243,9 @@ func New(opts Options) (*Daemon, error) {
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
 	d.handBacks = newHandBacks(handBackKeep)
 	d.trustNoted = newHandBacks(trustNoteKeep)
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions))
+	d.scanner = buildScanner(opts.newScanner)
+	d.scanRecord = recordScan(egress.OneAtATime(d.scanner))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
 
 	if opts.DebugPath != "" {
 		d.recorder = record.NewWriter(opts.DebugPath)
@@ -247,6 +255,23 @@ func New(opts Options) (*Daemon, error) {
 	d.idle.since = now
 
 	return d, nil
+}
+
+// buildScanner builds the secret scanner. The daemon starts without one too: then every check that
+// needs a scan blocks, and calls that need none go on working.
+func buildScanner(build func() (egress.ScanFunc, error)) egress.ScanFunc {
+	if build == nil {
+		build = egress.SecretScanner
+	}
+
+	scanner, err := build()
+	if err != nil {
+		log.Printf("egress: no secret scanner, so everything that needs a scan is blocked: %v", err)
+
+		return nil
+	}
+
+	return scanner
 }
 
 func (d *Daemon) config() *config.Config { return d.state.Load().cfg }
@@ -261,7 +286,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 	d.configureRecorder(cfg)
 }

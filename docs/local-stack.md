@@ -166,7 +166,7 @@ echo '{"instructions":"say what this file is for","files":["README.md"]}' | aide
 
 - `gate`: an answer with `verdict`, `p` and `model`; an error `upstream` names what failed.
 - `explore` (needs `explore.plan.mode = local`): the answer's `plan` has mode `local`; `upstream` means the embedding endpoint failed.
-- `summarize` (needs `loop.backend = external` and `gitleaks`; it sends the file, which git must track, to `llm.url`): success is `backend` `external`, no `route` field, no `fallback` field, `judge.verdict` `accept` and a `path` (the file that holds the answer).
+- `summarize` (needs `loop.backend = external`; it sends the file, which git must track, to `llm.url`): success is `backend` `external`, no `route` field, no `fallback` field, `judge.verdict` `accept` and a `path` (the file that holds the answer).
   - `route: claude` means the call returned no answer and Claude is to do the work. With `check`, the egress check of that name blocked (`reason` says why); `reason: no_model` means `llm.models` is empty. Without a `fallback` field, nothing was sent in either case.
   - `fallback` says why the external answer was not used: `llm_failed` the chat endpoint, `judge_failed` the decision backend, `judge_rejected` a weak answer. A `claude -p` child then answers (it costs quota), unless the output also has `route: claude`: the egress check of a remote `decide.url` blocked the judge (no child is started), or the child failed too.
 
@@ -174,7 +174,7 @@ echo '{"instructions":"say what this file is for","files":["README.md"]}' | aide
 
 - Bind endpoints to 127.0.0.1. The example has no authentication: every local user and process can call it. A project file cannot set any endpoint or token key (all are `strict`).
 - Tokens only in files: `decide.token_file`, `llm.token_file`, absolute path, mode 600 (the daemon refuses group or other access, and an empty file), read on every request. No token goes into a configuration value or onto a command line ([Token files](#token-files)).
-- `decide.egress`: `auto` (default) scans with `gitleaks` and audits requests unless the host of `decide.url` is `localhost`, in 127.0.0.0/8 or `::1`; set `on` when a local service forwards requests to another machine; `off` never checks. No effect with `claude_p`. See [decision requests](daemon.md#decision-requests).
+- `decide.egress`: `auto` (default) scans requests for secrets and audits them unless the host of `decide.url` is `localhost`, in 127.0.0.0/8 or `::1`; set `on` when a local service forwards requests to another machine; `off` never checks. No effect with `claude_p`. See [decision requests](daemon.md#decision-requests).
 - `llm.url` is treated as external whatever its address: it receives file contents and passes the egress checks ([egress](daemon.md#generative-loops-and-egress)).
 - `embed.url` passes no egress check and leaves no audit line: it receives the task text and, per source file, path, first comment sentence and declared names. Keep it on loopback; a redirect is not followed.
 - Files listed in `data_classes.c3` reach no endpoint. Files in `data_classes.c2` reach no remote `decide.url` or `embed.url` except a path in a planner row, and no `llm.url`; a lens name taken from such a file can still reach a remote `decide.url`. See [data classes](daemon.md#data-classes).

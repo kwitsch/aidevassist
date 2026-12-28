@@ -181,8 +181,8 @@ accept = 1
 		t.Errorf("llm.models = %v", got)
 	}
 
-	if cfg.Float("gates.accept") != 1 || !cfg.Bool("egress.gitleaks") {
-		t.Errorf("gates.accept = %v, egress.gitleaks = %v", cfg.Get("gates.accept"), cfg.Get("egress.gitleaks"))
+	if cfg.Float("gates.accept") != 1 || !cfg.Bool("egress.scan_secrets") {
+		t.Errorf("gates.accept = %v, egress.scan_secrets = %v", cfg.Get("gates.accept"), cfg.Get("egress.scan_secrets"))
 	}
 
 	if cfg.Source("decide.url") != SourceDaemon {
@@ -273,7 +273,7 @@ func TestSetCreatesAndUpdatesTheFile(t *testing.T) {
 		{"explore.bin.rg", "/home/u/.local/bin/rg"},
 		{"loop.claude_p.max_children", "3"},
 		{"llm.models", "m1, m2"},
-		{"egress.gitleaks", "false"},
+		{"egress.scan_secrets", "false"},
 		{"decide.backend", "claude_p"},
 		{"decide.model", "jev-preview"},
 		{"decide.fallback", "claude_p"},
@@ -302,7 +302,7 @@ func TestSetCreatesAndUpdatesTheFile(t *testing.T) {
 	}
 
 	if cfg.String("decide.url") != "http://d1:9090" || cfg.String("explore.bin.rg") != "/home/u/.local/bin/rg" ||
-		cfg.Int("loop.claude_p.max_children") != 3 || cfg.Bool("egress.gitleaks") || len(cfg.Strings("llm.models")) != 2 ||
+		cfg.Int("loop.claude_p.max_children") != 3 || cfg.Bool("egress.scan_secrets") || len(cfg.Strings("llm.models")) != 2 ||
 		cfg.String("decide.backend") != "claude_p" || cfg.String("decide.model") != "jev-preview" ||
 		cfg.String("decide.fallback") != "claude_p" || cfg.String("decide.claude_p.model") != "claude-sonnet" {
 		data, _ := os.ReadFile(path)
@@ -324,7 +324,7 @@ func TestSetRejectsInvalidInput(t *testing.T) {
 		{"decide.model", "  "},
 		{"decide.claude_p.model", ""},
 		{"loop.backend", "cloud"},
-		{"egress.gitleaks", "maybe"},
+		{"egress.scan_secrets", "maybe"},
 	}
 
 	for _, c := range cases {
@@ -463,7 +463,7 @@ max_tokens = 4096
 accept = 0.9
 
 [egress]
-gitleaks = false
+scan_secrets = false
 `)
 
 	if err := Unset(path, "s1.url"); err != nil {
@@ -480,12 +480,28 @@ gitleaks = false
 	}
 
 	if cfg.String("decide.url") != "http://d:1" || cfg.Int("llm.max_tokens") != 4096 || cfg.Float("gates.accept") != 0.9 ||
-		cfg.Bool("egress.gitleaks") || strings.Join(cfg.Strings("llm.models"), ",") != "a,b" {
+		cfg.Bool("egress.scan_secrets") || strings.Join(cfg.Strings("llm.models"), ",") != "a,b" {
 		t.Errorf("a valid value changed:\n%s", fileText(t, path))
 	}
 
 	if text := fileText(t, path); strings.Contains(text, "s1") {
 		t.Errorf("the emptied table is still there:\n%s", text)
+	}
+}
+
+func TestScanSecretsKey(t *testing.T) {
+	k, ok := Lookup("egress.scan_secrets")
+	if !ok || k.Class != Strict || k.Kind != KindBool || k.Default != true {
+		t.Errorf("egress.scan_secrets = %+v (%v), want a strict bool that is on by default", k, ok)
+	}
+
+	// The keys of the gitleaks process are gone, without an alias.
+	path := filepath.Join(t.TempDir(), "config.toml")
+
+	for table, value := range map[string]string{"egress.": "true", "explore.bin.": "x"} {
+		if err := Set(path, table+"gitleaks", value); err == nil || !strings.Contains(err.Error(), "unknown key") {
+			t.Errorf("Set in %s = %v, want an unknown key", table, err)
+		}
 	}
 }
 
@@ -982,8 +998,8 @@ func TestBinaryKeysAreNamesOrAbsolutePaths(t *testing.T) {
 		}
 	}
 
-	if len(keys) != 8 {
-		t.Fatalf("explore.bin keys = %q, want 8", keys)
+	if len(keys) != 7 {
+		t.Fatalf("explore.bin keys = %q, want 7", keys)
 	}
 
 	for _, key := range keys {
@@ -1007,7 +1023,7 @@ func TestURLMessageDoesNotQuoteTheValue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 
 	for _, key := range []string{"decide.url", "embed.url", "llm.url"} {
-		for _, value := range []string{"ftp://user:secret@host/x", "user:secret@host", "http://user:secret@host:port"} {
+		for _, value := range []string{"ftp://user:" + "secret@host/x", "user:secret@host", "http://user:" + "secret@host:port"} {
 			err := Set(path, key, value)
 			if err == nil || !strings.Contains(err.Error(), "not an http(s) URL") {
 				t.Errorf("Set(%s, %q) = %v, want a refusal", key, value, err)

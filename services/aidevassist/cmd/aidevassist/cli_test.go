@@ -338,6 +338,8 @@ func TestCLIMeasureUnknownFormatIsAUsageError(t *testing.T) {
 }
 
 func TestDoctorReportsAndExitsNonzeroOnFailure(t *testing.T) {
+	home(t)
+
 	var out, errOut strings.Builder
 
 	code := runDoctor([]string{"--socket", filepath.Join(t.TempDir(), "none.sock"), "--json"}, &out, &errOut)
@@ -358,6 +360,8 @@ func TestDoctorReportsAndExitsNonzeroOnFailure(t *testing.T) {
 }
 
 func TestDoctorTextOutput(t *testing.T) {
+	home(t)
+
 	var out, errOut strings.Builder
 
 	runDoctor([]string{"--socket", filepath.Join(t.TempDir(), "none.sock")}, &out, &errOut)

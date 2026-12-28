@@ -65,22 +65,22 @@ func TestBool(t *testing.T) {
 
 func TestARejectedBoolIsNotNegated(t *testing.T) {
 	for _, name := range []string{"enter", "space"} {
-		m, path := open(t, "[egress]\ngitleaks = \"yes\"\n")
-		m = goTo(t, m, "egress.gitleaks")
+		m, path := open(t, "[egress]\nscan_secrets = \"yes\"\n")
+		m = goTo(t, m, "egress.scan_secrets")
 
 		if m.Rejected() != 1 || m.Changed() {
 			t.Errorf("before: Rejected() %d, Changed() %v", m.Rejected(), m.Changed())
 		}
 
 		m = send(t, m, name)
-		stored(t, path, "egress.gitleaks", true)
+		stored(t, path, "egress.scan_secrets", true)
 
 		if m.Rejected() != 0 || !m.Changed() {
 			t.Errorf("after: Rejected() %d, Changed() %v", m.Rejected(), m.Changed())
 		}
 
 		send(t, m, name)
-		stored(t, path, "egress.gitleaks", false)
+		stored(t, path, "egress.scan_secrets", false)
 	}
 }
 
@@ -132,7 +132,7 @@ func TestARefusedInputStaysOpen(t *testing.T) {
 		{"explore.max_lenses", "many", "explore.max_lenses: expected an integer"},
 		{"gates.accept", "x", "gates.accept: expected a number"},
 		{"gates.accept", "2", "gates.accept: must be between 0 and 1"},
-		{"decide.url", "ftp://user:hunter2@h", "decide.url: not an http(s) URL"},
+		{"decide.url", "ftp://user:" + "hunter2@h", "decide.url: not an http(s) URL"},
 		{"data_classes.c2", "a?b", "? is not supported"},
 	}
 
@@ -432,7 +432,7 @@ func TestTheFileChangedOnDisk(t *testing.T) {
 
 func TestErrorsOfTheFileShowInTheFooter(t *testing.T) {
 	m, path := open(t, "")
-	m = goTo(t, m, "egress.gitleaks")
+	m = goTo(t, m, "egress.scan_secrets")
 	write(t, path, "[decide\n")
 
 	m = send(t, m, "enter")

@@ -340,7 +340,7 @@ test("pin-update.yml has one matrix job per installable tool of install.sh", () 
   const installable = [...real.matchAll(/^ {2}"([^|"]+)\|[^|"]+\|yes"$/gm)].map((match) => match[1]);
   const matrix = /^ {8}tool: \[([^\]]+)\]$/m.exec(workflow("pin-update.yml"))?.[1]?.split(", ") ?? [];
 
-  assert.equal(installable.length, 4);
+  assert.equal(installable.length, 3);
 
   assert.equal(matrix.length, installable.length);
 
@@ -378,4 +378,12 @@ test("pr.yml can be dispatched and takes the base branch from one fallback expre
   assert.match(text, /&& env\.BASE == 'main'$/m);
 
   assert.match(text, /^ {2}changed-plugins:$/m);
+});
+
+test("dependabot-automerge.yml leaves updates of Betterleaks to a person", () => {
+  const text = workflow("dependabot-automerge.yml");
+
+  assert.match(text, /^ {6}- if: .*&& !contains\(steps\.meta\.outputs\.dependency-names, 'github\.com\/betterleaks\/betterleaks'\)\n {8}run: gh pr merge /m);
+
+  assert.equal([...text.matchAll(/gh pr merge/g)].length, 1);
 });

@@ -228,10 +228,10 @@ func TestConfigEditExitHints(t *testing.T) {
 		want string
 	}{
 		"no change":                {"", nil, ""},
-		"no change, rejected keys": {"[egress]\ngitleaks = 1\n", nil, ""},
-		"a change":                 {"", toggle("egress.gitleaks"), apply},
-		"a key is still rejected":  {"[egress]\ngitleaks = 1\ntracked_only = 1\n", toggle("egress.gitleaks"), apply + rejected},
-		"repaired":                 {"[egress]\ngitleaks = 1\n", toggle("egress.gitleaks"), apply + restart},
+		"no change, rejected keys": {"[egress]\nscan_secrets = 1\n", nil, ""},
+		"a change":                 {"", toggle("egress.scan_secrets"), apply},
+		"a key is still rejected":  {"[egress]\nscan_secrets = 1\ntracked_only = 1\n", toggle("egress.scan_secrets"), apply + rejected},
+		"repaired":                 {"[egress]\nscan_secrets = 1\n", toggle("egress.scan_secrets"), apply + restart},
 	}
 
 	for name, c := range cases {
@@ -250,7 +250,7 @@ func TestConfigEditExitHints(t *testing.T) {
 func TestConfigEditHintsAfterAViewThatFails(t *testing.T) {
 	writeConfig(t, home(t), "")
 	withTerminal(t, terminalState{stdin: true, stdout: true, width: 80})
-	withEditor(t, errors.New("terminal gone"), toggle("egress.gitleaks")...)
+	withEditor(t, errors.New("terminal gone"), toggle("egress.scan_secrets")...)
 
 	code, stdout, stderr := exec1(t, "config", "edit")
 	if code != exitFailure || stdout != "Apply with: systemctl --user try-restart aidevassist.service\n" || stderr != "aidevassist config edit: terminal gone\n" {

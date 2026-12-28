@@ -98,8 +98,8 @@ mkdir -p "$work/stage" "$work/web/$TAG" "$work/ctx" "$work/usr-local"
 echo "== release $TAG"
 arch=$(go env GOARCH)
 (cd "$root/services/aidevassist" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/kwitsch/aidevassist/services/aidevassist/internal/api.Version=${TAG#v}" -o "$work/stage/aidevassist" ./cmd/aidevassist)
-cp -r "$root/units" "$root/LICENSE" "$work/stage/"
-tar -C "$work/stage" -czf "$work/web/$TAG/aidevassist_${TAG#v}_linux_$arch.tar.gz" aidevassist units LICENSE
+cp -r "$root/units" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$work/stage/"
+tar -C "$work/stage" -czf "$work/web/$TAG/aidevassist_${TAG#v}_linux_$arch.tar.gz" aidevassist units LICENSE THIRD_PARTY_NOTICES.md
 (cd "$work/web/$TAG" && sha256sum -- *.tar.gz >checksums.txt)
 
 echo "== certificate and HTTPS server on 127.0.0.1:$PORT"
@@ -172,10 +172,10 @@ diff_before=$(docker diff "$NAME")
 sort <<<"$diff_before" >"$work/diff.before"
 
 run install1 0 --version "$TAG" --yes --no-plugin
-expect_rows install1 "rg installed" "codebase-memory-mcp installed" "gitleaks installed" "aidevassist installed" "units installed" "config updated"
+expect_rows install1 "rg installed" "codebase-memory-mcp installed" "aidevassist installed" "units installed" "config updated"
 calls=$(cx cat "$STUB_DIR/calls.log")
 grep -qxF -- '--user enable --now aidevassist.socket' <<<"$calls" || fail "install1: the socket was not enabled"
-for f in .local/bin/aidevassist .local/bin/rg .local/bin/codebase-memory-mcp .local/bin/gitleaks .config/systemd/user/aidevassist.socket .config/systemd/user/aidevassist.service; do
+for f in .local/bin/aidevassist .local/bin/rg .local/bin/codebase-memory-mcp .config/systemd/user/aidevassist.socket .config/systemd/user/aidevassist.service; do
   cx test -f "$HOME_DIR/$f" || fail "install1: $HOME_DIR/$f is missing"
 done
 pid=$(cx cat "$STUB_DIR/pid") || fail "install1: no daemon PID in $STUB_DIR/pid"

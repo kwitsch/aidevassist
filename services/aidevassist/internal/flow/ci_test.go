@@ -165,7 +165,7 @@ func testRepo(t *testing.T, platform string) ciRepo {
 func TestParseRemote(t *testing.T) {
 	for _, c := range []struct{ raw, host, path string }{
 		{"https://github.com/owner/repo", "github.com", "owner/repo"},
-		{"https://user:secret@github.com:8443/owner/repo.git", "github.com", "owner/repo"},
+		{"https://user:" + "secret@github.com:8443/owner/repo.git", "github.com", "owner/repo"},
 		{"http://git.example.com/owner/repo.git", "git.example.com", "owner/repo"},
 		{"ssh://git@github.com:22/owner/repo.git", "github.com", "owner/repo"},
 		{"git://github.com/owner/repo", "github.com", "owner/repo"},
@@ -802,7 +802,7 @@ func TestRemoteLabel(t *testing.T) {
 		}
 	}
 
-	for _, value := range []string{"", "https://user:secret@github.com/owner/repo", githubRemote, "/srv/repo", "../repo", "team/x", "-x", ".x", "a\n"} {
+	for _, value := range []string{"", "https://user:" + "secret@github.com/owner/repo", githubRemote, "/srv/repo", "../repo", "team/x", "-x", ".x", "a\n"} {
 		if got := remoteLabel(value); got != "the remote of the branch" {
 			t.Errorf("%q: %s", value, got)
 		}
@@ -903,8 +903,8 @@ func TestCIPlatformOfAnotherHost(t *testing.T) {
 
 func TestCIRemoteIsAURL(t *testing.T) {
 	const (
-		sshURL = "ssh://user:secret@github.com/owner/repo.git"
-		webURL = "https://user:secret@github.com/owner/repo.git"
+		sshURL = "ssh://user:" + "secret@github.com/owner/repo.git"
+		webURL = "https://user:" + "secret@github.com/owner/repo.git"
 	)
 
 	cases := []struct {
@@ -915,7 +915,7 @@ func TestCIRemoteIsAURL(t *testing.T) {
 		{"insteadOf", webURL, "passed", "", func(t *testing.T, root string) {
 			t.Helper()
 
-			gittest.Run(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:secret@github.com/owner/")
+			gittest.Run(t, root, "config", "url.git@github.com:owner/.insteadOf", "https://user:"+"secret@github.com/owner/")
 		}},
 		{"another commit", sshURL, "blocked", `not pushed: the remote of the branch has another commit on "feature/x"`,
 			func(t *testing.T, root string) { t.Helper(); shell(t, root, gitCommit+"--allow-empty -m x") }},

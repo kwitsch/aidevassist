@@ -1,14 +1,14 @@
 # External programs: what the daemon can do itself
 
-As of: 2026-12-27 · Status: planned, nothing implemented · Looked at: every program the binary starts, on `main` at `c9a9fd9`
+As of: 2026-12-27 · Status: step 1 implemented, the others planned · Looked at: every program the binary starts, on `main` at `c9a9fd9`
 
-The binary starts `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
+The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process; since step 1 it no longer starts `gitleaks`. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
 
 ## Result
 
 | Step | Program                | Replacement                                                       | Spec                                |
 | ---- | ---------------------- | ----------------------------------------------------------------- | ----------------------------------- |
-| 1    | `gitleaks`             | the Go library Betterleaks v2                                     | [secret-scan](specs/secret-scan.md) |
+| 1    | `gitleaks`             | the Go library Betterleaks v2 (done)                              | [secret-scan](specs/secret-scan.md) |
 | 2    | `rg`                   | an own package that searches the files git lists                  | [text-search](specs/text-search.md) |
 | 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3`                 | [shell-index](specs/shell-index.md) |
 | 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM | [call-graph](specs/call-graph.md)   |
@@ -55,9 +55,9 @@ Taken on 2026-12-27 on a development machine with four cores, with throwaway pro
 | What                                        | Today                                    | Replacement                                                   |
 | ------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
 | secret scan of 22 KB                        | 0.9 to 1.2 s (a `gitleaks` process)      | 2 to 13 ms (Betterleaks), 21 to 37 ms (gitleaks as a library) |
-| secret scan of 1 MB                         | 1.3 s                                    | 0.6 to 0.7 s                                                  |
-| start of the scanner                        | part of every scan                       | about 0.1 to 0.2 s, once                                      |
-| size of a static program with the scanner   | –                                        | 11.9 MB, an empty program has 1.6 MB; the daemon has 13.9 MB  |
+| secret scan of 1 MB                         | 1.3 s                                    | 0.72 s                                                        |
+| start of the scanner                        | part of every scan                       | 0.11 s, once                                                  |
+| size of a static program with the scanner   | –                                        | 6.0 MB more: the daemon has 19.98 MB, 13.95 MB on main        |
 | text search in this repository              | 23 to 30 ms                              | 11 to 24 ms                                                   |
 | parsing `install/install.sh` (83 functions) | not measured                             | 5 to 7 ms                                                     |
 | direct callers of 10 Go functions           | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
@@ -77,10 +77,10 @@ A graph built only from names, with tree-sitter, is ruled out: for `open`, `writ
 
 ## Decisions to confirm
 
-The owner has seen both and not confirmed them; the specs are written for the proposal.
+The owner has confirmed the second one; the first is open. The specs are written for the proposal.
 
 1. **Languages without a language server lose the graph.** CBM parses many languages. After step 4b, callers and impact in Python, Rust or Java come from the text search with status `partial`. Proposed: accept it. A further language is added through its language server, not through a second graph. The alternative keeps CBM as an optional backend.
-2. **The new secret rules are stricter.** Betterleaks also reports passwords in URLs. Proposed: keep the rule on. The alternative is gitleaks v8 as a library: the same rules as today, slower, and by its own README limited to security patches from now on.
+2. **The new secret rules are stricter.** Betterleaks also reports passwords in URLs. Confirmed by the owner on 2026-12-27: the rule stays on.
 
 ## Sources
 
