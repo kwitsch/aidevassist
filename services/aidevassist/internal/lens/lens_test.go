@@ -23,11 +23,15 @@ type fakeSearch struct {
 	res   search.Result
 	err   error
 	block bool
+
+	ask      []string          // asked of Query.Exclude while the search runs: later its context is over
+	excluded []map[string]bool // the answers, nil for a query without Exclude
 }
 
 func (f *fakeSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, q)
+	f.excluded = append(f.excluded, asked(q, f.ask))
 	f.mu.Unlock()
 
 	if f.block {
@@ -37,6 +41,19 @@ func (f *fakeSearch) Search(ctx context.Context, q search.Query) (search.Result,
 	}
 
 	return skipped(f.res, q), f.err
+}
+
+func asked(q search.Query, names []string) map[string]bool {
+	if q.Exclude == nil {
+		return nil
+	}
+
+	answers := map[string]bool{}
+	for _, name := range names {
+		answers[name] = q.Exclude(name)
+	}
+
+	return answers
 }
 
 // skipped applies Query.Skip and then the limit of a query with one, as the text search does.

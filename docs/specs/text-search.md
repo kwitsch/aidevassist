@@ -63,6 +63,8 @@ git does not run in them (13): their configuration can start programs, for examp
 - `maxScan` (5,000 matches) stays. `Total` is then a lower bound, as before.
 - `explore.limits.search` searches run at once, with the range and the default of the former `explore.limits.rg`. One place covers a whole search, its git call included.
 - The scope and the ignore files of one search hold together at most 20,000 rules and 1 MiB of patterns, comments not counted. More fail the search with `the scope holds too many globs` or `the ignore files hold too many rules`, before anything beyond the bound is compiled.
+- The output of git's list is read entry by entry, and only the names are kept: at most 128 MiB for files and repositories together, where each name counts its length and 16 bytes. More stop git and fail the search with `git ls-files: too many names`. A name of more than 4,096 bytes is dropped while it is read and does not count. git runs in a process group of its own, which is ended with the call.
+- Matching a path with a pattern of the data classes takes time linear in the components of the pattern times those of the path, and such a pattern has at most 1,024 bytes: the configuration refuses a longer one. `Query.Exclude` looks at the context between two patterns. When the context is over, every path counts as C3, and the search fails with the error of the context.
 - No process can be killed at the time limit, so a search looks at its context everywhere: between two files, directories, globs, lines of an ignore file and rules, inside a file at least every 1,024 places while characters are compared one by one, and while it sorts. A context that is over is an error, never a part of a result. Only the limit of the lens applies to the git call.
 - A panic fails the search with an error and does not end the daemon (12).
 
@@ -74,6 +76,8 @@ git does not run in them (13): their configuration can start programs, for examp
 
 - **Comparison with `rg`**, a test that runs when `AIDEVASSIST_LIVE_RG` names a binary (CI has none): 200 patterns, with and without `Word` and with globs, on this repository and on a synthetic one. The differences of the table above are checked one by one on both sides.
 - Fuzz tests for folding and for the word rule against a slow reference.
+- The matcher of the data classes against its slow form, on random patterns and paths, and its steps for a pattern with many `**` against 2,048 components.
+- Scripts in place of git that write names without end, ignore SIGTERM or leave a child with the pipe: the call ends, and no process and no goroutine stays behind.
 - The bounds, a context that ends at each of these places, and every open of a search that fails for want of a handle.
 - No C3 file is opened: `inotify` watches one in the root, one in a submodule and the target of links, also while a file is swapped for a link.
 

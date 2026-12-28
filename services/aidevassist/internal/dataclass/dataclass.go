@@ -5,6 +5,7 @@ package dataclass
 
 import (
 	"errors"
+	"fmt"
 	"path"
 	"path/filepath"
 	"slices"
@@ -38,14 +39,32 @@ type Rules struct{ C2, C3 []string }
 
 // Of returns the strictest class of a path relative to the working tree root, and its pattern.
 func (r Rules) Of(name string) (Class, string) {
-	segments := strings.Split(path.Clean(filepath.ToSlash(name)), "/")
+	return r.OfUntil(name, func() bool { return false })
+}
 
-	if pattern, ok := first(r.C3, segments); ok {
-		return C3, pattern
+// OfUntil is Of for a caller whose time is limited. It asks stop before every pattern. Once stop returns
+// true, the class is C3 without a pattern: what is not known counts as secret.
+func (r Rules) OfUntil(name string, stop func() bool) (Class, string) {
+	m := newMatcher(strings.Split(path.Clean(filepath.ToSlash(name)), "/"))
+
+	for _, pattern := range r.C3 {
+		if stop() {
+			return C3, ""
+		}
+
+		if m.match(pattern) {
+			return C3, pattern
+		}
 	}
 
-	if pattern, ok := first(r.C2, segments); ok {
-		return C2, pattern
+	for _, pattern := range r.C2 {
+		if stop() {
+			return C3, ""
+		}
+
+		if m.match(pattern) {
+			return C2, pattern
+		}
 	}
 
 	return C1, ""
@@ -120,11 +139,16 @@ func Expand(patterns []string) []string {
 	return out
 }
 
+// maxPattern is the length of the longest pattern. The time of a match grows with it.
+const maxPattern = 1024
+
 // Check reports a pattern the matcher does not accept.
 func Check(pattern string) error {
 	switch {
 	case pattern == "":
 		return errors.New("must not be empty")
+	case len(pattern) > maxPattern:
+		return fmt.Errorf("must not be longer than %d bytes", maxPattern)
 	case strings.TrimSpace(pattern) != pattern:
 		return errors.New("must not start or end with white space")
 	case strings.ContainsFunc(pattern, unicode.IsControl):
@@ -169,83 +193,67 @@ func resolved(root, name string) (rel string, ok bool) {
 	return rel, err == nil && filepath.IsLocal(rel)
 }
 
-// first returns the first pattern that covers the path.
-func first(patterns, segments []string) (string, bool) {
-	for _, pattern := range patterns {
-		if match(strings.Split(pattern, "/"), segments) {
-			return pattern, true
-		}
-	}
-
-	return "", false
-}
-
-// Memo states of a matcher: a pair of positions is computed once.
-const (
-	unknown int8 = iota
-	no
-	yes
-)
-
-// matcher holds the memo of one match. Each state is a pattern index and a segment index; without
-// the memo, alternating ** segments would be tried in every placement.
+// matcher matches one path with one pattern after the other.
 type matcher struct {
-	pattern  []string
 	segments []string
-	memo     []int8
+	// covered[n] says that the components of the pattern read so far cover exactly the first n segments.
+	// The row is as long as the path, whatever the pattern, and serves all patterns.
+	covered []bool
+	steps   int // the pairs of a component and a segment looked at, the work of all matches
 }
 
-// match reports whether pattern matches the path or a directory above it: an exhausted pattern is a match.
-func match(pattern, segments []string) bool {
-	m := &matcher{
-		pattern:  pattern,
-		segments: segments,
-		memo:     make([]int8, (len(pattern)+1)*(len(segments)+1)),
-	}
-
-	return m.from(0, 0)
+func newMatcher(segments []string) *matcher {
+	return &matcher{segments: segments, covered: make([]bool, len(segments)+1)}
 }
 
-// from reports whether the pattern from index p matches the segments from index s.
-func (m *matcher) from(p, s int) bool {
-	if p == len(m.pattern) {
-		return true
-	}
+// match reports whether pattern matches the path or a directory above it. A project can add patterns
+// without trust, so its time is bounded: a component looks at each segment once, and ** at each place
+// between them.
+func (m *matcher) match(pattern string) bool {
+	clear(m.covered)
+	m.covered[0] = true
 
-	state := &m.memo[p*(len(m.segments)+1)+s]
-	if *state == unknown {
-		*state = no
+	// Only the places from low to high can be true, and low is.
+	low, high, end := 0, 0, len(m.segments)
 
-		if m.compute(p, s) {
-			*state = yes
-		}
-	}
+	for component := range strings.SplitSeq(pattern, "/") {
+		if component == "**" {
+			for n := low; n <= end; n++ {
+				m.covered[n] = true
+			}
 
-	return *state == yes
-}
+			m.steps += end - low + 1
+			high = end
 
-func (m *matcher) compute(p, s int) bool {
-	if m.pattern[p] == "**" {
-		// Repeated ** mean the same as one and would only multiply the attempts.
-		next := p + 1
-		for next < len(m.pattern) && m.pattern[next] == "**" {
-			next++
+			continue
 		}
 
-		for i := s; i <= len(m.segments); i++ {
-			if m.from(next, i) {
-				return true
+		next := -1
+
+		// Downwards, because each place is written after it was read.
+		for n := min(high, end-1); n >= low; n-- {
+			m.steps++
+
+			m.covered[n+1] = m.covered[n] && matches(component, m.segments[n])
+			if m.covered[n+1] {
+				next = n + 1
 			}
 		}
 
-		return false
+		if next < 0 {
+			return false
+		}
+
+		m.covered[low] = false
+		low, high = next, min(high+1, end)
 	}
 
-	if s == len(m.segments) {
-		return false
-	}
+	return true
+}
 
-	ok, err := path.Match(m.pattern[p], m.segments[s])
+// matches reports whether a component of a pattern other than ** matches a segment.
+func matches(component, segment string) bool {
+	ok, err := path.Match(component, segment)
 
-	return err == nil && ok && m.from(p+1, s+1)
+	return err == nil && ok
 }

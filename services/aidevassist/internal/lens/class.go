@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -42,13 +43,32 @@ type openSearch struct {
 func (s openSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
 	rules := dataclass.Rules{C3: s.secret}
 
+	// A project can add patterns without trust. Once the time of the search is over, every path counts as
+	// C3, and the search fails with the error of its context, also when it has not seen the end itself.
+	var ended atomic.Bool
+
+	over := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+
+		ended.Store(true)
+
+		return true
+	}
+
 	q.Exclude = func(rel string) bool {
-		class, _ := rules.Of(rel)
+		class, _ := rules.OfUntil(rel, over)
 
 		return class == dataclass.C3
 	}
 
-	return s.Searcher.Search(ctx, q)
+	res, err := s.Searcher.Search(ctx, q)
+	if err == nil && ended.Load() {
+		return search.Result{}, ctx.Err()
+	}
+
+	return res, err
 }
 
 // withoutSecrets returns an Env whose searches leave out the patterns; e is shared and stays as it is.

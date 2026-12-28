@@ -302,6 +302,7 @@ Patterns:
 - A pattern that matches a directory covers everything below it: `secrets` covers `secrets/a/b.txt`.
 - A pattern without `/` matches at the root only; `**/name` matches at every depth.
 - Refused are `?`, any of `, [ ] { } ( ) \`, a leading `!`, a leading or trailing `/`, `./`, `..`, white space at the ends and control characters. Write `*` in place of a refused character.
+- A pattern has at most 1,024 bytes.
 
 | Recipient                                                                                                | C2                                           | C3                                                        |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------- |
