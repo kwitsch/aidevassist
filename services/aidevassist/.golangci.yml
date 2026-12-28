@@ -162,6 +162,22 @@ linters:
           deny:
             - pkg: github.com/betterleaks/betterleaks
               desc: internal/egress uses only config, scan and sources of Betterleaks
+        # The parser reads scripts for the shell index. The other packages of its module run code.
+        shell-parser:
+          files:
+            - "!**/internal/backend/shell/**"
+          deny:
+            - pkg: mvdan.cc/sh
+              desc: only internal/backend/shell may import the shell parser
+        shell-syntax:
+          list-mode: lax
+          files:
+            - "**/internal/backend/shell/**"
+          allow:
+            - mvdan.cc/sh/v3/syntax$
+          deny:
+            - pkg: mvdan.cc/sh
+              desc: internal/backend/shell uses only the package syntax of the shell parser
 
 formatters:
   enable:
