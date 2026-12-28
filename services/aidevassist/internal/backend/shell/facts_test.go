@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -493,6 +495,123 @@ func TestPositions(t *testing.T) {
 		if want := lsp.UTF16Col(line, int(m.at)); int(m.char) != want {
 			t.Errorf("the name at byte %d has column %d, want %d", m.at, m.char, want)
 		}
+	}
+}
+
+// wantTheSameWithCarriageReturns compares the facts of a script with those of the same one with \r\n for
+// every line break: only the offsets grow, by one byte for every line in front of them.
+func wantTheSameWithCarriageReturns(t *testing.T, src string) {
+	t.Helper()
+
+	want, got := factsOf(t, src), factsOf(t, strings.ReplaceAll(src, "\n", "\r\n"))
+
+	got.size -= int64(strings.Count(src, "\n"))
+	for i := range got.marks {
+		got.marks[i].at -= got.marks[i].line
+	}
+
+	if reflect.DeepEqual(got, want) {
+		return
+	}
+
+	lines := func(f *facts) []string {
+		out := append(outline(f), f.paths...)
+		for _, m := range f.marks {
+			out = append(out, fmt.Sprintf("%s %s %d:%d at %d in %d of %d", kindNames[m.kind], f.names[m.name], m.line, m.char, m.at, m.fn, m.in))
+		}
+
+		return out
+	}
+
+	// The first difference is enough, a script has thousands of lines.
+	g, w := lines(got), lines(want)
+	for len(g) > 0 && len(w) > 0 && g[0] == w[0] {
+		g, w = g[1:], w[1:]
+	}
+
+	t.Errorf("%.200q with \\r\\n:\n got %q\nwant %q", src, g[:min(len(g), 5)], w[:min(len(w), 5)])
+}
+
+// The parser skips the \r of a \r\n and counts it: a literal in front of it seems to be a byte longer.
+func TestNamesInFrontOfACarriageReturn(t *testing.T) {
+	const script = "function f\n{\n  g\n}\nreadonly X\n. b.sh\nh\n"
+
+	wantTheSameWithCarriageReturns(t, script)
+
+	src := strings.ReplaceAll(script, "\n", "\r\n")
+	wantOutline(t, src, "f 0-3 0:9 0", "X 4-4 4:9 0")
+	wantList(t, src, "function f", "call g in f", "global X", "call .", "call h")
+
+	if paths := factsOf(t, src).paths; !slices.Equal(paths, []string{"b.sh"}) {
+		t.Errorf("paths = %q", paths)
+	}
+
+	for _, src := range []string{
+		"'a'\n\"b\"\n. 'my lib.sh'\nsource \"c.sh\"\n",
+		"X=1\nY=\nZ+=2\nA[0]=1\n",
+		"f() {\n  local x\n  local -r y\n  x=1\n  echo $x\n  export y\n}\n",
+		"trap f EXIT\ntrap -- f \\\n  EXIT\ncommand\ncommand trap\n",
+		"A=(\n  a\n  $b\n  \"$c\"\n)\nB=(x\n)\n",
+		"cat <<E\n$(a)\n$x\nE\nb\n",
+		"f() {\n  cat <<-'E'\n\ta\n\tE\n}\nb\n",
+		"for i in $a\ndo b\ndone\nfor j\ndo c\ndone\ncase $x\nin y)\n  a\n;;\nesac\n",
+		"((a +\n  b\n))\necho $((c\n))\nlet d\n[[ e -eq f\n]]\n",
+		"\"export\" X\n\"readonly\" -a Y\nnameref\n",
+		"X='a\nb'\nY=\"\n\"\nZ=${W:-\n}\nV=c\n\n\n",
+		"fo\\\no\nfunction g\\\nh\n{ :\n}\nreadonly X\\\nY\na \\\n  b\n",
+		posixOnly + "export X\nreadonly Y\na\n",
+	} {
+		wantTheSameWithCarriageReturns(t, src)
+	}
+}
+
+// Every other byte that the parser skips makes a literal no name.
+func TestTextWithSkippedBytesIsNoName(t *testing.T) {
+	for _, src := range []string{
+		"fo\\\r\noo\r\n", "fo\\\noo\r\n", "a\x00\n", "a\x00\r\n", "'a\r\n'\r\n", "\"a\rb\"\r\n",
+	} {
+		wantList(t, src)
+	}
+
+	if f := factsOf(t, ". 'a\r\nb'\r\n. 'a\r\n'\r\n. a\\\r\nb\r\n"); len(f.paths) != 0 {
+		t.Errorf("paths = %q", f.paths)
+	}
+}
+
+// The parser takes a \r alone for a blank, which Bash takes for a part of the word.
+func TestACarriageReturnAloneIsABlank(t *testing.T) {
+	for _, src := range []string{"a\r$x \r b\r\nc\r; readonly X\r Y\r\r\n. b.sh\r", "f()\r{ g\r\n}\r\n"} {
+		want := factsOf(t, strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", " \n"), "\r", " "))
+
+		if got := factsOf(t, src); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q:\n got %+v\nwant %+v", src, got, want)
+		}
+	}
+}
+
+func TestTheScriptsOfTheRepositoryWithCarriageReturns(t *testing.T) {
+	read := 0
+
+	for _, dir := range []string{".github/scripts", "development/scripts/test/support", "install"} {
+		files, err := filepath.Glob(filepath.Join("../../../../..", dir, "*.sh"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s: %q, %v; want scripts", dir, files, err)
+		}
+
+		for _, file := range files {
+			text, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			read++
+
+			t.Run(filepath.Base(file), func(t *testing.T) { wantTheSameWithCarriageReturns(t, string(text)) })
+		}
+	}
+
+	if read < 13 {
+		t.Errorf("%d scripts, want at least 13", read)
 	}
 }
 

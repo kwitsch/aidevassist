@@ -125,11 +125,9 @@ type declaring struct {
 	nothing bool   // an option holds f, F or p
 }
 
-// option reads a word behind the command. It returns false for the first one that is no option. A word
-// made at run time can be one.
-func (d *declaring) option(w *syntax.Word) bool {
-	o, ok := plain(w)
-
+// option reads what plain returns for a word behind the command. It returns false for the first one that is
+// no option. A word made at run time can be one.
+func (d *declaring) option(o literal, ok bool) bool {
 	switch {
 	case !ok:
 		return true
@@ -422,26 +420,32 @@ type literal struct {
 
 // lit returns the text of a literal. ok is false for an empty one, one with a backslash and one that an
 // escaped line break cuts.
-func lit(l *syntax.Lit) (literal, bool) {
-	return piece(l.Value, offset(l.ValuePos), offset(l.ValueEnd))
+func (w *walker) lit(l *syntax.Lit) (literal, bool) {
+	return w.piece(l.Value, offset(l.ValuePos), offset(l.ValueEnd))
 }
 
-func piece(value string, from, to int32) (literal, bool) {
-	return literal{value: value, at: from}, value != "" && int(to-from) == len(value) && !strings.Contains(value, `\`)
+func (w *walker) piece(value string, from, to int32) (literal, bool) {
+	// The parser skips the \r of a \r\n but counts it, so that a literal in front of it ends behind it.
+	end := int(from) + len(value)
+	if int(to) == end+1 && bytes.HasPrefix(w.text[end:], []byte("\r\n")) {
+		to--
+	}
+
+	return literal{value: value, at: from}, value != "" && int(to) == end && !strings.Contains(value, `\`)
 }
 
 // plain returns the text of a word that is one literal, or one quoted string that holds only a literal.
-func plain(w *syntax.Word) (literal, bool) {
-	if w == nil || len(w.Parts) != 1 {
+func (w *walker) plain(word *syntax.Word) (literal, bool) {
+	if word == nil || len(word.Parts) != 1 {
 		return literal{}, false
 	}
 
-	switch p := w.Parts[0].(type) {
+	switch p := word.Parts[0].(type) {
 	case *syntax.Lit:
-		return lit(p)
+		return w.lit(p)
 	case *syntax.SglQuoted:
 		if !p.Dollar {
-			return piece(p.Value, offset(p.Left)+1, offset(p.Right))
+			return w.piece(p.Value, offset(p.Left)+1, offset(p.Right))
 		}
 	case *syntax.DblQuoted:
 		if p.Dollar || len(p.Parts) != 1 {
@@ -449,7 +453,7 @@ func plain(w *syntax.Word) (literal, bool) {
 		}
 
 		if l, ok := p.Parts[0].(*syntax.Lit); ok {
-			return lit(l)
+			return w.lit(l)
 		}
 	}
 
@@ -499,7 +503,7 @@ func (w *walker) add(k kind, name literal, fn int32) *mark {
 
 // variable adds the name of a literal when it is the name of a variable.
 func (w *walker) variable(k kind, l *syntax.Lit, fn int32) *mark {
-	if name, ok := lit(l); ok && isVariable(name.value) {
+	if name, ok := w.lit(l); ok && isVariable(name.value) {
 		return w.add(k, name, fn)
 	}
 
@@ -518,7 +522,7 @@ func (w *walker) function(n *syntax.FuncDecl, child *frame) {
 		return
 	}
 
-	name, ok := lit(n.Name)
+	name, ok := w.lit(n.Name)
 	if !ok || !isCommand(name.value) {
 		return
 	}
@@ -546,7 +550,7 @@ func declares(command string) bool {
 // declaration reads a declaring command. The parser takes nameref for one too, but Bash has no such command.
 func (w *walker) declaration(n *syntax.DeclClause, child *frame) {
 	if !declares(n.Variant.Value) {
-		if name, ok := lit(n.Variant); ok {
+		if name, ok := w.lit(n.Variant); ok {
 			w.call(name, child.fn)
 		}
 
@@ -556,7 +560,7 @@ func (w *walker) declaration(n *syntax.DeclClause, child *frame) {
 	child.decl.command = n.Variant.Value
 
 	for _, arg := range n.Args {
-		if w.over() || arg.Name != nil || !child.decl.option(arg.Value) {
+		if w.over() || arg.Name != nil || !child.decl.option(w.plain(arg.Value)) {
 			break
 		}
 	}
@@ -568,7 +572,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 		return
 	}
 
-	name, ok := plain(n.Args[0])
+	name, ok := w.plain(n.Args[0])
 	if !ok {
 		return
 	}
@@ -577,7 +581,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 		child.decl.command = name.value
 
 		for _, arg := range n.Args[1:] {
-			if _, named := declared(arg); named || w.over() || !child.decl.option(arg) {
+			if _, named := w.declared(arg); named || w.over() || !child.decl.option(w.plain(arg)) {
 				break
 			}
 		}
@@ -596,7 +600,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 		}
 
 		// Any other word behind them is no call: they run a command and skip the functions.
-		name, ok = plain(args[0])
+		name, ok = w.plain(args[0])
 		if !ok || name.value != "trap" && name.value != "source" && name.value != "." {
 			return
 		}
@@ -613,7 +617,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 			return
 		}
 
-		if action, ok := plain(args[0]); ok && action.value != "-" {
+		if action, ok := w.plain(args[0]); ok && action.value != "-" {
 			w.call(action, child.fn)
 		}
 	case "source", ".":
@@ -626,7 +630,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 // behindOptions returns the words behind the options and "--".
 func (w *walker) behindOptions(args []*syntax.Word) []*syntax.Word {
 	for len(args) > 0 && !w.over() {
-		option, ok := plain(args[0])
+		option, ok := w.plain(args[0])
 		if !ok || len(option.value) < 2 || option.value[0] != '-' {
 			break
 		}
@@ -643,7 +647,7 @@ func (w *walker) behindOptions(args []*syntax.Word) []*syntax.Word {
 
 // source keeps the path of a file that this one reads.
 func (w *walker) source(word *syntax.Word) {
-	path, ok := plain(word)
+	path, ok := w.plain(word)
 	if !ok || len(path.value) > pathLimit || w.known[path.value] {
 		return
 	}
@@ -692,14 +696,14 @@ func (w *walker) declare(word *syntax.Word, parent, child *frame) {
 		return
 	}
 
-	if name, ok := declared(word); ok {
+	if name, ok := w.declared(word); ok {
 		w.candidate(w.add(k, name, parent.fn), child)
 	}
 }
 
 // declared returns the name in NAME, "NAME", NAME=…, NAME+=… and NAME[…
-func declared(word *syntax.Word) (literal, bool) {
-	if name, ok := plain(word); ok && isVariable(name.value) {
+func (w *walker) declared(word *syntax.Word) (literal, bool) {
+	if name, ok := w.plain(word); ok && isVariable(name.value) {
 		return name, true
 	}
 
