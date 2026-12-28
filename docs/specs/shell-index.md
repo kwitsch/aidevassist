@@ -73,7 +73,7 @@ What the implementation found to be different from the first version of this pag
 11. The inode and the change time belong to the state of a file.
 12. There is an idle limit for the facts. Nobody sees it.
 13. The parser gives no lines behind line 262,143 and no columns behind 16,383; the index counts them itself.
-14. In a line of a shell file, `symbol = "VERSION"` finds `$VERSION`.
+14. In a line of a shell file, `symbol = "VERSION"` finds `$VERSION`, and `symbol = "$VERSION"` means the same name.
 15. The callers of the previous release came from the code graph; the comparison is with that answer.
 
 ## Measurements

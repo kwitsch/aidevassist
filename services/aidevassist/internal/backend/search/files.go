@@ -27,7 +27,7 @@ const gitKind = 2
 var ruleLimit, ruleBytes = 20_000, 1 << 20
 
 // cleanNames returns the names as clean paths below the root. It leaves out what is not below it, the
-// root itself, everything in a .git, names that are not valid UTF-8 and those of more than pathLimit bytes.
+// root itself, everything in a .git, names that are not valid UTF-8 and those that are too long for nofollow.Clean.
 // When the context is over it returns nothing.
 func cleanNames(ctx context.Context, names []string) []string {
 	out := make([]string, 0, len(names))
