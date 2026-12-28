@@ -154,7 +154,7 @@ type CBMInstance struct {
 
 // LSPInstance describes one language server of the daemon.
 type LSPInstance struct {
-	// Language is typescript, go or shell.
+	// Language is typescript or go.
 	Language string `json:"language"`
 	Root     string `json:"root"`
 	PID      int    `json:"pid,omitempty"`

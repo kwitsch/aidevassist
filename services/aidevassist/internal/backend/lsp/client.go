@@ -35,8 +35,6 @@ type Spec struct {
 	// Files lists the project's files the server should hear about when they change, relative to Root
 	// (see Watched). Without it the server only learns of changes to the files it is asked about.
 	Files func(ctx context.Context) ([]string, error)
-	// OpenChanged is for a server without file events: changed files are opened instead.
-	OpenChanged bool
 	// MaxOpenDocs caps documents opened in the server; the least recently used one is closed.
 	MaxOpenDocs int
 	// InitOptions go into initializationOptions of the initialize request.

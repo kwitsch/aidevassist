@@ -1,6 +1,9 @@
 package lsp
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestLanguageIgnoresTheCaseOfTheExtension(t *testing.T) {
 	for path, want := range map[string]Language{"a.ts": TypeScript, "A.TS": TypeScript, "Main.Go": Go, "RUN.SH": Shell} {
@@ -15,5 +18,12 @@ func TestLanguageIgnoresTheCaseOfTheExtension(t *testing.T) {
 
 	if _, ok := LanguageOf("a.py"); ok {
 		t.Error("a.py has no language server")
+	}
+}
+
+// Shell files have a language but no server process.
+func TestLanguagesWithAServer(t *testing.T) {
+	if got := Languages(); !slices.Equal(got, []Language{TypeScript, Go}) {
+		t.Errorf("Languages = %v", got)
 	}
 }

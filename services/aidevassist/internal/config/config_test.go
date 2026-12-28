@@ -228,6 +228,18 @@ func TestLoadRejectsInvalidKeys(t *testing.T) {
 	}
 }
 
+// The shell index replaced the server that this key named.
+func TestTheKeyOfTheShellServerIsUnknown(t *testing.T) {
+	if _, ok := Lookup("explore.lsp.shell.package"); ok {
+		t.Error("explore.lsp.shell.package is still a key")
+	}
+
+	path := write(t, "[explore.lsp.shell]\npackage = \"x\"\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Errorf("Load = %v, want an unknown key", err)
+	}
+}
+
 // The s1 section is gone without a migration: its keys are unknown keys.
 func TestOldS1KeysAreUnknown(t *testing.T) {
 	path := write(t, "[s1]\nurl = \"http://x:1\"\n")

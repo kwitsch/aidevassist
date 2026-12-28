@@ -59,10 +59,13 @@ func TestLSPWarmRunsTheLanguageServerThroughNPX(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []string{"--yes", "--package=typescript@7", "--", "tsc", "--version",
-		"--yes", "--package=bash-language-server@5", "--", "bash-language-server", "--version"}
+	want := []string{"--yes", "--package=typescript@7", "--", "tsc", "--version"}
 	if got := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"); !slices.Equal(got, want) {
 		t.Errorf("npx argv = %q, want %q", got, want)
+	}
+
+	if strings.HasPrefix(stdout, "shell") || strings.Contains(stdout, "\nshell") {
+		t.Errorf("stdout = %q, want no line for shell", stdout)
 	}
 }
 
@@ -144,8 +147,8 @@ func TestLSPWarmBuildsTheGoServerAndGoesOnAfterAFailure(t *testing.T) {
 	gobin, argv := fakeNPX(t, 0)
 	writeConfig(t, home(t), "[explore.bin]\nnpx = \""+npx+"\"\ngo = \""+gobin+"\"\n")
 
-	if code, stdout, _ := exec1(t, "lsp", "warm"); code != exitFailure || strings.Count(stdout, "failed") != 2 {
-		t.Errorf("exit %d, stdout %q; want both npx servers failed", code, stdout)
+	if code, stdout, _ := exec1(t, "lsp", "warm"); code != exitFailure || strings.Count(stdout, "failed") != 1 {
+		t.Errorf("exit %d, stdout %q; want the npx server failed", code, stdout)
 	}
 
 	data, err := os.ReadFile(argv)

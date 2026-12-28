@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// Language names a language server the daemon can run. A server reads every file it is given as its
-// own language and answers nonsense for others, so a file only goes to the server of its language.
+// Language names what reads a file: a language server the daemon can run, or for Shell the index in the
+// daemon. A server reads every file it is given as its own language and answers nonsense for others, so a
+// file only goes to the server of its language.
 type Language string
 
 // The supported languages.
@@ -16,8 +17,9 @@ const (
 	Shell      Language = "shell"
 )
 
-// Languages lists the supported languages in the order `aidevassist lsp warm` prepares them.
-func Languages() []Language { return []Language{TypeScript, Go, Shell} }
+// Languages lists the languages with a server process, in the order `aidevassist lsp warm` prepares them.
+// Shell files are answered by the index in internal/backend/shell.
+func Languages() []Language { return []Language{TypeScript, Go} }
 
 type fileType struct {
 	server Language
