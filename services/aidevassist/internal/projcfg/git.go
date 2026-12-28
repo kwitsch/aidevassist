@@ -105,6 +105,70 @@ func (g ExecGit) Worktree(ctx context.Context, dir string) ([]string, error) {
 	return g.list(ctx, dir, "--cached", "--others", "--exclude-standard")
 }
 
+// gitlink is the mode of a submodule in the index.
+const gitlink = "160000"
+
+// Listing returns the files below dir that git does not ignore, tracked or not, and the directories
+// of submodules and nested repositories, all relative to dir. A symbolic link and a tracked file
+// that was deleted are among the files, and an unmerged file is there once per stage. Only ctx
+// limits the call.
+func (g ExecGit) Listing(ctx context.Context, dir string) (files, repos []string, err error) {
+	cmd := exec.CommandContext(ctx, g.Bin, "-C", dir, "-c", "core.fsmonitor=false", "ls-files", "-z", "--stage", "--cached", "--others", "--exclude-standard")
+	// A listing starts nothing: no fetch of a missing object, no transport and no program of core.fsmonitor.
+	cmd.Env = proc.Env("LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, nil, listingError(ctx, err)
+	}
+
+	for _, entry := range splitNUL(string(out)) {
+		if mode, name, ok := stageEntry(entry); ok {
+			if mode == gitlink {
+				repos = append(repos, name)
+			} else {
+				files = append(files, name)
+			}
+		} else if name, ok := strings.CutSuffix(entry, "/"); ok {
+			repos = append(repos, name)
+		} else {
+			files = append(files, entry)
+		}
+	}
+
+	return files, repos, nil
+}
+
+// listingError is short, because a gap has little room: the cause and the first line of stderr, not the
+// command line.
+func listingError(ctx context.Context, err error) error {
+	if stopped := ctx.Err(); stopped != nil {
+		return fmt.Errorf("git ls-files: %w", stopped)
+	}
+
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n"); line != "" {
+			return fmt.Errorf("git ls-files: %w: %s", err, line)
+		}
+	}
+
+	return fmt.Errorf("git ls-files: %w", err)
+}
+
+// stageEntry reads "<mode> <hash> <stage>\t<name>", the form of a tracked entry; ok is false for any
+// other one, which is the name of something untracked.
+func stageEntry(entry string) (mode, name string, ok bool) {
+	info, name, ok := strings.Cut(entry, "\t")
+	mode, rest, _ := strings.Cut(info, " ")
+	hash, stage, _ := strings.Cut(rest, " ")
+
+	ok = ok && len(mode) == 6 && strings.Trim(mode, "01234567") == "" &&
+		(len(hash) == 40 || len(hash) == 64) && strings.Trim(hash, "0123456789abcdef") == "" &&
+		len(stage) == 1 && strings.Trim(stage, "0123") == ""
+
+	return mode, name, ok
+}
+
 // Changes returns git status and the diff of tracked files against HEAD without the files that match
 // an exclude pattern (data_classes) or lie below one. The status is complete: it holds paths only.
 // Commands that a repository can configure for a diff do not run, and a submodule shows its commits
