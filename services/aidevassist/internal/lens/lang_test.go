@@ -664,7 +664,7 @@ func TestOutlinePatterns(t *testing.T) {
 		{"ci.yml", "  build:", true},
 		{"ci.yml", "      - run: x", false},
 		{"c.toml", "[explore.bin]", true},
-		{"c.toml", "rg = \"rg\"", false},
+		{"c.toml", "git = \"git\"", false},
 		{"lib.rs", "pub fn run(a: i32) -> i32 {", true},
 		{"lib.rs", "pub(crate) struct Config {", true},
 		{"lib.rs", "    pub async fn get(&self) -> Reply {", true},

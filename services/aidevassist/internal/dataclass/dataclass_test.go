@@ -190,7 +190,7 @@ func TestClassNames(t *testing.T) {
 	}
 }
 
-// git, ripgrep and Claude Code do not take a plain file for "name/**", the matcher does.
+// git and Claude Code do not take a plain file for "name/**", the matcher does.
 func TestExpandAddsTheBareFormOfATrailingGlobstar(t *testing.T) {
 	got := Expand([]string{"secrets/**", "a/**/**", "**", "**/**", "keep/*", "**/x/**"})
 	want := []string{"secrets/**", "secrets", "a/**/**", "a", "**", "**/**", "keep/*", "**/x/**", "**/x"}

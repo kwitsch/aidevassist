@@ -1,6 +1,6 @@
 // Package dataclass decides from its path who may see the content of a file. It is the only matcher
-// of the data_classes patterns. The pattern language is the common part of the patterns of ripgrep,
-// git and Claude Code, which get the same patterns.
+// of the data_classes patterns. The pattern language is the common part of the patterns of git
+// and Claude Code, which get the same patterns.
 package dataclass
 
 import (
@@ -99,7 +99,7 @@ func (r Rules) Restricted(floor Class) []string {
 	return slices.Concat(r.C2, r.C3)
 }
 
-// Expand returns the patterns in the form for git, ripgrep and Claude Code: to them "name/**" means
+// Expand returns the patterns in the form for git and Claude Code: to them "name/**" means
 // only what lies below name, so the bare form, which covers a file of that name too, follows it.
 func Expand(patterns []string) []string {
 	out := make([]string, 0, len(patterns))

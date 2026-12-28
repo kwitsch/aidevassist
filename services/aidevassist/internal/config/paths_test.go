@@ -104,7 +104,7 @@ func TestFormat(t *testing.T) {
 
 func TestStrictIntKeys(t *testing.T) {
 	cases := map[string]struct{ def, lo, hi int64 }{
-		"explore.limits.rg":                 {4, 1, 32},
+		"explore.limits.search":             {4, 1, 32},
 		"explore.limits.lsp_instances":      {6, 1, 16},
 		"explore.lsp.cold_start_timeout_ms": {60000, 1000, 600000},
 		"explore.lsp.idle_shutdown_ms":      {600000, 1000, 86400000},
@@ -125,9 +125,9 @@ func TestStrictIntKeys(t *testing.T) {
 		}
 	}
 
-	rg, _ := Lookup("explore.limits.rg")
-	if err := InRange(rg, int64(0)); err == nil {
-		t.Error("explore.limits.rg: 0 must be refused")
+	limit, _ := Lookup("explore.limits.search")
+	if err := InRange(limit, int64(0)); err == nil {
+		t.Error("explore.limits.search: 0 must be refused")
 	}
 }
 

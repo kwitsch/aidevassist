@@ -270,7 +270,7 @@ func TestSetCreatesAndUpdatesTheFile(t *testing.T) {
 
 	steps := [][2]string{
 		{"decide.url", "http://d1:8080"},
-		{"explore.bin.rg", "/home/u/.local/bin/rg"},
+		{"explore.bin.cbm", "/home/u/.local/bin/codebase-memory-mcp"},
 		{"loop.claude_p.max_children", "3"},
 		{"llm.models", "m1, m2"},
 		{"egress.scan_secrets", "false"},
@@ -301,7 +301,7 @@ func TestSetCreatesAndUpdatesTheFile(t *testing.T) {
 		t.Fatalf("Load after Set: %v", err)
 	}
 
-	if cfg.String("decide.url") != "http://d1:9090" || cfg.String("explore.bin.rg") != "/home/u/.local/bin/rg" ||
+	if cfg.String("decide.url") != "http://d1:9090" || cfg.String("explore.bin.cbm") != "/home/u/.local/bin/codebase-memory-mcp" ||
 		cfg.Int("loop.claude_p.max_children") != 3 || cfg.Bool("egress.scan_secrets") || len(cfg.Strings("llm.models")) != 2 ||
 		cfg.String("decide.backend") != "claude_p" || cfg.String("decide.model") != "jev-preview" ||
 		cfg.String("decide.fallback") != "claude_p" || cfg.String("decide.claude_p.model") != "claude-sonnet" {
@@ -525,7 +525,7 @@ func TestUnsetRemovesTheQuotedAndTheNestedForm(t *testing.T) {
 func TestScalarInThePlaceOfATable(t *testing.T) {
 	cases := []struct{ file, key, value, parent string }{
 		{"decide = 5\n", "decide.url", "http://d:1", "decide"},
-		{"[explore]\nbin = 5\n", "explore.bin.rg", "/usr/bin/rg", "explore.bin"},
+		{"[explore]\nbin = 5\n", "explore.bin.git", "/usr/bin/git", "explore.bin"},
 	}
 
 	for _, c := range cases {
@@ -998,8 +998,8 @@ func TestBinaryKeysAreNamesOrAbsolutePaths(t *testing.T) {
 		}
 	}
 
-	if len(keys) != 7 {
-		t.Fatalf("explore.bin keys = %q, want 7", keys)
+	if len(keys) != 6 {
+		t.Fatalf("explore.bin keys = %q, want 6", keys)
 	}
 
 	for _, key := range keys {

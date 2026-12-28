@@ -174,11 +174,6 @@ func runAgainstDaemon(t *testing.T, text string) Report {
 		t.Fatal(err)
 	}
 
-	rg, _ := exec.LookPath("rg")
-	if rg == "" {
-		t.Skip("rg is not installed")
-	}
-
 	cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -251,7 +246,7 @@ func TestRunWithoutDaemon(t *testing.T) {
 	}
 
 	for _, c := range r.Checks {
-		if c.Name == "bin.tsls" || c.Name == "bin.gitleaks" {
+		if c.Name == "bin.tsls" || c.Name == "bin.gitleaks" || c.Name == "bin.rg" {
 			t.Errorf("unexpected check: %+v", c)
 		}
 	}

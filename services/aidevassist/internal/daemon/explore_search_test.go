@@ -165,7 +165,7 @@ func TestExploreRunsAllLensesOfACall(t *testing.T) {
 }
 
 func TestExploreConcurrentCalls(t *testing.T) {
-	in := start(t, "[explore.limits]\nrg = 1\n")
+	in := start(t, "[explore.limits]\nsearch = 1\n")
 	repo := repoWithCommit(t)
 
 	var wg sync.WaitGroup

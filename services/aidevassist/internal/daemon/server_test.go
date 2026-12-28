@@ -341,10 +341,10 @@ func TestReloadReplacesTheConfiguration(t *testing.T) {
 }
 
 // Calls that started before a reload still run their searches; with a second set of slots twice
-// explore.limits.rg searches would run at once.
+// explore.limits.search searches would run at once.
 func TestReloadKeepsTheSearchSlots(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	writeFile(t, path, "[explore.limits]\nrg = 3\n")
+	writeFile(t, path, "[explore.limits]\nsearch = 3\n")
 
 	d, err := New(Options{ConfigPath: path})
 	if err != nil {
@@ -357,11 +357,11 @@ func TestReloadKeepsTheSearchSlots(t *testing.T) {
 	}
 
 	// Like the other limits, the number of slots is read at start: a reload does not resize it.
-	writeFile(t, path, "[explore.limits]\nrg = 5\n")
+	writeFile(t, path, "[explore.limits]\nsearch = 5\n")
 	d.reload()
 
 	after := d.state.Load()
-	if after == before || after.cfg.Int("explore.limits.rg") != 5 {
+	if after == before || after.cfg.Int("explore.limits.search") != 5 {
 		t.Fatal("the reload did not replace the configuration")
 	}
 

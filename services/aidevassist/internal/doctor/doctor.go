@@ -62,7 +62,7 @@ type Options struct {
 }
 
 // binaries are the configured child processes, in the order of the report.
-var binaries = []string{"git", "rg", "cbm", "npx", "node", "claude"}
+var binaries = []string{"git", "cbm", "npx", "node", "claude"}
 
 // checkTimeout bounds one check.
 const checkTimeout = 20 * time.Second
@@ -182,7 +182,7 @@ func checkStatus(ctx context.Context, c *rpc.Client, configPath, trustStore stri
 	return Check{"status", OK, fmt.Sprintf("config %s, %d connections", s.ConfigPath, s.Connections)}
 }
 
-// checkExplore runs a text lens on a throwaway repository: the whole path from socket to rg.
+// checkExplore runs a text lens on a throwaway repository: the whole path from the socket to the search.
 func checkExplore(ctx context.Context, c *rpc.Client, git string) Check {
 	dir, err := os.MkdirTemp("", "aidevassist-doctor-")
 	if err != nil {

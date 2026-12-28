@@ -83,7 +83,7 @@ type Daemon struct {
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
-	// searches holds one slot per text search at once (explore.limits.rg), read at start like the
+	// searches holds one slot per text search at once (explore.limits.search), read at start like the
 	// other limits.
 	searches chan struct{}
 	// handBacks refuses repeated run_task tasks; it lives here so that a reload keeps it.
@@ -239,7 +239,7 @@ func New(opts Options) (*Daemon, error) {
 	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
-	d.searches = make(chan struct{}, cfg.Int("explore.limits.rg"))
+	d.searches = make(chan struct{}, cfg.Int("explore.limits.search"))
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
 	d.handBacks = newHandBacks(handBackKeep)
 	d.trustNoted = newHandBacks(trustNoteKeep)
