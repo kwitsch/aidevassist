@@ -173,6 +173,7 @@ type walker struct {
 	first  []int32  // for every name the mark of the first assignment to a variable that is not local
 	paths  []string // behind source, each once
 	known  map[string]bool
+	queue  []body // here-documents without a body yet
 	cost   int
 	stack  []frame
 }
@@ -224,10 +225,17 @@ func walk(ctx context.Context, text []byte, lang syntax.LangVariant) (*walker, e
 		}
 
 		syntax.Walk(stmt, w.visit)
+		w.drain(false)
 
 		if w.err != nil {
 			return nil, w.err
 		}
+	}
+
+	w.drain(true)
+
+	if w.err != nil {
+		return nil, w.err
 	}
 
 	return w, nil
@@ -271,6 +279,12 @@ func (w *walker) visit(node syntax.Node) bool {
 		w.word(n, parent, &child)
 	case *syntax.ParamExp:
 		w.parameter(n, parent, child.fn)
+	case *syntax.Redirect:
+		if n.Op == syntax.Hdoc || n.Op == syntax.DashHdoc {
+			w.hereDocument(n, child)
+
+			return false
+		}
 	}
 
 	end, length := closing(node)
@@ -1224,4 +1238,66 @@ func (w *walker) group(n int, list []int32, key func(int32) int32) (out, from []
 	}
 
 	return out, from
+}
+
+// body is a here-document and what is around it. The parser fills the redirect when it reads the lines
+// behind the statement.
+type body struct {
+	redirect *syntax.Redirect
+	fn, span int32
+}
+
+func (b body) arrived() bool { return b.redirect.Hdoc != nil || b.redirect.ClosePos.IsValid() }
+
+// hereDocument reads << and <<-. The word behind it holds no use.
+func (w *walker) hereDocument(n *syntax.Redirect, around frame) {
+	w.stack = append(w.stack, around)
+
+	if n.N != nil {
+		syntax.Walk(n.N, w.visit)
+	}
+
+	syntax.Walk(n.Word, w.visit)
+
+	w.stack = w.stack[:len(w.stack)-1]
+
+	if b := (body{redirect: n, fn: around.fn, span: around.span}); b.arrived() {
+		w.read(b)
+	} else {
+		w.queue = append(w.queue, b)
+	}
+}
+
+// read walks a body. It belongs to the function and the declaration around the redirect, and so does the
+// line of its closing word.
+func (w *walker) read(b body) {
+	w.reach(b.span, b.redirect.ClosePos, 1)
+
+	if b.redirect.Hdoc == nil {
+		return
+	}
+
+	w.stack = append(w.stack, frame{node: b.redirect, fn: b.fn, span: b.span})
+
+	syntax.Walk(b.redirect.Hdoc, w.visit)
+
+	w.stack = w.stack[:len(w.stack)-1]
+}
+
+// drain reads the bodies at the front of the queue that have arrived. At the end of the file it goes through
+// the whole queue; what has no body then never gets one. A body can add to the queue.
+func (w *walker) drain(end bool) {
+	for len(w.queue) > 0 && !w.over() {
+		b := w.queue[0]
+		if !end && !b.arrived() {
+			return
+		}
+
+		w.queue[0] = body{} // so that the tree can go
+		w.queue = w.queue[1:]
+
+		if b.arrived() {
+			w.read(b)
+		}
+	}
 }

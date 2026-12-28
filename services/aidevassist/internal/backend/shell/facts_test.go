@@ -770,3 +770,46 @@ func TestTheEstimateIsNotFarBelowTheHeap(t *testing.T) {
 		runtime.KeepAlive(text)
 	}
 }
+
+func TestHereDocuments(t *testing.T) {
+	for src, want := range map[string][]string{
+		"cat <<E\n$(a) $x\nE\ng":                  {"call cat", "call a", "expansion x", "call g"},
+		"cat <<E; g\n$(a) $x\nE\nh":               {"call cat", "call g", "call a", "expansion x", "call h"},
+		"cat <<E & g\n$(a) $((x))\nE\n":           {"call cat", "call g", "call a", "expansion x"},
+		"cat <<A <<-B; g\n$(a)\nA\n\t$(b)\n\tB\n": {"call cat", "call g", "call a", "call b"},
+		"cat <<A; cat <<B; g\n$(a)\nA\n$(b)\nB\n": {"call cat", "call cat", "call g", "call a", "call b"},
+		"f() { cat <<E; }; g\n$(a) $x\nE\n": {
+			"function f", "call cat in f", "call g", "call a in f", "expansion x in f"},
+		"cat <<E; g\nE\nh\n":                        {"call cat", "call g", "call h"},
+		"cat <<E; g\n$(a)":                          {"call cat", "call g", "call a"},
+		"cat <<'E'; g\n$(a) $x\nE\n":                {"call cat", "call g"},
+		"cat <<\"E\"; g\n$(a) $x\nE\n":              {"call cat", "call g"},
+		"cat <<E; g\n$(cat <<F; h\n$(a)\nF\n)\nE\n": {"call cat", "call g", "call cat", "call h", "call a"},
+		// The first one never gets a body and must not keep the next one waiting for good.
+		"`cat <<E`; cat <<F; g\n$(a)\nF\n": {"call cat", "call cat", "call g", "call a"},
+		// h stands behind g in the file and lies inside f.
+		"f() { local x; cat <<E; }; g() { :; }\n$(h() { echo $x; }; h)\nE\n": {
+			"function f", "local x in f", "call cat in f", "function g", "call : in g",
+			"function h in f", "call echo in h", "expansion x in h of f", "call h in f"},
+	} {
+		wantList(t, src, want...)
+	}
+}
+
+func TestLastLinesWithHereDocuments(t *testing.T) {
+	for src, want := range map[string][]string{
+		"f() { cat <<E; }\na\nE\nh\n":      {"f 0-2 0:0 0"},
+		"f() { cat <<E; }; g\na\nE\nh\n":   {"f 0-2 0:0 0"},
+		"f() { :; } <<E\na\nE\nh\n":        {"f 0-2 0:0 0"},
+		"f() { cat <<E; }\nE\nh\n":         {"f 0-1 0:0 0"},
+		"f() { cat <<E; }; g\nE\nh\n":      {"f 0-1 0:0 0"},
+		"f() { cat <<E; }; g\na\nb":        {"f 0-2 0:0 0"},
+		"f() { cat <<E; }; g\na\nb\n":      {"f 0-2 0:0 0"},
+		"f() { cat <<'E'; }; g\na\nE\nh\n": {"f 0-2 0:0 0"},
+		"X=$(cat <<E); g\na\nE\nh\n":       {"X 0-2 0:0 0"},
+		"f() { g() { cat <<E; }; }; h() { :; }\na\nE\ni\n": {
+			"f 0-2 0:0 0", "g 0-2 0:6 1", "h 0-0 0:27 0"},
+	} {
+		wantOutline(t, src, want...)
+	}
+}
