@@ -1,10 +1,18 @@
 package search
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// ignoreGlobs reads text as an ignore file.
+func ignoreGlobs(t *testing.T, text string) []glob {
+	t.Helper()
+
+	return testTree(t, nil, scope{}, nil).parseIgnore([]byte(text))
+}
 
 func TestGlobMatches(t *testing.T) {
 	const file, dir = false, true
@@ -83,6 +91,9 @@ func TestGlobMatches(t *testing.T) {
 		{"{a/b,c}", "a/b", file, true},
 		{"{**/x,y}", "p/q/x", file, true},
 		{"a,b", "a,b", file, true},
+		{"*.js{,x}", "a.js", file, true},
+		{"*.js{,x}", "a.jsx", file, true},
+		{"*.js{,x}", "a.jsy", file, false},
 		// A backslash takes the next character as it is.
 		{`\*`, "*", file, true},
 		{`\*`, "a", file, false},
@@ -123,19 +134,36 @@ func TestGlobsThatCountAsNone(t *testing.T) {
 }
 
 func TestInvalidGlobs(t *testing.T) {
-	for _, text := range []string{"{a", "{a,{b}", "a}", "a}b", "[a", "[a-", `a\`, `[a\`, "[z-a]", "[!]", "[]"} {
+	deadline(t)
+
+	for _, text := range []string{"{a", "{a,{b}", "a}", "a}b", "[a", "[a-", `a\`, `[a\`, "[z-a]", "[!]", "[]", strings.Repeat("a", 1025), "*" + strings.Repeat("{,x}", 4000) + "z"} {
 		if _, err := parseScope([]string{"*.go", text}); err == nil || !strings.Contains(err.Error(), "invalid glob ") {
-			t.Errorf("scope %q: %v, want an error", text, err)
+			t.Errorf("scope %.40q: %v, want an error", text, err)
 		}
 
 		// In an ignore file only the line is left out.
-		if globs := parseIgnore([]byte("one\n" + text + "\ntwo\n")); len(globs) != 2 {
-			t.Errorf("ignore line %q: %d globs, want 2", text, len(globs))
+		if globs := ignoreGlobs(t, "one\n"+text+"\ntwo\n"); len(globs) != 2 {
+			t.Errorf("ignore line %.40q: %d globs, want 2", text, len(globs))
 		}
 	}
 
 	if _, err := parseScope([]string{"src/{a"}); err == nil || !strings.Contains(err.Error(), `"src/{a"`) {
 		t.Errorf("err = %v, want one that names the glob", err)
+	}
+}
+
+func TestThePatternOfTheGreatestLength(t *testing.T) {
+	name := strings.Repeat("a", 1023)
+
+	// The white space at the end is no part of the pattern.
+	for _, text := range []string{"/" + name, "!" + name, name + "/" + strings.Repeat(" ", 10)} {
+		if _, err := parseScope([]string{text}); err != nil {
+			t.Errorf("scope: %v", err)
+		}
+
+		if globs := ignoreGlobs(t, text); len(globs) != 1 {
+			t.Errorf("ignore line: %d globs, want 1", len(globs))
+		}
 	}
 }
 
@@ -147,7 +175,7 @@ func TestTheLastMatchDecides(t *testing.T) {
 
 	for rel, want := range map[string]string{"b.go": "in", "a.go": "out", "sub/a.go": "in", "x/a.go": "out", "a.ts": "none"} {
 		got := "none"
-		if g := last(s.globs, rel, false); g != nil {
+		if g := last(context.Background(), s.globs, rel, false); g != nil {
 			got = map[bool]string{true: "out", false: "in"}[g.not]
 		}
 
@@ -162,12 +190,12 @@ func TestTheLastMatchDecides(t *testing.T) {
 }
 
 func TestIgnoreLines(t *testing.T) {
-	globs := parseIgnore([]byte("# a comment\n\n*.log   \r\n!keep.log\ntail\\ \n!\n{one,two}.tmp\nd/"))
+	globs := ignoreGlobs(t, "# a comment\n\n*.log   \r\n!keep.log\ntail\\ \n!\n{one,two}.tmp\nd/")
 
 	var ignored []string
 
 	for _, rel := range []string{"a.log", "keep.log", "tail ", "tail", "one.tmp", "three.tmp", "# a comment"} {
-		if g := last(globs, rel, false); g != nil && !g.not {
+		if g := last(context.Background(), globs, rel, false); g != nil && !g.not {
 			ignored = append(ignored, rel)
 		}
 	}
@@ -176,7 +204,7 @@ func TestIgnoreLines(t *testing.T) {
 		t.Errorf("%d rules ignore %q, want 5 and %q", len(globs), ignored, want)
 	}
 
-	if g := last(globs, "d", true); g == nil || g.not {
+	if g := last(context.Background(), globs, "d", true); g == nil || g.not {
 		t.Error("d/ does not ignore the directory d")
 	}
 }

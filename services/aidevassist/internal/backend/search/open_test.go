@@ -48,15 +48,15 @@ func mustRoot(t *testing.T, dir string) *os.File {
 func content(t *testing.T, root *os.File, dir, name string) (text string, ok bool) {
 	t.Helper()
 
-	d := openDir(root, dir)
-	if d == nil {
+	d, err := openDir(root, dir)
+	if err != nil {
 		return "", false
 	}
 	defer d.Close()
 
-	data, ok := readFile(d, name, nil)
+	data, err := readFile(d, name, nil)
 
-	return string(data), ok
+	return string(data), err == nil
 }
 
 func TestLinksAreRefusedAtEveryComponent(t *testing.T) {
@@ -120,12 +120,9 @@ func TestOnlyRegularFilesUpToTheLimitAreRead(t *testing.T) {
 		sizes := map[string]int{}
 
 		for _, name := range []string{"limit", "above", "secret", "pipe"} {
-			d := openDir(root, "d")
-			if data, ok := readFile(d, name, nil); ok {
-				sizes[name] = len(data)
+			if text, ok := content(t, root, "d", name); ok {
+				sizes[name] = len(text)
 			}
-
-			d.Close()
 		}
 
 		done <- sizes
@@ -156,10 +153,10 @@ func TestAPipeInPlaceOfADirectoryIsRefused(t *testing.T) {
 	done := make(chan bool, 1)
 
 	go func() {
-		d := openDir(root, "pipe")
-		done <- d == nil
+		d, err := openDir(root, "pipe")
+		done <- err != nil
 
-		if d != nil {
+		if err == nil {
 			d.Close()
 		}
 	}()
@@ -181,24 +178,24 @@ func TestReadFileUsesTheBuffer(t *testing.T) {
 
 	root := mustRoot(t, dir)
 
-	data, ok := readFile(root, "a", make([]byte, 0, 4096))
-	if !ok || string(data) != "first text" {
-		t.Fatalf("a = %q, %v", data, ok)
+	data, err := readFile(root, "a", make([]byte, 0, 4096))
+	if err != nil || string(data) != "first text" {
+		t.Fatalf("a = %q, %v", data, err)
 	}
 
-	again, ok := readFile(root, "b", data)
-	if !ok || string(again) != "second" || &again[0] != &data[0] {
-		t.Errorf("b = %q, %v; want it in the same buffer", again, ok)
+	again, err := readFile(root, "b", data)
+	if err != nil || string(again) != "second" || &again[0] != &data[0] {
+		t.Errorf("b = %q, %v; want it in the same buffer", again, err)
 	}
 
 	// The buffer comes back from a failed read too.
-	if failed, ok := readFile(root, "none", again); ok || cap(failed) != cap(again) {
-		t.Errorf("a failed read: %v, capacity %d", ok, cap(failed))
+	if failed, err := readFile(root, "none", again); err == nil || cap(failed) != cap(again) {
+		t.Errorf("a failed read: %v, capacity %d", err, cap(failed))
 	}
 
 	// A file can be longer than its size says: those of /proc have the size 0.
-	if status, ok := readFile(mustRoot(t, "/proc/self"), "status", nil); !ok || !strings.Contains(string(status), "Name:") {
-		t.Errorf("status = %q, %v", status, ok)
+	if status, err := readFile(mustRoot(t, "/proc/self"), "status", nil); err != nil || !strings.Contains(string(status), "Name:") {
+		t.Errorf("status = %q, %v", status, err)
 	}
 }
 
@@ -220,9 +217,9 @@ func TestHandlesCloseOnExec(t *testing.T) {
 
 	root := mustRoot(t, dir)
 
-	sub := openDir(root, "a/b")
-	if sub == nil {
-		t.Fatal("a/b cannot be opened")
+	sub, err := openDir(root, "a/b")
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer sub.Close()
 

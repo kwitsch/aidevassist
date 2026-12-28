@@ -33,7 +33,7 @@ git -C <root> -c core.fsmonitor=false ls-files -z --stage --cached --others --ex
 | binary: a NUL byte (5)                            | skipped, or cut at a NUL that came late                | a NUL anywhere in the file: skipped                                                                                                                                                             |
 | UTF-16 with a byte order mark (6)                 | searched                                               | binary, as for git                                                                                                                                                                              |
 | deleted but still in the index                    | not seen                                               | skipped without an error                                                                                                                                                                        |
-| cannot be read                                    | skipped, the rest counts                               | the same                                                                                                                                                                                        |
+| cannot be read                                    | skipped, the rest counts                               | the same; only when the system has no file handle or no memory left, the search fails with its error                                                                                            |
 
 The hits come in the order of the paths, component by component (11): `a/x` before `a-b/x`, and both before `a.go`. The order decides which hits fall under the limit.
 
@@ -47,7 +47,7 @@ git does not run in them (13): their configuration can start programs, for examp
 - What such a repository tracks is not known, so a tracked file that an ignore rule matches is skipped there (14).
 - Its `.git/info/exclude` and the global excludes of the user are not read, so files that only they ignore are searched (15).
 - One below a hidden directory is searched only when an ignore rule re-includes every hidden component, not for a scope (16): the worktrees below `.claude/` would repeat every hit.
-- More than 500,000 entries in all walked directories of one search are an error that names `.ignore` as the remedy (17).
+- More than 500,000 entries in all walked directories of one search are an error that names `.ignore` as the remedy (17), and so are more than 64 MiB of paths. A path of more than 4,096 bytes is left out.
 
 ## Matching
 
@@ -55,14 +55,15 @@ git does not run in them (13): their configuration can start programs, for examp
 - **Smart case:** a pattern without an upper-case letter ignores case, with the simple case folding of Unicode. An ASCII pattern is found by folding ASCII; when it has a `k` or an `s` and the file holds the Kelvin sign or the long s, or when it has another letter outside ASCII, the characters are compared one by one, which keeps the byte offsets (10). A text without any form of the first letter of the pattern outside ASCII is skipped at once.
 - **Word:** the characters next to a hit are no word characters, by the rules of `rg --word-regexp`.
 - **A line counts once.** Lines end at `\n`.
-- **Globs** keep the meaning of `rg --glob`: gitignore syntax relative to the root, a leading `!` excludes, the last match wins, a pattern without `/` matches at any depth, and a pattern matches only the path itself: `src` finds no file below `src`, `src/**` does. `?` and a class match one character, not one byte (18). The same matcher reads the ignore files, so braces have a meaning in the `.gitignore` of a nested repository that git does not give them.
+- **Globs** keep the meaning of `rg --glob`: gitignore syntax relative to the root, a leading `!` excludes, the last match wins, a pattern without `/` matches at any depth, and a pattern matches only the path itself: `src` finds no file below `src`, `src/**` does. `?` and a class match one character, not one byte (18). An alternative in braces can be empty: `*.js{,x}` matches `a.js` and `a.jsx`, while `rg` drops the empty one. A pattern of more than 1,024 bytes is invalid: an error in a scope, a line without effect in an ignore file. The same matcher reads the ignore files, so braces have a meaning in the `.gitignore` of a nested repository that git does not give them.
 
 ## Limits
 
 - As many workers as there are processors read the files, bounded over all searches of the process. The hits are the first ones in path order, whatever the workers finish first.
 - `maxScan` (5,000 matches) stays. `Total` is then a lower bound, as before.
 - `explore.limits.search` searches run at once, with the range and the default of the former `explore.limits.rg`. One place covers a whole search, its git call included.
-- A cancelled context ends a search between two files and returns an error, never a part of a result. Only the limit of the lens applies to the git call.
+- The ignore files of one search hold at most 20,000 rules and 1 MiB of patterns, comments not counted. More fail the search with `the ignore files hold too many rules`, before anything beyond the bound is compiled.
+- No process can be killed at the time limit, so a search looks at its context everywhere: between two files, directories, lines of an ignore file and rules, and while it sorts. A context that is over is an error, never a part of a result. Only the limit of the lens applies to the git call.
 - A panic fails the search with an error and does not end the daemon (12).
 
 ## Configuration
@@ -73,6 +74,7 @@ git does not run in them (13): their configuration can start programs, for examp
 
 - **Comparison with `rg`**, a test that runs when `AIDEVASSIST_LIVE_RG` names a binary (CI has none): 200 patterns, with and without `Word` and with globs, on this repository and on a synthetic one. The differences of the table above are checked one by one on both sides.
 - Fuzz tests for folding and for the word rule against a slow reference.
+- The bounds, a context that ends at each of these places, and every open of a search that fails for want of a handle.
 - No C3 file is opened: `inotify` watches one in the root, one in a submodule and the target of links, also while a file is swapped for a link.
 
 ## Measurements
@@ -84,5 +86,6 @@ A throwaway program with the same steps needed 236 ms for 151 MB of Go sources, 
 - A scope no longer reaches a file that git ignores. `Read` and `Grep` of the session still do.
 - A repository that tracks generated files and hides them with a rule of git, such as one in `.gitignore`, gets hits in them, and they take places of the evidence limit. An `.ignore` hides them. If that turns out to be common, tracked and ignored files become a group that is searched last.
 - In a partial clone with a sparse checkout, a `.gitignore` outside the checkout is not applied.
+- On a file system that ignores case, a tracked C3 file whose name has another case in git's index than in the pattern is not recognized as C3.
 - A file under another name, renamed or with a second hard link, counts by that name for the data classes.
 - git's search for untracked files is not parallel and can take most of the time on a very large repository.

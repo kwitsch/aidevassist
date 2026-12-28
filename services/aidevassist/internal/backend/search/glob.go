@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -9,6 +10,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 )
+
+// patternLimit is the length of the longest pattern. The time of a match grows with the length of the
+// pattern times that of the path, and nothing can interrupt it.
+const patternLimit = 1024
 
 // glob is one pattern of a scope or one line of an ignore file, in the syntax of gitignore with braces.
 type glob struct {
@@ -46,22 +51,13 @@ func parseScope(texts []string) (scope, error) {
 	return s, nil
 }
 
-// parseIgnore reads an ignore file. A line that is no valid pattern is left out.
-func parseIgnore(data []byte) []glob {
-	var globs []glob
-
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if g, ok, err := parseGlob(line); err == nil && ok {
-			globs = append(globs, g)
-		}
-	}
-
-	return globs
-}
-
-// last returns the last glob that matches the path, nil for none.
-func last(globs []glob, rel string, dir bool) *glob {
+// last returns the last glob that matches the path, nil for none and when the context is over.
+func last(ctx context.Context, globs []glob, rel string, dir bool) *glob {
 	for i := range slices.Backward(globs) {
+		if ctx.Err() != nil {
+			return nil
+		}
+
 		if globs[i].matches(rel, dir) {
 			return &globs[i]
 		}
@@ -70,12 +66,36 @@ func last(globs []glob, rel string, dir bool) *glob {
 	return nil
 }
 
-// parseGlob reads one pattern. ok is false for a text that counts as none: an empty one, a comment and a
-// lone "!". A pattern becomes one regular expression, whose time is linear in the path.
+// parseGlob reads one pattern. ok is false for a text that counts as none.
 func parseGlob(text string) (g glob, ok bool, err error) {
-	s := trimBlank(text)
-	if s == "" || s == "!" || s[0] == '#' {
+	s := trimGlob(text)
+	if s == "" {
 		return glob{}, false, nil
+	}
+
+	g, err = compileGlob(s)
+	if err != nil {
+		return glob{}, false, fmt.Errorf("invalid glob %q: %w", text, err)
+	}
+
+	return g, true, nil
+}
+
+// trimGlob returns the pattern in text, empty for a text that counts as none: an empty one, a comment and
+// a lone "!".
+func trimGlob(text string) string {
+	s := trimBlank(text)
+	if s == "!" || strings.HasPrefix(s, "#") {
+		return ""
+	}
+
+	return s
+}
+
+// compileGlob makes one regular expression of a pattern that trimGlob returned.
+func compileGlob(s string) (g glob, err error) {
+	if len(s) > patternLimit {
+		return glob{}, fmt.Errorf("longer than %d bytes", patternLimit)
 	}
 
 	s, g.not = strings.CutPrefix(s, "!")
@@ -97,10 +117,10 @@ func parseGlob(text string) (g glob, ok bool, err error) {
 	}
 
 	if err != nil {
-		return glob{}, false, fmt.Errorf("invalid glob %q: %w", text, err)
+		return glob{}, err
 	}
 
-	return g, true, nil
+	return g, nil
 }
 
 // trimBlank removes the white space at the end, except for a character that a backslash escapes.

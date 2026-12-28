@@ -107,15 +107,16 @@ func (s Searcher) Search(ctx context.Context, q Query) (res Result, err error) {
 	}
 	defer root.Close()
 
-	t := newTree(root, globs, q.Exclude)
+	t := newTree(ctx, root, globs, q.Exclude)
+	defer t.cancel()
 
-	names, err := t.names(ctx, files, repos)
+	names, err := t.names(files, repos)
 	if err != nil {
 		return Result{}, err
 	}
 
 	run := &scan{tree: t, matcher: m, names: names, groups: make([]*groupHits, (len(names)+groupSize-1)/groupSize)}
-	if err := run.wait(ctx); err != nil {
+	if err := run.wait(); err != nil {
 		return Result{}, err
 	}
 
@@ -152,51 +153,42 @@ type scan struct {
 	handed int          // the groups handed out: always the first ones
 	front  int          // the finished groups at the front
 	total  int          // the matches in these
-	err    error        // of a worker that panicked
 }
 
 // wait runs the workers to their end. A context that is over then is an error, whatever was found.
-func (s *scan) wait(ctx context.Context) error {
+func (s *scan) wait() error {
 	var wg sync.WaitGroup
 
 	for range min(runtime.GOMAXPROCS(0), len(s.groups)) {
-		wg.Go(func() { s.work(ctx) })
+		wg.Go(s.work)
 	}
 
 	wg.Wait()
 
-	if s.err != nil {
-		return s.err
-	}
-
-	return ctx.Err()
+	return s.tree.failure()
 }
 
 // work searches groups until none is left. A panic ends this worker and the search, not the daemon.
-func (s *scan) work(ctx context.Context) {
-	o := &opener{root: s.tree.root}
+func (s *scan) work() {
+	o := &opener{tree: s.tree}
 	defer o.close()
 
 	defer func() {
 		if v := recover(); v != nil {
-			err := panicked(v)
-
-			s.mu.Lock()
-			s.err = err
-			s.mu.Unlock()
+			s.tree.fail(panicked(v))
 		}
 	}()
 
-	for s.group(ctx, o) {
+	for s.group(o) {
 	}
 }
 
 // group takes a place, searches the next group and gives the place back. It returns false when there is
-// no group left or the context is over.
-func (s *scan) group(ctx context.Context, o *opener) bool {
+// no group left or the search is over.
+func (s *scan) group(o *opener) bool {
 	select {
 	case places <- struct{}{}:
-	case <-ctx.Done():
+	case <-s.tree.ctx.Done():
 		return false
 	}
 
@@ -213,7 +205,7 @@ func (s *scan) group(ctx context.Context, o *opener) bool {
 	found := &groupHits{}
 
 	for _, rel := range s.names[n*groupSize : min((n+1)*groupSize, len(s.names))] {
-		if ctx.Err() != nil {
+		if s.tree.over() {
 			return false
 		}
 
@@ -239,13 +231,13 @@ func (s *scan) group(ctx context.Context, o *opener) bool {
 	return true
 }
 
-// next hands out a group. There is none after a panic, and none when the finished groups at the front
+// next hands out a group. There is none after an error, and none when the finished groups at the front
 // already hold as many matches as the merge reads.
 func (s *scan) next() (n int, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.err != nil || s.total >= maxScan || s.handed == len(s.groups) {
+	if s.tree.over() || s.total >= maxScan || s.handed == len(s.groups) {
 		return 0, false
 	}
 
@@ -302,7 +294,7 @@ func (s *scan) merge(q Query) (res Result) {
 // opener reads the files of one worker. It keeps the handle of the last directory, because the next files
 // of the list mostly lie in the same one.
 type opener struct {
-	root *os.File
+	tree *tree
 	rel  string
 	dir  *os.File // nil when rel cannot be opened
 }
@@ -313,17 +305,28 @@ func (o *opener) read(rel string, buf []byte) (data []byte, ok bool) {
 		return buf, false
 	}
 
-	return readFile(dir, path.Base(rel), buf)
+	data, err := readFile(dir, path.Base(rel), buf)
+	if err != nil {
+		o.tree.unread(err)
+	}
+
+	return data, err == nil
 }
 
 func (o *opener) directory(rel string) *os.File {
 	if rel == "." {
-		return o.root
+		return o.tree.root
 	}
 
 	if rel != o.rel {
 		o.close()
-		o.rel, o.dir = rel, openDir(o.root, rel)
+
+		dir, err := openDir(o.tree.root, rel)
+		if err != nil {
+			o.tree.unread(err)
+		}
+
+		o.rel, o.dir = rel, dir
 	}
 
 	return o.dir

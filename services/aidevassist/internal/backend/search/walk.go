@@ -1,7 +1,6 @@
 package search
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,9 +14,12 @@ import (
 // portion is how many entries of a directory are read at once.
 const portion = 1024
 
-// entryLimit bounds the entries that one search reads in walked directories; their names are in memory.
-// Only tests change it.
-var entryLimit = 500_000
+// pathLimit is the length of the longest path in a walked directory.
+const pathLimit = 4096
+
+// entryLimit bounds the entries that one search reads in walked directories, and nameLimit the bytes of
+// the paths it finds there; both are in memory. Only tests change them.
+var entryLimit, nameLimit = 500_000, 64 << 20
 
 // walker lists the files of the submodules and nested repositories of one search. git never runs in
 // them: their configuration can start programs.
@@ -26,16 +28,20 @@ type walker struct {
 
 	reported map[string]bool // what git calls a repository
 	left     int             // the entries that may still be read
+	room     int             // the bytes that the paths found may still take
 	found    []string
-	err      error // the first error; it ends the walk
 }
 
 // names returns the paths that may be searched, in the order of the result and each one once: files, and
 // what the walk of repos finds.
-func (t *tree) names(ctx context.Context, files, repos []string) ([]string, error) {
-	w := &walker{tree: t, reported: map[string]bool{}, left: entryLimit, found: cleanNames(files)}
+func (t *tree) names(files, repos []string) ([]string, error) {
+	w := &walker{tree: t, reported: map[string]bool{}, left: entryLimit, room: nameLimit, found: cleanNames(t.ctx, files)}
 
-	repos = inOrder(cleanNames(repos))
+	repos, err := inOrder(t.ctx, cleanNames(t.ctx, repos))
+	if err != nil {
+		return nil, err
+	}
+
 	for _, rel := range repos {
 		w.reported[rel] = true
 	}
@@ -44,19 +50,19 @@ func (t *tree) names(ctx context.Context, files, repos []string) ([]string, erro
 		// A submodule can have become a file, so its name is a file name too. Everything else that is no
 		// regular file is skipped when it is opened.
 		w.found = append(w.found, rel)
-		w.walk(ctx, rel)
+		w.walk(rel)
 	}
 
-	if w.err != nil {
-		return nil, w.err
+	if err := t.failure(); err != nil {
+		return nil, err
 	}
 
-	return inOrder(w.found), nil
+	return inOrder(t.ctx, w.found)
 }
 
 // walk adds the files below the directory rel. It follows no link, so it ends.
-func (w *walker) walk(ctx context.Context, rel string) {
-	if w.err != nil {
+func (w *walker) walk(rel string) {
+	if len(rel) > pathLimit {
 		return
 	}
 
@@ -65,14 +71,27 @@ func (w *walker) walk(ctx context.Context, rel string) {
 		return
 	}
 
-	for _, entry := range w.enter(ctx, rel, f) {
+	for _, entry := range w.enter(rel, f) {
+		if w.over() {
+			return
+		}
+
+		if isGit(entry) || !entry.IsDir() && !entry.Type().IsRegular() ||
+			len(rel)+1+len(entry.Name()) > pathLimit || !utf8.ValidString(entry.Name()) {
+			continue
+		}
+
 		name := path.Join(rel, entry.Name())
 
-		switch {
-		case isGit(entry) || !utf8.ValidString(name):
-		case entry.IsDir():
-			w.walk(ctx, name)
-		case entry.Type().IsRegular():
+		if w.room -= len(name); w.room < 0 {
+			w.tooMany()
+
+			return
+		}
+
+		if entry.IsDir() {
+			w.walk(name)
+		} else {
 			w.found = append(w.found, name)
 		}
 	}
@@ -80,17 +99,19 @@ func (w *walker) walk(ctx context.Context, rel string) {
 
 // enter reads a directory and its ignore files and stores its state for the files below it. It returns
 // the entries, none when the directory cannot be read or is a hidden repository of its own.
-func (w *walker) enter(ctx context.Context, rel string, f *folder) []fs.DirEntry {
-	dir := openDir(w.root, rel)
-	if dir == nil {
+func (w *walker) enter(rel string, f *folder) []fs.DirEntry {
+	dir, err := openDir(w.root, rel)
+	if err != nil {
+		w.unread(err)
+
 		return nil
 	}
 	defer dir.Close()
 
-	entries := w.entries(ctx, dir)
+	entries := w.entries(dir)
 	repo := w.reported[rel] || slices.ContainsFunc(entries, isGit)
 
-	if w.err != nil || repo && f.hidden {
+	if w.over() || repo && f.hidden {
 		return nil
 	}
 
@@ -108,9 +129,9 @@ func (w *walker) enter(ctx context.Context, rel string, f *folder) []fs.DirEntry
 	return entries
 }
 
-// entries reads a directory in portions. One that cannot be read has none. Too many entries and a
-// context that is over set w.err.
-func (w *walker) entries(ctx context.Context, dir *os.File) []fs.DirEntry {
+// entries reads a directory in portions. One that cannot be read has none. Too many entries fail
+// the search.
+func (w *walker) entries(dir *os.File) []fs.DirEntry {
 	var all []fs.DirEntry
 
 	for {
@@ -120,19 +141,23 @@ func (w *walker) entries(ctx context.Context, dir *os.File) []fs.DirEntry {
 
 		switch {
 		case w.left < 0:
-			w.err = fmt.Errorf("nested repositories hold more than %d entries; hide them with .ignore", entryLimit)
+			w.tooMany()
 
 			return nil
-		case ctx.Err() != nil:
-			w.err = ctx.Err()
-
+		case w.over():
 			return nil
 		case errors.Is(err, io.EOF):
 			return all
 		case err != nil:
+			w.unread(err)
+
 			return nil
 		}
 	}
+}
+
+func (w *walker) tooMany() {
+	w.fail(fmt.Errorf("nested repositories hold more than %d entries; hide them with .ignore", entryLimit))
 }
 
 // isGit reports whether an entry marks its directory as a repository. It is never entered or read.

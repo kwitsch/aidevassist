@@ -10,6 +10,14 @@ import (
 	"syscall"
 )
 
+// errRefused is the error of a file that is not read for its type or its size.
+var errRefused = errors.New("no regular file, or too large")
+
+// exhausted reports whether err says that the system has no handle or no memory left.
+func exhausted(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
+}
+
 // maxFileSize is the size of the largest file that is searched.
 const maxFileSize = 2 << 20
 
@@ -37,10 +45,13 @@ func openRoot(name string) (*os.File, error) {
 	}
 }
 
+// openat is a variable for the tests, which have no other way to an error of the system.
+var openat = syscall.Openat
+
 // openAt opens name in the directory at. The caller closes the handle.
 func openAt(at int, name string, flags int) (int, error) {
 	for {
-		fd, err := syscall.Openat(at, name, flags, 0)
+		fd, err := openat(at, name, flags, 0)
 		if !errors.Is(err, syscall.EINTR) {
 			return fd, err
 		}
@@ -48,9 +59,9 @@ func openAt(at int, name string, flags int) (int, error) {
 }
 
 // openDir opens the directory rel below root, one component per call. The kernel refuses a link at every
-// one of them, at the moment of the open, so no check before it can be outrun. It returns nil for
-// everything that is no readable directory; os.Root would follow a link that stays inside.
-func openDir(root *os.File, rel string) *os.File {
+// one of them, at the moment of the open, so no check before it can be outrun. Everything that is no
+// readable directory is an error; os.Root would follow a link that stays inside.
+func openDir(root *os.File, rel string) (*os.File, error) {
 	at, own := int(root.Fd()), false
 
 	for name := range strings.SplitSeq(rel, "/") {
@@ -61,30 +72,34 @@ func openDir(root *os.File, rel string) *os.File {
 		}
 
 		if err != nil {
-			return nil
+			return nil, err
 		}
 
 		at, own = fd, true
 	}
 
-	return os.NewFile(uintptr(at), filepath.Join(root.Name(), rel))
+	return os.NewFile(uintptr(at), filepath.Join(root.Name(), rel)), nil
 }
 
-// readFile reads the file name of dir into buf, which grows when it is too small. ok is false for
-// everything but a readable regular file of at most maxFileSize bytes. data is the buffer in both cases.
-func readFile(dir *os.File, name string, buf []byte) (data []byte, ok bool) {
+// readFile reads the file name of dir into buf, which grows when it is too small. Everything but a
+// readable regular file of at most maxFileSize bytes is an error. data is the buffer in both cases.
+func readFile(dir *os.File, name string, buf []byte) (data []byte, err error) {
 	buf = buf[:0]
 
 	fd, err := openAt(int(dir.Fd()), name, fileFlags)
 	if err != nil {
-		return buf, false
+		return buf, err
 	}
 
 	defer func() { _ = syscall.Close(fd) }()
 
 	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Size > maxFileSize {
-		return buf, false
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return buf, err
+	}
+
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Size > maxFileSize {
+		return buf, errRefused
 	}
 
 	buf = slices.Grow(buf, int(st.Size)+1)
@@ -101,13 +116,13 @@ func readFile(dir *os.File, name string, buf []byte) (data []byte, ok bool) {
 		case errors.Is(err, syscall.EINTR):
 			continue
 		case err != nil:
-			return buf, false
+			return buf, err
 		case n == 0:
-			return buf, true
+			return buf, nil
 		}
 
 		buf = buf[:len(buf)+n]
 	}
 
-	return buf, false
+	return buf, errRefused
 }

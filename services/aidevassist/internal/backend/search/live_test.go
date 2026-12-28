@@ -276,7 +276,7 @@ func synthetic(t *testing.T, texts []string) string {
 	put(t, root, "differs/.ignore", "gen.go\n!back.txt\n")
 
 	for _, name := range []string{
-		"tracked.log", "local.log", ".shown.txt", "back.txt", "gen.go", ".hid/w.yml", "above.txt", "é.go", "nested/a.txt", ".wt/a.txt",
+		"tracked.log", "local.log", ".shown.txt", "back.txt", "gen.go", ".hid/w.yml", "above.txt", "é.go", "nested/a.txt", ".wt/a.txt", "a.js",
 	} {
 		put(t, root, "differs/"+name, "needle\n")
 	}
@@ -344,6 +344,7 @@ func TestNamedDifferencesFromRipgrep(t *testing.T) {
 		{"an .ignore above the root", "differs/above.txt", nil, true, false},
 		{"info/exclude of a nested repository", "differs/nested/excluded.txt", nil, true, false},
 		{"a hidden nested repository", "differs/.wt/a.txt", []string{"**"}, false, true},
+		{"an empty alternative", "differs/a.js", []string{"differs/*.js{,x}"}, true, false},
 		{"? and a character outside ASCII", "differs/é.go", []string{"differs/?.go"}, true, false},
 	} {
 		q := Query{Root: root, Pattern: "needle", Globs: c.globs, Limit: maxScan}

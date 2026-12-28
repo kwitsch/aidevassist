@@ -49,7 +49,8 @@ func TestCase(t *testing.T) {
 		{"ß", "\u1e9e", true},
 		{"ß", "ss", false},
 		{"ss", "ß", false},
-		{"ı", "I", false}, // the dotless i has no other case
+		{"\u24b6", "\u24d0", false}, // Other_Uppercase: a circled A, so case counts
+		{"ı", "I", false},           // the dotless i has no other case
 		{"ı", "i", false},
 		{"ı", "ı", true},
 		{"i", "ı", false},
@@ -114,6 +115,7 @@ func TestWord(t *testing.T) {
 		{"foo", "foo\u0301", false}, // a mark
 		{"foo", "foo\u203f", false}, // Pc
 		{"foo", "foo\u2160", false}, // Nl
+		{"foo", "foo\u0663", false}, // Nd
 		{"foo", "foo\u24b6", false}, // Other_Alphabetic
 		{"foo", "foo\u200d", false}, // Join_Control
 		{"foo", "\xfffoo", false},

@@ -22,9 +22,10 @@ func walkTree(ctx context.Context, t *testing.T, dir string, exclude func(string
 	}
 
 	root := mustRoot(t, dir)
-	tr := newTree(root, s, exclude)
+	tr := newTree(ctx, root, s, exclude)
+	t.Cleanup(tr.cancel)
 
-	names, err := tr.names(ctx, files, repos)
+	names, err := tr.names(files, repos)
 
 	out := []string{}
 
@@ -54,10 +55,7 @@ func wantWalked(t *testing.T, dir string, globs, repos []string, want ...string)
 func lowerEntryLimit(t *testing.T, limit int) {
 	t.Helper()
 
-	old := entryLimit
-	entryLimit = limit
-
-	t.Cleanup(func() { entryLimit = old })
+	lower(t, &entryLimit, limit)
 }
 
 func TestWalkOfARepositoryInARepository(t *testing.T) {

@@ -1,11 +1,23 @@
 package search
 
 import (
+	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// testTree is newTree with a context that lasts as long as the test.
+func testTree(t *testing.T, root *os.File, globs scope, exclude func(string) bool) *tree {
+	t.Helper()
+
+	tr := newTree(context.Background(), root, globs, exclude)
+	t.Cleanup(tr.cancel)
+
+	return tr
+}
 
 // selected returns those of names that the rules select in the directory dir.
 func selected(t *testing.T, dir string, exclude func(string) bool, globs []string, names ...string) []string {
@@ -16,7 +28,7 @@ func selected(t *testing.T, dir string, exclude func(string) bool, globs []strin
 		t.Fatal(err)
 	}
 
-	tr, out := newTree(mustRoot(t, dir), s, exclude), []string{}
+	tr, out := testTree(t, mustRoot(t, dir), s, exclude), []string{}
 
 	for _, name := range names {
 		if tr.selects(name) {
@@ -41,7 +53,7 @@ func TestCleanNames(t *testing.T) {
 		"../x", "/abs", ".", "", ".git", ".git/config", "sub/.git/hooks/x", "bad\xff.txt",
 	}
 
-	if got, want := cleanNames(names), []string{"a", "a/b", "c", "d", ".gitignore", "sub/.gitattributes"}; !slices.Equal(got, want) {
+	if got, want := cleanNames(context.Background(), names), []string{"a", "a/b", "c", "d", ".gitignore", "sub/.gitattributes"}; !slices.Equal(got, want) {
 		t.Errorf("cleanNames = %q, want %q", got, want)
 	}
 }
@@ -50,8 +62,8 @@ func TestOrderIsByComponent(t *testing.T) {
 	want := []string{"a", "a/x", "a/x y", "a-b/x", "a.go", "z/1", "z-1.txt", "é"}
 	names := []string{"é", "z-1.txt", "a.go", "a/x y", "z/1", "a-b/x", "a", "a/x", "a.go", "a"}
 
-	if got := inOrder(names); !slices.Equal(got, want) {
-		t.Errorf("inOrder = %q, want %q", got, want)
+	if got, err := inOrder(context.Background(), names); err != nil || !slices.Equal(got, want) {
+		t.Errorf("inOrder = %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -111,6 +123,23 @@ func TestIgnoreFiles(t *testing.T) {
 	wantSelected(t, selected(t, dir, nil, []string{"**"}, names...), ".h/.y", ".h/x", ".sample", "a.go", "sub/out/x")
 }
 
+func TestAByteOrderMarkIsNoPartOfTheFirstRule(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, ".ignore", "\ufeffgen.go\n")
+	put(t, dir, "sub/.gitignore", "\ufeff*.log\nb.txt\n")
+
+	for _, name := range []string{"gen.go", "sub/a.log", "sub/b.txt", "sub/c.txt"} {
+		put(t, dir, name, "x")
+	}
+
+	got, err := walkTree(context.Background(), t, dir, nil, nil, []string{"gen.go"}, []string{"sub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantSelected(t, got, "sub/c.txt")
+}
+
 func TestPrecedenceOfIgnoreFiles(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, ".ignore", "a.txt\nb.txt\nc.txt\nlast.txt\n!last.txt\nshut/\n")
@@ -160,7 +189,7 @@ func TestExcludeComesBeforeEveryOtherRule(t *testing.T) {
 
 // An Exclude that panics must not leave a directory behind that counts as allowed.
 func TestAPanicOfExcludeAllowsNothing(t *testing.T) {
-	tr := newTree(mustRoot(t, t.TempDir()), scope{}, func(rel string) bool {
+	tr := testTree(t, mustRoot(t, t.TempDir()), scope{}, func(rel string) bool {
 		if rel == "d" {
 			panic("boom")
 		}
@@ -189,22 +218,22 @@ func TestGitignoreCountsInAWalkedRepository(t *testing.T) {
 	put(t, dir, ".ignore", "a.log\n")
 
 	root := mustRoot(t, dir)
-	tr := newTree(root, scope{}, nil)
+	tr := testTree(t, root, scope{}, nil)
 
 	for _, walked := range []bool{false, true} {
 		f := &folder{walked: walked}
 		tr.readRules(f, ".", root)
 
-		if got := len(f.ignores[gitKind]) == 1; got != walked {
+		if got := f.ignores[gitKind] != nil; got != walked {
 			t.Errorf("walked %v: .gitignore was read = %v", walked, got)
 		}
 
-		if rule := f.rule("b.log", false); (rule != nil && !rule.not) != walked {
+		if rule := f.rule(tr.ctx, "b.log", false); (rule != nil && !rule.not) != walked {
 			t.Errorf("walked %v: rule for b.log = %+v", walked, rule)
 		}
 
 		// .ignore comes first.
-		if rule := f.rule("a.log", false); rule == nil || rule.not {
+		if rule := f.rule(tr.ctx, "a.log", false); rule == nil || rule.not {
 			t.Errorf("walked %v: rule for a.log = %+v", walked, rule)
 		}
 	}
