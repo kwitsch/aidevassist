@@ -136,7 +136,8 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 	// it runs next to the locate command, which takes longer.
 	first := make(chan tree, 1)
 
-	go func() {
+	// A copy: what the locate command prints changes spec meanwhile.
+	go func(spec Spec) {
 		t := tree{at: time.Now()}
 
 		if spec.Files != nil {
@@ -149,7 +150,7 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 		}
 
 		first <- t
-	}()
+	}(spec)
 
 	if spec.Serve != nil {
 		path, err := locate(ctx, spec)
