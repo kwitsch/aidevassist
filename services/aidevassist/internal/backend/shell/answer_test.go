@@ -1,0 +1,254 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+)
+
+// cursor returns the position of the mark "|" in text, which stands in the file rel without it. The text is ASCII.
+func cursor(t *testing.T, h *Handle, rel, text string) lsp.Position {
+	t.Helper()
+
+	path := filepath.Join(h.root, rel)
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	before, after, _ := strings.Cut(text, "|")
+
+	at := strings.Index(string(content), before+after)
+	if at < 0 {
+		t.Fatalf("%s does not hold %q", rel, before+after)
+	}
+
+	front := string(content)[:at+len(before)]
+
+	return lsp.Position{Path: path, Line: strings.Count(front, "\n"), Char: len(front) - strings.LastIndex(front, "\n") - 1}
+}
+
+// locations returns places as "a.sh:1 b.sh:3", with lines from 1.
+func locations(t *testing.T, h *Handle, locs []lsp.Location) string {
+	t.Helper()
+
+	var out []string
+
+	for _, l := range locs {
+		rel, err := filepath.Rel(h.root, l.Path)
+		if err != nil || l.Line != l.EndLine {
+			t.Errorf("location %+v: %v", l, err)
+		}
+
+		out = append(out, fmt.Sprintf("%s:%d", rel, l.Line+1))
+	}
+
+	return strings.Join(out, " ")
+}
+
+func wantDefinition(t *testing.T, h *Handle, rel, text, want string) {
+	t.Helper()
+
+	locs, err := h.Definition(context.Background(), cursor(t, h, rel, text))
+	if got := locations(t, h, locs); err != nil || got != want {
+		t.Errorf("the definition of %q in %s is %q, %v; want %q", text, rel, got, err, want)
+	}
+}
+
+const defined = "f() { :; }\n"
+
+func TestDefinitionsOfACall(t *testing.T) {
+	for name, c := range map[string]struct {
+		files           map[string]string
+		rel, text, want string
+	}{
+		"the same file":   {map[string]string{"a.sh": defined + "f", "b.sh": defined}, "a.sh", "\n|f", "a.sh:1"},
+		"twice in a file": {map[string]string{"a.sh": defined + defined + "x; f"}, "a.sh", "x; |f", "a.sh:1 a.sh:2"},
+		"on a definition": {map[string]string{"a.sh": defined + defined, "b.sh": defined}, "a.sh", "|f()", "a.sh:1 a.sh:2"},
+		"other files":     {map[string]string{"a.sh": defined, "b.sh": defined, "c.sh": "f"}, "c.sh", "|f", "a.sh:1 b.sh:1"},
+		"none":            {map[string]string{"a.sh": "jq", "b.sh": defined}, "a.sh", "|jq", ""},
+		"source":          {map[string]string{"a.sh": defined, "b.sh": defined, "c.sh": ". ./b.sh\nf"}, "c.sh", "\n|f", "b.sh:1"},
+		"source over two files": {
+			map[string]string{"a.sh": defined, "c.sh": ". d/l.sh\nf", "d/l.sh": "source m.sh", "d/m.sh": defined}, "c.sh", "\n|f", "d/m.sh:1"},
+		"the nearest step": {
+			map[string]string{"a.sh": defined, "b.sh": ". a.sh", "c.sh": ". b.sh\n. d.sh\n. e.sh\nf", "d.sh": defined, "e.sh": defined}, "c.sh", "\n|f", "d.sh:1 e.sh:1"},
+		"relative to the root": {
+			map[string]string{"a.sh": defined, "d/c.sh": ". lib/b.sh\nf", "lib/b.sh": defined}, "d/c.sh", "\n|f", "lib/b.sh:1"},
+		"relative to the file first": {
+			map[string]string{"d/c.sh": ". lib/b.sh\nf", "d/lib/b.sh": defined, "lib/b.sh": defined}, "d/c.sh", "\n|f", "d/lib/b.sh:1"},
+		"with ..":         {map[string]string{"a.sh": defined, "b.sh": defined, "d/c.sh": ". ../b.sh\nf"}, "d/c.sh", "\n|f", "b.sh:1"},
+		"out of the root": {map[string]string{"a.sh": defined, "b.sh": defined, "c.sh": ". ../b.sh/../../b.sh\n. /etc/x.sh\nf"}, "c.sh", "\n|f", "a.sh:1 b.sh:1"},
+		"a cycle":         {map[string]string{"a.sh": ". b.sh\nf", "b.sh": ". a.sh\n. b.sh", "c.sh": defined}, "a.sh", "\n|f", "c.sh:1"},
+	} {
+		t.Run(name, func(t *testing.T) { wantDefinition(t, openHandle(t, c.files), c.rel, c.text, c.want) })
+	}
+}
+
+func TestAnAbsoluteSourcePath(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": defined, "b.sh": defined, "c.sh": ""})
+	put(t, h.root, "c.sh", ". "+h.root+"/b.sh\nf")
+	wantDefinition(t, h, "c.sh", "\n|f", "b.sh:1")
+}
+
+func TestLevelTwoIsBounded(t *testing.T) {
+	for n, want := range map[int]string{64: "l63.sh:1", 65: "l63.sh:1 z.sh:1"} {
+		files, script := map[string]string{"z.sh": defined, "l63.sh": defined}, strings.Builder{}
+
+		for i := range n {
+			rel := fmt.Sprintf("l%02d.sh", i)
+			if i != 63 {
+				files[rel] = "a"
+			}
+
+			// Paths that lead to no file, to the file itself or to the same one again do not count.
+			fmt.Fprintf(&script, ". %s\n. ./%s\n. none.sh\n. c.sh\n", rel, rel)
+		}
+
+		files["c.sh"] = script.String() + "f"
+		wantDefinition(t, openHandle(t, files), "c.sh", "\n|f", want)
+	}
+
+	// The first step fits, the second does not: the first one still counts.
+	files, script := map[string]string{"b.sh": defined, "c.sh": ". b.sh\n. d.sh\nf\ng", "z.sh": defined + "g() { :; }"}, strings.Builder{}
+
+	for i := range 70 {
+		rel := fmt.Sprintf("l%02d.sh", i)
+		files[rel] = "g() { :; }"
+		script.WriteString(". " + rel + "\n")
+	}
+
+	files["d.sh"] = "g() { :; }\n" + script.String()
+	h := openHandle(t, files)
+	wantDefinition(t, h, "c.sh", "\n|f", "b.sh:1")
+	wantDefinition(t, h, "c.sh", "\n|g", "d.sh:1")
+}
+
+func TestDefinitionsOfAVariable(t *testing.T) {
+	for name, c := range map[string]struct {
+		files           map[string]string
+		rel, text, want string
+	}{
+		"global":               {map[string]string{"a.sh": "X=1\nX=2\n: $X", "b.sh": "X=1"}, "a.sh", "$|X", "a.sh:1"},
+		"on the definition":    {map[string]string{"a.sh": "X=1", "b.sh": "X=1"}, "a.sh", "|X", "a.sh:1"},
+		"another file":         {map[string]string{"a.sh": ": $X", "b.sh": "f() { export X; }", "c.sh": "readonly X"}, "a.sh", "$|X", "b.sh:1 c.sh:1"},
+		"source":               {map[string]string{"a.sh": ". c.sh\n: $X", "b.sh": "X=1", "c.sh": "X=1"}, "a.sh", "$|X", "c.sh:1"},
+		"local":                {map[string]string{"a.sh": "x=0\nf() {\nlocal x\n: $x\n}\necho $x"}, "a.sh", ": $|x", "a.sh:3"},
+		"local, on it":         {map[string]string{"a.sh": "x=0\nf() {\nlocal x\n: $x\n}\necho $x"}, "a.sh", "local |x", "a.sh:3"},
+		"global next to local": {map[string]string{"a.sh": "x=0\nf() {\nlocal x\n: $x\n}\necho $x"}, "a.sh", "echo $|x", "a.sh:1"},
+		"local of another one": {map[string]string{"a.sh": "f(){ local x; x=1; }\ng(){ echo $x; }"}, "a.sh", "echo $|x", ""},
+		"the first assignment": {map[string]string{"a.sh": "f() {\nx=1\nx=2\n}\n: $x", "b.sh": "f() { x=1; }"}, "a.sh", "$|x", "a.sh:2"},
+		"not when a file declares it": {
+			map[string]string{"a.sh": "f() { x=1; }\n: $x", "b.sh": "x=1"}, "a.sh", "$|x", "b.sh:1"},
+		"a loop": {map[string]string{"a.sh": "for i in 1; do\n: $i\ndone"}, "a.sh", "$|i", "a.sh:1"},
+		"none":   {map[string]string{"a.sh": "read x; echo $x"}, "a.sh", "$|x", ""},
+		"a function and a variable of one name": {
+			map[string]string{"a.sh": "x=1\nx() { :; }\necho $x\ny; x"}, "a.sh", "y; |x", "a.sh:2"},
+	} {
+		t.Run(name, func(t *testing.T) { wantDefinition(t, openHandle(t, c.files), c.rel, c.text, c.want) })
+	}
+}
+
+func TestTheNameAtAPosition(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": "function f { :; }\nreadonly A=1 B=2\n export C=1\ndeclare D=1; typeset E\n# f\nfoo; bar\nfoo() { bar() { :; }; }\n"})
+
+	for text, want := range map[string]string{
+		"|function f": "a.sh:1", "function| f": "a.sh:1", "|readonly A": "a.sh:2", "readonly A=1 |B": "a.sh:2", "| export C": "a.sh:3", "|declare D": "a.sh:4",
+		"# |f": "", "|foo;": "a.sh:7", "fo|o;": "a.sh:7", "foo|;": "", "foo; |bar": "a.sh:7", "| bar() {": "a.sh:7",
+	} {
+		wantDefinition(t, h, "a.sh", text, want)
+	}
+
+	for _, pos := range []lsp.Position{{Line: 100}, {Line: -1}, {Char: 1 << 40, Line: 4}} {
+		pos.Path = filepath.Join(h.root, "a.sh")
+
+		if locs, err := h.Definition(context.Background(), pos); err != nil || len(locs) != 0 {
+			t.Errorf("%+v: %+v, %v; want nothing", pos, locs, err)
+		}
+	}
+}
+
+// An ignored script is read when a request names it, and only then.
+func TestAFileThatIsNotListed(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": defined + "g", "x.sh": "g() { :; }\nf"})
+	git, _ := h.git.(*fakeGit)
+	git.files = []string{"a.sh"}
+
+	wantDefinition(t, h, "a.sh", "|g", "")
+	wantDefinition(t, h, "x.sh", "\n|f", "a.sh:1")
+	wantDefinition(t, h, "x.sh", "|g", "x.sh:1")
+	wantDefinition(t, h, "a.sh", "|g", "")
+
+	if n := git.calls.Load(); n != 1 {
+		t.Errorf("%d git calls, want 1", n)
+	}
+
+	put(t, h.root, "broken.sh", "if")
+	_, err := h.Definition(context.Background(), lsp.Position{Path: filepath.Join(h.root, "broken.sh")})
+	wantError(t, err, "shell syntax error in broken.sh")
+
+	_, err = h.Definition(context.Background(), lsp.Position{Path: filepath.Join(h.root, "none.sh")})
+	wantError(t, err, "cannot read none.sh for the shell index")
+
+	// A root above a bound has no definitions, whatever file is named.
+	lower(t, &fileLimit, 0)
+	_, err = h.x.Open(git, h.root, nil).Definition(context.Background(), cursor(t, h, "x.sh", "\n|f"))
+	wantError(t, err, "more than 20000 shell files")
+}
+
+func TestTheResultsAreBounded(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": defined + defined + defined, "b.sh": "f"})
+
+	lower(t, &resultLimit, 3)
+	wantDefinition(t, h, "b.sh", "|f", "a.sh:1 a.sh:2 a.sh:3")
+
+	resultLimit = 2
+	_, err := h.Definition(context.Background(), cursor(t, h, "b.sh", "|f"))
+	wantError(t, err, "more than 50000 places")
+}
+
+func TestADefinitionEndsWithTheContext(t *testing.T) {
+	files, script := map[string]string{}, strings.Builder{}
+
+	for i := range 60 {
+		files[fmt.Sprintf("l%02d.sh", i)] = strings.Repeat(". l00.sh; f\n", 100)
+		fmt.Fprintf(&script, ". l%02d.sh\n", i)
+	}
+
+	files["c.sh"], files["z.sh"] = script.String()+"f", strings.Repeat(defined, 2000)
+	h := openHandle(t, files)
+	pos := cursor(t, h, "c.sh", "\n|f")
+
+	for looks := 0; ; looks++ {
+		if _, err := h.files(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Nothing is computed twice, so every round gets a state of its own.
+		fresh, err := newState(context.Background(), h.root, h.state.files)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		h.state = fresh
+
+		locs, err := h.Definition(countdownFrom(looks), pos)
+		if err == nil {
+			if len(locs) != 2000 || looks < 3 {
+				t.Errorf("%d places after %d looks", len(locs), looks)
+			}
+
+			break
+		}
+
+		if locs != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("after %d looks: %d places, %v", looks, len(locs), err)
+		}
+	}
+}

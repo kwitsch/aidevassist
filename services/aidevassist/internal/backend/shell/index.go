@@ -204,6 +204,7 @@ type Handle struct {
 
 	mu      sync.Mutex        // only for the fields below
 	state   *state            // the files of the root, once they are loaded
+	more    *state            // state and the last named file that is not in it, nil before one was named
 	loading *loading          // the load that runs, nil for none
 	own     map[string]*facts // of the files that were read one by one and are not in state
 	cost    int               // of all facts this handle uses

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -203,11 +205,22 @@ type state struct {
 
 	// Which files define a function or a global variable of a name, sorted by name and file.
 	funcs, vars []def
+
+	// For every file what its source paths lead to, computed at the first use. Two requests at once can both
+	// compute it, with the same result.
+	sources []atomic.Pointer[[]int32]
+	near    []atomic.Pointer[near]
+	// The absolute paths, made at the first use: all places of an answer in one file share a string.
+	paths []atomic.Pointer[string]
 }
 
 // newState makes the lists of the files, which are sorted by path.
 func newState(ctx context.Context, root string, files []file) (*state, error) {
-	s, work := &state{root: root, files: files, index: make(map[string]int32, len(files))}, steps{ctx: ctx}
+	s, work := &state{
+		root: root, files: files, index: make(map[string]int32, len(files)),
+		sources: make([]atomic.Pointer[[]int32], len(files)), near: make([]atomic.Pointer[near], len(files)),
+		paths: make([]atomic.Pointer[string], len(files)),
+	}, steps{ctx: ctx}
 
 	for i, f := range files {
 		if work.over() {
@@ -529,4 +542,30 @@ func (l *loader) file(o *nofollow.Opener, i int) error {
 	l.found[i] = f
 
 	return l.count(0, f.cost)
+}
+
+// with returns the files of the root and one more that a request names. The handle keeps the last one.
+func (h *Handle) with(ctx context.Context, s *state, rel string, f *facts) (*state, error) {
+	h.mu.Lock()
+	more := h.more
+	h.mu.Unlock()
+
+	if more != nil {
+		if i, ok := more.index[rel]; ok && more.files[i].facts == f {
+			return more, nil
+		}
+	}
+
+	at, _ := slices.BinarySearchFunc(s.files, rel, func(f file, rel string) int { return strings.Compare(f.rel, rel) })
+
+	more, err := newState(ctx, h.root, slices.Insert(slices.Clone(s.files), at, file{rel: rel, facts: f}))
+	if err != nil {
+		return nil, err
+	}
+
+	h.mu.Lock()
+	h.more = more
+	h.mu.Unlock()
+
+	return more, nil
 }
