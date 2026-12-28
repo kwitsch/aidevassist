@@ -170,7 +170,7 @@ func (o *Opener) Close()
 
 1. **Function:** every declaration `f()`, `function f` and `function f()`, with its name, first and last line and the function around it.
 2. **Local declaration:** a name in `local`, `declare` or `typeset` without an option that holds `g`, inside of a function. It belongs to the innermost function around it. The first one per name and function is the definition.
-3. **Global declaration:** outside of functions a name in a command that only assigns; a name in `readonly` or `export` anywhere; a name in `declare` or `typeset` outside of functions or with an option that holds `g`. The first one per name and file is the definition.
+3. **Global declaration:** outside of functions a name in a command that only assigns; a name in `readonly` or `export` anywhere; a name in `declare` or `typeset` outside of functions or with an option that holds `g`, and `local` with such an option. The first one per name and file is the definition.
 4. The variable of a loop and an assignment in front of a command are no declarations.
 5. With an option that holds `f`, `F` or `p`, the declaring commands declare nothing.
 6. `readonly x` and `export x` in a function that has a local declaration of `x`, or inside of such a function, name the local variable, wherever in the function the local declaration stands. They are no global declaration.
@@ -216,7 +216,7 @@ The level is computed once per file and name, the files of level 2 once per file
 
 ## 6. Answers
 
-**The name at a position:** the use or definition on that line with start column ≤ position < end column. Otherwise the first function or global declaration whose first line is that line. Otherwise there is no name, and the answer is empty without an error.
+**The name at a position:** the use or definition on that line with start column ≤ position < end column. Otherwise, when the position lies in front of the name of the first function or global declaration that starts on that line (on the indentation, or on a word such as `function` or `export`), that symbol; a position behind the name, for example on a word in a text, names nothing. Otherwise there is no name, and the answer is empty without an error.
 
 | Method            | Answer                                                                                                                                                                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
