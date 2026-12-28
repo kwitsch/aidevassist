@@ -33,7 +33,7 @@ func LanguageServer(cfg *config.Config, lang lsp.Language, version bool) ServerC
 		// go run builds the package on first use. gopls itself calls go, so its directory goes on PATH.
 		return ServerCommand{Bin: bin, Args: []string{"run", cfg.String("explore.lsp.go.package"), arg}, Env: pathWith(bin)}
 	default: // TypeScript: the pool, doctor and lsp warm ask for the languages of lsp.Languages only
-		return npx(cfg, cfg.String("explore.lsp.typescript.package"), "tsc", findTSC, []string{"--lsp", "--stdio"}, version)
+		return typeScriptServer(cfg, version)
 	}
 }
 
@@ -41,21 +41,22 @@ func LanguageServer(cfg *config.Config, lang lsp.Language, version bool) ServerC
 // script that would stay as a parent of it.
 const findTSC = `ls "$(dirname "$(command -v tsc)")"/../@typescript/typescript-linux-*/lib/tsc`
 
-// npx runs find, a shell command that prints the path of the server program in pkg, which then
-// serves with args; with version it prints the version of command. npx does not start the server
-// itself: it would stay as a parent, with more than 100 MiB. It takes a cached package without
-// asking the registry, because without network that question hangs for minutes; only the version
-// command, which `aidevassist lsp warm` runs, looks for newer versions.
-func npx(cfg *config.Config, pkg, command, find string, args []string, version bool) ServerCommand {
+// typeScriptServer lets npx run findTSC in the package, which prints the path of the server program;
+// with version it prints the version of tsc. npx does not start the server itself: it would stay as a
+// parent, with more than 100 MiB. It takes a cached package without asking the registry, because
+// without network that question hangs for minutes; only the version command, which `aidevassist lsp
+// warm` runs, looks for newer versions.
+func typeScriptServer(cfg *config.Config, version bool) ServerCommand {
 	// The package scripts start with `#!/usr/bin/env node`; the unit's PATH may not contain node.
 	cmd := ServerCommand{Bin: cfg.String("explore.bin.npx"), Env: pathWith(cfg.String("explore.bin.node"))}
 
 	// --yes: no install prompt without a terminal. --package=<v> as one token: a value starting with
 	// "-" cannot become an npx flag. "--": the argument goes to the language server, not to npx.
+	pkg := "--package=" + cfg.String("explore.lsp.typescript.package")
 	if version {
-		cmd.Args = []string{"--yes", "--package=" + pkg, "--", command, "--version"}
+		cmd.Args = []string{"--yes", pkg, "--", "tsc", "--version"}
 	} else {
-		cmd.Args, cmd.Serve = []string{"--yes", "--prefer-offline", "--package=" + pkg, "-c", find}, args
+		cmd.Args, cmd.Serve = []string{"--yes", "--prefer-offline", pkg, "-c", findTSC}, []string{"--lsp", "--stdio"}
 	}
 
 	return cmd

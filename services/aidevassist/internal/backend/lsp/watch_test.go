@@ -189,9 +189,8 @@ func TestWatchedNamesPerLanguage(t *testing.T) {
 	cases := map[lsp.Language]string{
 		lsp.TypeScript: "a.ts sub/b.jsx package.json x/tsconfig.base.json jsconfig.json",
 		lsp.Go:         "a.go go.mod sub/go.sum go.work",
-		lsp.Shell:      "a.sh b.bash",
 	}
-	all := strings.Fields(strings.Join([]string{cases[lsp.TypeScript], cases[lsp.Go], cases[lsp.Shell], "README.md data.json"}, " "))
+	all := strings.Fields(strings.Join([]string{cases[lsp.TypeScript], cases[lsp.Go], "a.sh b.bash README.md data.json"}, " "))
 
 	for lang, want := range cases {
 		var got []string

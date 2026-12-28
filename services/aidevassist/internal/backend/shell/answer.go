@@ -89,7 +89,8 @@ func (r *results[T]) add(v T) bool {
 	return true
 }
 
-// at returns the mark that a position names.
+// at returns the mark that a position names: the one that stands there, else the first symbol that starts on the
+// line when the position lies in front of its name. A word behind that name names nothing.
 func (f *facts) at(line, char int) (mark, bool) {
 	i := sort.Search(len(f.marks), func(i int) bool {
 		m := &f.marks[i]
@@ -109,6 +110,10 @@ func (f *facts) at(line, char int) (mark, bool) {
 	}
 
 	s := f.symbols[i]
+	if int(s.line) == line && char >= int(s.char) {
+		return mark{}, false
+	}
+
 	if s.fn == none {
 		return mark{name: s.name, in: none, kind: globalDef}, true
 	}

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -115,6 +116,32 @@ func TestErrorsOfALoad(t *testing.T) {
 	wantFiles(t, h, "a.sh")
 }
 
+// The other tests lower the bounds. These are the numbers of docs/specs/shell-index.md and of the messages.
+func TestTheNumbersOfTheSpec(t *testing.T) {
+	for name, c := range map[string]struct{ got, want int }{
+		"shell files of a root":                  {fileLimit, 20_000},
+		"their bytes":                            {byteLimit, 64 << 20},
+		"the facts of a lens":                    {factsLimit, 64 << 20},
+		"the facts in the cache":                 {cacheLimit, 128 << 20},
+		"minutes without a use":                  {int(idleTime / time.Minute), 10},
+		"seconds around a change":                {int(tick / time.Second), 2},
+		"symbols of an outline":                  {symbolLimit, 20_000},
+		"places of an answer":                    {resultLimit, 50_000},
+		"files behind source":                    {nearLimit, 64},
+		"bytes of a file":                        {nofollow.MaxSize, 2 << 20},
+		"bytes of a name":                        {nameLimit, 256},
+		"steps between two looks":                {looks, 1024},
+		"files read at once by a lens":           {workers, 4},
+		"files parsed at once":                   {cap(places), min(max(runtime.GOMAXPROCS(0), 2), 4)},
+		"bytes above which one parses at a time": {largeFile, 256 << 10},
+		"large files parsed at once":             {cap(large), 1},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: %d, the spec says %d", name, c.got, c.want)
+		}
+	}
+}
+
 func TestTheBoundsOfARoot(t *testing.T) {
 	settled(t)
 
@@ -139,16 +166,25 @@ func TestTheBoundsOfARoot(t *testing.T) {
 		"bytes": {&byteLimit, size, "the shell files hold more than 64 MiB"},
 		"facts": {&factsLimit, cost, "the shell index needs more than 64 MiB"},
 	} {
-		// With the facts in the cache and without.
-		for how, x := range map[string]*Index{"cached": first.x, "read": NewIndex()} {
+		// With the facts in the cache, without, and with those of an outline in the handle.
+		for how, x := range map[string]*Index{"cached": first.x, "read": NewIndex(), "outlined": NewIndex()} {
 			t.Run(name+" "+how, func(t *testing.T) {
-				h := x.Open(first.git, first.root, nil)
-
 				lower(t, c.limit, c.at)
+
+				open := func() *Handle {
+					h := x.Open(first.git, first.root, nil)
+					if how == "outlined" {
+						wantNames(t, h, "a.sh", "")
+					}
+
+					return h
+				}
+
+				h := open()
 				wantFiles(t, h, "a.sh", "b.sh", "c.sh")
 
-				h = x.Open(first.git, first.root, nil)
 				*c.limit--
+				h = open()
 
 				_, err := h.files(context.Background())
 				wantError(t, err, c.text)
@@ -527,10 +563,11 @@ type gatedGit struct {
 	fakeGit
 
 	asked, gate chan struct{}
+	first       sync.Once
 }
 
 func (g *gatedGit) Listing(ctx context.Context, dir string) (files, repos []string, err error) {
-	close(g.asked)
+	g.first.Do(func() { close(g.asked) })
 	<-g.gate
 
 	return g.fakeGit.Listing(ctx, dir)
@@ -572,6 +609,44 @@ func TestTheErrorOfALoadIsThatOfAllWhoWait(t *testing.T) {
 
 	if n := git.calls.Load(); n != 1 {
 		t.Errorf("%d git calls, want 1", n)
+	}
+}
+
+// The time of the request that loads says nothing about the others: they load again, and none of them gets its end as
+// an error of the index.
+func TestAWaiterLoadsAgainWhenTheTimeOfTheFirstRequestIsOver(t *testing.T) {
+	git := &gatedGit{fakeGit: fakeGit{files: []string{"a.sh"}}, asked: make(chan struct{}), gate: make(chan struct{})}
+	h := NewIndex().Open(git, t.TempDir(), nil)
+	put(t, h.root, "a.sh", "a")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	inLine := make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() {
+		var own *Error
+		if s, err := h.files(ctx); s != nil || !errors.Is(err, context.Canceled) || errors.As(err, &own) {
+			t.Errorf("the first request: %v, %v; want the error of its context", s, err)
+		}
+	})
+
+	<-git.asked
+	wg.Go(func() {
+		s, err := h.files(waiting{context.Background(), sync.OnceFunc(func() { close(inLine) })})
+		if err != nil || !slices.Equal(paths(s), []string{"a.sh"}) {
+			t.Errorf("the waiter: %v, %v; want the files", s, err)
+		}
+	})
+	<-inLine
+	cancel()
+	close(git.gate)
+	wg.Wait()
+
+	if n := git.calls.Load(); n != 2 {
+		t.Errorf("%d git calls, want 2", n)
 	}
 }
 

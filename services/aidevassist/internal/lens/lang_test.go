@@ -33,10 +33,19 @@ type fakeLanguage struct {
 	err      error
 	lastPos  lsp.Position
 	released int
+	end      func() // called with every answer, nil for nothing
+}
+
+// answered is called with every answer.
+func (f *fakeLanguage) answered() {
+	if f.end != nil {
+		f.end()
+	}
 }
 
 func (f *fakeLanguage) DocumentSymbols(_ context.Context, path string) ([]lsp.Symbol, error) {
 	f.outlined = append(f.outlined, path)
+	f.answered()
 
 	if f.byPath != nil {
 		return f.byPath[path], f.err
@@ -46,23 +55,30 @@ func (f *fakeLanguage) DocumentSymbols(_ context.Context, path string) ([]lsp.Sy
 }
 func (f *fakeLanguage) Definition(_ context.Context, p lsp.Position) ([]lsp.Location, error) {
 	f.lastPos = p
+	f.answered()
 
 	return f.locs, f.err
 }
 func (f *fakeLanguage) References(_ context.Context, p lsp.Position) ([]lsp.Location, error) {
 	f.lastPos = p
+	f.answered()
 
 	return f.locs, f.err
 }
 func (f *fakeLanguage) Implementation(_ context.Context, p lsp.Position) ([]lsp.Location, error) {
 	f.lastPos = p
+	f.answered()
 
 	return f.locs, f.err
 }
 func (f *fakeLanguage) Incoming(context.Context, lsp.Position) ([]lsp.Call, error) {
+	f.answered()
+
 	return f.calls, f.err
 }
 func (f *fakeLanguage) Outgoing(context.Context, lsp.Position) ([]lsp.Call, error) {
+	f.answered()
+
 	return f.calls, f.err
 }
 
@@ -906,7 +922,7 @@ func TestOutlineFallbackNamesNothingOfASecretFile(t *testing.T) {
 	}
 
 	p := classParams(root)
-	p.verdicts, p.cuts = map[string]verdict{}, newCuts()
+	p.tree, p.cuts = secretTree(p), newCuts()
 	l := api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}}
 
 	got := scanDeclarations(context.Background(), p, l, emptyResult(l.ID, api.KindOutline), "language server unavailable")

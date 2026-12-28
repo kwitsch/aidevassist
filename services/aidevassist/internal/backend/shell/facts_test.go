@@ -170,6 +170,8 @@ func TestFunctions(t *testing.T) {
 }
 
 func TestVariables(t *testing.T) {
+	long := strings.Repeat("x", 256)
+
 	for src, want := range map[string][]string{
 		"echo $a ${b} \"$c\" ${!d} ${#e} ${f:-$g} ${h/$i/j} $1 $@ $? ${#}": {
 			"call echo", "expansion a", "expansion b", "expansion c", "expansion d", "expansion e", "expansion f", "expansion g", "expansion h", "expansion i"},
@@ -177,12 +179,20 @@ func TestVariables(t *testing.T) {
 			"call echo", "expansion a", "expansion b", "assignment c", "expansion d", "assignment e", "assignment f", "assignment g", "expansion h"},
 		"let i=j k++; echo $[l] $((m ? n : -o)) $((\"p\"))": {
 			"assignment i", "expansion j", "assignment k", "call echo", "expansion l", "expansion m", "expansion n", "expansion o"},
-		"for ((i = 0; i < n; i++)); do :; done": {"assignment i", "expansion i", "expansion n", "assignment i", "call :"},
+		"((a -= b, c *= d, e /= f, g %= h))": {
+			"assignment a", "expansion b", "assignment c", "expansion d", "assignment e", "expansion f", "assignment g", "expansion h"},
+		"((a &= b, c |= d, e ^= f, g <<= h, i >>= j))": {
+			"assignment a", "expansion b", "assignment c", "expansion d", "assignment e", "expansion f", "assignment g", "expansion h", "assignment i", "expansion j"},
+		"((a % b, c <= d, e == f))":                         {"expansion a", "expansion b", "expansion c", "expansion d", "expansion e", "expansion f"},
+		": $" + long + " $" + long + "y; " + long + "y=1 a": {"call :", "expansion " + long, "call a"},
+		"for ((i = 0; i < n; i++)); do :; done":             {"assignment i", "expansion i", "expansion n", "assignment i", "call :"},
 		"for x in $y; do a; done; select z in q; do b; done": {
 			"assignment x", "expansion y", "call a", "assignment z", "call b"},
 		": ${s:o:n} ${t:(-u)}": {"call :", "expansion s", "expansion o", "expansion n", "expansion t", "expansion u"},
 		"[[ a -eq b && $c == d && x -nt y ]]; [[ e -lt 5 || ( f -ge $g ) ]]": {
 			"expansion a", "expansion b", "expansion c", "expansion e", "expansion f", "expansion g"},
+		"[[ a -ne b || c -le d || e -gt f ]]; [[ g != h && i > j ]]": {
+			"expansion a", "expansion b", "expansion c", "expansion d", "expansion e", "expansion f"},
 		"f() { a[i]=1 b[$j]=2 c[n++]=3 d[k+1]=4; }": {
 			"function f", "assignment a in f", "assignment b in f", "expansion j in f", "assignment c in f", "assignment n in f", "assignment d in f"},
 		"echo ${c[k]} ${d[$l]} $((e[m])) $((g[$((h))]))": {
@@ -527,6 +537,8 @@ func TestLastLines(t *testing.T) {
 		"f() for ((;;)) {\n  b\n}\nc\n":           {"f 0-2 0:0 0"},
 		"f() case x in\n  y) a ;;\nesac\nb\n":     {"f 0-2 0:0 0"},
 		"f() ((\n  1\n))\na\n":                    {"f 0-2 0:0 0"},
+		"f() [[ a &&\n b\n]]\nc\n":                {"f 0-2 0:0 0"},
+		"f() [[ a &&\n b ]]\nc\n":                 {"f 0-1 0:0 0"},
 		"f() { a; } >x \\\n  2>y\nb\n":            {"f 0-1 0:0 0"},
 		"f() {\n  a \"\n\" 'b\n'\n}\n":            {"f 0-4 0:0 0"},
 		"function f\n{\n  a\n}\n":                 {"f 0-3 0:9 0"},
@@ -534,6 +546,8 @@ func TestLastLines(t *testing.T) {
 			"f 0-0 0:0 0", "g 0-0 0:6 1", "h 0-0 0:18 1", "i 0-0 0:33 0"},
 		"X='a\nb'\nY=1\n":                            {"X 0-1 0:0 0", "Y 2-2 2:0 0"},
 		"X=$(\n  a\n)\nb\n":                          {"X 0-2 0:0 0"},
+		"X=<(\na\n)\nb\n":                            {"X 0-2 0:0 0"},
+		"X=${Y:-\n}\nb\n":                            {"X 0-1 0:0 0"},
 		"X=$[\n1\n]\nb\n":                            {"X 0-2 0:0 0"},
 		"X=`\na\n`\nY=\nb\n":                         {"X 0-2 0:0 0", "Y 3-3 3:0 0"},
 		"readonly \\\n  X=1\n":                       {"X 1-1 1:2 0"},

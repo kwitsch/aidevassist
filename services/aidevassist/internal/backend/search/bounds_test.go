@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
@@ -315,6 +317,29 @@ func TestAFileIsLeftWhenTheContextIsOver(t *testing.T) {
 
 	if err := newScan(tr, m, []string{"a.txt"}).wait(); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want the error of the context", err)
+	}
+}
+
+// A worker uses one buffer for all of its files. One that cannot be read must not cost it.
+func TestAFileThatIsNotReadLeavesTheBuffer(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "a.txt", "text")
+	put(t, dir, "large.txt", strings.Repeat("x", nofollow.MaxSize+1))
+	link(t, "a.txt", filepath.Join(dir, "link.txt"))
+
+	root := mustRoot(t, dir)
+	s := newScan(testTree(t, root, scope{}, nil), nil, nil)
+
+	o := nofollow.NewOpener(root)
+	defer o.Close()
+
+	buf := make([]byte, 0, 4096)
+
+	for _, rel := range []string{"missing.txt", "none/a.txt", "large.txt", "link.txt", "a.txt"} {
+		data, ok := s.read(o, rel, buf)
+		if ok != (rel == "a.txt") || cap(data) != cap(buf) || unsafe.SliceData(data) != unsafe.SliceData(buf) {
+			t.Errorf("%s: read %v, a buffer of %d bytes; want the one it got, of %d", rel, ok, cap(data), cap(buf))
+		}
 	}
 }
 

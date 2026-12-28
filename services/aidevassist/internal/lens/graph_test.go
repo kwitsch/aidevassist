@@ -20,6 +20,7 @@ type fakeGraph struct {
 	// byName replaces res and err for the symbols it names.
 	byName map[string]graphAnswer
 	reqs   []cbm.Request
+	end    func() // called with every answer, nil for nothing
 }
 
 type graphAnswer struct {
@@ -29,6 +30,10 @@ type graphAnswer struct {
 
 func (f *fakeGraph) Trace(_ context.Context, _ string, r cbm.Request) (cbm.Result, error) {
 	f.reqs = append(f.reqs, r)
+
+	if f.end != nil {
+		f.end()
+	}
 
 	if a, ok := f.byName[r.Name]; ok {
 		return a.res, a.err

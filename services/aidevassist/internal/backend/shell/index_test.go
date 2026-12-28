@@ -334,30 +334,39 @@ func TestEveryChangeIsNoticed(t *testing.T) {
 	}
 }
 
-// Within two seconds of the open a second change can have the same stamp.
+// Within two seconds of the open a second change can have the same stamp. The clock of the index stands still at a
+// time measured from the change, so a test that is held up sees the same.
 func TestWhatChangedJustNowIsReadAgain(t *testing.T) {
 	old := now
 	t.Cleanup(func() { now = old })
 
 	for name, c := range map[string]struct {
-		clock  time.Duration // of the index, against that of the file system
+		clock  time.Duration // of the index, against the change of the file
 		parses int64
 	}{
-		"just now":               {0, 2},
-		"a second ago":           {time.Second, 2},
-		"a second in the future": {-time.Second, 2},
-		"an hour ago":            {time.Hour, 1},
-		"the clock was set back": {-time.Hour, 1},
+		"just now":                  {0, 2},
+		"a second ago":              {time.Second, 2},
+		"two seconds ago":           {2 * time.Second, 2},
+		"more than two seconds ago": {2*time.Second + 1, 1},
+		"a second in the future":    {-time.Second, 2},
+		"two seconds in the future": {-2 * time.Second, 2},
+		"the clock was set back":    {-2*time.Second - 1, 1},
 	} {
-		now = func() time.Time { return time.Now().Add(c.clock) }
-
 		parses := countParses(t)
 		h := openHandle(t, map[string]string{"a.sh": "a"})
+		path := filepath.Join(h.root, "a.sh")
 
 		// A modification time in the future changes nothing.
-		if err := os.Chtimes(filepath.Join(h.root, "a.sh"), time.Now(), time.Now().Add(24*time.Hour)); err != nil {
+		if err := os.Chtimes(path, time.Now(), time.Now().Add(24*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+
+		var st syscall.Stat_t
+		if err := syscall.Stat(path, &st); err != nil {
+			t.Fatal(err)
+		}
+
+		now = func() time.Time { return time.Unix(st.Ctim.Unix()).Add(c.clock) }
 
 		for range 2 {
 			if _, err := symbols(t, h.x.Open(h.git, h.root, nil), "a.sh"); err != nil {
@@ -432,13 +441,26 @@ func TestTheLongestUnusedFactsGoFirst(t *testing.T) {
 	}
 }
 
+// held returns how many facts the cache holds.
+func (x *Index) held() int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+
+	return len(x.entries)
+}
+
+// forget lets the last use of all facts lie as long ago as an unused one may stay.
+func (x *Index) forget() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+
+	for at := x.used.Front(); at != nil; at = at.Next() {
+		at.Value.(*entry).last = time.Now().Add(-idleTime)
+	}
+}
+
 func TestUnusedFactsAreDropped(t *testing.T) {
 	settled(t)
-
-	old := idleTime
-	idleTime = time.Second
-
-	t.Cleanup(func() { idleTime = old })
 
 	files := map[string]string{"kept.sh": "a"}
 	for i := range 2500 {
@@ -452,30 +474,19 @@ func TestUnusedFactsAreDropped(t *testing.T) {
 		}
 	}
 
-	// kept.sh is the oldest one, and only its use keeps it.
-	for i := range 2500 {
-		if i%100 == 0 {
-			read("kept.sh")
-		}
-
-		read(fmt.Sprintf("%04d.sh", i))
+	for rel := range files {
+		read(rel)
 	}
 
 	parses := countParses(t)
 
-	count := func() int {
-		h.x.mu.Lock()
-		defer h.x.mu.Unlock()
+	// Only its use keeps kept.sh.
+	h.x.forget()
+	read("kept.sh")
+	h.x.sweep()
 
-		return len(h.x.entries)
-	}
-
-	for end := time.Now().Add(20 * time.Second); count() > 1; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("%d entries are still there", count())
-		}
-
-		read("kept.sh")
+	if n := h.x.held(); n != 1 || h.x.timer == nil {
+		t.Errorf("%d entries are left, the timer is %v; want one, and a timer for it", n, h.x.timer)
 	}
 
 	read("kept.sh")
@@ -484,17 +495,41 @@ func TestUnusedFactsAreDropped(t *testing.T) {
 		t.Errorf("a file in use was dropped: %d parses", n)
 	}
 
-	for end := time.Now().Add(20 * time.Second); count() > 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("the last entry stays")
-		}
+	h.x.forget()
+	h.x.sweep()
+
+	if h.x.held() != 0 || h.x.cost != 0 || h.x.timer != nil {
+		t.Errorf("an empty cache has %d entries, counts %d bytes and has the timer %v", h.x.held(), h.x.cost, h.x.timer)
 	}
+}
 
-	h.x.mu.Lock()
-	defer h.x.mu.Unlock()
+// Nobody calls sweep but the timer, which the first facts arm and which arms itself for the next ones. However
+// long the test is held up, that only makes it easier.
+func TestTheTimerDropsUnusedFacts(t *testing.T) {
+	settled(t)
 
-	if h.x.cost != 0 || h.x.timer != nil {
-		t.Errorf("an empty cache counts %d bytes and has the timer %v", h.x.cost, h.x.timer)
+	old := idleTime
+	idleTime = 50 * time.Millisecond
+
+	t.Cleanup(func() { idleTime = old })
+
+	h := openHandle(t, map[string]string{"a.sh": "a", "b.sh": "b"})
+
+	// The second round needs a timer again after the cache was empty.
+	for range 2 {
+		for _, rel := range []string{"a.sh", "b.sh"} {
+			if _, err := symbols(t, h.x.Open(h.git, h.root, nil), rel); err != nil {
+				t.Fatal(err)
+			}
+
+			time.Sleep(20 * time.Millisecond) // so that the timer comes for a.sh and finds b.sh in use
+		}
+
+		for end := time.Now().Add(20 * time.Second); h.x.held() > 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d entries stay", h.x.held())
+			}
+		}
 	}
 }
 

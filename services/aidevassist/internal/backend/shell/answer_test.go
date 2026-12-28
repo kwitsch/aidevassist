@@ -241,7 +241,7 @@ func TestTheNameAtAPosition(t *testing.T) {
 
 	for text, want := range map[string]string{
 		"|function f": "a.sh:1", "function| f": "a.sh:1", "|readonly A": "a.sh:2", "readonly A=1 |B": "a.sh:2", "| export C": "a.sh:3", "|declare D": "a.sh:4",
-		"# |f": "", "|foo;": "a.sh:7", "fo|o;": "a.sh:7", "foo|;": "", "foo; |bar": "a.sh:7", "| bar() {": "a.sh:7",
+		"# |f": "", "|foo;": "a.sh:7", "fo|o;": "a.sh:7", "foo|;": "", "foo; |bar": "a.sh:7", "| bar() {": "",
 	} {
 		wantDefinition(t, h, "a.sh", text, want)
 	}
@@ -253,6 +253,37 @@ func TestTheNameAtAPosition(t *testing.T) {
 			t.Errorf("%+v: %+v, %v; want nothing", pos, locs, err)
 		}
 	}
+}
+
+// A word behind the name of the first symbol of a line names nothing, unless a use or a definition stands there.
+func TestAWordBehindTheNameOfASymbolNamesNothing(t *testing.T) {
+	const text = "log() { printf %s \"deploy done\"; }\nCC=${CC:-gcc}\nREQUIRED=\"curl jq\"\nmain() { log; } # runs log\n" +
+		"export  X=1 # one\n  function  f  { :; } # f\nfunction \\\ng { :; } # g\nreadonly \\\n  Y=1 # y\nZ=1; export W=2\n"
+
+	h := openHandle(t, map[string]string{"a.sh": text, "b.sh": "log; f; g; : $CC $REQUIRED $X $Y $Z $W"})
+
+	for at, want := range map[string]string{
+		"\"|deploy done": "", "deploy |done": "", "log(|) {": "", "log|() {": "", "|log() {": "a.sh:1",
+		":-|gcc}": "", "=|${CC": "", "$|{CC:-": "", "${|CC:-": "a.sh:2", "|CC=": "a.sh:2",
+		"\"|curl jq": "", "curl |jq": "", "REQUIRED|=": "", "|REQUIRED=": "a.sh:3",
+		"# |runs log": "", "runs |log": "", "}| # runs": "", "{ |log; }": "a.sh:1",
+		// In front of the name everything names the symbol.
+		"|export  X": "a.sh:5", "ex|port  X": "a.sh:5", "export|  X": "a.sh:5", "export | X": "a.sh:5", "export  |X": "a.sh:5", "X|=1 #": "", "X=1 # |one": "",
+		"|  function  f": "a.sh:6", "  |function  f": "a.sh:6", "function | f": "a.sh:6", "f | {": "", "} # |f": "",
+		// The name can stand on a later line than the start.
+		"|function \\": "a.sh:8", "function |\\": "a.sh:8", "} # |g": "", "| Y=1": "a.sh:10", "Y=1 # |y": "",
+		// Only the first symbol of a line counts for what stands in front of it.
+		"|Z=1": "a.sh:11", "; |export W": "", "export |W": "a.sh:11",
+	} {
+		wantDefinition(t, h, "a.sh", at, want)
+	}
+
+	wantReferences(t, h, "a.sh", "\"|deploy", "")
+	wantReferences(t, h, "a.sh", ":-|gcc", "")
+	wantReferences(t, h, "a.sh", "curl |jq", "")
+	wantReferences(t, h, "a.sh", "|export  X", "b.sh:1")
+	wantCalls(t, h, "a.sh", "\"|deploy", "", "")
+	wantCalls(t, h, "a.sh", "log|() {", "", "")
 }
 
 // An ignored script is read when a request names it, and only then.
@@ -454,7 +485,7 @@ func TestReferences(t *testing.T) {
 		"a first assignment":                       {map[string]string{"a.sh": "f() {\nx=1\nx=2\n}\n: $x", "b.sh": ": $x"}, "a.sh", "$|x", "a.sh:3 a.sh:5"},
 		"a call without one":                       {map[string]string{"a.sh": "jq; X=1", "b.sh": "jq $X\nx() { jq; }"}, "a.sh", "|jq", "a.sh:1 b.sh:1 b.sh:2"},
 		"a variable without one":                   {map[string]string{"a.sh": "jq $HOME", "b.sh": ": $HOME\nf() { HOME=1; }", "c.sh": "f() { local HOME; : $HOME; }", "d.sh": ": $HOME"}, "a.sh", "$|HOME", "a.sh:1 d.sh:1"},
-		"nothing at the place":                     {functions, "a.sh", "f() { f; |}", "a.sh:1 a.sh:2 a.sh:2 b.sh:1 e.sh:2"},
+		"nothing at the place":                     {functions, "a.sh", "f() { f; |}", ""},
 		"a function, not the variable of its name": {map[string]string{"a.sh": "x() { x=1; : $x; }\nx"}, "a.sh", "|x()", "a.sh:2"},
 	} {
 		t.Run(name, func(t *testing.T) { wantReferences(t, openHandle(t, c.files), c.rel, c.text, c.want) })

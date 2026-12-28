@@ -19,11 +19,16 @@ type fakeConcept struct {
 	task  string
 	query string
 	deny  []string
+	end   func() // called with every answer, nil for nothing
 }
 
 func (f *fakeConcept) Ask(_ context.Context, _, task, query string, deny []string) ([]Finding, error) {
 	f.calls++
 	f.task, f.query, f.deny = task, query, deny
+
+	if f.end != nil {
+		f.end()
+	}
 
 	return f.found, f.err
 }

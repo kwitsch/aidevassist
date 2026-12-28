@@ -14,8 +14,9 @@ import (
 )
 
 // namedSecret says why a lens is refused that names a C3 file, itself or through a link, "" when it
-// names none. Neither the anchor nor a backend opens such a file on behalf of the lens.
-func namedSecret(p Params, l api.Lens) string {
+// names none. Neither the anchor nor a backend opens such a file on behalf of the lens. The error is that of
+// the context, when it was over before the class was known.
+func namedSecret(ctx context.Context, p Params, l api.Lens) (string, error) {
 	name, ok := "", false
 
 	switch {
@@ -26,10 +27,17 @@ func namedSecret(p Params, l api.Lens) string {
 	}
 
 	if !ok {
-		return ""
+		return "", nil
 	}
 
-	return p.Classes.RefuseNamed(p.Root, dataclass.C3, name)
+	p.tree = nil // the verdict is for now only: the file can become a link before a backend or the lens reads it
+
+	pattern, err := p.secretPattern(ctx, name)
+	if err != nil || pattern == "" {
+		return "", err
+	}
+
+	return dataclass.Refusal(name, dataclass.C3, pattern), nil
 }
 
 // openSearch keeps a search away from C3 files: it never opens or counts one. The scope of the lens
@@ -90,37 +98,49 @@ const lowerBoundGap = "the total is a lower bound: files of graph results beyond
 type hidden struct {
 	n       int
 	pattern string // of the first one
+	err     error  // the end of the context: it came before the class of a result was known
 }
 
-// verdict is the class of one path and its pattern.
-type verdict struct {
-	class   dataclass.Class
-	pattern string
-}
-
-// resultClass classifies the path of a result (relative to the root) as reported and as resolved:
-// a backend can report a file under a link to it. Each path is resolved once per lens.
-func (p Params) resultClass(rel string) (dataclass.Class, string) {
-	if len(p.Classes.C3) == 0 {
-		return p.Classes.Of(rel)
+// secretPattern returns the C3 pattern of the path of a result (relative to the root), "" when it has none. The path
+// counts as reported and as resolved: a backend can report a file under a link to it. A repository decides
+// how many results, directories and patterns there are, so the context is looked at in between. Its error says
+// that the class is not known; a class that was found in time stays known.
+func (p Params) secretPattern(ctx context.Context, rel string) (string, error) {
+	tree := p.tree
+	if tree == nil {
+		tree = secretTree(p)
 	}
 
-	v, ok := p.verdicts[rel]
-	if !ok {
-		v.class, v.pattern = p.Classes.OfResolved(p.Root, rel)
+	var ended error
 
-		if p.verdicts != nil {
-			p.verdicts[rel] = v
-		}
+	class, pattern := tree.OfUntil(rel, func() bool {
+		ended = ctx.Err()
+
+		return ended != nil
+	})
+	if ended != nil || class != dataclass.C3 {
+		return "", ended
 	}
 
-	return v.class, v.pattern
+	return pattern, nil
 }
 
-// drop reports whether the result in rel (relative to the root) is C3, and counts it.
-func (h *hidden) drop(p Params, rel string) bool {
-	class, pattern := p.resultClass(rel)
-	if class != dataclass.C3 {
+// secretTree classifies the results of one lens. A result in a C2 file is shown, so only C3 counts.
+func secretTree(p Params) *dataclass.Tree {
+	return dataclass.Rules{C3: p.Classes.C3}.Below(p.Root)
+}
+
+// drop reports whether the result in rel (relative to the root) must not be shown. It counts a C3 one, and sets h.err
+// for one whose class is not known in time: the lens then has no answer, see tooLate.
+func (h *hidden) drop(ctx context.Context, p Params, rel string) bool {
+	pattern, err := p.secretPattern(ctx, rel)
+	if err != nil {
+		h.err = err
+
+		return true
+	}
+
+	if pattern == "" {
 		return false
 	}
 
@@ -133,6 +153,15 @@ func (h *hidden) drop(p Params, rel string) bool {
 	return true
 }
 
+// tooLate is the result of a lens whose time was over before the class of every result was known: an error,
+// and no part of the answer.
+func tooLate(res api.LensResult, p Params, err error) api.LensResult {
+	res.Status, res.Evidence = api.LensError, []api.Evidence{}
+	res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
+
+	return res
+}
+
 // gap returns "<n> results in C3 files were dropped (pattern <pattern>)", "" for none.
 func (h *hidden) gap() string {
 	if h.n == 0 {
@@ -143,13 +172,13 @@ func (h *hidden) gap() string {
 }
 
 // secretHits counts the graph hits of a trace in C3 files. A hit outside the root is not one of
-// them: finishEvidence drops and counts it.
-func secretHits(p Params, hits []cbm.Hit) hidden {
+// them: finishEvidence drops and counts it. When the context ends in between, finishEvidence finds it out.
+func secretHits(ctx context.Context, p Params, hits []cbm.Hit) hidden {
 	var secret hidden
 
 	for _, hit := range hits {
 		if rel, err := filepath.Rel(p.Root, hit.Path); err == nil && filepath.IsLocal(rel) {
-			secret.drop(p, rel)
+			secret.drop(ctx, p, rel)
 		}
 	}
 

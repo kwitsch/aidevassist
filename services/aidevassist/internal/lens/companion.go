@@ -1,13 +1,13 @@
 package lens
 
 import (
+	"context"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 const (
@@ -21,9 +21,13 @@ const (
 // companions returns the sibling test of each source file of the evidence: a change to a source
 // file usually touches its test, and a text search does not find it by name. Manifests and agent
 // documents are not companions. Existing evidence is not repeated. With a focus only its files bring
-// their test. A companion in a C3 file is left out like every other result there.
-func companions(p Params, evs []api.Evidence) []api.Evidence {
+// their test. A companion in a C3 file is left out like every other result there, and so is one whose class is
+// not known within the time of a lens.
+func companions(ctx context.Context, p Params, evs []api.Evidence) []api.Evidence {
 	root, focus := p.Root, p.Focus
+
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
 
 	have := map[string]bool{}
 	sources := []string{}
@@ -45,7 +49,7 @@ func companions(p Params, evs []api.Evidence) []api.Evidence {
 			return
 		}
 
-		if class, _ := p.resultClass(rel); class == dataclass.C3 {
+		if pattern, err := p.secretPattern(ctx, rel); pattern != "" || err != nil {
 			return
 		}
 

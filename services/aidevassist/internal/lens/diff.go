@@ -17,7 +17,6 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -355,9 +354,20 @@ func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.Chan
 
 	var left leftOut
 
-	for _, f := range files {
+	for i, f := range files {
+		// A repository decides how many files there are. The rest is not looked at, whatever it is.
+		if err := ctx.Err(); err != nil {
+			left.unread, left.ended = left.unread+len(files)-i, err
+
+			break
+		}
+
 		switch {
-		case left.secret.drop(p, f.Path):
+		case left.secret.drop(ctx, p, f.Path):
+			if err := left.secret.err; err != nil {
+				left.unread, left.ended = left.unread+1, err
+			}
+
 			continue
 		case f.Deleted:
 			left.deleted++
@@ -530,7 +540,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 		e.traceSymbols(ctx, p, l, syms, &h, &res, st)
 		e.searchSymbols(ctx, p, l, &h, &res)
 
-		res = finishDiff(p, h, res)
+		res = finishDiff(ctx, p, h, res)
 		partial = partial || len(h.unknown) > 0 || h.graphErr != nil
 	} else if ctx.Err() != nil {
 		res.Status = api.LensError
@@ -586,7 +596,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		h.graph = append(h.graph, found)
 		h.truncated = h.truncated || graph.Truncated
 
-		if secret := secretHits(p, graph.Hits); secret.n == 0 {
+		if secret := secretHits(ctx, p, graph.Hits); secret.n == 0 {
 			h.total = max(h.total, graph.Total)
 		} else if graph.Truncated {
 			h.lowerBound = true
@@ -660,12 +670,15 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
 
 // finishDiff merges the hits, applies the evidence limit and the token budget and names what they
 // cut. Env.Run applies the token budget again, which changes nothing then.
-func finishDiff(p Params, h diffHits, res api.LensResult) api.LensResult {
+func finishDiff(ctx context.Context, p Params, h diffHits, res api.LensResult) api.LensResult {
 	found := mergeHits(h.graph, h.mentions)
 
 	// Without any hit a graph failure says more than "no result".
 	if len(found) > 0 || h.graphErr == nil {
-		res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
+		res = finishEvidence(ctx, res, p, found, "no result from the code graph", keepOrder)
+		if res.Status == api.LensError {
+			return res
+		}
 	}
 
 	res.Total = max(res.Total, h.total)
@@ -678,7 +691,7 @@ func finishDiff(p Params, h diffHits, res api.LensResult) api.LensResult {
 
 	if res.Truncated || h.truncated {
 		res.Truncated, res.Next = true, "refine"
-		res.Gaps = append(res.Gaps, clip(evidenceCut(p, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
+		res.Gaps = append(res.Gaps, clip(evidenceCut(ctx, p, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
 	}
 
 	if h.unsearched && len(res.Evidence) == 0 {
@@ -744,7 +757,7 @@ func takeTurns(found []symbolHits) []api.Evidence {
 // evidenceCut says how much of the evidence is shown and names the changed symbols that lost every
 // place inside the root and outside C3 files. The paths of shown are relative to the root, those of
 // found absolute. The numbers come first, so that clipping shortens only the names.
-func evidenceCut(p Params, shown []api.Evidence, total int, found []symbolHits) string {
+func evidenceCut(ctx context.Context, p Params, shown []api.Evidence, total int, found []symbolHits) string {
 	visible := map[place]bool{}
 	for _, ev := range shown {
 		visible[placeOf(ev)] = true
@@ -761,7 +774,7 @@ func evidenceCut(p Params, shown []api.Evidence, total int, found []symbolHits) 
 				continue
 			}
 
-			if class, _ := p.resultClass(rel); class == dataclass.C3 {
+			if pattern, err := p.secretPattern(ctx, rel); pattern != "" || err != nil {
 				continue
 			}
 

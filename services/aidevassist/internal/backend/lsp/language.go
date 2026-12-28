@@ -22,12 +22,12 @@ const (
 func Languages() []Language { return []Language{TypeScript, Go} }
 
 type fileType struct {
-	server Language
-	id     string
+	lang Language
+	id   string // of the protocol, for a file that goes to a server
 }
 
-// fileTypes maps an extension, in lower case, to the language server and the language id of the
-// protocol. Bats files are left out: their @test blocks are not valid shell syntax.
+// fileTypes maps an extension, in lower case, to what reads the file. Bats files are left out: their
+// @test blocks are not valid shell syntax.
 var fileTypes = map[string]fileType{
 	".ts":   {TypeScript, "typescript"},
 	".mts":  {TypeScript, "typescript"},
@@ -38,15 +38,16 @@ var fileTypes = map[string]fileType{
 	".cjs":  {TypeScript, "javascript"},
 	".jsx":  {TypeScript, "javascriptreact"},
 	".go":   {Go, "go"},
-	".sh":   {Shell, "shellscript"},
-	".bash": {Shell, "shellscript"},
+	".sh":   {Shell, ""},
+	".bash": {Shell, ""},
 }
 
-// LanguageOf returns the language server of a file by its extension; ok is false when none reads it.
+// LanguageOf returns what reads a file by its extension, a language server or the shell index; ok is false when
+// nothing does.
 func LanguageOf(path string) (lang Language, ok bool) {
 	t, ok := typeOf(path)
 
-	return t.server, ok
+	return t.lang, ok
 }
 
 func languageID(path string) string {

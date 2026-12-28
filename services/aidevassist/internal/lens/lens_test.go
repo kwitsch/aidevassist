@@ -26,6 +26,7 @@ type fakeSearch struct {
 
 	ask      []string          // asked of Query.Exclude while the search runs: later its context is over
 	excluded []map[string]bool // the answers, nil for a query without Exclude
+	end      func()            // called with every answer, nil for nothing
 }
 
 func (f *fakeSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
@@ -38,6 +39,10 @@ func (f *fakeSearch) Search(ctx context.Context, q search.Query) (search.Result,
 		<-ctx.Done()
 
 		return search.Result{}, ctx.Err()
+	}
+
+	if f.end != nil {
+		f.end()
 	}
 
 	return skipped(f.res, q), f.err
