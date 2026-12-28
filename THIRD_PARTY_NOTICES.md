@@ -1,6 +1,6 @@
 # Third-party notices
 
-This file covers what the secret scan brought into aidevassist; it is not a complete list of all modules the binary links.
+This file covers what the secret scan brought into aidevassist; it is not a complete list of all modules the binary links. Betterleaks embeds two data files, a tokenizer table (`cl100k_base.tiktoken.gz`) and a word list (`words.txt.gz`); its module names no separate origin or licence for them.
 
 ## gitleaks
 
