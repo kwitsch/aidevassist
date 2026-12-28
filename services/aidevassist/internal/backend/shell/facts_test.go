@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -43,7 +45,10 @@ func lower(t *testing.T, limit *int, to int) {
 	t.Cleanup(func() { *limit = old })
 }
 
-var kindNames = map[kind]string{call: "call", expansion: "expansion", assignment: "assignment", funcDef: "function"}
+var kindNames = map[kind]string{
+	call: "call", expansion: "expansion", assignment: "assignment", furtherUse: "further",
+	funcDef: "function", localDef: "local", globalDef: "global",
+}
 
 // scan reads a script that must parse.
 func scan(t *testing.T, src string) *walker {
@@ -52,6 +57,10 @@ func scan(t *testing.T, src string) *walker {
 	w, err := parse(context.Background(), []byte(src))
 	if err != nil || w == nil {
 		t.Fatalf("%.200q: %v, %v; want it read", src, w, err)
+	}
+
+	if err := w.settle(); err != nil {
+		t.Fatal(err)
 	}
 
 	return w
@@ -197,7 +206,7 @@ func TestDialects(t *testing.T) {
 		t.Fatalf("as Bash: %v, want a syntax error", err)
 	}
 
-	wantList(t, posixOnly+"export X=$y; readonly Z", "call a", "call b", "expansion y")
+	wantList(t, posixOnly+"export X=$y; readonly Z", "call a", "call b", "global X", "expansion y", "global Z")
 }
 
 func TestFilesThatDoNotParse(t *testing.T) {
@@ -245,5 +254,166 @@ func TestTheFactsOfAFileAreBounded(t *testing.T) {
 
 	if w, err := parse(context.Background(), src); w != nil || err == nil || err.Error() != "the shell index needs more than 64 MiB" {
 		t.Errorf("above the bound: %v, %v", w, err)
+	}
+}
+
+func TestDeclarations(t *testing.T) {
+	for src, want := range map[string][]string{
+		"X=1; X=2; echo $X":      {"global X", "assignment X", "call echo", "expansion X"},
+		"X+=1; A[0]=1; B=(x $y)": {"global X", "global A", "global B", "expansion y"},
+		"f() { X=1; }":           {"function f", "assignment X in f"},
+		"{ X=1; }; $(Y=1)":       {"global X", "global Y"},
+		"readonly A=1 B; export C; declare D=1; typeset E": {
+			"global A", "global B", "global C", "global D", "global E"},
+		"declare -f A; declare -F B; export -p C; declare -p D; export -f E": {},
+		"f() { readonly A; export B=1; }":                                    {"function f", "global A in f", "global B in f"},
+		"f() { local a b=1; declare c; typeset -r d=1; }": {
+			"function f", "local a in f", "local b in f", "local c in f", "local d in f"},
+		"f() { declare -g A; declare -gA map; declare -gx X=1; typeset -g Y; }": {
+			"function f", "global A in f", "global map in f", "global X in f", "global Y in f"},
+		"f() { local x; x=1; echo $x; local x; }": {
+			"function f", "local x in f", "assignment x in f of f", "call echo in f", "expansion x in f of f", "further x in f of f"},
+		"f() { : $x; local x; }": {"function f", "call : in f", "expansion x in f of f", "local x in f"},
+		"f() { local x; export x; readonly x; }; export x": {
+			"function f", "local x in f", "further x in f of f", "further x in f of f", "global x"},
+		"f() { export x; local x; }": {"function f", "further x in f of f", "local x in f"},
+		"f() { local x; g() { export x; : $x; }; }; : $x": {
+			"function f", "local x in f", "function g in f", "further x in g of f", "call : in g", "expansion x in g of f", "call :", "expansion x"},
+		"f() { local x; g() { local x; : $x; }; : $x; }": {
+			"function f", "local x in f", "function g in f", "local x in g", "call : in g", "expansion x in g of g", "call : in f", "expansion x in f of f"},
+		"f() { local x; declare -g x=1; }; export x": {"function f", "local x in f", "global x in f", "further x"},
+		"f() { local x; }; g() { : $x; }":            {"function f", "local x in f", "function g", "call : in g", "expansion x in g"},
+		"local x":                                    {"further x"},
+		"X=1; export X":                              {"global X", "further X"},
+		"export X; X=1":                              {"global X", "assignment X"},
+		"for i in a; do i=1; done":                   {"assignment i", "global i"},
+		"X=1 run; X=2":                               {"assignment X", "call run", "global X"},
+		"X=1 export Y":                               {"assignment X", "global Y"},
+		"export \"A\" 'B' \"C=1\" $D E=1 \"$F\"":     {"global A", "global B", "expansion D", "global E", "expansion F"},
+		"declare -r $opts A; declare -- B; \"export\" C=$c": {
+			"expansion opts", "global A", "global B", "global C", "expansion c"},
+		"nameref a; X=1 nameref b": {"call nameref", "assignment X", "call nameref"},
+	} {
+		wantList(t, src, want...)
+	}
+}
+
+// A declaring command is a clause for Bash and a plain command for POSIX.
+func TestBothDialectsGiveTheSameDeclarations(t *testing.T) {
+	for _, src := range []string{
+		"export A=1 B C=\"$d\" E+=1 \"F\" 'G=1' H$i; readonly -p J; readonly -a K",
+		"f() { export x; local x y=1; readonly y; local -r z; x=1; }; local w; export x",
+		"X=1; export X; X=2 run; for i in $X; do readonly i; done",
+	} {
+		var got [][]string
+
+		for _, lang := range []syntax.LangVariant{syntax.LangBash, syntax.LangPOSIX} {
+			w, err := walk(context.Background(), []byte(src), lang)
+			if err != nil {
+				t.Fatalf("%q as %s: %v", src, lang, err)
+			}
+
+			if err := w.settle(); err != nil {
+				t.Fatal(err)
+			}
+
+			got = append(got, list(w))
+		}
+
+		if !slices.Equal(got[0], got[1]) {
+			t.Errorf("%q:\nBash  %q\nPOSIX %q", src, got[0], got[1])
+		}
+	}
+}
+
+func TestFunctionsAreNumberedInPreorder(t *testing.T) {
+	w := scan(t, "a() { b() { c() { :; }; }; d() { :; }; }; e() { :; }")
+
+	var got []string
+	for _, f := range w.funcs {
+		got = append(got, fmt.Sprintf("in %d, last %d, depth %d", f.parent, f.last, f.depth))
+	}
+
+	want := []string{"in -1, last 3, depth 0", "in 0, last 2, depth 1", "in 1, last 2, depth 2", "in 0, last 3, depth 1", "in -1, last 4, depth 0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("functions = %q, want %q", got, want)
+	}
+}
+
+// randomFunctions writes functions inside each other with local variables, uses and exports.
+func randomFunctions(r *rand.Rand, b *strings.Builder, depth int) {
+	for range 1 + r.IntN(4) {
+		name := string(rune('a' + r.IntN(3)))
+
+		switch r.IntN(6) {
+		case 0:
+			b.WriteString("local " + name + "\n")
+		case 1:
+			b.WriteString(": $" + name + "\n")
+		case 2:
+			b.WriteString("export " + name + "\n")
+		case 3:
+			b.WriteString(name + "=1\n")
+		default:
+			if depth < 5 {
+				fmt.Fprintf(b, "f%d() { :\n", r.IntN(9))
+				randomFunctions(r, b, depth+1)
+				b.WriteString("}\n")
+			}
+		}
+	}
+}
+
+// The pass with the stack must agree with a plain search through the functions around a use.
+func TestLocalVariablesAgreeWithAPlainSearch(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+
+	for range 300 {
+		var b strings.Builder
+
+		randomFunctions(r, &b, 0)
+
+		w := scan(t, b.String())
+
+		for _, m := range w.marks {
+			if m.kind == call || m.kind == funcDef || m.kind == localDef {
+				continue
+			}
+
+			want := int32(none)
+
+			for _, d := range w.marks {
+				if d.kind == localDef && d.name == m.name && d.fn <= m.fn && m.fn <= w.funcs[d.fn].last {
+					want = max(want, d.fn)
+				}
+			}
+
+			if m.in != want || m.kind == globalDef && want != none {
+				t.Fatalf("%s\n%s %s at %d names the variable of %d, want %d", b.String(), kindNames[m.kind], w.names[m.name], m.at, m.in, want)
+			}
+		}
+	}
+}
+
+func TestSettlingEndsWithTheContext(t *testing.T) {
+	src := strings.Repeat("f() { local x; : $x; }\nX=1\n", 1000)
+
+	for looks := 0; ; looks++ {
+		w, err := walk(context.Background(), []byte(src), syntax.LangBash)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w.steps = steps{ctx: countdownFrom(looks)}
+
+		if err := w.settle(); err == nil {
+			if looks < 10 {
+				t.Errorf("only %d looks", looks)
+			}
+
+			break
+		} else if !errors.Is(err, context.Canceled) {
+			t.Fatalf("after %d looks: %v", looks, err)
+		}
 	}
 }
