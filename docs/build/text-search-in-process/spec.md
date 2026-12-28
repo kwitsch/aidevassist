@@ -16,8 +16,10 @@ Built from the accepted design (`design.md` next to this file). The bounds on pa
 - Entries of a directory read in one portion: `1024`.
 - Length of one pattern: at most `1024` bytes, in a scope and in an ignore file.
 - Ignore rules of one search, over all ignore files: at most `20000` rules and `1048576` bytes of pattern text.
-- Length of a path in a walked directory: at most `4096` bytes. All names found in walked directories, per search: at most `67108864` bytes.
-- The context is looked at between two directories, between two ignore files, at least every 256 lines while an ignore file is read, between two rules when a path is matched, and during the sort.
+- Length of a path: at most `4096` bytes, in git's list and in a walked directory. All names found in walked directories, per search: at most `67108864` bytes.
+- The rules of the globs of a scope count toward the same two bounds, and too many of them fail the search with `the scope holds too many globs`.
+- Groups that are handed out ahead of the first unfinished one: at most `64`.
+- The context is looked at between two globs of a scope, at least every 1,024 places while characters are compared one by one, between two directories, between two ignore files, at least every 256 lines while an ignore file is read, between two rules when a path is matched, and during the sort.
 - Files in one group of work: `16`.
 - Workers per search: at most `runtime.GOMAXPROCS(0)`. Places for working on a group, over all searches of the process: `runtime.GOMAXPROCS(0)`.
 - Flags of every open of a file: `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`.
@@ -111,7 +113,7 @@ func (g ExecGit) Listing(ctx context.Context, dir string) (files, repos []string
 
 ## 3. The list of files
 
-1. Every name from `Listing` is cleaned with `filepath.Clean`. A name is dropped when it is not local (`filepath.IsLocal`), is `.`, has a component `.git`, or is not valid UTF-8.
+1. Every name from `Listing` is cleaned with `filepath.Clean`. A name is dropped when it is not local (`filepath.IsLocal`), is `.`, has a component `.git`, is not valid UTF-8, or is longer than 4,096 bytes.
 2. Every name in `repos` is walked by section 4. When it is a regular file, it is treated as a name in `files`; when it is neither a directory nor a regular file, it is dropped.
 3. The names of the walk are added, relative to the root.
 4. The list is sorted by comparing paths component by component, each component by its bytes, a shorter path before a longer one that continues it. So `a/x` comes before `a-b/x`, and both before `a.go`.
@@ -198,7 +200,7 @@ Invalid are an unclosed `{` or `[`, a `}` without its `{`, a backslash at the en
    - A line in a file for which `Skip` is true is counted in `Skipped` and is no hit.
    - The first `Limit` other lines are `Hits`. A further one sets `Truncated`.
    - When `Total` reaches 5,000 the merge ends; `Truncated` is then also true when `Total > Limit` or `Skipped > 0`.
-4. No further group is handed out as soon as the finished groups at the front of the list hold 5,000 matches.
+4. No further group is handed out as soon as the finished groups at the front of the list hold 5,000 matches. A group ends when its own matches reach 5,000, because the merge never reads further. A worker takes no group more than 64 places behind the first unfinished one; it waits for that one or for the context, and holds no place of the process meanwhile. So the matches in memory are bounded.
 5. `Skip` is called by one goroutine only.
 6. When the context is over after the last worker has ended, `Search` returns an empty result and an error that matches `ctx.Err()`.
 7. `Search` and every worker recover a panic in their own goroutine. The panic is logged with its stack, and the search returns an empty result and an error.
@@ -232,7 +234,7 @@ Invalid are an unclosed `{` or `[`, a `}` without its `{`, a backslash at the en
 | git is missing or fails                                                      | `Search` fails with the text of section 2; the lens is `error` with it as a gap, the other lenses of the call go on |
 | the context ends at any point                                                | `Search` fails with the error of the context; a lens reports `timeout after <its limit> ms`                         |
 | more than 500,000 entries or 67,108,864 bytes of names in walked directories | `Search` fails with the text of section 4                                                                           |
-| too many ignore rules                                                        | `Search` fails with the text of section 3                                                                           |
+| too many ignore rules or globs of a scope                                    | `Search` fails with the text of section 3 or of the global constraints                                              |
 | no file handle or no memory left (`EMFILE`, `ENFILE`, `ENOMEM`)              | `Search` fails with the error of the system                                                                         |
 | a file, a directory or an ignore file cannot be read or is a link            | skipped, no log line, no gap                                                                                        |
 | panic in `Search`, in the walk or in a worker                                | logged, `Search` fails, the daemon goes on                                                                          |
@@ -259,6 +261,7 @@ The first commits add the package with the moved tests while `internal/backend/r
 - **Order and limits:** the order of section 3, also across a walked directory; equal results with one worker and with many; the 5,000th match in the middle of a group; `Limit`, `Skip` and `Truncated` together.
 - **C3:** an `inotify` watch for `IN_OPEN` on a C3 file, on one inside a submodule and on the target of a link with another name sees no opening, while the same watch sees the opening of a normal file. A goroutine that swaps a normal file for a link to the C3 file during many searches causes none either. A scope that names the C3 file last changes nothing.
 - **Failures:** a `Git` that fails, one that waits for its context; a context that ends during the scan; an `Exclude` that panics once during the walk and once in a worker: the search returns an error, and the next search works.
+- **Bounds, second part:** a name of more than 4,096 bytes in git's list; a context that ends inside one file while characters are compared one by one; the number of groups handed out behind a blocked first group; too many globs of a scope.
 - **Bounds:** many rules in one file, over a chain of directories and over sibling directories fail the search or end with the context, within a deadline; a long line in an ignore file is left out and in a scope an error; a context that ends while rules are read, matched, and while names are sorted; a path of more than 4,096 bytes; the bound of the bytes of names, lowered by the test; no file handle left.
 - **Handles:** `fcntl` with `F_GETFD` shows `FD_CLOEXEC` on the handle of the root, of a directory below it and of a file.
 - **Comparison with `rg`:** runs when `AIDEVASSIST_LIVE_RG` names a binary, otherwise it is skipped, also in CI. On this repository and on a synthetic one, 200 patterns (identifiers, lower-case words, punctuation, letters outside ASCII), with and without `Word` and with globs, give the same hits in the same order. On this repository, hits in files that git ignores and, for a query with globs, hits below a hidden directory or in a hidden file are left out on both sides. In the synthetic one, files for which this spec differs from `rg` lie in a directory of their own; its hits are left out and checked one by one on both sides. The same goes for `?` with a character outside ASCII. Comments, trailing blanks, `tail\ `, a lone `!` and a line with braces in a `.gitignore` are part of the normal comparison. A further difference is added to `docs/specs/text-search.md`.
