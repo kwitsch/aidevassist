@@ -424,6 +424,11 @@ func TestEveryAnswerEndsWithTheContext(t *testing.T) {
 	}
 }
 
+// position returns the place of a mark.
+func position(h *Handle, rel string, m mark) lsp.Position {
+	return lsp.Position{Path: filepath.Join(h.root, rel), Line: int(m.line), Char: int(m.char)}
+}
+
 // An answer has up to 50,000 places and a path up to 4,096 bytes.
 func TestThePlacesInOneFileShareItsPath(t *testing.T) {
 	h := openHandle(t, map[string]string{"a.sh": defined + "f\nf\n"})
