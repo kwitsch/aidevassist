@@ -1,6 +1,6 @@
 # Spec: text search in the process
 
-Built from the accepted design (`design.md` next to this file). It implements step 2 of `docs/external-programs.md`. Go paths without a prefix are relative to `services/aidevassist/`. "Today" is the behavior of ripgrep 16.0.0 with the flags of `internal/backend/rg`.
+Built from the accepted design (`design.md` next to this file). The bounds on patterns, ignore rules, paths and names were added after the review of the branch, because the search runs in the daemon and no process can be killed at the time limit. It implements step 2 of `docs/external-programs.md`. Go paths without a prefix are relative to `services/aidevassist/`. "Today" is the behavior of ripgrep 16.0.0 with the flags of `internal/backend/rg`.
 
 ## Global constraints
 
@@ -14,12 +14,16 @@ Built from the accepted design (`design.md` next to this file). It implements st
 - Largest file that is searched: `2097152` bytes.
 - Entries read in walked directories, per search: at most `500000`.
 - Entries of a directory read in one portion: `1024`.
+- Length of one pattern: at most `1024` bytes, in a scope and in an ignore file.
+- Ignore rules of one search, over all ignore files: at most `20000` rules and `1048576` bytes of pattern text.
+- Length of a path in a walked directory: at most `4096` bytes. All names found in walked directories, per search: at most `67108864` bytes.
+- The context is looked at between two directories, between two ignore files, at least every 256 lines while an ignore file is read, between two rules when a path is matched, and during the sort.
 - Files in one group of work: `16`.
 - Workers per search: at most `runtime.GOMAXPROCS(0)`. Places for working on a group, over all searches of the process: `runtime.GOMAXPROCS(0)`.
 - Flags of every open of a file: `O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`.
 - Flags of every open of a directory below the root: `O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC`; of the root: `O_RDONLY|O_DIRECTORY|O_CLOEXEC`.
 - A C3 file is never opened and never counted.
-- A search returns a complete result or an error, never a part of a result. What cannot be read is skipped without a hint.
+- A search returns a complete result or an error, never a part of a result. What cannot be read is skipped without a hint; an open or a read that fails with `EMFILE`, `ENFILE` or `ENOMEM` says nothing about the file and fails the search.
 - No cache of the file list or of results.
 - Tests are written before the logic they test.
 - All text, code and commits are in English.
@@ -128,7 +132,8 @@ Ignore rules for a path:
 - The files are `.rgignore` and `.ignore` in the root and in every directory between the root and the path, and `.gitignore` only inside a walked repository, from the directory of that repository down.
 - The first file with a matching line decides: all `.rgignore` files before all `.ignore` files before all `.gitignore` files, within one kind the nearest file first. Within a file the last matching line decides. A line with `!` re-includes, any other line ignores.
 - Nothing below an ignored directory is re-included.
-- An ignore file is read when it is a regular file, not reached through a link, at most 2,097,152 bytes long and not named by `Exclude`. Otherwise it counts as missing. A line that is no valid pattern is left out.
+- An ignore file is read when it is a regular file, not reached through a link, at most 2,097,152 bytes long and not named by `Exclude`. Otherwise it counts as missing. A line that is no valid pattern is left out. A UTF-8 byte order mark at the start of the file is no part of the first line.
+- More rules or pattern bytes than the global constraints allow fail the search with `the ignore files hold too many rules`. Nothing is compiled beyond the bound.
 - Nothing above the root is read, nor `.git/info/exclude` or the global excludes for a walked repository.
 
 ## 4. Walking a nested repository
@@ -144,6 +149,7 @@ The walk runs in the goroutine of `Search`, one repository after the other.
 7. Between two portions of entries the walk looks at the context. When it is over, the search ends with its error.
 8. All entries read in one search are counted together. Above 500,000 the search fails with `nested repositories hold more than 500000 entries; hide them with .ignore`. The limit can be lowered by a test of the package.
 9. A directory that cannot be read is skipped.
+10. A name whose path is longer than 4,096 bytes is left out, and a directory with such a path is not entered. When the names found are longer than 67,108,864 bytes together, the search fails with the error of rule 8.
 
 Files the walk finds pass section 3 like all others. A file that a nested repository tracks and an ignore rule matches is therefore not searched.
 
@@ -173,7 +179,7 @@ One parser serves the globs of a scope and the lines of an ignore file. A patter
 
 Matching is case-sensitive. A pattern matches only the path itself: `a` as a scope finds no file below a directory `a`. `**` inside a component, as in `a**`, means the same as `*`. A `]` in first place of a class is a character of it, as in `[]a]`. Braces may be nested.
 
-Invalid are an unclosed `{` or `[`, a `}` without its `{`, a backslash at the end, a reversed range such as `[z-a]`, and an empty class such as `[!]`. In a scope each of them fails the search with an error that names the glob; in an ignore file the line is left out.
+Invalid are an unclosed `{` or `[`, a `}` without its `{`, a backslash at the end, a reversed range such as `[z-a]`, an empty class such as `[!]`, and a pattern of more than 1,024 bytes. In a scope each of them fails the search with an error that names the glob; in an ignore file the line is left out.
 
 ## 7. Opening and reading
 
@@ -220,14 +226,16 @@ Invalid are an unclosed `{` or `[`, a `}` without its `{`, a backslash at the en
 
 ## 11. Error handling
 
-| Case                                                              | Result                                                                                                              |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| refused pattern, relative root, invalid glob in a scope           | `Search` fails                                                                                                      |
-| git is missing or fails                                           | `Search` fails with the text of section 2; the lens is `error` with it as a gap, the other lenses of the call go on |
-| the context ends at any point                                     | `Search` fails with the error of the context; a lens reports `timeout after <its limit> ms`                         |
-| more than 500,000 entries in walked directories                   | `Search` fails with the text of section 4                                                                           |
-| a file, a directory or an ignore file cannot be read or is a link | skipped, no log line, no gap                                                                                        |
-| panic in `Search`, in the walk or in a worker                     | logged, `Search` fails, the daemon goes on                                                                          |
+| Case                                                                         | Result                                                                                                              |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| refused pattern, relative root, invalid glob in a scope                      | `Search` fails                                                                                                      |
+| git is missing or fails                                                      | `Search` fails with the text of section 2; the lens is `error` with it as a gap, the other lenses of the call go on |
+| the context ends at any point                                                | `Search` fails with the error of the context; a lens reports `timeout after <its limit> ms`                         |
+| more than 500,000 entries or 67,108,864 bytes of names in walked directories | `Search` fails with the text of section 4                                                                           |
+| too many ignore rules                                                        | `Search` fails with the text of section 3                                                                           |
+| no file handle or no memory left (`EMFILE`, `ENFILE`, `ENOMEM`)              | `Search` fails with the error of the system                                                                         |
+| a file, a directory or an ignore file cannot be read or is a link            | skipped, no log line, no gap                                                                                        |
+| panic in `Search`, in the walk or in a worker                                | logged, `Search` fails, the daemon goes on                                                                          |
 
 ## 12. Tests
 
@@ -246,10 +254,12 @@ The first commits add the package with the moved tests while `internal/backend/r
 - **Walk:** a submodule, one that is not checked out, one replaced by a link out of the root; a repository in a repository with its own `.gitignore`; precedence of the three ignore files; a tracked but ignored file (not found); `.git/info/exclude` (no effect); a hidden repository with `**`, with a glob that names it (not found) and re-included by `.ignore` (found); a `.git` that is an empty directory, a broken file, or sets `core.worktree` (no difference). A fake `Git` counts one call, for the root. The bound of entries with a lowered limit; a context that ends during the walk.
 - **Globs:** a table with every row of section 6 for files and directories, `a`, `a/`, `/a`, `./a/**`, `!a` and `!a/**` each followed by `a/one.txt`, `#foo`, a lone `!`, `?.go` with `é.go`, `tail\ ` as a scope and as a line of an ignore file, `a**`, `[]a]`, nested braces, and every invalid pattern of section 6 as a scope and as a line of an ignore file.
 - **Matching:** a table for case (`k`, `s`, `ä`, `Ä`, `ß`, `ss`, dotless `ı`) and for the word rule (`-z` in `needle-z`, `$foo` in `a$foo` and `x $foo`, `foo(` in `foo(x` and `foo( x`, `foo` in `éfoo`, `foo1`, `_foo`, `foo.bar`, `foox foo`, `aa` in `aaa aa`, marks, `Pc`, invalid bytes).
+- The alternatives of braces can be empty: `*.js{,x}` matches `a.js` and `a.jsx`. `rg` drops an empty alternative; the difference is named in `docs/specs/text-search.md` and checked in the comparison.
 - **Fuzz, seeds run in CI:** folding against `regexp` with `(?i)` per line on valid UTF-8; the word rule on any bytes against a function that tries every position.
 - **Order and limits:** the order of section 3, also across a walked directory; equal results with one worker and with many; the 5,000th match in the middle of a group; `Limit`, `Skip` and `Truncated` together.
 - **C3:** an `inotify` watch for `IN_OPEN` on a C3 file, on one inside a submodule and on the target of a link with another name sees no opening, while the same watch sees the opening of a normal file. A goroutine that swaps a normal file for a link to the C3 file during many searches causes none either. A scope that names the C3 file last changes nothing.
 - **Failures:** a `Git` that fails, one that waits for its context; a context that ends during the scan; an `Exclude` that panics once during the walk and once in a worker: the search returns an error, and the next search works.
+- **Bounds:** many rules in one file, over a chain of directories and over sibling directories fail the search or end with the context, within a deadline; a long line in an ignore file is left out and in a scope an error; a context that ends while rules are read, matched, and while names are sorted; a path of more than 4,096 bytes; the bound of the bytes of names, lowered by the test; no file handle left.
 - **Handles:** `fcntl` with `F_GETFD` shows `FD_CLOEXEC` on the handle of the root, of a directory below it and of a file.
 - **Comparison with `rg`:** runs when `AIDEVASSIST_LIVE_RG` names a binary, otherwise it is skipped, also in CI. On this repository and on a synthetic one, 200 patterns (identifiers, lower-case words, punctuation, letters outside ASCII), with and without `Word` and with globs, give the same hits in the same order. On this repository, hits in files that git ignores and, for a query with globs, hits below a hidden directory or in a hidden file are left out on both sides. In the synthetic one, files for which this spec differs from `rg` lie in a directory of their own; its hits are left out and checked one by one on both sides. The same goes for `?` with a character outside ASCII. Comments, trailing blanks, `tail\ `, a lone `!` and a line with braces in a `.gitignore` are part of the normal comparison. A further difference is added to `docs/specs/text-search.md`.
 
@@ -300,6 +310,7 @@ A foreground daemon without `rg` in its `PATH` and a real stdio MCP session:
 
 ## 15. Known limits
 
+- On a file system that ignores case, a tracked C3 file whose name has another case in git's index than in the pattern is not recognized as C3.
 - A scope no longer reaches a file that git ignores. `Read` and `Grep` of the session still do.
 - Tracked files that an ignore rule matches, and hidden files that a scope matches, are found now and take places of the evidence limit. An `.ignore` hides them.
 - In a nested repository the own matcher reads `.gitignore`, git's index, `.git/info/exclude` and the global excludes are not read. A rare pattern can give another answer than git.
