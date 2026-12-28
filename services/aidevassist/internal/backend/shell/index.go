@@ -24,6 +24,8 @@ var (
 	cacheLimit = 128 << 20
 	// idleTime is how long facts that nobody uses stay in the cache.
 	idleTime = 10 * time.Minute
+	// fileLimit and byteLimit bound the shell files of one root and their bytes together.
+	fileLimit, byteLimit = 20_000, 64 << 20
 )
 
 const (
@@ -200,9 +202,11 @@ type Handle struct {
 	root    string
 	exclude Exclude
 
-	mu   sync.Mutex        // only for the fields below
-	own  map[string]*facts // of the files that were read one by one
-	cost int               // of all facts this handle uses
+	mu      sync.Mutex        // only for the fields below
+	state   *state            // the files of the root, once they are loaded
+	loading *loading          // the load that runs, nil for none
+	own     map[string]*facts // of the files that were read one by one and are not in state
+	cost    int               // of all facts this handle uses
 }
 
 // excluded asks exclude for a file. It comes before every open and every use of cached facts.
@@ -215,12 +219,22 @@ func (h *Handle) held(rel string) *facts {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if h.state != nil {
+		if i, ok := h.state.index[rel]; ok {
+			return h.state.files[i].facts
+		}
+	}
+
 	return h.own[rel]
 }
 
 // keep adds the facts of one file to those the handle uses. Another request can have been faster: then its
 // facts count, so that the handle has one state of a file.
 func (h *Handle) keep(rel string, f *facts) (*facts, error) {
+	if first := h.held(rel); first != nil {
+		return first, nil
+	}
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -236,6 +250,34 @@ func (h *Handle) keep(rel string, f *facts) (*facts, error) {
 	h.cost += f.cost
 
 	return f, nil
+}
+
+// settle makes s the state of the root for the rest of the handle.
+func (h *Handle) settle(s *state) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	cost := s.cost
+
+	for rel, f := range h.own {
+		if _, ok := s.index[rel]; !ok {
+			cost += f.cost
+		}
+	}
+
+	if cost > factsLimit {
+		return errFacts
+	}
+
+	for rel := range h.own {
+		if _, ok := s.index[rel]; ok {
+			delete(h.own, rel)
+		}
+	}
+
+	h.state, h.cost = s, cost
+
+	return nil
 }
 
 // relative returns a path of a request relative to the root, for the errors too.
