@@ -109,7 +109,7 @@ func (g ExecGit) Listing(ctx context.Context, dir string) (files, repos []string
 2. The environment is `proc.Env("LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")` and nothing else.
 3. An entry of the form `<mode> <hash> <stage>\t<name>` is tracked: with mode `160000` its name goes to `repos`, otherwise to `files`. Every other entry is untracked: with a trailing slash its name, without the slash, goes to `repos`, otherwise to `files`.
 4. The only time limit is `ctx`; `trackedTimeout` does not apply.
-5. The output of git is read through a pipe. Beyond the bound of the global constraints git is stopped and the error is `git ls-files: too many names`.
+5. The output of git is read through a pipe. Beyond the bound of the global constraints git is stopped and the error is `git ls-files: too many names`. When the output was not read to its end one second after git ended, the error is `git ls-files: the output was cut off`.
 6. When `ctx` is over, the error matches `ctx.Err()` with `errors.Is`. Every other failure is `git ls-files: <cause>: <first line of stderr>`, or `git ls-files: <cause>` when stderr is empty. It does not hold the command line.
 
 `Search` calls `Listing` once, with `Query.Root`.

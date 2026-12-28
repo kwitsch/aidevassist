@@ -31,7 +31,10 @@ const (
 // change it.
 var listingRoom = 128 << 20
 
-var errTooManyNames = errors.New("too many names")
+var (
+	errTooManyNames = errors.New("too many names")
+	errCutOff       = errors.New("the output was cut off")
+)
 
 // Listing returns the files below dir that git does not ignore, tracked or not, and the directories
 // of submodules and nested repositories, all relative to dir. A symbolic link and a tracked file
@@ -53,7 +56,7 @@ func (g ExecGit) Listing(ctx context.Context, dir string) (files, repos []string
 	// A listing starts nothing: no fetch of a missing object, no transport and no program of core.fsmonitor.
 	cmd.Env = proc.Env("LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
 	cmd.Stdout, cmd.Stderr = names, &message
-	// A descendant that keeps the pipes open must not hold Wait back once git has exited.
+	// A descendant that keeps the pipes open must not hold Wait back for longer once git has exited.
 	cmd.WaitDelay = time.Second
 
 	if err := proc.Start(cmd); err != nil {
@@ -65,9 +68,13 @@ func (g ExecGit) Listing(ctx context.Context, dir string) (files, repos []string
 	// A descendant can outlive a git that ended by itself.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 
-	// exec.ErrWaitDelay means just that: git exited cleanly and its list is complete.
-	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+	switch {
+	case err == nil:
 		err = names.end() // the last entry can lack its NUL
+	case errors.Is(err, exec.ErrWaitDelay):
+		// git exited cleanly, but its output was not read to the end in time: something else holds the pipe,
+		// or this process stood still. A part of the list must not look like the whole one.
+		err = errCutOff
 	}
 
 	if names.room < 0 {

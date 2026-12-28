@@ -95,8 +95,12 @@ func TestNothingOfAListingStaysBehind(t *testing.T) {
 			script: names + "sleep 30",
 			cancel: true, want: "git ls-files: context canceled",
 		},
-		"a child holds the pipes": {script: names + "sleep 30 &"},
-		"a child holds no pipe":   {script: names + "sleep 30 >/dev/null 2>&1 &"},
+		// It cannot be told from a list whose rest was not read in time.
+		"a child holds the pipes": {
+			script: names + "sleep 30 &",
+			want:   "git ls-files: the output was cut off",
+		},
+		"a child holds no pipe": {script: names + "sleep 30 >/dev/null 2>&1 &"},
 		"a child holds the pipes after a failure": {
 			script: "echo 'fatal: first' >&2; sleep 30 &\nexit 128",
 			want:   "git ls-files: exit status 128: fatal: first",
@@ -140,7 +144,8 @@ func TestNothingOfAListingStaysBehind(t *testing.T) {
 	}
 }
 
-// A process that leaves the group of git cannot be ended with it, but it holds nobody back.
+// A process that leaves the group of git cannot be ended with it, but it holds nobody back. Whether the
+// list is complete is not known then, so it is an error and never a part of the names.
 func TestAProcessOutsideTheGroupDoesNotHoldAListing(t *testing.T) {
 	pid := filepath.Join(t.TempDir(), "pid")
 	g := fakeGit(t, "setsid sleep 60 &\necho $! >'"+pid+"'\nprintf 'a.txt\\0last'")
@@ -154,8 +159,8 @@ func TestAProcessOutsideTheGroupDoesNotHoldAListing(t *testing.T) {
 
 	t.Cleanup(func() { _ = syscall.Kill(readPID(t, pid), syscall.SIGKILL) })
 
-	if err != nil || !slices.Equal(files, []string{"a.txt", "last"}) {
-		t.Errorf("Listing = %q, %v; want both names", files, err)
+	if err == nil || err.Error() != "git ls-files: the output was cut off" || files != nil {
+		t.Errorf("Listing = %q, %v; want an error and no names", files, err)
 	}
 
 	eventually(t, "a goroutine stayed behind", func() bool { return runtime.NumGoroutine() <= before })
