@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
@@ -60,7 +60,7 @@ func judged(f *fakeSearch, j *fakeJudge) (*Env, Params) {
 }
 
 func TestFilterKeepsAcceptedDropsRejected(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}, Total: 3}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}, Total: 3}}
 	j := &fakeJudge{scores: map[string]float64{"a.go:1": 0.95, "b.go:2": 0.1}}
 	e, p := judged(f, j)
 
@@ -88,7 +88,7 @@ func TestFilterKeepsAcceptedDropsRejected(t *testing.T) {
 }
 
 func TestFilterSendsNoCode(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 	j := &fakeJudge{}
 	e, p := judged(f, j)
 
@@ -101,7 +101,7 @@ func TestFilterSendsNoCode(t *testing.T) {
 }
 
 func TestFilterAllRejectedIsUnresolved(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 	j := &fakeJudge{scores: map[string]float64{"a.go": 0.0}}
 	e, p := judged(f, j)
 
@@ -113,7 +113,7 @@ func TestFilterAllRejectedIsUnresolved(t *testing.T) {
 }
 
 func TestFilterFailureKeepsEvidenceAndSaysSo(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 	j := &fakeJudge{err: errors.New("decision model: status 500")}
 	e, p := judged(f, j)
 
@@ -129,7 +129,7 @@ func TestFilterFailureKeepsEvidenceAndSaysSo(t *testing.T) {
 }
 
 func TestFilterSkipsStructuralEvidenceAndMissingJudge(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 
 	// No judge: nothing changes, no gap.
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
@@ -149,7 +149,7 @@ func TestFilterSkipsStructuralEvidenceAndMissingJudge(t *testing.T) {
 }
 
 func TestFilterNeedsATask(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 	j := &fakeJudge{}
 	e, p := judged(f, j)
 	p.Task = ""
@@ -168,7 +168,7 @@ func TestFilterSkipsPlannedCalls(t *testing.T) {
 	} {
 		for _, planned := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s planned=%t", l.Kind, planned), func(t *testing.T) {
-				f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}}, Total: 2}}
+				f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}}, Total: 2}}
 				j := &fakeJudge{scores: map[string]float64{"b.go:2": 0.1}}
 				e, p := judged(f, j)
 				p.Planned = planned
@@ -196,12 +196,12 @@ func TestFilterSkipsPlannedCalls(t *testing.T) {
 }
 
 func TestPlannedCallKeepsTheTokenBudget(t *testing.T) {
-	hits := make([]rg.Hit, 8)
+	hits := make([]search.Hit, 8)
 	for i := range hits {
-		hits[i] = rg.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
+		hits[i] = search.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
 	}
 
-	e, p := judged(&fakeSearch{res: rg.Result{Hits: hits, Total: 8}}, &fakeJudge{})
+	e, p := judged(&fakeSearch{res: search.Result{Hits: hits, Total: 8}}, &fakeJudge{})
 	p.Planned, p.TokensPerLens = true, 60
 
 	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
@@ -212,12 +212,12 @@ func TestPlannedCallKeepsTheTokenBudget(t *testing.T) {
 }
 
 func TestTokenBudgetTruncates(t *testing.T) {
-	hits := make([]rg.Hit, 8)
+	hits := make([]search.Hit, 8)
 	for i := range hits {
-		hits[i] = rg.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
+		hits[i] = search.Hit{Path: "some/long/directory/name/file.go", Line: i + 1}
 	}
 
-	f := &fakeSearch{res: rg.Result{Hits: hits, Total: 8}}
+	f := &fakeSearch{res: search.Result{Hits: hits, Total: 8}}
 	p := params
 	p.TokensPerLens = 60
 
@@ -237,7 +237,7 @@ func TestTokenBudgetTruncates(t *testing.T) {
 }
 
 func TestTokenBudgetKeepsAtLeastOne(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
 	p := params
 	p.TokensPerLens = 1
 
@@ -290,7 +290,7 @@ func TestTokenBudgetMovesTheNamesOfAnOutlineToMore(t *testing.T) {
 }
 
 func TestZeroTokenBudgetMeansNoLimit(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
 
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
@@ -310,7 +310,7 @@ func hasGap(gaps []string, want string) bool {
 }
 
 func TestFilterRefusesDecisionChild(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 	j := &fakeJudge{}
 	e, p := judged(f, j)
 	p.DecideChild = true
@@ -343,7 +343,7 @@ func TestVerdictLookupsAreCounted(t *testing.T) {
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}, Total: 3}}
+			f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}, Total: 3}}
 			e, p := judged(f, c.judge)
 			p.DecideChild = c.child
 
@@ -357,14 +357,14 @@ func TestVerdictLookupsAreCounted(t *testing.T) {
 }
 
 func TestARemoteJudgeSeesNoConfidentialHit(t *testing.T) {
-	hits := []rg.Hit{{Path: "a.go", Line: 1}, {Path: "conf/c.go", Line: 2}, {Path: "b.go", Line: 3}, {Path: "d.go", Line: 4}}
+	hits := []search.Hit{{Path: "a.go", Line: 1}, {Path: "conf/c.go", Line: 2}, {Path: "b.go", Line: 3}, {Path: "d.go", Line: 4}}
 	scores := map[string]float64{"a.go": 0.95, "conf/c.go": 0.9, "b.go": 0.1, "d.go": 0.5}
 
 	const held = "1 hits not filtered: C2 files are not sent to a remote decide.url"
 
 	for _, remote := range []bool{true, false} {
 		j := &fakeJudge{scores: scores}
-		e, p := judged(&fakeSearch{res: rg.Result{Hits: hits, Total: 4}}, j)
+		e, p := judged(&fakeSearch{res: search.Result{Hits: hits, Total: 4}}, j)
 		p.Classes, p.RemoteJudge = dataclass.Rules{C2: []string{"conf"}}, remote
 
 		got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
@@ -392,7 +392,7 @@ func TestARemoteJudgeSeesNoConfidentialHit(t *testing.T) {
 
 func TestOnlyConfidentialHitsAskNothing(t *testing.T) {
 	j := &fakeJudge{}
-	e, p := judged(&fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "conf/a.go", Line: 1}, {Path: "conf/b.go", Line: 1}}, Total: 2}}, j)
+	e, p := judged(&fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "conf/a.go", Line: 1}, {Path: "conf/b.go", Line: 1}}, Total: 2}}, j)
 	p.Classes, p.RemoteJudge = dataclass.Rules{C2: []string{"conf"}}, true
 
 	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})

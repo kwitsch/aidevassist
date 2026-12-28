@@ -1,5 +1,5 @@
 // Package lens runs one lens of an explore call: it picks the backend for the lens kind, searches,
-// and turns the answer into evidence and a status. With only the rg backend present, `text` and
+// and turns the answer into evidence and a status. With only the text search present, `text` and
 // `symbol` lenses are answered; every other kind stays unresolved and says why.
 package lens
 
@@ -13,16 +13,16 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
-const backendRG = "rg"
+const backendText = "text"
 
 // Searcher is the text search backend.
 type Searcher interface {
-	Search(ctx context.Context, q rg.Query) (rg.Result, error)
+	Search(ctx context.Context, q search.Query) (search.Result, error)
 }
 
 // Stats describe how a lens run went, for the journal and the output's daemon info.
@@ -212,7 +212,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	}
 
 	queueMs := time.Since(queued).Milliseconds()
-	q := rg.Query{Root: p.Root, Pattern: l.Query, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor}
+	q := search.Query{Root: p.Root, Pattern: l.Query, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor}
 
 	role := "match"
 	if kind == api.KindSymbol {
@@ -233,13 +233,13 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		return finish(queueMs)
 	}
 
-	res.Backends = append(res.Backends, backendRG)
+	res.Backends = append(res.Backends, backendText)
 
 	dropped := 0
 
 	var secret hidden
 
-	hits := make([]rg.Hit, 0, len(out.Hits))
+	hits := make([]search.Hit, 0, len(out.Hits))
 
 	for _, h := range out.Hits {
 		if !filepath.IsLocal(h.Path) {
@@ -259,7 +259,7 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	selected := spread(hits, p.EvidenceLimit)
 
 	for _, h := range selected {
-		ev := api.Evidence{Path: h.Path, Line: h.Line, Role: role, Via: backendRG}
+		ev := api.Evidence{Path: h.Path, Line: h.Line, Role: role, Via: backendText}
 		if kind == api.KindSymbol {
 			ev.Symbol = q.Pattern
 		}
@@ -308,7 +308,7 @@ const spreadFactor = 4
 
 // spread picks at most limit hits, the first hit of every file before a second one of any file,
 // and returns them in search order.
-func spread(hits []rg.Hit, limit int) []rg.Hit {
+func spread(hits []search.Hit, limit int) []search.Hit {
 	if limit <= 0 || len(hits) <= limit {
 		return hits
 	}
@@ -331,7 +331,7 @@ func spread(hits []rg.Hit, limit int) []rg.Hit {
 		}
 	}
 
-	out := make([]rg.Hit, 0, n)
+	out := make([]search.Hit, 0, n)
 
 	for i, h := range hits {
 		if picked[i] {

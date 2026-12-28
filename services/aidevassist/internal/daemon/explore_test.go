@@ -91,8 +91,8 @@ func TestExploreDefaultsToTheSessionRepository(t *testing.T) {
 	}
 
 	l := out.Lenses[0]
-	if l.ID != "l1" || l.Kind != api.KindText || l.Status != api.LensResolved || len(l.Backends) != 1 || l.Backends[0] != "rg" {
-		t.Fatalf("lens = %+v, want l1 resolved through rg", l)
+	if l.ID != "l1" || l.Kind != api.KindText || l.Status != api.LensResolved || len(l.Backends) != 1 || l.Backends[0] != "text" {
+		t.Fatalf("lens = %+v, want l1 resolved through the text search", l)
 	}
 
 	if len(l.Evidence) != 1 || l.Evidence[0].Path != "a.ts" || l.Evidence[0].Line != 1 || l.Total != 1 {

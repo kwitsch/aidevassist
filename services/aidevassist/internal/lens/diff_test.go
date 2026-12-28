@@ -16,7 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -643,7 +643,7 @@ func TestImpactOfADiffNamesEveryEvidenceCut(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 40, Truncated: true}}
+		search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 40, Truncated: true}}
 		p := diffParams(root)
 		p.EvidenceLimit, p.TokensPerLens = c.limit, c.tokens
 
@@ -672,17 +672,17 @@ func TestImpactOfADiffNamesEveryEvidenceCut(t *testing.T) {
 func TestImpactOfADiffSearchesSymbolsTheGraphDoesNotKnow(t *testing.T) {
 	root := diffRepo(t, map[string]string{"a.go": "package a\n\nfunc One() {\n}\n"}, map[string]string{"a.go": "package a\n\nfunc One() {\n\tx()\n}\n"})
 	prov := &fakeProvider{lang: &fakeLanguage{syms: []lsp.Symbol{{Name: "One", Kind: kindFunction, Line: 2, EndLine: 4}}}}
-	search := &fakeSearch{res: rg.Result{Total: 5, Hits: []rg.Hit{{Path: "a.go", Line: 3}, {Path: "../x.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}}}
+	fake := &fakeSearch{res: search.Result{Total: 5, Hits: []search.Hit{{Path: "a.go", Line: 3}, {Path: "../x.go", Line: 1}, {Path: "b.go", Line: 1}, {Path: "b.go", Line: 2}, {Path: "c.go", Line: 3}}}}
 	p := diffParams(root)
 	p.EvidenceLimit = 2
 
 	l := diffLens
 	l.Scope = []string{"*.go"}
 
-	got, _ := diffEnv(&fakeGraph{err: cbm.ErrNotFound}, prov, search).Run(context.Background(), p, l)
+	got, _ := diffEnv(&fakeGraph{err: cbm.ErrNotFound}, prov, fake).Run(context.Background(), p, l)
 
 	want := []string{"b.go:1 One mention 0 through One", "c.go:3 One mention 0 through One"}
-	if got.Status != api.LensPartial || !slices.Equal(described(got.Evidence), want) || got.Total != 3 || !got.Truncated || !slices.Equal(got.Backends, []string{"lsp", "rg"}) {
+	if got.Status != api.LensPartial || !slices.Equal(described(got.Evidence), want) || got.Total != 3 || !got.Truncated || !slices.Equal(got.Backends, []string{"lsp", "text"}) {
 		t.Errorf("result = %+v, want %q", got, want)
 	}
 
@@ -690,8 +690,8 @@ func TestImpactOfADiffSearchesSymbolsTheGraphDoesNotKnow(t *testing.T) {
 		t.Errorf("gaps = %q, want %q", got.Gaps, want)
 	}
 
-	if q := (rg.Query{Root: root, Pattern: "One", Word: true, Globs: l.Scope, Limit: 2 * spreadFactor}); len(search.calls) != 1 || !reflect.DeepEqual(search.calls[0], q) {
-		t.Errorf("searches = %+v, want %+v", search.calls, q)
+	if q := (search.Query{Root: root, Pattern: "One", Word: true, Globs: l.Scope, Limit: 2 * spreadFactor}); len(fake.calls) != 1 || !reflect.DeepEqual(fake.calls[0], q) {
+		t.Errorf("searches = %+v, want %+v", fake.calls, q)
 	}
 }
 
@@ -700,7 +700,7 @@ func TestImpactOfADiffWithAFailingGraphOrSearch(t *testing.T) {
 	found := graphAnswer{res: cbm.Result{Total: 1, Hits: []cbm.Hit{graphHit(root, "m", "m.go", 1, 1)}}}
 	unknown := graphAnswer{err: cbm.ErrNotFound}
 	broken := graphAnswer{err: errors.New("boom")}
-	mention := rg.Result{Total: 1, Hits: []rg.Hit{{Path: "b.go", Line: 1}}}
+	mention := search.Result{Total: 1, Hits: []search.Hit{{Path: "b.go", Line: 1}}}
 
 	cases := []struct {
 		name     string
@@ -721,10 +721,10 @@ func TestImpactOfADiffWithAFailingGraphOrSearch(t *testing.T) {
 			[]string{"1 changed symbol is not in the code graph; showing text matches", "code graph unavailable: boom", "1 changed symbol was not traced"}},
 		{"not indexed", graphAnswer{err: cbm.ErrNotIndexed}, found, &fakeSearch{}, api.LensUnresolved, 0, 1,
 			[]string{"the project is not indexed in the code graph and reindexing is off", "2 changed symbols were not traced"}},
-		{"search fails", unknown, unknown, &fakeSearch{err: errors.New("rg broke")}, api.LensError, 0, 2,
-			[]string{"2 changed symbols are not in the code graph and were not searched: rg broke", "no result from the code graph"}},
-		{"search fails beside a trace", unknown, found, &fakeSearch{err: errors.New("rg broke")}, api.LensPartial, 1, 2,
-			[]string{"1 changed symbol is not in the code graph and was not searched: rg broke"}},
+		{"search fails", unknown, unknown, &fakeSearch{err: errors.New("the search broke")}, api.LensError, 0, 2,
+			[]string{"2 changed symbols are not in the code graph and were not searched: the search broke", "no result from the code graph"}},
+		{"search fails beside a trace", unknown, found, &fakeSearch{err: errors.New("the search broke")}, api.LensPartial, 1, 2,
+			[]string{"1 changed symbol is not in the code graph and was not searched: the search broke"}},
 	}
 
 	for _, c := range cases {

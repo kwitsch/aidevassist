@@ -4,12 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
@@ -32,17 +31,21 @@ func namedSecret(p Params, l api.Lens) string {
 	return p.Classes.RefuseNamed(p.Root, dataclass.C3, name)
 }
 
-// openSearch keeps a search out of C3 files. The exclusions come last: in ripgrep the last glob wins.
+// openSearch keeps a search away from C3 files: it never opens or counts one. The scope of the lens
+// cannot undo that.
 type openSearch struct {
 	Searcher
 	secret []string
 }
 
-// Search implements Searcher. The leading slash anchors a pattern at the root.
-func (s openSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
-	q.Globs = slices.Clone(q.Globs)
-	for _, pattern := range dataclass.Expand(s.secret) {
-		q.Globs = append(q.Globs, "!/"+pattern)
+// Search implements Searcher.
+func (s openSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
+	rules := dataclass.Rules{C3: s.secret}
+
+	q.Exclude = func(rel string) bool {
+		class, _ := rules.Of(rel)
+
+		return class == dataclass.C3
 	}
 
 	return s.Searcher.Search(ctx, q)

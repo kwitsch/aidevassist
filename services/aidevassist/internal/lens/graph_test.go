@@ -11,7 +11,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 )
 
 type fakeGraph struct {
@@ -38,7 +38,7 @@ func (f *fakeGraph) Trace(_ context.Context, _ string, r cbm.Request) (cbm.Resul
 }
 
 func graphEnv(g Graph, prov Provider) *Env {
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 
 	return &Env{Search: search, LSP: prov, Graph: g, Slots: make(chan struct{}, 2)}
 }

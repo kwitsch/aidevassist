@@ -22,7 +22,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/embed"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
@@ -83,7 +83,7 @@ type Daemon struct {
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
-	// searches holds one slot per ripgrep search at once (explore.limits.rg), read at start like the
+	// searches holds one slot per text search at once (explore.limits.rg), read at start like the
 	// other limits.
 	searches chan struct{}
 	// handBacks refuses repeated run_task tasks; it lives here so that a reload keeps it.
@@ -174,7 +174,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 	}
 
 	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, judge, store, audit, scanner), lenses: &lens.Env{
-		Search:  rg.Searcher{Bin: cfg.String("explore.bin.rg")},
+		Search:  search.Searcher{Git: git},
 		LSP:     lens.PoolProvider{Pool: pool},
 		Graph:   graph,
 		Git:     git,

@@ -18,7 +18,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 )
 
 const backendLSP = "lsp"
@@ -82,7 +82,7 @@ type searchSlot struct {
 	used   bool
 }
 
-func (s *searchSlot) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
+func (s *searchSlot) Search(ctx context.Context, q search.Query) (search.Result, error) {
 	queued := time.Now()
 
 	select {
@@ -96,7 +96,7 @@ func (s *searchSlot) Search(ctx context.Context, q rg.Query) (rg.Result, error) 
 	}
 
 	if err := ctx.Err(); err != nil {
-		return rg.Result{}, err
+		return search.Result{}, err
 	}
 
 	s.used = true
@@ -114,8 +114,8 @@ func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Ki
 		st.LSP, st.Cold = st.LSP || langs.used(), st.Cold || langs.cold
 		langs.close()
 
-		if helper.used && !slices.Contains(out.Backends, backendRG) {
-			out.Backends = append(out.Backends, backendRG)
+		if helper.used && !slices.Contains(out.Backends, backendText) {
+			out.Backends = append(out.Backends, backendText)
 		}
 	}()
 
@@ -475,7 +475,7 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 		return res
 	}
 
-	q := rg.Query{Root: p.Root, Pattern: name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit}
+	q := search.Query{Root: p.Root, Pattern: name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit}
 
 	return e.textAnswer(ctx, p, res, q, why, "text matches", "mention", name)
 }
@@ -483,7 +483,7 @@ func (e *Env) fallback(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 // textAnswer answers a lens with the hits of a text search, because no language server could:
 // why says so. showing names what the hits are, role and symbol go into their evidence. The answer
 // is partial at best.
-func (e *Env) textAnswer(ctx context.Context, p Params, res api.LensResult, q rg.Query, why, showing, role, symbol string) api.LensResult {
+func (e *Env) textAnswer(ctx context.Context, p Params, res api.LensResult, q search.Query, why, showing, role, symbol string) api.LensResult {
 	helper := &searchSlot{e: e, waited: p.waited}
 
 	out, err := helper.Search(ctx, q)
@@ -494,12 +494,12 @@ func (e *Env) textAnswer(ctx context.Context, p Params, res api.LensResult, q rg
 		return res
 	}
 
-	res.Backends = append(res.Backends, backendRG)
+	res.Backends = append(res.Backends, backendText)
 	res.Gaps = append(res.Gaps, clip(why+"; showing "+showing))
 
 	for _, h := range out.Hits {
 		if filepath.IsLocal(h.Path) {
-			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Symbol: symbol, Role: role, Via: backendRG})
+			res.Evidence = append(res.Evidence, api.Evidence{Path: h.Path, Line: h.Line, Symbol: symbol, Role: role, Via: backendText})
 		}
 	}
 
