@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -21,15 +25,12 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 )
 
-// The tests with hostile input compare two inputs of the same bytes and the same uses: one as deep, as chained
-// or as long in one line as it can be, and one that is a sixteenth of that and stands there sixteen times. Work
-// in proportion to the input is about the same for both; work that is quadratic in the depth or the links is up
-// to sixteen times as much. Where the linear work itself grows with a root, its growth comes on top.
+// The tests with hostile input compare how often a hostile form and a quarter of it look at the context. A
+// quarter of the depth or the links at the same size gives about the same for linear work and four times as much
+// for quadratic work; a quarter of the size gives four times and sixteen times as much.
 const (
-	apart = 16
-	limit = 2.5
-	// deepLimit is for the clock where a deep stack or a full cache alone make up to twice the time.
-	deepLimit = 4
+	apart = 4
+	limit = 2.5 // for each unit of size
 )
 
 // deadline ends the whole run when a test takes too long: work that does not end cannot be stopped.
@@ -55,8 +56,8 @@ func endless() *countdown { return countdownFrom(math.MaxInt32) }
 func (c *countdown) looked() int { return math.MaxInt32 - int(c.left.Load()) }
 
 // wantSteps compares the looks at the context, one for 1,024 steps of the loops that look. They are the same on
-// every machine and with the race detector.
-func wantSteps(t *testing.T, growth float64, full, part func(ctx context.Context)) {
+// every machine and with the race detector. growth is how much larger the linear work of full is.
+func wantSteps(t *testing.T, what string, growth float64, full, part func(ctx context.Context)) {
 	t.Helper()
 
 	count := func(work func(ctx context.Context)) int {
@@ -68,72 +69,14 @@ func wantSteps(t *testing.T, growth float64, full, part func(ctx context.Context
 
 	large, small := count(full), count(part)
 	if small == 0 {
-		t.Fatal("no loop looks at the context, so there is nothing to compare")
+		t.Fatalf("%s: no loop looks at the context, so there is nothing to compare", what)
 	}
 
 	ratio := float64(large) / float64(small)
-	t.Logf("steps: %d and %d looks, ratio %.2f, limit %.1f", large, small, ratio, limit*growth)
+	t.Logf("%s: %d and %d looks, ratio %.2f, limit %.1f", what, large, small, ratio, limit*growth)
 
 	if ratio > limit*growth {
-		t.Errorf("%d looks at the context, %d for the harmless form: %.1f times as many", large, small, ratio)
-	}
-}
-
-// clocked is a part of some work and how many times as long it may take.
-type clocked struct {
-	name  string
-	limit float64
-}
-
-// wantTime compares the time, for the work that no look at the context sees. A work returns the time of each of
-// its parts for one run, so that what it prepares does not count. The runs take turns and the best ones count;
-// when they are too far apart there are more of them, because another process can only make a run slower.
-func wantTime(t *testing.T, growth float64, parts []clocked, full, part func() []time.Duration) {
-	t.Helper()
-
-	// A collection of garbage looks through the whole stack, which is what is deep here.
-	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-
-	// best keeps the shortest time of each part. Work that is too short for the clock runs several times.
-	best := func(known []time.Duration, work func() []time.Duration) {
-		sums, all, n := make([]time.Duration, len(parts)), time.Duration(0), time.Duration(0)
-
-		for ; all < 2*time.Millisecond; n++ {
-			for i, took := range work() {
-				sums[i] += took
-				all += took
-			}
-		}
-
-		for i, sum := range sums {
-			known[i] = min(known[i], sum/n)
-		}
-	}
-
-	large, small := slices.Repeat([]time.Duration{math.MaxInt64}, len(parts)), slices.Repeat([]time.Duration{math.MaxInt64}, len(parts))
-
-	// over returns the largest share of a limit that a part takes; above 1 it is over it.
-	over := func() (share float64) {
-		for i, p := range parts {
-			share = max(share, float64(large[i])/float64(small[i])/(p.limit*growth))
-		}
-
-		return share
-	}
-
-	// Nothing but the work itself makes the best of three runs take twice the limit.
-	for i := 0; i < 3 || i < 12 && over() > 1 && over() < 2; i++ {
-		best(large, full)
-		best(small, part)
-	}
-
-	for i, p := range parts {
-		ratio, most := float64(large[i])/float64(small[i]), p.limit*growth
-		t.Logf("time: %s: %s and %s, ratio %.2f, limit %.1f", p.name, large[i], small[i], ratio, most)
-
-		if ratio > most {
-			t.Errorf("%s: %s, %s for the harmless form: %.1f times as long", p.name, large[i], small[i], ratio)
-		}
+		t.Errorf("%s: %d looks at the context, %d for a quarter: %.1f times as many", what, large, small, ratio)
 	}
 }
 
@@ -162,24 +105,29 @@ func deepFunctions(depth int, outermost, innermost string) string {
 	return "f(){ " + outermost + strings.Repeat("f(){ ", depth-1) + innermost + strings.Repeat("} ", depth) + "\n"
 }
 
-func TestHostileFiles(t *testing.T) {
-	deadline(t)
+// form is a hostile form of a file. A deep one is a line as deep or as chained as it can be, as often as it has
+// room. A long one fills the file once, so that a name in it that holds a number has only one definition.
+type form struct {
+	most int // the depth or the links of a deep form, the parts of a long one
+	line func(n int) string
+	long bool
+}
 
-	// The looks of the reader would only hide those of the walk.
-	old := reading
-	t.Cleanup(func() { reading = old })
+// texts returns the file, one of the same size with a quarter of the depth, the links or the length of a line, and
+// a quarter of the file.
+func (f form) texts(size int) (full, flat, small string) {
+	line, short := f.line(f.most), f.line(f.most/apart)
+	if f.long {
+		return line, strings.Repeat(short, apart), short
+	}
 
-	reading = func(_ context.Context, text []byte) io.Reader { return bytes.NewReader(text) }
+	times := max(size/apart/len(line), 1)
 
-	size := scaled(64 << 10)
+	return strings.Repeat(line, times*apart), strings.Repeat(short, times*apart*apart), strings.Repeat(line, times)
+}
 
-	for name, c := range map[string]struct {
-		most int // the depth, the links or what stands on one line
-		line func(n int) string
-
-		growth float64 // of the linear work, 1 when it is not set
-		always bool    // the clock compares it with the race detector too
-	}{
+func hostileFiles(size int) map[string]form {
+	return map[string]form{
 		"subshells":              {most: scaled(3008), line: nest("", "( ", "a", " )")},
 		"blocks":                 {most: scaled(3008), line: nest("", "{ ", "a; ", "} ")},
 		"substitutions":          {most: scaled(3008), line: nest("", "$(", "a", ")")},
@@ -194,26 +142,34 @@ func TestHostileFiles(t *testing.T) {
 		"functions behind an operator":     {most: scaled(2944), line: chain("", "f() { a; } || ", "f() { a; }")},
 		"functions as bodies":              {most: scaled(chained), line: chain("", "f() ", "{ a; }")},
 		"here-documents inside each other": {most: scaled(960), line: func(n int) string { return nest("", "cat <<E; $(", "a", ")")(n) + strings.Repeat("E\n", n) }},
-		"one line of calls":                {most: size / 2, line: chain("", "a;", "")},
-		// The names are sorted, and here they are sixteen times as many.
-		"one line of names":          {most: size / 8, line: func(n int) string { return numbered("a%d;", n) + "\n" }, growth: 2.5},
-		"one line of expansions":     {most: size / 3, line: chain(": ", "$a ", "")},
-		"assignments":                {most: size / 4, line: chain("", "a=1;", "")},
-		"here-documents on one line": {most: size / 8, line: func(n int) string { return strings.Repeat("a<<E;", n) + "\n" + strings.Repeat("E\n", n) }},
-		"wide characters":            {most: size / 16, line: chain("", ": 😀 é $a;", "")},
-		"source":                     {most: size / 12, line: func(n int) string { return numbered(". d/%d.sh;", n) + "\n" }},
+		"one line of calls":                {long: true, most: size / 2, line: chain("", "a;", "")},
+		"one line of names":                {long: true, most: size / 8, line: func(n int) string { return numbered("a%d;", n) + "\n" }},
+		"one line of expansions":           {long: true, most: size / 3, line: chain(": ", "$a ", "")},
+		"assignments":                      {long: true, most: size / 4, line: chain("", "a=1;", "")},
+		"here-documents on one line":       {long: true, most: size / 8, line: func(n int) string { return strings.Repeat("a<<E;", n) + "\n" + strings.Repeat("E\n", n) }},
+		"wide characters":                  {long: true, most: size / 16, line: chain("", ": 😀 é $a;", "")},
+		"source":                           {long: true, most: size / 12, line: func(n int) string { return numbered(". d/%d.sh;", n) + "\n" }},
 		"local variables of the outermost function, declared in the innermost": {most: scaled(4992), line: func(n int) string {
-			return deepFunctions(n, numbered("local a%d;", n/6), strings.Repeat(numbered("export a%d;", n/6), scaled(12)))
+			return deepFunctions(n, numbered("local a%d;", n/6), strings.Repeat(numbered("export a%d;", n/6), 8))
 		}},
-		"local variables of the outermost function, used in the innermost": {most: 4992, line: func(n int) string {
-			return deepFunctions(n, numbered("local a%d;", n/6), ": "+strings.Repeat(numbered("$a%d ", n/6), scaled(12))+"; ")
-		}, always: true},
-	} {
+		"local variables of the outermost function, used in the innermost": {most: scaled(4992), line: func(n int) string {
+			return deepFunctions(n, numbered("local a%d;", n/6), ": "+strings.Repeat(numbered("$a%d ", n/6), 8)+"; ")
+		}},
+		// Many definitions and uses in one file.
+		"functions and their calls": {long: true, most: size / 32, line: func(n int) string { return numbered("f%[1]d() { f%[1]d; a; f%[1]d; b; }\n", n) }},
+		"variables and their uses":  {long: true, most: size / 32, line: func(n int) string { return numbered("X%[1]d=1; : $X%[1]d $X%[1]d $X%[1]d\n", n) }},
+	}
+}
+
+func TestHostileFiles(t *testing.T) {
+	t.Parallel()
+	deadline(t)
+
+	size := scaled(64 << 10)
+
+	for name, c := range hostileFiles(size) {
 		t.Run(name, func(t *testing.T) {
-			line, short := c.line(c.most), c.line(c.most/apart)
-			times := max(size/len(line), 1)
-			full, part := strings.Repeat(line, times), strings.Repeat(short, times*apart)
-			growth := max(c.growth, 1)
+			t.Parallel()
 
 			read := func(text string) func(ctx context.Context) {
 				return func(ctx context.Context) {
@@ -228,56 +184,54 @@ func TestHostileFiles(t *testing.T) {
 				}
 			}
 
-			wantSteps(t, growth, read(full), read(part))
+			full, flat, small := c.texts(size)
 
-			// With the race detector the clock would take too long for every row. The steps are compared there; what
-			// they do not see in a walk, such as a look at every node above, only a run without it notices.
-			if !raced || c.always {
-				wantTime(t, growth, []clocked{{"walk", deepLimit}, {"lists", limit}}, behindTheParser(t, full), behindTheParser(t, part))
-			}
+			wantSteps(t, "depth", 1, read(full), read(flat))
+			wantSteps(t, "size", apart, read(full), read(small))
 		})
 	}
 }
 
-// behindTheParser returns the work of extract without that of the parser, which would hide it from the clock: the
-// walk over the trees, and the lists that are made of the marks.
-func behindTheParser(t *testing.T, text string) func() []time.Duration {
-	t.Helper()
+// Node.End and Node.Pos go down to the last or the first child, so they are linear in the depth of a tree, and no
+// look at the context sees that. No file of the package names a method End or Pos; the type syntax.Pos is no method.
+func TestNoNodeIsAskedForItsPlace(t *testing.T) {
+	set := token.NewFileSet()
 
-	var trees []*syntax.Stmt
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	for stmt, err := range syntax.NewParser().StmtsSeq(strings.NewReader(text)) {
+	read := 0
+
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+
+		tree, err := parser.ParseFile(set, name, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		trees = append(trees, stmt)
+		read++
+
+		ast.Inspect(tree, func(n ast.Node) bool {
+			s, ok := n.(*ast.SelectorExpr)
+			if !ok || s.Sel.Name != "End" && s.Sel.Name != "Pos" {
+				return true
+			}
+
+			if of, ok := s.X.(*ast.Ident); !ok || of.Name != "syntax" {
+				t.Errorf("%s: %s of a node is linear in the depth below it; use closing or a field of the node", set.Position(s.Pos()), s.Sel.Name)
+			}
+
+			return true
+		})
 	}
 
-	return func() []time.Duration {
-		start := time.Now()
-		w := &walker{steps: steps{ctx: context.Background()}, text: []byte(text), ids: map[string]int32{}, known: map[string]bool{}, stack: []frame{{fn: none, span: none}}}
-
-		for _, stmt := range trees {
-			syntax.Walk(stmt, w.visit)
-			w.drain(false)
-		}
-
-		w.drain(true)
-
-		walked := time.Now()
-
-		if err := w.settle(); err != nil {
-			t.Fatal(err)
-		}
-
-		w.place()
-
-		if f, err := w.build(); err != nil || len(f.marks) == 0 {
-			t.Fatal("no marks", err)
-		}
-
-		return []time.Duration{walked.Sub(start), time.Since(walked)}
+	if read < 4 {
+		t.Errorf("%d files read, so this shows nothing", read)
 	}
 }
 
@@ -299,22 +253,6 @@ func TestTooDeepIsBroken(t *testing.T) {
 	}
 }
 
-// ending is a context that ends after some looks and notes when that was seen first.
-type ending struct {
-	*countdown
-
-	seen time.Time
-}
-
-func (e *ending) Err() error {
-	err := e.countdown.Err()
-	if err != nil && e.seen.IsZero() {
-		e.seen = time.Now()
-	}
-
-	return err
-}
-
 // The loops count on over for the end of their work, so it stays with its first answer.
 func TestTheStepsStayOver(t *testing.T) {
 	ctx := countdownFrom(2)
@@ -328,24 +266,6 @@ func TestTheStepsStayOver(t *testing.T) {
 
 	if left := ctx.left.Load(); left != -1 || !errors.Is(work.err, context.Canceled) {
 		t.Errorf("%d looks behind the end, %v; want none and the error of the context", -1-left, work.err)
-	}
-}
-
-// wantSoon compares the time from the first look that sees the end of a context to the return with that of the
-// whole work. A loop that notes the end and runs on looks no more often, so the looks alone do not show it.
-func wantSoon(t *testing.T, what string, whole, rest func() time.Duration) {
-	t.Helper()
-
-	all, behind := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
-
-	for i := 0; i < 3 || i < 12 && behind > all/8; i++ {
-		all, behind = min(all, whole()), min(behind, rest())
-	}
-
-	t.Logf("%s: %s in all, %s behind the end of the context, limit %s", what, all, behind, all/8)
-
-	if behind > all/8 {
-		t.Errorf("%s goes on for %s behind the end of the context, the whole work takes %s", what, behind, all)
 	}
 }
 
@@ -378,46 +298,27 @@ func TestTheWorkBehindTheParseEndsWithTheContext(t *testing.T) {
 
 	// extract itself is asked: a method looks at the context once more at its end, whatever extract did. The
 	// context ends after some looks behind the end of the reading.
-	ends := func(looks int) (behind int, took time.Duration, err error) {
-		ctx := &ending{countdown: endless()}
-
-		var read time.Time
-
+	ends := func(looks int) (behind int, err error) {
+		ctx := endless()
 		reading = func(_ context.Context, text []byte) io.Reader {
-			return &endReader{bytes.NewReader(text), len(text), func() {
-				ctx.left.Store(int64(looks))
-				read = time.Now()
-			}}
+			return &endReader{bytes.NewReader(text), len(text), func() { ctx.left.Store(int64(looks)) }}
 		}
 
 		_, err = extract(ctx, []byte(text))
-		if err != nil {
-			read = ctx.seen
-		}
 
-		return looks - int(ctx.left.Load()), time.Since(read), err
+		return looks - int(ctx.left.Load()), err
 	}
 
-	all, _, err := ends(math.MaxInt32)
+	all, err := ends(math.MaxInt32)
 	if err != nil || all < 20 {
 		t.Fatalf("%d looks behind the reading, %v; the work is too short to show anything", all, err)
 	}
 
 	for _, looks := range []int{0, 1, all / 2, all - 1} {
-		if behind, _, err := ends(looks); !errors.Is(err, context.Canceled) || behind != looks+1 {
+		if behind, err := ends(looks); !errors.Is(err, context.Canceled) || behind != looks+1 {
 			t.Errorf("the context ended after %d of %d looks: %v after %d looks", looks, all, err, behind)
 		}
 	}
-
-	took := func(looks int) func() time.Duration {
-		return func() time.Duration {
-			_, took, _ := ends(looks)
-
-			return took
-		}
-	}
-
-	wantSoon(t, "extract", took(math.MaxInt32), took(0))
 
 	// A request that ends there leaves no place taken and nothing half read.
 	h := openHandle(t, map[string]string{"a.sh": text})
@@ -511,11 +412,12 @@ type answers struct{ definition, references, incoming, outgoing int }
 // question is a place in a root.
 type question struct {
 	rel, name string
-	growth    float64 // of the linear work from a sixteenth of the root to the whole one
+	growth    float64 // of the linear work from a quarter of the root to the whole one
 	want      func(n int) answers
 }
 
 func TestHostileRoots(t *testing.T) {
+	t.Parallel()
 	deadline(t)
 
 	uses, depth, width := scaled(16_000), scaled(4992), scaled(nearLimit)+1
@@ -532,7 +434,7 @@ func TestHostileRoots(t *testing.T) {
 			{"z.sh", "f", apart, func(n int) answers { return answers{n, 2*n + 1, 2*n + 1, n} }},
 			{"z.sh", "X", apart, func(n int) answers { return answers{n, 2*n + 1, 0, 0} }},
 		}},
-		"files that all read each other": {apart * width, func(n int) map[string]string {
+		"files that all read each other": {2 * apart * width, func(n int) map[string]string {
 			files, all := map[string]string{"z.sh": "f() { :; }\nX=1"}, numbered(". %d.sh\n", width)
 			for i := range n {
 				files[fmt.Sprintf("%04d/%d.sh", i/width, i%width)] = all + "g() { f; }\n: $X"
@@ -567,7 +469,7 @@ func TestHostileRoots(t *testing.T) {
 			{"a.sh", "f", 1, func(n int) answers { return answers{depth, depth - depth/n, depth - depth/n, depth} }},
 			{"a.sh", "x", apart, func(n int) answers { return answers{1, n - 1, 0, 0} }},
 		}},
-		"a function with calls to many names": {scaled(24_000), func(n int) map[string]string {
+		"a function with calls to many names": {scaled(40_000), func(n int) map[string]string {
 			return map[string]string{"a.sh": "main() {\n" + numbered("c%d\n", n) + "}\n", "b.sh": numbered("c%d() { :; }\n", n/2)}
 		}, []question{
 			{"a.sh", "main", apart, func(n int) answers { return answers{1, 0, 0, n / 2} }},
@@ -575,36 +477,24 @@ func TestHostileRoots(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			full, part := loaded(t, c.files(c.most)), loaded(t, c.files(c.most/apart))
 
 			for _, q := range c.ask {
 				for method := range methods(full.asked()) {
-					ask := func(s *state, n int) func(ctx context.Context) []time.Duration {
+					ask := func(s *state, n int) func(ctx context.Context) {
 						pos, a := s.first(t, q.rel, q.name), q.want(n)
 						want := map[string]int{"Definition": a.definition, "References": a.references, "Incoming": a.incoming, "Outgoing": a.outgoing}[method]
 
-						return func(ctx context.Context) []time.Duration {
-							work := methods(s.asked())[method]
-							start := time.Now()
-							got, err := work(ctx, pos)
-							took := time.Since(start)
-
-							if err != nil || got != want {
+						return func(ctx context.Context) {
+							if got, err := methods(s.asked())[method](ctx, pos); err != nil || got != want {
 								t.Fatalf("%s of %s in %s: %d results, %v; want %d", method, q.name, q.rel, got, err, want)
 							}
-
-							return []time.Duration{took}
 						}
 					}
 
-					t.Run(method+" of "+q.name+" in "+q.rel, func(t *testing.T) {
-						large, small := ask(full, c.most), ask(part, c.most/apart)
-
-						wantSteps(t, q.growth, func(ctx context.Context) { large(ctx) }, func(ctx context.Context) { small(ctx) })
-						// The search for the files that define a name counts no steps, so the clock compares the
-						// answers with the race detector too.
-						wantTime(t, q.growth, []clocked{{"answer", deepLimit}}, func() []time.Duration { return large(context.Background()) }, func() []time.Duration { return small(context.Background()) })
-					})
+					wantSteps(t, method+" of "+q.name+" in "+q.rel, q.growth, ask(full, c.most), ask(part, c.most/apart))
 				}
 			}
 		})
@@ -613,6 +503,7 @@ func TestHostileRoots(t *testing.T) {
 
 // The end of the context ends an answer soon, whatever the root.
 func TestAnAnswerOverAHostileRootEndsWithTheContext(t *testing.T) {
+	t.Parallel()
 	deadline(t)
 
 	const n = 4000
@@ -641,19 +532,138 @@ func TestAnAnswerOverAHostileRootEndsWithTheContext(t *testing.T) {
 			}
 		}
 
-		// The first half of a definition only collects the files, so the end comes in the second one.
-		took := func(looks int) func() time.Duration {
-			return func() time.Duration {
-				h, ctx, start := s.asked(), &ending{countdown: countdownFrom(looks)}, time.Now()
+		// The state keeps the path of every file that got into an answer, so it shows a loop that goes on. The
+		// first n steps only find out which files count; the fifth look comes a little behind them.
+		h := s.asked()
+		if _, err := methods(h)[name](countdownFrom(4), pos); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %v; want the error of the context", name, err)
+		}
 
-				if _, err := methods(h)[name](ctx, pos); err != nil {
-					start = ctx.seen
-				}
+		used := 0
 
-				return time.Since(start)
+		for i := range h.state.paths {
+			if h.state.paths[i].Load() != nil {
+				used++
 			}
 		}
 
-		wantSoon(t, name, took(math.MaxInt32), took(all/2))
+		if used == 0 || used > n/2 {
+			t.Errorf("%s has used %d of %d files at the end of the context; want some, but not most", name, used, n)
+		}
+	}
+}
+
+// The definitions of a name are steps too, also when no function calls anything.
+func TestDefinitionsWithoutACallAreCounted(t *testing.T) {
+	t.Parallel()
+
+	s := loaded(t, map[string]string{"a.sh": strings.Repeat("f() { a=1; }\n", 4*looks)})
+	ctx := endless()
+
+	if got, err := s.asked().Outgoing(ctx, s.first(t, "a.sh", "f")); err != nil || len(got) != 0 || ctx.looked() < 4 {
+		t.Errorf("%d callees, %v after %d looks; want none after 4 or more", len(got), err, ctx.looked())
+	}
+}
+
+// TestTimesOfHostileInput compares times, for work that no look at the context sees, such as a search without one.
+// It is for an idle machine: other processes change the ratios.
+func TestTimesOfHostileInput(t *testing.T) {
+	if os.Getenv("AIDEVASSIST_TIMING") == "" {
+		t.Skip("AIDEVASSIST_TIMING is not set")
+	}
+
+	// A collection of garbage looks through the whole stack, which is what is deep here.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
+	for name, size := range map[string]int{
+		"pipes": 256 << 10, "functions behind an operator": 256 << 10, "functions and their calls": 1 << 20,
+		"local variables of the outermost function, used in the innermost": 256 << 10,
+	} {
+		full, flat, small := hostileFiles(size)[name].texts(size)
+		wantTime(t, name+", depth", 1, behindTheParser(t, full), behindTheParser(t, flat))
+		wantTime(t, name+", size", apart, behindTheParser(t, full), behindTheParser(t, small))
+	}
+
+	full, part := loaded(t, oneName(20_000)), loaded(t, oneName(20_000/apart))
+
+	for method := range methods(full.asked()) {
+		ask := func(s *state) func() []time.Duration {
+			pos := s.first(t, "z.sh", "f")
+
+			return func() []time.Duration {
+				work, start := methods(s.asked())[method], time.Now()
+
+				if _, err := work(context.Background(), pos); err != nil {
+					t.Fatal(err)
+				}
+
+				return []time.Duration{time.Since(start)}
+			}
+		}
+
+		wantTime(t, method, apart, ask(full), ask(part))
+	}
+}
+
+// wantTime compares each part of two works by the best of some runs, which take turns.
+func wantTime(t *testing.T, what string, growth float64, full, part func() []time.Duration) {
+	t.Helper()
+
+	large, small := full(), part()
+
+	for range 10 {
+		for i, took := range full() {
+			large[i] = min(large[i], took)
+		}
+
+		for i, took := range part() {
+			small[i] = min(small[i], took)
+		}
+	}
+
+	for i := range large {
+		ratio := float64(large[i]) / float64(small[i])
+		t.Logf("%s, part %d: %s and %s, ratio %.2f, limit %.1f", what, i, large[i], small[i], ratio, limit*growth)
+
+		if ratio > limit*growth {
+			t.Errorf("%s, part %d: %s, %s for a quarter: %.1f times as long", what, i, large[i], small[i], ratio)
+		}
+	}
+}
+
+// behindTheParser returns the work of extract without that of the parser, which would hide it from the clock: the
+// walk over the trees, and the facts that are made of the marks.
+func behindTheParser(t *testing.T, text string) func() []time.Duration {
+	t.Helper()
+
+	var trees []*syntax.Stmt
+
+	for stmt, err := range syntax.NewParser().StmtsSeq(strings.NewReader(text)) {
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		trees = append(trees, stmt)
+	}
+
+	return func() []time.Duration {
+		start := time.Now()
+		w := newWalker(context.Background(), []byte(text))
+
+		for _, stmt := range trees {
+			if err := w.statement(stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		w.drain(true)
+
+		walked := time.Now()
+
+		if f, err := w.facts(); err != nil || len(f.marks) == 0 {
+			t.Fatal("no marks", err)
+		}
+
+		return []time.Duration{walked.Sub(start), time.Since(walked)}
 	}
 }

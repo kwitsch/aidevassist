@@ -596,6 +596,10 @@ func (c *callees) of(file int32, name string) bool {
 	f, asked := c.s.files[file].facts, map[int32]bool{}
 
 	for _, i := range f.definitions(name, false) {
+		if c.found.work.over() {
+			return false
+		}
+
 		for _, at := range f.callsOf(f.symbols[i].fn) {
 			if c.found.work.over() {
 				return false

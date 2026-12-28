@@ -211,10 +211,22 @@ func parse(ctx context.Context, text []byte) (*walker, error) {
 	return nil, nil
 }
 
+func newWalker(ctx context.Context, text []byte) *walker {
+	return &walker{steps: steps{ctx: ctx}, text: text, ids: map[string]int32{}, known: map[string]bool{}, stack: []frame{{fn: none, span: none}}}
+}
+
+// statement takes the facts out of a statement at the top level and the here-documents that have arrived.
+func (w *walker) statement(stmt *syntax.Stmt) error {
+	syntax.Walk(stmt, w.visit)
+	w.drain(false)
+
+	return w.err
+}
+
 // walk reads a file in one dialect, one statement at the top level after the other, so that only one tree
 // is in memory.
 func walk(ctx context.Context, text []byte, lang syntax.LangVariant) (*walker, error) {
-	w := &walker{steps: steps{ctx: ctx}, text: text, ids: map[string]int32{}, known: map[string]bool{}, stack: []frame{{fn: none, span: none}}}
+	w := newWalker(ctx, text)
 
 	for stmt, err := range syntax.NewParser(syntax.Variant(lang)).StmtsSeq(reading(ctx, text)) {
 		if err != nil {
@@ -225,11 +237,8 @@ func walk(ctx context.Context, text []byte, lang syntax.LangVariant) (*walker, e
 			return nil, errSyntax
 		}
 
-		syntax.Walk(stmt, w.visit)
-		w.drain(false)
-
-		if w.err != nil {
-			return nil, w.err
+		if err := w.statement(stmt); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1071,6 +1080,11 @@ func extract(ctx context.Context, text []byte) (*facts, error) {
 		return &facts{broken: true, size: int64(len(text)), cost: fileCost}, nil
 	}
 
+	return w.facts()
+}
+
+// facts makes the facts of a file whose statements are all read.
+func (w *walker) facts() (*facts, error) {
 	if err := w.settle(); err != nil {
 		return nil, err
 	}
