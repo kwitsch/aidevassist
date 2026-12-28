@@ -18,6 +18,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
 )
 
 type instance struct {
@@ -367,6 +368,11 @@ func TestReloadKeepsTheSearchSlots(t *testing.T) {
 
 	if after.lenses.Slots != before.lenses.Slots {
 		t.Error("the reload made new search slots: old and new calls no longer share the limit")
+	}
+
+	old, _ := before.lenses.LSP.(lens.Servers)
+	if servers, ok := after.lenses.LSP.(lens.Servers); !ok || servers.Shell == nil || servers.Shell != old.Shell || servers.Shell != d.shell {
+		t.Errorf("the reload did not keep the shell index: %+v, before %+v", servers, old)
 	}
 }
 

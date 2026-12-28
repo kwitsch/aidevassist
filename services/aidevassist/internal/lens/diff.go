@@ -74,7 +74,7 @@ func isContainer(kind int) bool {
 }
 
 // enclosing returns the symbol around the 0-based lines first to last. The first containing symbol
-// of depth 0 wins, because the shell server lists local variables at depth 0 too. From there it
+// of depth 0 wins, because a server can list local variables at depth 0 too. From there it
 // descends through containers to a container, function or method: a changed field or constructor
 // belongs to its type, and a local variable never replaces its function.
 func enclosing(syms []lsp.Symbol, first, last int) (lsp.Symbol, bool) {
@@ -335,7 +335,7 @@ func hasDeclarations(rel string) bool {
 // replaced a language server or the time was up. The gaps go to res, and res.Truncated says that
 // symbols or files were left out.
 func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.ChangedFile, res *api.LensResult, st *Stats) (syms []changedSymbol, partial bool) {
-	langs := &languages{prov: e.LSP, root: p.Root}
+	langs := &languages{prov: e.LSP, root: p.Root, exclude: secretFiles(p.Classes)}
 
 	defer func() {
 		st.LSP, st.Cold = st.LSP || langs.used(), st.Cold || langs.cold

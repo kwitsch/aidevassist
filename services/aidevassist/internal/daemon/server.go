@@ -23,6 +23,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/embed"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/shell"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/lens"
@@ -75,8 +76,10 @@ type Daemon struct {
 	scanner    egress.ScanFunc
 	scanRecord record.ScanFunc
 	pool       *lsp.Pool
-	cbm        *cbm.Frontends // nil in cli mode
-	graph      *cbm.Service
+	// shell answers for shell files; it lives here so that a reload keeps its facts.
+	shell *shell.Index
+	cbm   *cbm.Frontends // nil in cli mode
+	graph *cbm.Service
 	// lenses and calls schedule work over all sessions (see sessionKey). Their sizes are read at start: a
 	// reload does not resize them, so that the limits stay global while old and new calls overlap.
 	lenses *sched.Sched
@@ -127,7 +130,7 @@ func millis(cfg *config.Config, key string) time.Duration {
 	return time.Duration(cfg.Int(key)) * time.Millisecond
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters, scanner egress.ScanFunc) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *shell.Index, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters, scanner egress.ScanFunc) *loadedConfig {
 	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 	judge := &d1.Client{
 		Counters:  decisions,
@@ -175,7 +178,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, graph *cb
 
 	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, judge, store, audit, scanner), lenses: &lens.Env{
 		Search:  search.Searcher{Git: git},
-		LSP:     lens.PoolProvider{Pool: pool},
+		LSP:     lens.Servers{Pool: pool, Shell: index, Git: git},
 		Graph:   graph,
 		Git:     git,
 		Judge:   judge,
@@ -228,7 +231,7 @@ func New(opts Options) (*Daemon, error) {
 	}
 
 	now := time.Now()
-	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath), pool: newPool(cfg)}
+	d := &Daemon{opts: opts, start: now, trust: trust.Open(opts.TrustPath), log: obs.Open(opts.LogPath), pool: newPool(cfg), shell: shell.NewIndex()}
 	// obs.Open("") writes nothing and reports success, so an empty path must stay nil: the gate
 	// blocks every outside call without an audit.
 	if opts.AuditPath != "" {
@@ -245,7 +248,7 @@ func New(opts Options) (*Daemon, error) {
 	d.trustNoted = newHandBacks(trustNoteKeep)
 	d.scanner = buildScanner(opts.newScanner)
 	d.scanRecord = recordScan(egress.OneAtATime(d.scanner))
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.shell, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
 
 	if opts.DebugPath != "" {
 		d.recorder = record.NewWriter(opts.DebugPath)
@@ -286,7 +289,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.shell, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 	d.configureRecorder(cfg)
 }

@@ -312,3 +312,25 @@ func TestTheTextAnchorPrefersAFileALanguageServerReads(t *testing.T) {
 		t.Errorf("got %+v, err %v; want the only hit", got, err)
 	}
 }
+
+// In a shell file the dollar in front of a name is no part of it; in TypeScript it is.
+func TestADollarInFrontOfAName(t *testing.T) {
+	root := repo(t, map[string]string{"a.sh": "echo \"$MY_VERSION $VERSION\"\n", "a.ts": "f($VERSION);\n"})
+
+	for file, want := range map[string]int{"a.sh": 19, "a.ts": 0} {
+		got, _, err := (&Resolver{}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "VERSION", At: &api.Pos{Path: file, Line: 1}})
+		if err != nil || got.Char != want {
+			t.Errorf("%s: %+v, %v; want column %d", file, got, err, want)
+		}
+	}
+
+	// The same for a hit of the text search.
+	for file, found := range map[string]bool{"a.sh": true, "a.ts": false} {
+		hits := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: file, Line: 1}}, Total: 1}}
+
+		got, _, err := (&Resolver{Search: hits}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "VERSION"})
+		if (err == nil) != found || found && got.Char != 19 {
+			t.Errorf("%s: %+v, %v; want it found: %v", file, got, err, found)
+		}
+	}
+}

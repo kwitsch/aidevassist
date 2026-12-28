@@ -19,6 +19,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/shell"
 )
 
 const backendLSP = "lsp"
@@ -34,17 +35,26 @@ type Server interface {
 }
 
 // Provider hands out the language server of a language and root. release must be called when the lens is done;
-// warm is false if the server had to be started for this request.
+// warm is false if the server had to be started for this request. exclude names the files that must not be
+// opened, nil for none: the shell index keeps to it, a server process reads the project itself.
 type Provider interface {
-	Acquire(ctx context.Context, lang lsp.Language, root string) (srv Server, release func(), warm bool, err error)
+	Acquire(ctx context.Context, lang lsp.Language, root string, exclude shell.Exclude) (srv Server, release func(), warm bool, err error)
 }
 
-// PoolProvider serves language servers from a pool.
-type PoolProvider struct{ Pool *lsp.Pool }
+// Servers hands out the shell index for shell files and a server of the pool for the others.
+type Servers struct {
+	Pool  *lsp.Pool
+	Shell *shell.Index
+	Git   shell.Git
+}
 
 // Acquire implements Provider.
-func (p PoolProvider) Acquire(ctx context.Context, lang lsp.Language, root string) (Server, func(), bool, error) {
-	l, warm, err := p.Pool.Acquire(ctx, lang, root)
+func (s Servers) Acquire(ctx context.Context, lang lsp.Language, root string, exclude shell.Exclude) (Server, func(), bool, error) {
+	if lang == lsp.Shell {
+		return s.Shell.Open(s.Git, root, exclude), func() {}, true, nil
+	}
+
+	l, warm, err := s.Pool.Acquire(ctx, lang, root)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -107,7 +117,7 @@ func (s *searchSlot) Search(ctx context.Context, q search.Query) (search.Result,
 // runLanguage answers a lens that needs a language server. The server follows from the file the lens
 // names or its symbol is found in. Without a usable server a text search answers.
 func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats) (out api.LensResult) {
-	langs := &languages{prov: e.LSP, root: p.Root}
+	langs := &languages{prov: e.LSP, root: p.Root, exclude: secretFiles(p.Classes)}
 	helper := &searchSlot{e: e, waited: p.waited}
 
 	defer func() {
@@ -181,7 +191,7 @@ func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Ki
 	}
 
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if toFallback(ctx, err) {
 			return e.fallback(ctx, p, l, kind, fresh(res), err)
 		}
 
@@ -223,6 +233,16 @@ func fresh(res api.LensResult) api.LensResult {
 	return res
 }
 
+// toFallback reports whether something else answers after an error of a server: its time was up and the lens
+// still has some, or it is the shell index, which says so when it has no answer.
+func toFallback(ctx context.Context, err error) bool {
+	if _, ok := errors.AsType[*shell.Error](err); ok {
+		return true
+	}
+
+	return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+}
+
 // outline lists the declarations of a file. srvCtx bounds the language server, ctx the lens.
 func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *languages, res api.LensResult) api.LensResult {
 	rel, ok := anchor.OutlineFile(l)
@@ -241,7 +261,7 @@ func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *
 
 	syms, err := lang.DocumentSymbols(srvCtx, filepath.Join(p.Root, rel))
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if toFallback(ctx, err) {
 			return e.fallback(ctx, p, l, api.KindOutline, fresh(res), err)
 		}
 

@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/shell"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 type fakeLanguage struct {
@@ -68,11 +71,13 @@ type fakeProvider struct {
 	warm bool
 	err  error
 	// asked are the languages a server was wanted for.
-	asked []lsp.Language
+	asked   []lsp.Language
+	exclude shell.Exclude // of the last request
 }
 
-func (f *fakeProvider) Acquire(_ context.Context, lang lsp.Language, _ string) (Server, func(), bool, error) {
+func (f *fakeProvider) Acquire(_ context.Context, lang lsp.Language, _ string, exclude shell.Exclude) (Server, func(), bool, error) {
 	f.asked = append(f.asked, lang)
+	f.exclude = exclude
 
 	if f.err != nil {
 		return nil, nil, false, f.err
@@ -516,7 +521,7 @@ func TestOutlineOfANamedPipeIsRefusedAtOnce(t *testing.T) {
 // lateProvider answers only after the time of the lens is up.
 type lateProvider struct{ after time.Duration }
 
-func (l lateProvider) Acquire(context.Context, lsp.Language, string) (Server, func(), bool, error) {
+func (l lateProvider) Acquire(context.Context, lsp.Language, string, shell.Exclude) (Server, func(), bool, error) {
 	time.Sleep(l.after)
 
 	return nil, nil, false, errors.New("late")
@@ -602,22 +607,148 @@ func TestTheServerFollowsFromTheFile(t *testing.T) {
 	}
 }
 
-func TestShellHasNoCallHierarchy(t *testing.T) {
+func TestShellHasNoImplementations(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "a.sh"), []byte("run\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{}}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", At: &api.Pos{Path: "a.sh", Line: 1}})
-	if got.Status != api.LensError || !strings.Contains(strings.Join(got.Gaps, " "), "cannot answer callers") {
+	got, _ := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{}}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindImplementations, Query: "q", At: &api.Pos{Path: "a.sh", Line: 1}})
+	if got.Status != api.LensError || !slices.Equal(got.Gaps, []string{"language server unavailable: the shell index cannot answer implementations"}) {
 		t.Errorf("result %+v", got)
 	}
+}
+
+// shellGit lists the files of a test.
+type shellGit struct{ files []string }
+
+func (g shellGit) Listing(context.Context, string) (files, repos []string, err error) {
+	return g.files, nil, nil
+}
+
+// shellEnv returns an Env with the real index and no pool, and a root with the files.
+func shellEnv(t *testing.T, search *fakeSearch, files map[string]string) (*Env, string) {
+	t.Helper()
+
+	root, git := t.TempDir(), shellGit{}
+
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		git.files = append(git.files, name)
+	}
+
+	return langEnv(search, Servers{Shell: shell.NewIndex(), Git: git}), root
+}
+
+func TestShellFilesAreAnsweredByTheIndex(t *testing.T) {
+	env, root := shellEnv(t, &fakeSearch{}, map[string]string{"a.sh": "f() { :; }\nmain() { f; }\nf\n", "b.sh": "x=1\n"})
+	at := &api.Pos{Path: "a.sh", Line: 1}
+
+	for kind, want := range map[api.Kind][]string{
+		api.KindOutline:    {"f a.sh:1 symbol", "main a.sh:2 symbol"},
+		api.KindDefinition: {" a.sh:1 definition"},
+		api.KindReferences: {" a.sh:2 reference", " a.sh:3 reference"},
+		api.KindCallers:    {"a.sh a.sh:1 caller", "main a.sh:2 caller"},
+	} {
+		got, st := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: kind, Query: "q", At: at})
+
+		var places []string
+		for _, ev := range got.Evidence {
+			places = append(places, fmt.Sprintf("%s %s:%d %s", ev.Symbol, ev.Path, ev.Line, ev.Role))
+
+			if ev.Via != "lsp" {
+				t.Errorf("%s: %+v, want it via lsp", kind, ev)
+			}
+		}
+
+		if got.Status != api.LensResolved || !slices.Equal(places, want) || !slices.Equal(got.Backends, []string{"lsp"}) || !st.LSP || st.Cold {
+			t.Errorf("%s: %q, result %+v, stats %+v; want %q and a warm server", kind, places, got, st, want)
+		}
+	}
+
+	got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallees, Query: "q", At: &api.Pos{Path: "a.sh", Line: 2}})
+	if got.Status != api.LensResolved || len(got.Evidence) != 1 || got.Evidence[0].Symbol != "f" || got.Evidence[0].Role != "callee" {
+		t.Errorf("callees: %+v", got)
+	}
+}
+
+// An error of the index says that it has no answer: something else answers. Any other error stays one.
+func TestAnErrorOfTheIndexLeadsToTheFallback(t *testing.T) {
+	files := map[string]string{"a.sh": "f() {\n  :\n}\nif\n"}
+	env, root := shellEnv(t, &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.sh", Line: 1}}, Total: 1}}, files)
+
+	const gap = "language server unavailable: shell syntax error in a.sh; showing "
+
+	for kind, showing := range map[api.Kind]string{api.KindDefinition: "text matches", api.KindReferences: "text matches", api.KindOutline: "declaration lines"} {
+		got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: kind, Query: "q", Symbol: "f", At: &api.Pos{Path: "a.sh", Line: 1}})
+
+		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Line != 1 || !slices.Equal(got.Gaps, []string{gap + showing}) || slices.Contains(got.Backends, "lsp") {
+			t.Errorf("%s: %+v, want the gap %q", kind, got, gap+showing)
+		}
+	}
+
+	// Callers go on to the code graph.
+	graph := &fakeGraph{res: cbm.Result{Total: 1, Hits: []cbm.Hit{{Name: "main", Path: abs(root, "a.sh"), Line: 7, Hop: 1}}}}
+	env.Graph = graph
+
+	got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallers, Query: "q", Symbol: "f", At: &api.Pos{Path: "a.sh", Line: 1}})
+	if len(graph.reqs) != 1 || len(got.Evidence) != 1 || got.Evidence[0].Via != "cbm" || !strings.Contains(strings.Join(got.Gaps, " "), "shell syntax error in a.sh") {
+		t.Errorf("callers: %+v after %d questions to the graph", got, len(graph.reqs))
+	}
+}
+
+func TestTheC3PatternsReachTheProvider(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.sh"), []byte("run\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	l := api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.sh", Line: 1}}
+	prov := &fakeProvider{lang: &fakeLanguage{}}
+
+	langEnv(&fakeSearch{}, prov).Run(context.Background(), langParams(root), l)
+
+	if prov.exclude != nil {
+		t.Error("exclude is set without a pattern")
+	}
+
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	check := func(ctx context.Context, how string) {
+		t.Helper()
+
+		if prov.exclude == nil {
+			t.Fatalf("%s: no exclude", how)
+		}
+
+		for rel, want := range map[string]bool{"secrets/a.sh": true, "x/key.pem": true, "a.sh": false} {
+			if got := prov.exclude(ctx, rel); got != want {
+				t.Errorf("%s: exclude(%s) = %v", how, rel, got)
+			}
+		}
+
+		if !prov.exclude(over, "a.sh") {
+			t.Errorf("%s: a file is allowed although the context is over", how)
+		}
+	}
+
+	langEnv(&fakeSearch{}, prov).Run(context.Background(), classParams(root), l)
+	check(context.Background(), "a lens")
+
+	prov.exclude = nil
+	res, st := emptyResult("l", api.KindImpact), Stats{}
+	langEnv(&fakeSearch{}, prov).changedSymbols(context.Background(), classParams(root), []projcfg.ChangedFile{whole("a.sh")}, &res, &st)
+	check(context.Background(), "changed symbols")
 }
 
 // slowProvider is a server that is still starting when the caller's time is up.
 type slowProvider struct{}
 
-func (slowProvider) Acquire(ctx context.Context, _ lsp.Language, _ string) (Server, func(), bool, error) {
+func (slowProvider) Acquire(ctx context.Context, _ lsp.Language, _ string, _ shell.Exclude) (Server, func(), bool, error) {
 	<-ctx.Done()
 
 	return nil, nil, false, ctx.Err()

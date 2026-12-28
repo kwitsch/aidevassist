@@ -122,8 +122,8 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 	switch {
 	case at.Character > 0:
 		byteCol = min(at.Character-1, len(line))
-	case name != "" && wordIndex(line, name) >= 0:
-		byteCol = wordIndex(line, name)
+	case name != "" && wordIndex(at.Path, line, name) >= 0:
+		byteCol = wordIndex(at.Path, line, name)
 	default:
 		byteCol = len(line) - len(strings.TrimLeft(line, " \t"))
 	}
@@ -131,8 +131,12 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 	return Anchor{Path: path, Line: at.Line - 1, Char: lsp.UTF16Col(line, byteCol)}, nil
 }
 
-// wordIndex returns the byte offset of name as a whole word in line, or -1.
-func wordIndex(line, name string) int {
+// wordIndex returns the byte offset of name as a whole word in a line of the file rel, or -1. In a shell file
+// the dollar in front of a name is no part of it.
+func wordIndex(rel, line, name string) int {
+	lang, _ := lsp.LanguageOf(rel)
+	inWord := func(b byte) bool { return isWordByte(b) || b == '$' && lang != lsp.Shell }
+
 	for from := 0; ; {
 		i := strings.Index(line[from:], name)
 		if i < 0 {
@@ -142,7 +146,7 @@ func wordIndex(line, name string) int {
 		i += from
 		end := i + len(name)
 
-		if (i == 0 || !isWordByte(line[i-1])) && (end == len(line) || !isWordByte(line[end])) {
+		if (i == 0 || !inWord(line[i-1])) && (end == len(line) || !inWord(line[end])) {
 			return i
 		}
 
@@ -151,7 +155,7 @@ func wordIndex(line, name string) int {
 }
 
 func isWordByte(b byte) bool {
-	return b == '_' || b == '$' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
 }
 
 type candidate struct {
@@ -180,7 +184,7 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		text := src.line(h.Path, h.Line)
 
 		// The search ignores case for a lower-case name: a line with another spelling only is no hit.
-		if wordIndex(text, name) < 0 {
+		if wordIndex(h.Path, text, name) < 0 {
 			continue
 		}
 
@@ -267,7 +271,7 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 	}), 0)]
 	path := filepath.Join(root, c.rel)
 
-	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, wordIndex(c.text, name))}, append(note, "anchor from text search: no outline entry named "+name), nil
+	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, wordIndex(c.rel, c.text, name))}, append(note, "anchor from text search: no outline entry named "+name), nil
 }
 
 func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {
