@@ -1,63 +1,88 @@
 # Spec: text search in the process
 
-As of: 2026-12-27 · Status: planned · Kind: internal (`services/aidevassist/internal/backend/search`) · Step 2 of [external-programs.md](../external-programs.md)
+As of: 2026-12-28 · Status: implemented (`services/aidevassist/internal/backend/search`) · Kind: internal · Step 2 of [external-programs.md](../external-programs.md)
 
-Replaces ripgrep with an own package. The interface stays: a query for a literal, and hits as path and line, ordered by both.
+Replaces ripgrep with an own package. The interface stays: a query for a literal, and hits as path and line, ordered by both. The implementation corrected the first version of this page in 18 places; they are marked with (n). "Before" is the behavior of ripgrep 16.0.0 with the flags the daemon used.
 
-## What it replaces
+## What it replaced
 
-`internal/backend/rg` starts `rg --json --sort path` per search and reads its events. Four places use it: the lenses `text` and `symbol`, the text fallback of the language lenses, the mentions of `impact` with `base`, and the anchor search. The hits carry `via: "rg"`, which becomes `via: "text"`.
+The daemon started `rg --json --sort path` per search and read its events. Four places use the search: the lenses `text` and `symbol`, the text fallback of the language lenses, the mentions of `impact` with `base`, and the anchor search. The hits carried `via: "rg"`; now they carry `via: "text"`, and `backends` says `text` too.
 
 ## Files
 
-The list comes from `git ls-files --cached --others --exclude-standard` (`ExecGit.Worktree`). A root is always the top level of a working tree, so no other source is needed.
+The list comes from one git call for the root (1), `ExecGit.Listing`:
 
-| Case                                     | Today with `rg`           | Afterwards                                                     |
-| ---------------------------------------- | ------------------------- | -------------------------------------------------------------- |
-| ignored and not tracked                  | skipped                   | the same                                                       |
-| tracked although an ignore rule matches  | skipped                   | **searched**: git treats such a file as part of the repository |
-| hidden file, or below a hidden directory | skipped                   | the same                                                       |
-| `.ignore`, `.rgignore`                   | respected                 | the same, for tracked files too                                |
-| submodule, nested repository             | searched                  | searched: each one is listed by git in turn                    |
-| symbolic link                            | not followed              | the same                                                       |
-| larger than 2 MiB                        | skipped                   | the same                                                       |
-| binary (a NUL byte in the first 8 KiB)   | skipped or cut at the NUL | skipped                                                        |
-| deleted but still in the index           | not seen                  | skipped without an error                                       |
-| cannot be read                           | skipped, the rest counts  | the same                                                       |
+```text
+git -C <root> -c core.fsmonitor=false ls-files -z --stage --cached --others --exclude-standard
+```
 
-A file of the data class C3 is taken out **before** it is opened. Today the lens hands the patterns to `rg` as globs; the rule becomes a function on the path, next to `Skip`.
+`--stage` marks a submodule by its mode; an unmerged file is listed once per stage, and the search removes duplicates. The environment holds `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`, so that a listing starts no fetch, no transport and no program of the configuration. A root is always the top level of a working tree, so no other source is needed. There is no cache: each search asks git once.
+
+| Case                                              | Before                                                 | Now                                                                                                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ignored and not tracked (2)                       | skipped, but found when a glob of the scope matched it | never searched, whatever the scope says; `.git` neither                                                                                               |
+| tracked although an ignore rule matches           | skipped                                                | **searched**: git treats such a file as part of the repository                                                                                        |
+| hidden file, or below a hidden directory (3)      | skipped; a scope had to match the hidden directory too | skipped, unless a glob of the scope without `!` matches the file: `.github/**` finds the workflows, and so does `**/*.yml`                            |
+| `.ignore`, `.rgignore` (4)                        | respected, but lifted by a scope that matched the file | always respected, with and without a scope, also for tracked files                                                                                    |
+| a hidden name that an ignore file re-includes (7) | visible                                                | the same for `.ignore` and `.rgignore`, and for `.gitignore` in a nested repository; not for the `.gitignore` files of the root, which only git reads |
+| `!name` in `.ignore` for a file git ignores (8)   | searched                                               | only in a nested repository; for the root git does not list the file                                                                                  |
+| an `.ignore` above the root (9)                   | respected                                              | not read: a root gives the same answer wherever it lies                                                                                               |
+| submodule, nested repository (13)                 | searched                                               | searched; its directories are walked in the process, see below                                                                                        |
+| symbolic link                                     | not followed                                           | the same, at every component of a path                                                                                                                |
+| larger than 2 MiB                                 | skipped                                                | the same                                                                                                                                              |
+| binary: a NUL byte (5)                            | skipped, or cut at a NUL that came late                | a NUL anywhere in the file: skipped                                                                                                                   |
+| UTF-16 with a byte order mark (6)                 | searched                                               | binary, as for git                                                                                                                                    |
+| deleted but still in the index                    | not seen                                               | skipped without an error                                                                                                                              |
+| cannot be read                                    | skipped, the rest counts                               | the same                                                                                                                                              |
+
+The hits come in the order of the paths, component by component (11): `a/x` before `a-b/x`, and both before `a.go`. The order decides which hits fall under the limit.
+
+A file of the data class C3 is taken out **before** it is opened, by a function on the path (`Query.Exclude`) that comes before every other rule. No scope and no ignore file can undo it. Every component of a path is opened with `O_NOFOLLOW`, so a link never leads to such a file or out of the root, also when it appears while the search runs.
+
+## Submodules and nested repositories
+
+git does not run in them (13): their configuration can start programs, for example through `core.fsmonitor` or a promisor remote, and `core.worktree` moves a listing elsewhere. The search walks their directories itself.
+
+- `.gitignore` counts from the directory of the repository down, behind `.rgignore` and `.ignore`. In a repository inside it the files above do not apply.
+- What such a repository tracks is not known, so a tracked file that an ignore rule matches is skipped there (14).
+- Its `.git/info/exclude` and the global excludes of the user are not read, so files that only they ignore are searched (15).
+- One below a hidden directory is searched only when an ignore rule re-includes every hidden component, not for a scope (16): the worktrees below `.claude/` would repeat every hit.
+- More than 500,000 entries in all walked directories of one search are an error that names `.ignore` as the remedy (17).
 
 ## Matching
 
-- **Literal only.** `Query.Regex` has no caller outside the tests and goes.
-- **Smart case:** a pattern without an upper-case letter ignores case, with the simple case folding of Unicode as `rg` does it. The fast path folds ASCII. Text or a pattern with other letters takes a slower path that keeps the byte offsets: folding can change the length of a text, and the trial program crashed on exactly that.
+- **Literal only.** The regular expressions of the old query had no caller and are gone.
+- **Smart case:** a pattern without an upper-case letter ignores case, with the simple case folding of Unicode. An ASCII pattern is found by folding ASCII; when it has a `k` or an `s` and the file holds the Kelvin sign or the long s, or when it has another letter outside ASCII, the characters are compared one by one, which keeps the byte offsets (10).
 - **Word:** the characters next to a hit are no word characters, by the rules of `rg --word-regexp`.
 - **A line counts once.** Lines end at `\n`.
-- **Globs** keep the meaning of `rg --glob`: gitignore syntax relative to the root, a leading `!` excludes, the last match wins, a pattern without `/` matches at any depth. The same matcher reads `.ignore`.
+- **Globs** keep the meaning of `rg --glob`: gitignore syntax relative to the root, a leading `!` excludes, the last match wins, a pattern without `/` matches at any depth, and a pattern matches only the path itself: `src` finds no file below `src`, `src/**` does. `?` and a class match one character, not one byte (18). The same matcher reads the ignore files, so braces have a meaning in the `.gitignore` of a nested repository that git does not give them.
 
 ## Limits
 
-- Files are read by as many workers as there are processors. The hits are the first ones in path order, whatever the workers finish first.
-- `maxScan` (5,000 matches) stays. `Total` is then a lower bound, as today.
-- `explore.limits.rg` becomes `explore.limits.search` with the same range and default.
-- A cancelled context ends a search between two files and returns an error, never a part of a result.
+- As many workers as there are processors read the files, bounded over all searches of the process. The hits are the first ones in path order, whatever the workers finish first.
+- `maxScan` (5,000 matches) stays. `Total` is then a lower bound, as before.
+- `explore.limits.search` searches run at once, with the range and the default of the former `explore.limits.rg`. One place covers a whole search, its git call included.
+- A cancelled context ends a search between two files and returns an error, never a part of a result. Only the limit of the lens applies to the git call.
+- A panic fails the search with an error and does not end the daemon (12).
 
 ## Configuration
 
-`explore.bin.rg` is removed and `explore.limits.rg` renamed. `doctor` loses `bin.rg`; its check `explore` still runs a text search.
+`explore.bin.rg` is removed, and `explore.limits.rg` is renamed to `explore.limits.search`. Whoever had set the old limit gets the default back and sets the new key. `doctor` has no check `bin.rg`; its check `explore` still runs a text search.
 
 ## Tests
 
-- The tests of `internal/backend/rg` move over first and stay as they are, except for those of the process (exit codes, a killed child).
-- A table test per row of the two sections above.
-- **Comparison with `rg`**, kept as a test that runs when `AIDEVASSIST_LIVE_RG` names a binary: on this repository and on a synthetic one with all special files, 200 patterns (identifiers, lower-case words, punctuation, letters outside ASCII) with and without `Word` and with globs give the same hits, except for the differences named in the table.
+- **Comparison with `rg`**, a test that runs when `AIDEVASSIST_LIVE_RG` names a binary (CI has none): 200 patterns, with and without `Word` and with globs, on this repository and on a synthetic one. The differences of the table above are checked one by one on both sides.
 - Fuzz tests for folding and for the word rule against a slow reference.
-- No C3 file is opened: a test with a file that reports its opening.
+- No C3 file is opened: `inotify` watches one in the root, one in a submodule and the target of links, also while a file is swapped for a link.
 
-## Live test
+## Measurements
 
-A foreground daemon without `rg` in its `PATH` and a real stdio MCP session: a `text` lens, a `symbol` lens, one with a scope, and one in a scratch repository for a name in a tracked file that an ignore rule matches, which today returns nothing. Then the arm `replay` of [explore-training.md](../explore-training.md) on equal plans before and after: the total must not fall. Where it falls because more files are searched, the pull request says so and shows the cases.
+A throwaway program with the same steps needed 236 ms for 151 MB of Go sources, the git call included, and `rg --sort path` 239 ms (four cores).
 
-## Open question
+## Known limits
 
-A repository that tracks generated files and hides them from `rg` with an ignore rule gets hits in them from now on. `.ignore` still hides them. If that turns out to be common, tracked and ignored files become a group that is searched last.
+- A scope no longer reaches a file that git ignores. `Read` and `Grep` of the session still do.
+- A repository that tracks generated files and hides them with an ignore rule gets hits in them, and they take places of the evidence limit. An `.ignore` hides them. If that turns out to be common, tracked and ignored files become a group that is searched last.
+- In a partial clone with a sparse checkout, a `.gitignore` outside the checkout is not applied.
+- A file under another name, renamed or with a second hard link, counts by that name for the data classes.
+- git's search for untracked files is not parallel and can take most of the time on a very large repository.
