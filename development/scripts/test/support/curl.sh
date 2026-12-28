@@ -38,10 +38,6 @@ https://nodejs.org/dist/index.json) cat "$STUB_DIR/index.json" ;;
   sum "$name-x64.tar.xz"
   sum "$name-arm64.tar.xz"
   ;;
-*.sha256)
-  name=${url##*/}
-  sum "${name%.sha256}"
-  ;;
 */codebase-memory-mcp/*/checksums.txt)
   sum codebase-memory-mcp-linux-amd64-portable.tar.gz '*'
   sum codebase-memory-mcp-linux-arm64-portable.tar.gz '*'

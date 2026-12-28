@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tool: [rg, codebase-memory-mcp, node]
+        tool: [codebase-memory-mcp, node]
     concurrency:
       group: pin-update-${{ matrix.tool }}
       cancel-in-progress: false

@@ -22,10 +22,6 @@ readonly PIN_NODE_VERSION="26.15.1"
 readonly PIN_NODE_SHA256_AMD64="382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae"
 readonly PIN_NODE_SHA256_ARM64="47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420"
 
-readonly PIN_RG_VERSION="16.0.0"
-readonly PIN_RG_SHA256_AMD64="54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0"
-readonly PIN_RG_SHA256_ARM64="0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740"
-
 readonly PIN_CBM_VERSION="0.13.0"
 readonly PIN_CBM_SHA256_AMD64="1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
 readonly PIN_CBM_SHA256_ARM64="499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
@@ -45,7 +41,6 @@ readonly TOOLS=(
   "timeout|base|no"
   "systemctl|base|no"
   "git|required|no"
-  "rg|required|yes"
   "codebase-memory-mcp|required|yes"
   "claude|plugin|no"
   "node|plugin|yes"
@@ -55,7 +50,6 @@ readonly TOOLS=(
 # The file is picked from the log entry by its basename (node's first logged path is the tree directory). git and claude are never
 # installed by this script and have no row here.
 readonly CONFIG_TOOL_KEYS=(
-  "rg|rg|explore.bin.rg"
   "codebase-memory-mcp|codebase-memory-mcp|explore.bin.cbm"
   "node|node|explore.bin.node"
   "node|npx|explore.bin.npx"
@@ -65,7 +59,6 @@ readonly CONFIG_TOOL_KEYS=(
 # The daemon's PATH is the unit's (/usr/local/bin:/usr/bin:/bin), so a bare default name would not find a tool kept elsewhere.
 readonly CONFIG_PATH_KEYS=(
   "git|explore.bin.git"
-  "rg|explore.bin.rg"
   "codebase-memory-mcp|explore.bin.cbm"
   "node|explore.bin.node"
   "claude|explore.bin.claude"
@@ -203,7 +196,6 @@ detect_platform() {
 pin_version() {
   case $1 in
   node) printf '%s\n' "$PIN_NODE_VERSION" ;;
-  rg) printf '%s\n' "$PIN_RG_VERSION" ;;
   codebase-memory-mcp) printf '%s\n' "$PIN_CBM_VERSION" ;;
   esac
 }
@@ -221,15 +213,6 @@ tool_source() {
     esac
     SRC_URL="https://nodejs.org/dist/v$SRC_VERSION/node-v$SRC_VERSION-linux-$token.tar.xz"
     SRC_MEMBER="node-v$SRC_VERSION-linux-$token"
-    ;;
-  rg)
-    SRC_VERSION=$PIN_RG_VERSION
-    case $ARCH in
-    amd64) token=x86_64-unknown-linux-musl SRC_SHA256=$PIN_RG_SHA256_AMD64 ;;
-    arm64) token=aarch64-unknown-linux-gnu SRC_SHA256=$PIN_RG_SHA256_ARM64 ;;
-    esac
-    SRC_URL="https://github.com/BurntSushi/ripgrep/releases/download/$SRC_VERSION/ripgrep-$SRC_VERSION-$token.tar.gz"
-    SRC_MEMBER="ripgrep-$SRC_VERSION-$token/rg"
     ;;
   codebase-memory-mcp)
     SRC_VERSION=$PIN_CBM_VERSION

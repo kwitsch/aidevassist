@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: pin-update.sh <rg|node|codebase-memory-mcp> [install.sh]   (default: install/install.sh)
+# Usage: pin-update.sh <node|codebase-memory-mcp> [install.sh]   (default: install/install.sh)
 # Moves the pin of one tool to the newest eligible release: stable, at least 7 days old, higher than the current pin; node only
 # from the LTS releases of its pinned major. Both archives are downloaded (never unpacked) and their sha256 must match the
 # checksum file of the release. Prints `<old version> <new version> <release page URL>` when the file was changed and nothing
@@ -15,10 +15,9 @@ fail() {
   exit 1
 }
 
-# sums: name of the checksum file in the directory of the archive; @file@ is filled in below
+# sums: name of the checksum file in the directory of the archive
 case $tool in
 node) key=NODE repo=nodejs/node prefix=v sums='SHASUMS256.txt' ;;
-rg) key=RG repo=BurntSushi/ripgrep prefix='' sums='@file@.sha256' ;;
 codebase-memory-mcp) key=CBM repo=DeusData/codebase-memory-mcp prefix=v sums='checksums.txt' ;;
 *) fail "unknown tool" ;;
 esac
@@ -76,7 +75,7 @@ set_pin VERSION "$new"
 for arch in amd64 arm64; do
   url=$(archive_url "$arch") || fail "$arch: no archive URL"
   file=${url##*/}
-  sums_url="${url%/*}/${sums//@file@/"$file"}"
+  sums_url="${url%/*}/$sums"
   fetch "$url" "$dir/archive" || fail "$arch: download of $url failed"
   fetch "$sums_url" "$dir/sums" || fail "$arch: download of $sums_url failed"
   actual=$(sha256sum <"$dir/archive")

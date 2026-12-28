@@ -8,7 +8,7 @@ import { release, repoFile, sandbox, setPin } from "./support/pin-scripts.test-u
 const box = sandbox("pin-pr-");
 const script = repoFile(".github/scripts/pin-pr.sh");
 const real = readFileSync(repoFile("install/install.sh"), "utf8");
-const rgAt = (version: string) => setPin(real, "RG_VERSION", version);
+const cbmAt = (version: string) => setPin(real, "CBM_VERSION", version);
 
 afterAll(() => rmSync(box.root, { recursive: true, force: true }));
 
@@ -67,7 +67,7 @@ function project() {
   function run(fixtures: Fixtures) {
     box.prepare(dir, fixtures);
 
-    const r = spawnSync("bash", [script, "rg"], { cwd: work, env, encoding: "utf8" });
+    const r = spawnSync("bash", [script, "codebase-memory-mcp"], { cwd: work, env, encoding: "utf8" });
     const calls = box.calls(dir);
 
     return {
@@ -87,20 +87,20 @@ function project() {
 
   git("remote", "add", "origin", origin);
 
-  commit("base", [["install/install.sh", rgAt("9.0.0")], ["README.md", "demo\n"]]);
+  commit("base", [["install/install.sh", cbmAt("9.0.0")], ["README.md", "demo\n"]]);
 
   git("push", "-q", "origin", "main");
 
   return { run, tip, inOrigin, pushBranch };
 }
 
-const titleOf = (headRefName: string) => `Installer: update the rg pin to ${headRefName.replace("pins/rg-", "")}`;
+const titleOf = (headRefName: string) => `Installer: update the codebase-memory-mcp pin to ${headRefName.replace("pins/codebase-memory-mcp-", "")}`;
 const pull = (headRefName: string, state: string, isCrossRepository = false, title = titleOf(headRefName)) => ({ number: 7, headRefName, isCrossRepository, state, title });
 
-const RELEASES = [release("10.0.0")];
-const BRANCH = "pins/rg-10.0.0";
-const OLDER = "pins/rg-9.5.0";
-const TITLE = "Installer: update the rg pin to 10.0.0";
+const RELEASES = [release("v10.0.0")];
+const BRANCH = "pins/codebase-memory-mcp-10.0.0";
+const OLDER = "pins/codebase-memory-mcp-9.5.0";
+const TITLE = "Installer: update the codebase-memory-mcp pin to 10.0.0";
 const createCall = (branch: string, title: string) => `pr create --base main --head ${branch} --title ${title} --body`;
 const dispatches = (branch: string) => [`workflow run pr.yml --ref ${branch}`, `workflow run pins.yml --ref ${branch}`];
 const SUBJECTS = "--format=%s";
@@ -112,7 +112,7 @@ const freshFiles = freshProject.inOrigin("diff", "--name-only", "main", BRANCH);
 
 const olderProject = project();
 
-olderProject.pushBranch(OLDER, [["first", [["install/install.sh", rgAt("9.5.0")]]], ["note", [["notes.md", "kept\n"]]]]);
+olderProject.pushBranch(OLDER, [["first", [["install/install.sh", cbmAt("9.5.0")]]], ["note", [["notes.md", "kept\n"]]]]);
 
 const older = olderProject.run({ releases: RELEASES, prs: [pull(OLDER, "OPEN")] });
 const olderCommits = olderProject.inOrigin("log", SUBJECTS, `main..${OLDER}`);
@@ -120,7 +120,7 @@ const olderFile = olderProject.inOrigin("show", `${OLDER}:install/install.sh`);
 
 const currentProject = project();
 
-currentProject.pushBranch(BRANCH, [["first", [["install/install.sh", rgAt("10.0.0")]]]]);
+currentProject.pushBranch(BRANCH, [["first", [["install/install.sh", cbmAt("10.0.0")]]]]);
 
 const currentTip = currentProject.tip(BRANCH);
 const current = currentProject.run({ releases: RELEASES, prs: [pull(BRANCH, "OPEN")] });
@@ -129,14 +129,14 @@ const currentTipAfter = currentProject.tip(BRANCH);
 const forkOpen = project().run({ releases: RELEASES, prs: [pull(BRANCH, "OPEN", true)] });
 const forkClosed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSED", true)] });
 const closed = project().run({ releases: RELEASES, prs: [pull(BRANCH, "CLOSED")] });
-const afterClosed = project().run({ releases: [release("10.1.0"), ...RELEASES], prs: [pull(BRANCH, "CLOSED")] });
+const afterClosed = project().run({ releases: [release("v10.1.0"), ...RELEASES], prs: [pull(BRANCH, "CLOSED")] });
 
 const closedAfterUpdate = project().run({ releases: RELEASES, prs: [pull(OLDER, "CLOSED", false, TITLE)] });
 const merged = project().run({ releases: RELEASES, prs: [pull(OLDER, "MERGED", false, TITLE)] });
 
 const interruptedProject = project();
 
-interruptedProject.pushBranch(OLDER, [["first", [["install/install.sh", rgAt("9.5.0")]]]]);
+interruptedProject.pushBranch(OLDER, [["first", [["install/install.sh", cbmAt("9.5.0")]]]]);
 
 const interruptedTip = interruptedProject.tip(OLDER);
 const interrupted = interruptedProject.run({ releases: RELEASES, prs: [pull(OLDER, "OPEN")], fail: ["api --method PATCH"] });
@@ -152,7 +152,7 @@ const retriedTip = refusedProject.tip(BRANCH);
 
 const staleProject = project();
 
-staleProject.pushBranch(BRANCH, [["first", [["install/install.sh", rgAt("10.0.0")]]]]);
+staleProject.pushBranch(BRANCH, [["first", [["install/install.sh", cbmAt("10.0.0")]]]]);
 
 const staleTip = staleProject.tip(BRANCH);
 const stale = staleProject.run({ releases: RELEASES });
@@ -181,9 +181,9 @@ test("the commit belongs to github-actions[bot], whatever identity the environme
 });
 
 test("the pull request body names version, release page, hash check, review steps and the way to start missing checks", () => {
-  assert.ok(fresh.body.includes("https://github.com/BurntSushi/ripgrep/releases/tag/10.0.0"), fresh.body);
+  assert.ok(fresh.body.includes("https://github.com/DeusData/codebase-memory-mcp/releases/tag/v10.0.0"), fresh.body);
 
-  assert.match(fresh.body, /`rg`.*10\.0\.0/);
+  assert.match(fresh.body, /`codebase-memory-mcp`.*10\.0\.0/);
 
   assert.match(fresh.body, /match the upstream checksum file/);
 
@@ -201,7 +201,7 @@ test("an open pull request with an older version -> commit on top of its head, t
 
   assert.equal(olderCommits, `${TITLE}\nnote\nfirst`);
 
-  assert.match(olderFile, /^readonly PIN_RG_VERSION="10\.0\.0"$/m);
+  assert.match(olderFile, /^readonly PIN_CBM_VERSION="10\.0\.0"$/m);
 
   assert.deepEqual(older.branches, ["main", OLDER]);
 
@@ -213,7 +213,7 @@ test("an open pull request with an older version -> commit on top of its head, t
 test("an open pull request that is current -> no push, edit or dispatch", () => {
   assert.equal(current.status, 0, current.output);
 
-  assert.match(current.output, /^rg: up to date$/m);
+  assert.match(current.output, /^codebase-memory-mcp: up to date$/m);
 
   assert.equal(currentTipAfter, currentTip);
 
@@ -229,7 +229,7 @@ test.each([["open", forkOpen], ["closed", forkClosed]] as const)("an %s fork pul
 test("a closed pull request of the same version -> notice, nothing pushed or opened", () => {
   assert.equal(closed.status, 0, closed.output);
 
-  assert.match(closed.output, /^::notice::rg 10\.0\.0: pull request was closed without a merge, not opened again$/m);
+  assert.match(closed.output, /^::notice::codebase-memory-mcp 10\.0\.0: pull request was closed without a merge, not opened again$/m);
 
   assert.deepEqual(closed.branches, ["main"]);
 
@@ -239,7 +239,7 @@ test("a closed pull request of the same version -> notice, nothing pushed or ope
 test("a closed pull request that was updated to the version from an older branch -> notice, nothing pushed or opened", () => {
   assert.equal(closedAfterUpdate.status, 0, closedAfterUpdate.output);
 
-  assert.match(closedAfterUpdate.output, /^::notice::rg 10\.0\.0: pull request was closed without a merge, not opened again$/m);
+  assert.match(closedAfterUpdate.output, /^::notice::codebase-memory-mcp 10\.0\.0: pull request was closed without a merge, not opened again$/m);
 
   assert.deepEqual(closedAfterUpdate.branches, ["main"]);
 
@@ -255,7 +255,7 @@ test("a merged pull request does not reject its version", () => {
 test("a refused edit -> exit 1, nothing pushed; the next run pushes, edits and dispatches", () => {
   assert.equal(interrupted.status, 1, interrupted.output);
 
-  assert.match(interrupted.output, /^::error::rg: cannot edit pull request 7$/m);
+  assert.match(interrupted.output, /^::error::codebase-memory-mcp: cannot edit pull request 7$/m);
 
   assert.equal(interruptedTipAfter, interruptedTip);
 
@@ -269,13 +269,13 @@ test("a refused edit -> exit 1, nothing pushed; the next run pushes, edits and d
 test("a newer version than the closed one -> a new pull request", () => {
   assert.equal(afterClosed.status, 0, afterClosed.output);
 
-  assert.deepEqual(afterClosed.writes, [createCall("pins/rg-10.1.0", "Installer: update the rg pin to 10.1.0"), ...dispatches("pins/rg-10.1.0")]);
+  assert.deepEqual(afterClosed.writes, [createCall("pins/codebase-memory-mcp-10.1.0", "Installer: update the codebase-memory-mcp pin to 10.1.0"), ...dispatches("pins/codebase-memory-mcp-10.1.0")]);
 });
 
 test("a refused creation -> exit 1 with the compare link, no dispatch; the next run opens it without a second push", () => {
   assert.equal(refused.status, 1, refused.output);
 
-  assert.ok(refused.output.includes("::error::rg: cannot open the pull request; open it by hand: https://github.com/octo/demo/compare/main...pins/rg-10.0.0?expand=1 (or allow GitHub Actions to create pull requests in the repository settings)"), refused.output);
+  assert.ok(refused.output.includes("::error::codebase-memory-mcp: cannot open the pull request; open it by hand: https://github.com/octo/demo/compare/main...pins/codebase-memory-mcp-10.0.0?expand=1 (or allow GitHub Actions to create pull requests in the repository settings)"), refused.output);
 
   assert.deepEqual(refused.writes, [createCall(BRANCH, TITLE)]);
 
@@ -291,7 +291,7 @@ test("a refused creation -> exit 1 with the compare link, no dispatch; the next 
 test("a leftover branch with other hashes -> exit 1, nothing pushed or opened", () => {
   assert.equal(stale.status, 1, stale.output);
 
-  assert.match(stale.output, /^::error::rg: the branch pins\/rg-10\.0\.0 of an earlier run holds other hashes than the release has now; look into it, then delete the branch$/m);
+  assert.match(stale.output, /^::error::codebase-memory-mcp: the branch pins\/codebase-memory-mcp-10\.0\.0 of an earlier run holds other hashes than the release has now; look into it, then delete the branch$/m);
 
   assert.deepEqual(stale.writes, []);
 
@@ -303,17 +303,17 @@ test("a failed dispatch -> exit 1, the other workflow is still tried, every fail
 
   assert.deepEqual(firstDispatchFails.writes, [createCall(BRANCH, TITLE), ...dispatches(BRANCH)]);
 
-  assert.match(firstDispatchFails.output, /^::error::rg: cannot start pr\.yml on /m);
+  assert.match(firstDispatchFails.output, /^::error::codebase-memory-mcp: cannot start pr\.yml on /m);
 
   assert.equal(bothDispatchesFail.status, 1, bothDispatchesFail.output);
 
-  assert.match(bothDispatchesFail.output, /^::error::rg: cannot start pr\.yml pins\.yml on /m);
+  assert.match(bothDispatchesFail.output, /^::error::codebase-memory-mcp: cannot start pr\.yml pins\.yml on /m);
 });
 
 test("a failed update -> exit 1, nothing pushed or opened", () => {
   assert.equal(updateFails.status, 1, updateFails.output);
 
-  assert.match(updateFails.output, /^::error::rg: cannot load the releases of BurntSushi\/ripgrep$/m);
+  assert.match(updateFails.output, /^::error::codebase-memory-mcp: cannot load the releases of DeusData\/codebase-memory-mcp$/m);
 
   assert.deepEqual(updateFails.branches, ["main"]);
 
@@ -340,7 +340,7 @@ test("pin-update.yml has one matrix job per installable tool of install.sh", () 
   const installable = [...real.matchAll(/^ {2}"([^|"]+)\|[^|"]+\|yes"$/gm)].map((match) => match[1]);
   const matrix = /^ {8}tool: \[([^\]]+)\]$/m.exec(workflow("pin-update.yml"))?.[1]?.split(", ") ?? [];
 
-  assert.equal(installable.length, 3);
+  assert.equal(installable.length, 2);
 
   assert.equal(matrix.length, installable.length);
 

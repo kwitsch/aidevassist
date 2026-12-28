@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: pin-pr.sh <rg|node|codebase-memory-mcp>   (in the root of a checkout of main whose origin accepts pushes)
+# Usage: pin-pr.sh <node|codebase-memory-mcp>   (in the root of a checkout of main whose origin accepts pushes)
 # Runs pin-update.sh for one tool in a temporary worktree and presents the result as a pull request: a new one from the branch
 # pins/<tool>-<version>, or a further commit on the open one of the tool. Then starts pr.yml and pins.yml on the branch, because
 # GitHub starts no pull request checks for events of GITHUB_TOKEN. A person reviews and merges; a pull request closed without a
