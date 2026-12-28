@@ -1,46 +1,95 @@
 # Spec: shell index
 
-As of: 2026-12-27 · Status: planned · Kind: internal (`services/aidevassist/internal/backend/shell`) · Step 3 of [external-programs.md](../external-programs.md)
+As of: 2026-12-28 · Status: implemented · Kind: internal (`services/aidevassist/internal/backend/shell`) · Step 3 of [external-programs.md](../external-programs.md)
 
-Answers the language lenses for `.sh` and `.bash` files from the parser `mvdan.cc/sh/v3` (BSD-3-Clause, looked at: v3.15.0) instead of `bash-language-server`. It adds callers and callees, which that server does not have; step 4 needs them.
+Answers the language lenses for `.sh` and `.bash` files from the parser `mvdan.cc/sh/v3` (BSD-3-Clause, v3.15.0) instead of `bash-language-server`. It adds callers and callees, which that server does not have; step 4 needs them.
 
 ## Interface
 
-The package implements `lens.Server`, so the lenses do not change. `lens.Provider` hands it out for shell files; the pool of language servers does not know it, and it takes no place in `explore.limits.lsp_instances`.
+The package implements `lens.Server`. `lens.Servers` hands it out for shell files; the pool of language servers does not know it, and it takes no place in `explore.limits.lsp_instances`. `warm` is always true. Evidence and `backends` carry `lsp`, as for every language.
 
-| Method            | Answer                                                                                                                          |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `DocumentSymbols` | functions with their range, and variables that are assigned at the top level or declared with `readonly`, `declare` or `export` |
-| `Definition`      | the function or variable of that name, see "Which definition"                                                                   |
-| `References`      | every place that calls the function or expands the variable, and its definitions                                                |
-| `Incoming`        | the functions that call it; a call outside of any function belongs to the script, named by its file                             |
-| `Outgoing`        | the functions it calls that are defined in the repository                                                                       |
-| `Implementation`  | unsupported, as today                                                                                                           |
+| Method            | Answer                                                                                                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DocumentSymbols` | functions and global declarations, each with its lines; a function in another one is a member                                                                                                                          |
+| `Definition`      | the definitions of the name, see "Which definition"; each with the line of the name, and as last line that of the function or of the declaration                                                                       |
+| `References`      | every place that calls the function, or that expands, assigns or declares the variable again, **without the definitions** (4). A name without a definition, such as `jq` or `$HOME`, gives all its uses that have none |
+| `Incoming`        | the functions that call it; a call outside of any function belongs to the script, which has the base name of its file and line 0. Each caller once per path, line and name                                             |
+| `Outgoing`        | the functions it calls that are defined in the repository, each once per path, line and name                                                                                                                           |
+| `Implementation`  | unsupported; the lens says so                                                                                                                                                                                          |
 
-## Rules
+## What counts
 
-- **What counts as a call:** the first word of a command, when it is a plain literal. The arguments of `trap`, `command` and `builtin` count too when they are a plain name. Names built at run time and the text of `eval` are not resolved.
-- **Which definition:** one in the same file, then one in a file that this file reads with `source` or `.` and a literal path, then every other file of the root. The last case can return several places.
-- **Dialect:** `.bash` and `bash` in the first line are read as Bash, `sh`, `dash` and `ash` as POSIX, everything else as Bash.
-- **A file that does not parse** is left out of the index. A lens that names it falls back to the text search with the gap `shell syntax error in <file>`, without the text of the line.
-- **Files:** the list of the working tree, without C3, up to 2 MiB each.
-- **Freshness:** a file is parsed again when its size or modification time changed. There is no process, no idle limit and no cold start; `warm` is always true.
+- **A name** is one literal without a backslash, or one quoted string that holds only such a literal, up to 256 bytes (6). A name in front of a `\r\n` counts without the `\r`. Names built at run time, the text of `eval`, and names that are arguments of other commands (`read x`, `unset x`, `export -f f`) are not resolved.
+- **A call** is the first word of a command. Of `trap` only the action counts (5). `command` and `builtin` run a command and skip functions, so a name behind them is no call; `command trap f EXIT` is read as `trap`. `command -v` and `command -V` only look a name up, so nothing behind them is read.
+- **The body of a function** is its first statement only. Commands behind `&&`, `||`, `|` and `|&` run where the function is defined, not in it.
+- **A use of a variable** is an expansion, a bare name where the shell calculates, an assignment, or a further `export X`. A bare word in an array index is none, because it can be a key. `${!pre*}` and `${!pre@}` list names and are no use of `pre`.
+- **A local variable** comes from `local`, `declare` or `typeset` without `-g` in a function (7). It counts in the whole function and in the functions inside of it. `export x` and `readonly x` there name the local one.
+- **A global declaration** is the first assignment outside of functions by a command that only assigns, or the name in `readonly`, `export`, `declare`, `typeset` or `local -g`, wherever that makes it global.
+- **Here-documents** count like the text around them, also when their body stands behind later commands.
 
-## Configuration
+## Which definition
 
-`explore.lsp.shell.package` is removed. `lsp warm` and the check `lsp.shell` of `doctor` lose the shell server.
+1. All definitions in the same file (10).
+2. Otherwise those in the nearest file that this file reads with `source` or `.` and a literal path, the first argument behind an optional `--`, over several files, up to 64. The path is looked up relative to the file, then to the root. It never opens a file.
+3. Otherwise those in every other file of the root, so several places are possible.
 
-## Tests
+A variable that no file declares has its first assignment in the same file as its definition. References, callers and callees are exactly the inverse of this rule.
 
-- The cases of the live tests with `bash-language-server` first: outline, definition across files, references.
-- Callers and callees: nested functions, a call in a pipe, in `$( )`, in a `case` branch, in a trap; a function with the name of a command; a recursive one; the same name in two files.
-- Every shell file of this repository parses, `install.sh` with all of its 83 functions.
-- Broken input, an empty file and a file of 2 MiB.
+## Files
 
-## Live test
+- What `git ls-files` lists for the root, tracked or not, without ignored files. Hidden files are in the index, and so are those that `.ignore` hides: a relation with callers missing is wrong. Submodules and nested repositories are not.
+- C3 files are never opened, also not through a link or because of a `source` (3). Links are not followed; files above 2 MiB are left out.
+- **A file that does not parse** is left out. It is read as Bash and, when that fails, as POSIX; extension and first line decide nothing (8, 9). A lens that names it is answered by the text search with the gap `language server unavailable: shell syntax error in <file>; showing text matches` (2), an outline by the declaration lines, callers and callees by the code graph. No text of the source and no text of the parser goes into a gap or the log.
+- A file that a lens names is read although the list does not hold it.
 
-A foreground daemon with an empty npx cache and no network, and a real stdio MCP session on this repository: the outline of `install/install.sh`, the definition and the callers of `config_check`. The answers are compared with those of the installed release.
+## Cache and bounds
 
-## Open question
+The facts of a file (names and places, no source text) stay in the daemon, over all sessions and roots, at most 128 MiB, and go when no lens used them for ten minutes (12). They are current as long as device, inode, size, modification time and change time of the file are the same (11). Facts whose change time lies within two seconds of the read are read again.
 
-`.bats` files are not covered today and stay out. The parser knows the dialect; adding them is a line in the table of languages once somebody asks.
+| What                                       | Bound                                        | Above it                            |
+| ------------------------------------------ | -------------------------------------------- | ----------------------------------- |
+| shell files of a root                      | 20,000                                       | no answer from the index            |
+| their bytes, and the facts one lens uses   | 64 MiB each                                  | no answer from the index            |
+| symbols of an outline, places of an answer | 20,000 and 50,000                            | no answer from the index            |
+| files read at once by one lens             | 4                                            | the others wait                     |
+| files parsed at once in the daemon         | 2 to 4, one above 256 KiB; a lens takes half | the others wait with their own time |
+
+"No answer from the index" leads to the fallback above; outlines work whatever the size of the root. An answer is never a part of one. Every loop looks at the time of the lens after at most 1,024 steps. The tests of growth count these looks; comparisons of time run only with `AIDEVASSIST_TIMING`.
+
+## Corrections
+
+What the implementation found to be different from the first version of this page:
+
+1. The lenses do change: callers and callees are no longer refused for shell files.
+2. An error of the index leads to the fallback; the error of another server stays an error.
+3. The provider gets the C3 patterns of the call.
+4. References leave the definitions out, as for every other language.
+5. Not every argument of `trap`, `command` and `builtin` is a call.
+6. Quoted names count.
+7. `declare` in a function makes a local variable.
+8. In POSIX mode the parser reads `((`, `let`, `time` and `coproc` as something else without an error, so Bash comes first.
+9. The first line is not looked at.
+10. A function can be defined twice in a file; both count.
+11. The inode and the change time belong to the state of a file.
+12. There is an idle limit for the facts. Nobody sees it.
+13. The parser gives no lines behind line 262,143 and no columns behind 16,383; the index counts them itself.
+14. In a line of a shell file, `symbol = "VERSION"` finds `$VERSION`.
+15. The callers of the previous release came from the code graph; the comparison is with that answer.
+
+## Measurements
+
+The measurements of the plan are in [external-programs.md](../external-programs.md#measurements).
+
+## Known limits
+
+- A name that many scripts define and that do not read each other has several definitions.
+- A `source` with a path built at run time, or of a file without `.sh` or `.bash`, is not followed.
+- A function with the name of a command can get callers in other files that mean the command.
+- A file that does not parse, or is too large, is missing in the answers without a hint, unless the lens names it. The parser refuses some files that bash accepts.
+- In a file with `\r\n` line ends, an escaped line break directly followed by an empty line, and a quoted `source` path with a line break in it, are read differently than with `\n`. A lone `\r` is a blank for the parser, not for bash.
+- The parser itself loses calls behind two here-documents on one line with two more nested in the body of the first. A `( )` with a line break inside, opened on the line of a here-document whose body has not come yet, can turn lines of the body into commands.
+- A hostile file of 2 MiB can hold a place for a parse for some seconds.
+- A file system that hangs blocks the workers of its lens, but takes no place for a parse.
+- A network file system that answers `fstat` from its cache, or whose clock is off by more than two seconds, can hide a change for a while.
+- A function that has the name of its file and stands on line 1 is taken for the script in a list of callers.
+- `.bats` files and scripts without an extension are not covered. The parser knows the dialect of bats; adding it is a line in the table of languages once somebody asks.
