@@ -6,11 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf16"
+	"unsafe"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -415,5 +420,234 @@ func TestSettlingEndsWithTheContext(t *testing.T) {
 		} else if !errors.Is(err, context.Canceled) {
 			t.Fatalf("after %d looks: %v", looks, err)
 		}
+	}
+}
+
+// factsOf reads a script that must parse.
+func factsOf(t *testing.T, src string) *facts {
+	t.Helper()
+
+	f, err := extract(context.Background(), []byte(src))
+	if err != nil || f.broken {
+		t.Fatalf("%.200q: %+v, %v; want it read", src, f, err)
+	}
+
+	return f
+}
+
+// outline returns the symbols as "name first-last line:column depth".
+func outline(f *facts) []string {
+	out := []string{}
+	for _, s := range f.symbols {
+		out = append(out, fmt.Sprintf("%s %d-%d %d:%d %d", f.names[s.name], s.first, s.last, s.line, s.char, s.depth))
+	}
+
+	return out
+}
+
+func wantOutline(t *testing.T, src string, want ...string) {
+	t.Helper()
+
+	if got := outline(factsOf(t, src)); !slices.Equal(got, want) {
+		t.Errorf("%.200q:\n got %q\nwant %q", src, got, want)
+	}
+}
+
+func TestLastLines(t *testing.T) {
+	for src, want := range map[string][]string{
+		"f() {\n  a\n}\nb\n":                      {"f 0-2 0:0 0"},
+		"f() (\n  a\n)\nb\n":                      {"f 0-2 0:0 0"},
+		"f() if a; then\n  b\nelse\n  c\nfi\nd\n": {"f 0-4 0:0 0"},
+		"f() while a; do\n  b\ndone\nc\n":         {"f 0-2 0:0 0"},
+		"f() for i in x; do\n  b\ndone\nc\n":      {"f 0-2 0:0 0"},
+		"f() for ((;;)) {\n  b\n}\nc\n":           {"f 0-2 0:0 0"},
+		"f() case x in\n  y) a ;;\nesac\nb\n":     {"f 0-2 0:0 0"},
+		"f() ((\n  1\n))\na\n":                    {"f 0-2 0:0 0"},
+		"f() { a; } >x \\\n  2>y\nb\n":            {"f 0-1 0:0 0"},
+		"f() {\n  a \"\n\" 'b\n'\n}\n":            {"f 0-4 0:0 0"},
+		"function f\n{\n  a\n}\n":                 {"f 0-3 0:9 0"},
+		"f() { g() { a; }; h() { b; }; }; i() { :; }": {
+			"f 0-0 0:0 0", "g 0-0 0:6 1", "h 0-0 0:18 1", "i 0-0 0:33 0"},
+		"X='a\nb'\nY=1\n":                            {"X 0-1 0:0 0", "Y 2-2 2:0 0"},
+		"X=$(\n  a\n)\nb\n":                          {"X 0-2 0:0 0"},
+		"X=$[\n1\n]\nb\n":                            {"X 0-2 0:0 0"},
+		"X=`\na\n`\nY=\nb\n":                         {"X 0-2 0:0 0", "Y 3-3 3:0 0"},
+		"readonly \\\n  X=1\n":                       {"X 1-1 1:2 0"},
+		"export A=1 B=(\n1\n)\nb\n":                  {"A 0-0 0:7 0", "B 0-2 0:11 0"},
+		"f() {\n  readonly X\n  g() { local y; }\n}": {"f 0-3 0:0 0", "X 1-1 1:11 1", "g 2-2 2:2 1"},
+		posixOnly + "export X='\n'\nb\n":             {"X 1-2 1:7 0"},
+	} {
+		wantOutline(t, src, want...)
+	}
+}
+
+func TestPositions(t *testing.T) {
+	wantOutline(t, ": é😀; X=1", "X 0-0 0:7 0")
+	wantOutline(t, ": a\r\nX=1\r\n", "X 1-1 1:0 0")
+	wantOutline(t, strings.Repeat("\n", 262_144)+"X=1", "X 262144-262144 262144:0 0")
+	wantOutline(t, strings.Repeat(" ", 16_384)+"X=1", "X 0-0 0:16384 0")
+
+	const line = "a é😀 \t$x \"$y\" ü"
+
+	for _, m := range factsOf(t, line).marks {
+		if want := lsp.UTF16Col(line, int(m.at)); int(m.char) != want {
+			t.Errorf("the name at byte %d has column %d, want %d", m.at, m.char, want)
+		}
+	}
+}
+
+func installer(t *testing.T) string {
+	t.Helper()
+
+	text, err := os.ReadFile("../../../../../install/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(text)
+}
+
+func TestEveryNameOfTheInstallerStandsAtItsPlace(t *testing.T) {
+	text := installer(t)
+	f, lines := factsOf(t, text), strings.Split(text, "\n")
+
+	at := func(line, char int32, name string) {
+		units := utf16.Encode([]rune(lines[line]))
+		if end := int(char) + width(name); end > len(units) || string(utf16.Decode(units[char:end])) != name {
+			t.Errorf("%s does not stand at %d:%d", name, line, char)
+		}
+	}
+
+	for _, m := range f.marks {
+		at(m.line, m.char, f.names[m.name])
+	}
+
+	functions := 0
+
+	for _, s := range f.symbols {
+		at(s.line, s.char, f.names[s.name])
+
+		if s.fn != none {
+			functions++
+		}
+	}
+
+	if functions != 82 {
+		t.Errorf("%d functions, want 82", functions)
+	}
+}
+
+func TestTheListsOfAFile(t *testing.T) {
+	f := factsOf(t, "f() { a; b; a; }\nf() { a $x; }\nx=1; a; x=2")
+
+	texts := func(list []int32) []string {
+		out := []string{}
+		for _, i := range list {
+			out = append(out, fmt.Sprintf("%s %d", kindNames[f.marks[i].kind], f.marks[i].line))
+		}
+
+		return out
+	}
+
+	uses := func(name string) []string {
+		id, ok := f.id(name)
+		if !ok {
+			return nil
+		}
+
+		return texts(f.usesOf(id))
+	}
+
+	if !slices.IsSorted(f.names) || !slices.Equal(uses("a"), []string{"call 0", "call 0", "call 1", "call 2"}) ||
+		!slices.Equal(uses("x"), []string{"expansion 1", "assignment 2"}) || len(uses("f")) != 0 || uses("none") != nil {
+		t.Errorf("names %q, uses of a %q, of x %q", f.names, uses("a"), uses("x"))
+	}
+
+	if got := [][]string{texts(f.callsOf(0)), texts(f.callsOf(1))}; !slices.Equal(got[0], []string{"call 0", "call 0", "call 0"}) || !slices.Equal(got[1], []string{"call 1"}) {
+		t.Errorf("calls = %q", got)
+	}
+
+	id, _ := f.id("f")
+	x, _ := f.id("x")
+
+	if !slices.Equal(f.defsOf(id), []int32{0, 1}) || f.global[id] != none || f.global[x] != 2 || f.symbols[2].fn != none || f.symbols[f.funcs[1]].first != 1 {
+		t.Errorf("functions f %d, variables %d, symbols %+v", f.defsOf(id), f.global, f.symbols)
+	}
+}
+
+func TestABrokenFileHasNoFacts(t *testing.T) {
+	f, err := extract(context.Background(), []byte("a\nif"))
+	if err != nil || !f.broken || f.cost != fileCost || len(f.marks) != 0 {
+		t.Errorf("%+v, %v; want a broken file", f, err)
+	}
+}
+
+func TestExtractingEndsWithTheContext(t *testing.T) {
+	text := []byte(strings.Repeat("f() { local x; : $x; }\nX=1\n", 400))
+
+	for looks := 0; ; looks++ {
+		f, err := extract(countdownFrom(looks), text)
+		if err == nil {
+			if len(f.symbols) != 401 || looks < 40 {
+				t.Errorf("%d symbols after %d looks", len(f.symbols), looks)
+			}
+
+			break
+		}
+
+		if f != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("after %d looks: %v, %v; want the error of the context", looks, f, err)
+		}
+	}
+}
+
+// The bounds of the memory rest on the estimate.
+func TestTheEstimateIsNotFarBelowTheHeap(t *testing.T) {
+	if size := unsafe.Sizeof(mark{}); size+8 != markCost {
+		t.Errorf("a mark has %d bytes; with its places in two lists that is not markCost", size)
+	}
+
+	names, functions := strings.Builder{}, strings.Builder{}
+	for i := range 20_000 {
+		fmt.Fprintf(&names, "a%d\n", i)
+		fmt.Fprintf(&functions, "f%d() { :; }\n", i)
+	}
+
+	for name, c := range map[string]struct {
+		text   string
+		copies int
+	}{
+		"calls":     {strings.Repeat("a $x;", 50_000), 1},
+		"names":     {names.String(), 1},
+		"functions": {functions.String(), 1},
+		"a script":  {installer(t), 10},
+		"small":     {"X=1\nf() { a; }\n. b.sh\n", 2000},
+	} {
+		text, all, cost := []byte(c.text), make([]*facts, c.copies), 0
+
+		var before, after runtime.MemStats
+
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+
+		for i := range all {
+			f, err := extract(context.Background(), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			all[i] = f
+			cost += f.cost
+		}
+
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+
+		if heap := int(after.HeapAlloc) - int(before.HeapAlloc); 2*cost < heap {
+			t.Errorf("%s: %d bytes on the heap, estimated %d", name, heap, cost)
+		}
+
+		runtime.KeepAlive(all)
+		runtime.KeepAlive(text)
 	}
 }

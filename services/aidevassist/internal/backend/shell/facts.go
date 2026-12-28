@@ -8,6 +8,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -22,6 +24,7 @@ const (
 // The estimate of the memory that a fact takes, with its part of the lists that a handle makes. A test
 // compares it with the heap.
 const (
+	fileCost   = 1024 // of every file, its places in the cache and in a handle included
 	markCost   = 40
 	nameCost   = 40 // and the bytes of the name
 	symbolCost = 64
@@ -81,7 +84,18 @@ type mark struct {
 	at   int32 // the offset of its first byte
 	fn   int32 // the innermost function around it
 	in   int32 // the function that declares the variable locally; of funcDef the function itself
+	line int32
+	char int32 // in UTF-16 units
+	ref  int32 // of a global declaration its span, and in the finished facts of a definition its symbol
 	kind kind
+}
+
+// span is the extent of a function or a global declaration: offsets first, lines after place. The one
+// around it stands in front of it.
+type span struct {
+	parent int32
+	first  int32
+	end    int32 // the offset behind the last character, then the last line
 }
 
 // function is a function of the file. In the order of the file the one around it stands in front of it;
@@ -90,12 +104,14 @@ type function struct {
 	parent int32 // in the order of the file
 	last   int32 // the last number inside of it
 	depth  int32 // the functions around it
+	span   int32 // in spans
 }
 
 // frame is a node around the current one.
 type frame struct {
 	node   syntax.Node
 	fn     int32     // the function around what lies below
+	span   int32     // the function or global declaration around it
 	bare   bool      // the node stands where a bare name is a variable
 	target bool      // an operator assigns to the node
 	args   bool      // the first word of the command is behind us
@@ -154,6 +170,7 @@ type walker struct {
 	names  []string
 	marks  []mark
 	funcs  []function
+	spans  []span
 	global []int32  // for every name the mark of its global declaration, none without one
 	first  []int32  // for every name the mark of the first assignment to a variable that is not local
 	paths  []string // behind source, each once
@@ -197,7 +214,7 @@ func parse(ctx context.Context, text []byte) (*walker, error) {
 // walk reads a file in one dialect, one statement at the top level after the other, so that only one tree
 // is in memory.
 func walk(ctx context.Context, text []byte, lang syntax.LangVariant) (*walker, error) {
-	w := &walker{steps: steps{ctx: ctx}, text: text, ids: map[string]int32{}, known: map[string]bool{}, stack: []frame{{fn: none}}}
+	w := &walker{steps: steps{ctx: ctx}, text: text, ids: map[string]int32{}, known: map[string]bool{}, stack: []frame{{fn: none, span: none}}}
 
 	for stmt, err := range syntax.NewParser(syntax.Variant(lang)).StmtsSeq(reading(ctx, text)) {
 		if err != nil {
@@ -231,7 +248,7 @@ func (w *walker) visit(node syntax.Node) bool {
 	}
 
 	parent := &w.stack[len(w.stack)-1]
-	child := frame{node: node, fn: parent.fn}
+	child := frame{node: node, fn: parent.fn, span: parent.span}
 	child.bare, child.target = operand(parent, node)
 
 	switch n := node.(type) {
@@ -247,7 +264,7 @@ func (w *walker) visit(node syntax.Node) bool {
 	case *syntax.DeclClause:
 		w.declaration(n, &child)
 	case *syntax.Assign:
-		w.assign(n, parent)
+		w.assign(n, parent, &child)
 	case *syntax.WordIter:
 		if n.Name != nil {
 			w.variable(assignment, n.Name, child.fn)
@@ -258,9 +275,101 @@ func (w *walker) visit(node syntax.Node) bool {
 		w.parameter(n, parent, child.fn)
 	}
 
+	end, length := closing(node)
+	w.reach(child.span, end, length)
+
 	w.stack = append(w.stack, child)
 
 	return true
+}
+
+// closing returns the place and the length of the word, bracket or quote that closes a node; the place is
+// not valid for a node that ends with a child. End is never called: for a chain it is linear in its length.
+func closing(node syntax.Node) (syntax.Pos, int32) {
+	switch n := node.(type) {
+	case *syntax.Lit:
+		return n.ValueEnd, 0
+	case *syntax.SglQuoted:
+		return n.Right, 1
+	case *syntax.DblQuoted:
+		return n.Right, 1
+	case *syntax.CmdSubst:
+		return n.Right, 1
+	case *syntax.ProcSubst:
+		return n.Rparen, 1
+	case *syntax.ParamExp:
+		return n.Rbrace, 1
+	case *syntax.ArithmExp:
+		if n.Bracket {
+			return n.Right, 1
+		}
+
+		return n.Right, 2
+	case *syntax.ArithmCmd:
+		return n.Right, 2
+	case *syntax.ParenArithm:
+		return n.Rparen, 1
+	case *syntax.UnaryArithm:
+		return n.OpPos, 1
+	case *syntax.ArrayExpr:
+		return n.Rparen, 1
+	case *syntax.ExtGlob:
+		return n.Pattern.ValueEnd, 1
+	case *syntax.Subshell:
+		return n.Rparen, 1
+	case *syntax.Block:
+		return n.Rbrace, 1
+	case *syntax.IfClause:
+		return n.FiPos, 2
+	case *syntax.WhileClause:
+		return n.DonePos, loopEnd(n.Braces)
+	case *syntax.ForClause:
+		return n.DonePos, loopEnd(n.Braces)
+	case *syntax.CStyleLoop:
+		return n.Rparen, 2
+	case *syntax.CaseClause:
+		return n.Esac, 4
+	case *syntax.TestClause:
+		return n.Right, 2
+	case *syntax.ParenTest:
+		return n.Rparen, 1
+	case *syntax.TimeClause:
+		return n.Time, 4
+	}
+
+	return syntax.Pos{}, 0
+}
+
+// loopEnd is the length of done, or of the brace of a loop with braces.
+func loopEnd(braces bool) int32 {
+	if braces {
+		return 1
+	}
+
+	return 4
+}
+
+// reach moves the end of the innermost span to the end of a closing word.
+func (w *walker) reach(span int32, end syntax.Pos, length int32) {
+	if span != none && end.IsValid() {
+		w.spans[span].end = max(w.spans[span].end, offset(end)+length)
+	}
+}
+
+// open starts a span at the offset first; what lies below child belongs to it.
+func (w *walker) open(child *frame, first int32) int32 {
+	w.pay(symbolCost)
+	w.spans = append(w.spans, span{parent: child.span, first: first, end: first + 1})
+	child.span = i32(len(w.spans) - 1)
+
+	return child.span
+}
+
+// candidate opens the span of a mark that can become a global declaration.
+func (w *walker) candidate(m *mark, child *frame) {
+	if m != nil && m.kind >= maybeAssigned {
+		m.ref = w.open(child, m.at)
+	}
 }
 
 // operand says how a node stands in the arithmetic of the node above it.
@@ -389,10 +498,12 @@ func (w *walker) add(k kind, name literal, fn int32) *mark {
 }
 
 // variable adds the name of a literal when it is the name of a variable.
-func (w *walker) variable(k kind, l *syntax.Lit, fn int32) {
+func (w *walker) variable(k kind, l *syntax.Lit, fn int32) *mark {
 	if name, ok := lit(l); ok && isVariable(name.value) {
-		w.add(k, name, fn)
+		return w.add(k, name, fn)
 	}
+
+	return nil
 }
 
 func (w *walker) call(name literal, fn int32) {
@@ -417,10 +528,8 @@ func (w *walker) function(n *syntax.FuncDecl, child *frame) {
 		return
 	}
 
-	w.pay(symbolCost)
-
 	m.in = i32(len(w.funcs))
-	w.funcs = append(w.funcs, function{parent: child.fn})
+	w.funcs = append(w.funcs, function{parent: child.fn, span: w.open(child, offset(n.Position))})
 	child.fn = m.in
 }
 
@@ -551,7 +660,7 @@ func (w *walker) source(word *syntax.Word) {
 }
 
 // assign reads NAME=, NAME+= and NAME[i]= of a command, and the arguments of a declaring clause.
-func (w *walker) assign(n *syntax.Assign, parent *frame) {
+func (w *walker) assign(n *syntax.Assign, parent, child *frame) {
 	switch p := parent.node.(type) {
 	case *syntax.CallExpr:
 		k := assignment
@@ -560,31 +669,31 @@ func (w *walker) assign(n *syntax.Assign, parent *frame) {
 		}
 
 		if n.Name != nil {
-			w.variable(k, n.Name, parent.fn)
+			w.candidate(w.variable(k, n.Name, parent.fn), child)
 		}
 	case *syntax.DeclClause:
 		switch {
 		case n.Name == nil:
-			w.declare(n.Value, parent)
+			w.declare(n.Value, parent, child)
 		case !parent.args:
 			w.variable(assignment, n.Name, parent.fn)
 		default:
 			if k, ok := parent.decl.kind(parent.fn); ok {
-				w.variable(k, n.Name, parent.fn)
+				w.candidate(w.variable(k, n.Name, parent.fn), child)
 			}
 		}
 	}
 }
 
 // declare reads an argument of a declaring command that is a word.
-func (w *walker) declare(word *syntax.Word, parent *frame) {
+func (w *walker) declare(word *syntax.Word, parent, child *frame) {
 	k, ok := parent.decl.kind(parent.fn)
 	if !ok {
 		return
 	}
 
 	if name, ok := declared(word); ok {
-		w.add(k, name, parent.fn)
+		w.candidate(w.add(k, name, parent.fn), child)
 	}
 }
 
@@ -617,7 +726,7 @@ func declared(word *syntax.Word) (literal, bool) {
 func (w *walker) word(n *syntax.Word, parent, child *frame) {
 	if _, ok := parent.node.(*syntax.CallExpr); ok {
 		if parent.args {
-			w.declare(n, parent)
+			w.declare(n, parent, child)
 		}
 
 		parent.args = true
@@ -852,4 +961,263 @@ func (w *walker) choose() {
 			w.first[m.name] = i32(i)
 		}
 	}
+}
+
+// symbol is an entry of the outline: a function or a global declaration.
+type symbol struct {
+	name  int32
+	first int32 // its first line
+	last  int32 // its last line
+	line  int32 // of the name
+	char  int32
+	depth int32 // the functions around it
+	fn    int32 // the number of the function, none for a variable
+}
+
+// facts are what one file says. They do not change once extract has returned them.
+type facts struct {
+	broken bool // it does not parse
+	size   int64
+	cost   int // the estimate of its memory
+
+	names   []string // sorted
+	global  []int32  // for every name its global declaration in symbols
+	first   []int32  // for every name the mark of the first assignment to a variable that is not local
+	marks   []mark   // in the order of the file
+	symbols []symbol // in the order of the file, so a function stands in front of what is in it
+	funcs   []int32  // for every function its symbol
+	paths   []string // behind source
+
+	// Lists of marks and symbols by a number: those of n lie from From[n] to From[n+1].
+	uses, usesFrom   []int32 // the uses by name
+	defs, defsFrom   []int32 // the functions by name, as symbols
+	calls, callsFrom []int32 // the calls by the function around them
+}
+
+// id returns the number of a name.
+func (f *facts) id(name string) (int32, bool) {
+	at, ok := slices.BinarySearch(f.names, name)
+
+	return i32(at), ok
+}
+
+func (f *facts) usesOf(name int32) []int32 { return f.uses[f.usesFrom[name]:f.usesFrom[name+1]] }
+func (f *facts) defsOf(name int32) []int32 { return f.defs[f.defsFrom[name]:f.defsFrom[name+1]] }
+func (f *facts) callsOf(fn int32) []int32  { return f.calls[f.callsFrom[fn]:f.callsFrom[fn+1]] }
+
+// width is the length of a name in UTF-16 units.
+func width(name string) int {
+	n := 0
+	for _, r := range name {
+		n += utf16.RuneLen(r)
+	}
+
+	return n
+}
+
+// extract reads a file. One that does not parse is an answer too.
+func extract(ctx context.Context, text []byte) (*facts, error) {
+	w, err := parse(ctx, text)
+	if err != nil {
+		return nil, err
+	}
+
+	if w == nil {
+		return &facts{broken: true, size: int64(len(text)), cost: fileCost}, nil
+	}
+
+	if err := w.settle(); err != nil {
+		return nil, err
+	}
+
+	w.place()
+
+	return w.build()
+}
+
+// spot is an offset whose line is wanted. to is a mark, or ^(2*s) for the first and ^(2*s+1) for the last
+// character of the span s.
+type spot struct{ at, to int32 }
+
+// place turns the offsets into lines and columns, with one pass over the text.
+func (w *walker) place() {
+	// The end of a function counts for all around it.
+	for _, s := range slices.Backward(w.spans) {
+		if w.over() {
+			return
+		}
+
+		if s.parent != none {
+			w.spans[s.parent].end = max(w.spans[s.parent].end, s.end)
+		}
+	}
+
+	spots := make([]spot, 0, len(w.marks)+2*len(w.spans))
+
+	for i := range w.marks {
+		if w.over() {
+			return
+		}
+
+		spots = append(spots, spot{at: w.marks[i].at, to: i32(i)})
+	}
+
+	for i, s := range w.spans {
+		if w.over() {
+			return
+		}
+
+		spots = append(spots, spot{at: s.first, to: ^i32(2 * i)}, spot{at: s.end - 1, to: ^i32(2*i + 1)})
+	}
+
+	if !order(&w.steps, spots, func(a, b spot) int { return cmp.Compare(a.at, b.at) }) {
+		return
+	}
+
+	at, line, char := 0, int32(0), int32(0)
+
+	for _, s := range spots {
+		for at < int(s.at) && at < len(w.text) {
+			if w.over() {
+				return
+			}
+
+			r, size := utf8.DecodeRune(w.text[at:])
+			at += size
+
+			if r == '\n' {
+				line, char = line+1, 0
+			} else {
+				char += i32(utf16.RuneLen(r))
+			}
+		}
+
+		if w.over() {
+			return
+		}
+
+		switch to := ^s.to; {
+		case s.to >= 0:
+			w.marks[s.to].line, w.marks[s.to].char = line, char
+		case to%2 == 0:
+			w.spans[to/2].first = line
+		default:
+			w.spans[to/2].end = line
+		}
+	}
+}
+
+// build makes the lists. The names get their place in the alphabet as their number.
+func (w *walker) build() (*facts, error) {
+	ids := make([]int32, len(w.names))
+	for i := range ids {
+		if w.over() {
+			break
+		}
+
+		ids[i] = i32(i)
+	}
+
+	if !order(&w.steps, ids, func(a, b int32) int { return strings.Compare(w.names[a], w.names[b]) }) {
+		return nil, w.err
+	}
+
+	f := &facts{
+		size: int64(len(w.text)), cost: w.cost + fileCost, paths: slices.Clone(w.paths),
+		names: make([]string, len(ids)), global: slices.Repeat([]int32{none}, len(ids)), first: make([]int32, len(ids)),
+		funcs: make([]int32, len(w.funcs)),
+	}
+
+	rank := make([]int32, len(ids))
+
+	for i, id := range ids {
+		if w.over() {
+			return nil, w.err
+		}
+
+		rank[id], f.names[i], f.first[i] = i32(i), w.names[id], w.first[id]
+	}
+
+	var uses, defs, calls []int32
+
+	for i := range w.marks {
+		if w.over() {
+			return nil, w.err
+		}
+
+		m := &w.marks[i]
+		m.name = rank[m.name]
+
+		switch m.kind {
+		case funcDef:
+			at := w.spans[w.funcs[m.in].span]
+			m.ref = i32(len(f.symbols))
+			f.funcs[m.in] = m.ref
+			defs = append(defs, m.ref)
+			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: w.funcs[m.in].depth, fn: m.in})
+		case globalDef:
+			at, depth := w.spans[m.ref], int32(0)
+			if m.fn != none {
+				depth = w.funcs[m.fn].depth + 1
+			}
+
+			m.ref = i32(len(f.symbols))
+			f.global[m.name] = m.ref
+			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: depth, fn: none})
+		case localDef:
+		default:
+			uses = append(uses, i32(i))
+
+			if m.kind == call && m.fn != none {
+				calls = append(calls, i32(i))
+			}
+		}
+	}
+
+	f.marks, f.symbols = slices.Clone(w.marks), slices.Clone(f.symbols)
+	f.uses, f.usesFrom = w.group(len(ids), uses, func(i int32) int32 { return f.marks[i].name })
+	f.defs, f.defsFrom = w.group(len(ids), defs, func(i int32) int32 { return f.symbols[i].name })
+	f.calls, f.callsFrom = w.group(len(w.funcs), calls, func(i int32) int32 { return f.marks[i].fn })
+
+	if w.err != nil {
+		return nil, w.err
+	}
+
+	return f, nil
+}
+
+// group sorts list by a key from 0 to n-1 and keeps the order inside of a key. The elements of the key k
+// are out[from[k]:from[k+1]].
+func (w *walker) group(n int, list []int32, key func(int32) int32) (out, from []int32) {
+	from, out = make([]int32, n+1), make([]int32, len(list))
+
+	for _, i := range list {
+		if w.over() {
+			return nil, nil
+		}
+
+		from[key(i)+1]++
+	}
+
+	for k := range n {
+		if w.over() {
+			return nil, nil
+		}
+
+		from[k+1] += from[k]
+	}
+
+	next := slices.Clone(from)
+
+	for _, i := range list {
+		if w.over() {
+			return nil, nil
+		}
+
+		k := key(i)
+		out[next[k]] = i
+		next[k]++
+	}
+
+	return out, from
 }
