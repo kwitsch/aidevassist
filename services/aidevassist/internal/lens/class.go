@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
+	"sync/atomic"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/anchor"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
@@ -32,20 +32,43 @@ func namedSecret(p Params, l api.Lens) string {
 	return p.Classes.RefuseNamed(p.Root, dataclass.C3, name)
 }
 
-// openSearch keeps a search out of C3 files. The exclusions come last: in ripgrep the last glob wins.
+// openSearch keeps a search away from C3 files: it never opens or counts one. The scope of the lens
+// cannot undo that.
 type openSearch struct {
 	Searcher
 	secret []string
 }
 
-// Search implements Searcher. The leading slash anchors a pattern at the root.
-func (s openSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
-	q.Globs = slices.Clone(q.Globs)
-	for _, pattern := range dataclass.Expand(s.secret) {
-		q.Globs = append(q.Globs, "!/"+pattern)
+// Search implements Searcher.
+func (s openSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
+	rules := dataclass.Rules{C3: s.secret}
+
+	// A project can add patterns without trust. Once the time of the search is over, every path counts as
+	// C3, and the search fails with the error of its context, also when it has not seen the end itself.
+	var ended atomic.Bool
+
+	over := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+
+		ended.Store(true)
+
+		return true
 	}
 
-	return s.Searcher.Search(ctx, q)
+	q.Exclude = func(rel string) bool {
+		class, _ := rules.OfUntil(rel, over)
+
+		return class == dataclass.C3
+	}
+
+	res, err := s.Searcher.Search(ctx, q)
+	if err == nil && ended.Load() {
+		return search.Result{}, ctx.Err()
+	}
+
+	return res, err
 }
 
 // withoutSecrets returns an Env whose searches leave out the patterns; e is shared and stays as it is.

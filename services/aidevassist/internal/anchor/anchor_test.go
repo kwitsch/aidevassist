@@ -13,7 +13,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 )
 
 type fakeLang struct {
@@ -29,12 +29,12 @@ func (f *fakeLang) DocumentSymbols(_ context.Context, path string) ([]lsp.Symbol
 }
 
 type fakeSearch struct {
-	res rg.Result
+	res search.Result
 	err error
-	q   rg.Query
+	q   search.Query
 }
 
-func (f *fakeSearch) Search(_ context.Context, q rg.Query) (rg.Result, error) {
+func (f *fakeSearch) Search(_ context.Context, q search.Query) (search.Result, error) {
 	f.q = q
 
 	return f.res, f.err
@@ -143,7 +143,7 @@ func TestSymbolIsFoundThroughTheOutlineOfACandidateFile(t *testing.T) {
 	lang := &fakeLang{syms: map[string][]lsp.Symbol{
 		filepath.Join(root, "def.ts"): {{Name: "run", Kind: 12, Line: 0, EndLine: 0, SelLine: 0, SelChar: 16}},
 	}}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "use.ts", Line: 1}, {Path: "use.ts", Line: 2}, {Path: "def.ts", Line: 1}}, Total: 3}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "use.ts", Line: 1}, {Path: "use.ts", Line: 2}, {Path: "def.ts", Line: 1}}, Total: 3}}
 
 	got, gaps, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "run"})
 	if err != nil || len(gaps) != 0 || got.Path != filepath.Join(root, "def.ts") || got.Line != 0 || got.Char != 16 {
@@ -167,7 +167,7 @@ func TestAmbiguousSymbolReportsTheChoice(t *testing.T) {
 		filepath.Join(root, "a.ts"): {{Name: "dup", SelLine: 0, SelChar: 9}},
 		filepath.Join(root, "b.ts"): {{Name: "dup", SelLine: 0, SelChar: 9}},
 	}}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}, {Path: "b.ts", Line: 1}}, Total: 2}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}, {Path: "b.ts", Line: 1}}, Total: 2}}
 
 	got, gaps, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "dup"})
 	if err != nil || got.Path != filepath.Join(root, "a.ts") || len(gaps) != 1 || !strings.Contains(gaps[0], "ambiguous") || !strings.Contains(gaps[0], "a.ts:1") {
@@ -181,7 +181,7 @@ func TestShallowestSymbolWins(t *testing.T) {
 	lang := &fakeLang{syms: map[string][]lsp.Symbol{filepath.Join(root, "a.ts"): {
 		{Name: "A", SelLine: 0}, {Name: "run", Depth: 1, SelLine: 0, SelChar: 10}, {Name: "run", Depth: 0, SelLine: 1, SelChar: 9},
 	}}}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 2}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 2}}, Total: 1}}
 
 	got, _, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"})
 	if err != nil || got.Line != 1 || got.Char != 9 {
@@ -193,7 +193,7 @@ func TestFallsBackToTheTextHitWhenTheOutlineHasNoMatch(t *testing.T) {
 	root := repo(t, map[string]string{"a.ts": "// nothing\nexport const handler = () => 1;\n"})
 
 	lang := &fakeLang{}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 2}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 2}}, Total: 1}}
 
 	got, gaps, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "handler"})
 	if err != nil || got.Line != 1 || got.Char != 13 || len(gaps) != 1 || !strings.Contains(gaps[0], "text search") {
@@ -212,7 +212,7 @@ func TestSymbolWithoutAnyHitIsAnError(t *testing.T) {
 func TestIdentifierQueryServesAsSymbol(t *testing.T) {
 	root := repo(t, map[string]string{"a.ts": "function go1() {}\n"})
 
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 	lang := &fakeLang{syms: map[string][]lsp.Symbol{filepath.Join(root, "a.ts"): {{Name: "go1", SelChar: 9}}}}
 
 	if _, _, err := (&Resolver{Lang: lang, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Query: "go1"}); err != nil || search.q.Pattern != "go1" {
@@ -229,7 +229,7 @@ func TestBackendErrorsPropagate(t *testing.T) {
 	}
 
 	// An outline that fails for a candidate does not stop the text fallback.
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 	if got, gaps, err := (&Resolver{Lang: &fakeLang{err: boom}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "f"}); err != nil || got.Line != 0 || len(gaps) == 0 {
 		t.Errorf("outline error: got %+v, gaps %v, err %v", got, gaps, err)
 	}
@@ -281,16 +281,16 @@ func TestSourceReadsEachFileOnce(t *testing.T) {
 // The text search ignores case for a lower-case name, so a hit can hold another spelling only.
 func TestAHitWithoutTheNameIsNoCandidate(t *testing.T) {
 	root := repo(t, map[string]string{"a.go": "func Run() {}\n", "b.go": "\tx := run\n"})
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
+	fake := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}, {Path: "b.go", Line: 1}}, Total: 2}}
 
-	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"})
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: fake}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"})
 	if err != nil || got.Path != filepath.Join(root, "b.go") || got.Line != 0 || got.Char != 6 || len(gaps) != 1 {
 		t.Errorf("got %+v, gaps %v, err %v; want the hit that holds run", got, gaps, err)
 	}
 
-	search.res = rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}
+	fake.res = search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}
 
-	if got, _, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"}); err == nil || !strings.Contains(err.Error(), "run was not found") {
+	if got, _, err := (&Resolver{Lang: &fakeLang{}, Search: fake}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "run"}); err == nil || !strings.Contains(err.Error(), "run was not found") {
 		t.Errorf("got %+v, err %v; want a not-found error", got, err)
 	}
 }
@@ -298,16 +298,16 @@ func TestAHitWithoutTheNameIsNoCandidate(t *testing.T) {
 // Without an outline entry the anchor is a text hit; a language server must be able to read its file.
 func TestTheTextAnchorPrefersAFileALanguageServerReads(t *testing.T) {
 	root := repo(t, map[string]string{"AGENTS.md": "call handler here\n", "z.go": "\tx := handler()\n"})
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "AGENTS.md", Line: 1}, {Path: "z.go", Line: 1}}, Total: 2}}
+	fake := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "AGENTS.md", Line: 1}, {Path: "z.go", Line: 1}}, Total: 2}}
 
-	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: fake}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
 	if err != nil || got.Path != filepath.Join(root, "z.go") || got.Char != 6 || len(gaps) != 1 || !strings.Contains(gaps[0], "text search") {
 		t.Errorf("got %+v, gaps %v, err %v; want the hit in z.go", got, gaps, err)
 	}
 
-	search.res = rg.Result{Hits: []rg.Hit{{Path: "AGENTS.md", Line: 1}}, Total: 1}
+	fake.res = search.Result{Hits: []search.Hit{{Path: "AGENTS.md", Line: 1}}, Total: 1}
 
-	got, _, err = (&Resolver{Lang: &fakeLang{}, Search: search}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
+	got, _, err = (&Resolver{Lang: &fakeLang{}, Search: fake}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
 	if err != nil || got.Path != filepath.Join(root, "AGENTS.md") || got.Char != 5 {
 		t.Errorf("got %+v, err %v; want the only hit", got, err)
 	}

@@ -572,6 +572,21 @@ func TestAddRootFailsClosed(t *testing.T) {
 
 // A key that the file spells twice, quoted and below its table, has two values and no order between
 // them: the file is refused, the same way at every call, and none of the values applies.
+// The time of a match grows with the length of a pattern, and a project file needs no trust for one.
+func TestAProjectFileWithALongPatternIsRejected(t *testing.T) {
+	file := "[data_classes]\nc3 = [\"" + strings.Repeat("**/d/", 205) + "\"]\n"
+
+	_, resolved := Resolve(context.Background(), config.Defaults(), fakeTrust{}, ExecGit{Bin: "git"}, repo(t, file))
+	added := AddRoot(resolve(t, config.Defaults(), fakeTrust{}, repo(t, "")), config.Defaults(), repo(t, file))
+
+	for _, err := range []error{resolved, added} {
+		var cfgErr *Error
+		if !errors.As(err, &cfgErr) || !strings.HasSuffix(err.Error(), "must not be longer than 1024 bytes") {
+			t.Errorf("err = %v, want a config error that names the length", err)
+		}
+	}
+}
+
 func TestAKeyDefinedTwiceIsRejected(t *testing.T) {
 	cfg := config.Defaults()
 	want := "defined more than once, in the quoted and in the nested form"

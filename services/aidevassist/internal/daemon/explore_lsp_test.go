@@ -126,7 +126,7 @@ func TestMissingLanguageServerFallsBackToText(t *testing.T) {
 
 	out := exploreOK(t, in, request(repo, "", api.Lens{ID: "r", Kind: api.KindReferences, Query: "q", Symbol: "run"}))
 
-	if l := out.Lenses[0]; l.Status != api.LensPartial || len(l.Evidence) == 0 || l.Evidence[0].Via != "rg" || !strings.Contains(strings.Join(l.Gaps, " "), "language server unavailable") {
+	if l := out.Lenses[0]; l.Status != api.LensPartial || len(l.Evidence) == 0 || l.Evidence[0].Via != "text" || !strings.Contains(strings.Join(l.Gaps, " "), "language server unavailable") {
 		t.Errorf("lens = %+v", l)
 	}
 }

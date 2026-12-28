@@ -1,7 +1,9 @@
 package dataclass
 
 import (
+	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,6 +75,137 @@ func TestOfWithAlternatingDoubleStars(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Of with alternating ** did not finish within 5s")
+	}
+}
+
+// The components of a path below which a file is searched are at most 2,048, and a pattern of the length
+// that Check allows has at most 512. A match looks at each pair of them about once.
+func TestAMatchIsLinearInBothLengths(t *testing.T) {
+	segments := strings.Split(strings.Repeat("d/", 2047)+"d", "/")
+
+	for _, pattern := range []string{
+		strings.Repeat("**/d/", 200) + "z",
+		strings.Repeat("**/", 341) + "z",
+		strings.Repeat("d/**/", 200) + "z",
+		strings.Repeat("d/", 511) + "z",
+	} {
+		if err := Check(pattern); err != nil {
+			t.Fatal(err)
+		}
+
+		m := newMatcher(segments)
+		if m.match(pattern) {
+			t.Errorf("%.20s... matches", pattern)
+		}
+
+		if limit := (strings.Count(pattern, "/") + 1) * (len(segments) + 1); m.steps > limit {
+			t.Errorf("%.20s... took %d steps, want at most %d", pattern, m.steps, limit)
+		}
+	}
+}
+
+// slowMatch says what a pattern means, by trying every placement of every **. It is the matcher this
+// package had, without its memo.
+func slowMatch(pattern, segments []string) bool {
+	switch {
+	case len(pattern) == 0:
+		return true
+	case pattern[0] == "**":
+		for i := range len(segments) + 1 {
+			if slowMatch(pattern[1:], segments[i:]) {
+				return true
+			}
+		}
+
+		return false
+	case len(segments) == 0:
+		return false
+	}
+
+	ok, err := path.Match(pattern[0], segments[0])
+
+	return err == nil && ok && slowMatch(pattern[1:], segments[1:])
+}
+
+func TestMatchKeepsTheMeaningOfThePatterns(t *testing.T) {
+	// The same patterns in every run.
+	random := rand.New(rand.NewPCG(1, 2))
+
+	pick := func(from []string, most int) []string {
+		out := make([]string, random.IntN(most+1))
+		for i := range out {
+			out[i] = from[random.IntN(len(from))]
+		}
+
+		return out
+	}
+
+	matched := 0
+
+	const rounds = 100_000
+
+	for range rounds {
+		// Among them what Check refuses: no component, an empty and a malformed one.
+		pattern := strings.Join(pick([]string{"**", "**", "**", "a", "a", "b", "*", "a*", "*b", "[", ""}, 7), "/")
+		segments := pick([]string{"a", "a", "b", "ab", "c", "[", ""}, 7)
+
+		want := slowMatch(strings.Split(pattern, "/"), segments)
+		if want {
+			matched++
+		}
+
+		// One matcher tries all patterns of a call, so nothing may be left from the one before.
+		m := newMatcher(segments)
+		m.match("**/a/**/b")
+
+		if got := m.match(pattern); got != want {
+			t.Fatalf("match(%q, %q) = %v, want %v", pattern, segments, got, want)
+		}
+	}
+
+	if matched < rounds/10 || matched > rounds*9/10 {
+		t.Errorf("%d of %d pairs match: the test shows little", matched, rounds)
+	}
+}
+
+func TestOfUntilStopsBetweenTwoPatterns(t *testing.T) {
+	rules := Rules{C2: []string{"x", "docs"}, C3: []string{"y", "secrets"}}
+
+	for _, c := range []struct {
+		path    string
+		asked   int // how often stop is asked before it returns true
+		class   Class
+		pattern string
+	}{
+		{"main.go", 5, C1, ""},
+		{"docs/a", 5, C2, "docs"},
+		{"secrets/a", 5, C3, "secrets"},
+		{"secrets/a", 2, C3, ""}, // unknown is never open
+		{"docs/a", 4, C3, ""},
+		{"main.go", 1, C3, ""},
+	} {
+		asked := 0
+
+		class, pattern := rules.OfUntil(c.path, func() bool {
+			asked++
+
+			return asked >= c.asked
+		})
+		if class != c.class || pattern != c.pattern || asked > c.asked {
+			t.Errorf("OfUntil(%q) with an end at question %d = %s, %q after %d; want %s, %q", c.path, c.asked, class, pattern, asked, c.class, c.pattern)
+		}
+	}
+}
+
+func TestCheckBoundsTheLength(t *testing.T) {
+	longest := strings.Repeat("**/d/", 204) + "aaaa"
+
+	if err := Check(longest); len(longest) != 1024 || err != nil {
+		t.Errorf("%d bytes: %v", len(longest), err)
+	}
+
+	if err := Check(longest + "a"); err == nil || err.Error() != "must not be longer than 1024 bytes" {
+		t.Errorf("one byte more: %v", err)
 	}
 }
 
@@ -190,7 +323,7 @@ func TestClassNames(t *testing.T) {
 	}
 }
 
-// git, ripgrep and Claude Code do not take a plain file for "name/**", the matcher does.
+// git and Claude Code do not take a plain file for "name/**", the matcher does.
 func TestExpandAddsTheBareFormOfATrailingGlobstar(t *testing.T) {
 	got := Expand([]string{"secrets/**", "a/**/**", "**", "**/**", "keep/*", "**/x/**"})
 	want := []string{"secrets/**", "secrets", "a/**/**", "a", "**", "**/**", "keep/*", "**/x/**", "**/x"}

@@ -20,7 +20,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 )
 
 const (
@@ -37,7 +37,7 @@ type Language interface {
 
 // Searcher is the text search backend.
 type Searcher interface {
-	Search(ctx context.Context, q rg.Query) (rg.Result, error)
+	Search(ctx context.Context, q search.Query) (search.Result, error)
 }
 
 // Anchor is a position in a file: Line and Char are 0-based, Char in UTF-16 units.
@@ -166,7 +166,7 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return Anchor{}, nil, fmt.Errorf("no text search available to find %s", name)
 	}
 
-	res, err := r.Search.Search(ctx, rg.Query{Root: root, Pattern: name, Word: true, Globs: l.Scope, Limit: maxHits})
+	res, err := r.Search.Search(ctx, search.Query{Root: root, Pattern: name, Word: true, Globs: l.Scope, Limit: maxHits})
 	if err != nil {
 		return Anchor{}, nil, err
 	}
@@ -191,7 +191,7 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return Anchor{}, nil, fmt.Errorf("symbol %s was not found", name)
 	}
 
-	// Declaration-like lines first, order otherwise kept (rg sorts by path).
+	// Declaration-like lines first, order otherwise kept (the search sorts by path).
 	ordered := make([]candidate, 0, len(cands))
 
 	for _, want := range []bool{true, false} {

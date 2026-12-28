@@ -139,7 +139,7 @@ test("a script whose last line is not main \"$@\" is never sourced -> exit 1, no
   assert.equal(existsSync(path.join(c, "main-ran")), false);
 });
 
-test("the real install/install.sh sources cleanly and yields 6 distinct https URLs (3 tools x 2 arches)", () => {
+test("the real install/install.sh sources cleanly and yields 4 distinct https URLs (2 tools x 2 arches)", () => {
   const c = newCase();
   const r = run(c, realInstall);
 
@@ -147,9 +147,9 @@ test("the real install/install.sh sources cleanly and yields 6 distinct https UR
 
   const urls = requested(c);
 
-  assert.equal(urls.length, 6, urls.join("\n"));
+  assert.equal(urls.length, 4, urls.join("\n"));
 
-  assert.equal(new Set(urls).size, 6, urls.join("\n"));
+  assert.equal(new Set(urls).size, 4, urls.join("\n"));
 
   for (const url of urls) {
     assert.match(url, /^https:\/\//);

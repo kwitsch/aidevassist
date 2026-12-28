@@ -58,7 +58,7 @@ func filterable(res api.LensResult) bool {
 	}
 
 	for _, ev := range res.Evidence {
-		if ev.Via != backendRG {
+		if ev.Via != backendText {
 			return false
 		}
 	}

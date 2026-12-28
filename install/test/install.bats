@@ -10,7 +10,7 @@ setup() {
   mkdir -p "$BIN" "$HOME" "$TMPDIR"
   stub uname 'case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac'
   stub id 'echo 1000'
-  for tool in curl systemctl git rg claude; do stub "$tool" 'exit 0'; done
+  for tool in curl systemctl git claude; do stub "$tool" 'exit 0'; done
   stub codebase-memory-mcp "echo codebase-memory-mcp $(pin CBM_VERSION)"
   stub node 'echo v26.1.0'
   stub sudo "echo \"\$*\" >>'$BATS_TEST_TMPDIR/sudo.log'; exit 1"
@@ -133,7 +133,7 @@ release_src() {
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default);
 #                       stderr + exit 1 while fake.show-fail exists or fake.invalid has lines
-#   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.node,
+#   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.cbm explore.bin.node,
 #                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config, where one trailing "/" of the
@@ -160,7 +160,7 @@ fake_release() {
     cat <<'EOF'
 echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
-schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.rg explore.bin.cbm explore.bin.node"
+schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.cbm explore.bin.node"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
 cfg="$T/fake.config"
 
@@ -408,7 +408,6 @@ fake_tool() {
   local tool=$1 arch=${2:-amd64} report=${3:-} name version token url member dir
   case $tool in
   node) name=NODE ;;
-  rg) name=RG ;;
   codebase-memory-mcp) name=CBM ;;
   esac
   version=$(pin "${name}_VERSION")
@@ -416,8 +415,6 @@ fake_tool() {
   case $tool:$arch in
   node:amd64) token=x64 ;;
   node:arm64) token=arm64 ;;
-  rg:amd64) token=x86_64-unknown-linux-musl ;;
-  rg:arm64) token=aarch64-unknown-linux-gnu ;;
   codebase-memory-mcp:amd64) token=codebase-memory-mcp-linux-amd64-portable.tar.gz ;;
   codebase-memory-mcp:arm64) token=codebase-memory-mcp-linux-arm64-portable.tar.gz ;;
   esac
@@ -425,10 +422,6 @@ fake_tool() {
   node)
     url="nodejs.org/dist/v$version/node-v$version-linux-$token.tar.xz"
     member="node-v$version-linux-$token/bin/node"
-    ;;
-  rg)
-    url="github.com/BurntSushi/ripgrep/releases/download/$version/ripgrep-$version-$token.tar.gz"
-    member="ripgrep-$version-$token/rg"
     ;;
   codebase-memory-mcp)
     url="github.com/DeusData/codebase-memory-mcp/releases/download/v$version/$token"
@@ -505,10 +498,10 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 }
 
 @test "a missing required tool without a terminal exits 2 and names it" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
+  rm "$BIN/codebase-memory-mcp" "$BIN/node"
   install
   [ "$status" -eq 2 ]
-  [[ "$output" == *"rg codebase-memory-mcp"* ]]
+  [[ "$output" == *"codebase-memory-mcp node"* ]]
 }
 
 @test "an outdated node counts as missing" {
@@ -544,7 +537,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 }
 
 @test "--no-tools never offers an installation" {
-  rm "$BIN/rg"
+  rm "$BIN/codebase-memory-mcp"
   install --yes --no-tools
   [ "$status" -eq 2 ]
 }
@@ -665,7 +658,7 @@ esac"
 
 @test "every tool has a pinned version, node stays on major 26" {
   local name
-  for name in NODE RG CBM; do
+  for name in NODE CBM; do
     [[ "$(pin "${name}_VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
   done
   [[ "$(pin NODE_VERSION)" == 26.* ]]
@@ -679,89 +672,89 @@ esac"
 }
 
 @test "a tool recorded in the installed-tools log is ok even when ~/.local/bin is not in PATH" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'logged rg'
-  seed_log rg "$(pin RG_VERSION)" "$HOME/.local/bin/rg"
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'logged cbm'
+  seed_log codebase-memory-mcp "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp"
   install
   [ "$status" -eq 0 ]
-  row rg ok
+  row codebase-memory-mcp ok
 }
 
 @test "XDG_STATE_HOME moves the installed-tools log" {
   export XDG_STATE_HOME="$BATS_TEST_TMPDIR/state"
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'logged rg'
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'logged cbm'
   mkdir -p "$XDG_STATE_HOME/aidevassist"
-  printf 'rg\t%s\t%s\n' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" >"$XDG_STATE_HOME/aidevassist/installed-tools.tsv"
+  printf 'codebase-memory-mcp\t%s\t%s\n' "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp" >"$XDG_STATE_HOME/aidevassist/installed-tools.tsv"
   install
   [ "$status" -eq 0 ]
-  row rg ok
+  row codebase-memory-mcp ok
 }
 
 @test "a logged tool whose file is gone is missing, even when another copy is in PATH" {
-  seed_log rg "$(pin RG_VERSION)" "$HOME/.local/bin/rg"
+  seed_log codebase-memory-mcp "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp"
   install
   [ "$status" -eq 2 ]
-  row rg missing
+  row codebase-memory-mcp missing
 }
 
 @test "a logged tool at another version is an update; a logged codebase-memory-mcp at another version is outdated" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
-  put_file "$HOME/.local/bin/rg" 'old rg'
+  rm "$BIN/node" "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/node" 'old node'
   put_file "$HOME/.local/bin/codebase-memory-mcp" 'old cbm'
-  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  seed_log node 0.0.1 "$HOME/.local/bin/node"
   seed_log codebase-memory-mcp 0.0.1 "$HOME/.local/bin/codebase-memory-mcp"
   install
   [ "$status" -eq 2 ]
-  row rg update
+  row node update
   row codebase-memory-mcp outdated
 }
 
 @test "malformed log lines and unknown tools in the log are ignored" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'rg'
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'cbm'
   seed_log units 1 "$HOME/unit"
-  printf 'rg\t%s\n' "$(pin RG_VERSION)" >>"$HOME/.local/state/aidevassist/installed-tools.tsv"
+  printf 'codebase-memory-mcp\t%s\n' "$(pin CBM_VERSION)" >>"$HOME/.local/state/aidevassist/installed-tools.tsv"
   install
   [ "$status" -eq 2 ]
-  row rg missing
+  row codebase-memory-mcp missing
 }
 
 @test "a foreign file at a required tool's target blocks before anything is downloaded or written" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'foreign rg'
+  rm "$BIN/codebase-memory-mcp"
+  put_file "$HOME/.local/bin/codebase-memory-mcp" 'foreign cbm'
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  [[ "$output" == *"$HOME/.local/bin/rg exists and was not installed by this script; remove it or install rg yourself"* ]]
-  [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
+  [[ "$output" == *"$HOME/.local/bin/codebase-memory-mcp exists and was not installed by this script; remove it or install codebase-memory-mcp yourself"* ]]
+  [ "$(cat "$HOME/.local/bin/codebase-memory-mcp")" = 'foreign cbm' ]
   [ "$(home_snapshot)" = "$before" ]
   [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
 }
 
 @test "a declined update keeps the logged tool and does not block" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'old rg'
-  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
+  rm "$BIN/node"
+  put_file "$HOME/.local/bin/node" 'old node'
+  seed_log node 0.0.1 "$HOME/.local/bin/node"
   install
   [ "$status" -eq 0 ]
-  row rg update
-  [[ "$output" == *"keeping rg 0.0.1"* ]]
+  row node update
+  [[ "$output" == *"keeping node 0.0.1"* ]]
 }
 
 @test "a required update whose target is foreign blocks instead of keeping the logged tool" {
-  rm "$BIN/rg"
-  put_file "$HOME/elsewhere/rg" 'old rg'
-  seed_log rg 0.0.1 "$HOME/elsewhere/rg"
-  put_file "$HOME/.local/bin/rg" 'foreign rg'
+  rm "$BIN/node"
+  put_file "$HOME/elsewhere/node" 'old node'
+  seed_log node 0.0.1 "$HOME/elsewhere/node"
+  put_file "$HOME/.local/bin/node" 'foreign node'
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  row rg update
-  [[ "$output" == *"$HOME/.local/bin/rg exists and was not installed by this script"* ]]
-  [[ "$output" == *"required tools are missing or outdated: rg"* ]]
-  [[ "$output" != *"keeping rg"* ]]
-  [ "$(cat "$HOME/.local/bin/rg")" = 'foreign rg' ]
+  row node update
+  [[ "$output" == *"$HOME/.local/bin/node exists and was not installed by this script"* ]]
+  [[ "$output" == *"required tools are missing or outdated: node"* ]]
+  [[ "$output" != *"keeping node"* ]]
+  [ "$(cat "$HOME/.local/bin/node")" = 'foreign node' ]
   [ "$(home_snapshot)" = "$before" ]
   [ ! -e "$BATS_TEST_TMPDIR/curl.log" ]
 }
@@ -790,15 +783,15 @@ esac"
 
 @test "every pin is a plain readonly line: a version and two 64-digit sha256 values per tool" {
   local name
-  [ "$(grep -cE '^readonly PIN_(NODE|RG|CBM)_(VERSION|SHA256_AMD64|SHA256_ARM64)=' "$SCRIPT")" -eq 9 ]
-  for name in NODE RG CBM; do
+  [ "$(grep -cE '^readonly PIN_(NODE|CBM)_(VERSION|SHA256_AMD64|SHA256_ARM64)=' "$SCRIPT")" -eq 6 ]
+  for name in NODE CBM; do
     [[ "$(pin "${name}_SHA256_AMD64")" =~ ^[0-9a-f]{64}$ ]]
     [[ "$(pin "${name}_SHA256_ARM64")" =~ ^[0-9a-f]{64}$ ]]
   done
 }
 
 @test "a missing required tool without a terminal downloads nothing and leaves HOME unchanged" {
-  rm "$BIN/rg"
+  rm "$BIN/codebase-memory-mcp"
   before=$(home_snapshot)
   install
   [ "$status" -eq 2 ]
@@ -807,32 +800,18 @@ esac"
 }
 
 @test "downloads use https with TLS 1.2 only and the temporary directory is removed" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
   install --yes
   [ "$status" -eq 0 ]
   grep -q -- '-fsSL --proto =https --tlsv1.2 -o ' "$BATS_TEST_TMPDIR/curl.log"
-  grep -q "https://github.com/BurntSushi/ripgrep/releases/download/$(pin RG_VERSION)/ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz" "$BATS_TEST_TMPDIR/curl.log"
+  grep -q "https://github.com/DeusData/codebase-memory-mcp/releases/download/v$(pin CBM_VERSION)/codebase-memory-mcp-linux-amd64-portable.tar.gz" "$BATS_TEST_TMPDIR/curl.log"
   [ -z "$(ls -A "$TMPDIR")" ]
 }
 
 @test "a tampered archive stops the run with a checksum mismatch before anything is written" {
-  rm "$BIN/rg"
-  fake_tool rg
-  tamper "$WEB_FILE"
-  patched_script
-  before=$(home_snapshot)
-  install --yes
-  [ "$status" -eq 2 ]
-  [[ "$output" == *"checksum mismatch for ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz"* ]]
-  [ "$(home_snapshot)" = "$before" ]
-  [ -z "$(ls -A "$TMPDIR")" ]
-}
-
-@test "a tampered archive stops the run before a verified tool is placed" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
   fake_tool codebase-memory-mcp
   tamper "$WEB_FILE"
   patched_script
@@ -841,14 +820,28 @@ esac"
   [ "$status" -eq 2 ]
   [[ "$output" == *"checksum mismatch for codebase-memory-mcp-linux-amd64-portable.tar.gz"* ]]
   [ "$(home_snapshot)" = "$before" ]
+  [ -z "$(ls -A "$TMPDIR")" ]
 }
 
-@test "a failed download of a required tool exits 2 without writing below HOME" {
-  rm "$BIN/rg"
+@test "a tampered archive stops the run before a verified tool is placed" {
+  rm "$BIN/codebase-memory-mcp" "$BIN/node"
+  fake_tool codebase-memory-mcp
+  fake_tool node
+  tamper "$WEB_FILE"
+  patched_script
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  [[ "$output" == *"download of rg failed: https://github.com/BurntSushi/ripgrep/releases/download/"* ]]
+  [[ "$output" == *"checksum mismatch for node-v$(pin NODE_VERSION)-linux-x64.tar.xz"* ]]
+  [ "$(home_snapshot)" = "$before" ]
+}
+
+@test "a failed download of a required tool exits 2 without writing below HOME" {
+  rm "$BIN/codebase-memory-mcp"
+  before=$(home_snapshot)
+  install --yes
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"download of codebase-memory-mcp failed: https://github.com/DeusData/codebase-memory-mcp/releases/download/"* ]]
   [ "$(home_snapshot)" = "$before" ]
 }
 
@@ -859,44 +852,44 @@ unpackable() {
 }
 
 @test "a verified archive of a required tool that cannot be unpacked exits 2 naming it, without writing below HOME" {
-  rm "$BIN/rg"
-  fake_tool rg
-  unpackable RG
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
+  unpackable CBM
   patched_script
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  [[ "$output" == *"error: cannot unpack ripgrep-$(pin RG_VERSION)-x86_64-unknown-linux-musl.tar.gz"* ]]
+  [[ "$output" == *"error: cannot unpack codebase-memory-mcp-linux-amd64-portable.tar.gz"* ]]
   [ "$(home_snapshot)" = "$before" ]
 }
 
 @test "a verified archive without the tool exits 2 naming it, without writing below HOME" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   printf 'no tool\n' >"$BATS_TEST_TMPDIR/readme"
   tar -czf "$WEB_FILE" -C "$BATS_TEST_TMPDIR" readme
-  printf 'RG_SHA256_AMD64 %s\n' "$(file_sha "$WEB_FILE")" >>"$BATS_TEST_TMPDIR/shas"
+  printf 'CBM_SHA256_AMD64 %s\n' "$(file_sha "$WEB_FILE")" >>"$BATS_TEST_TMPDIR/shas"
   patched_script
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  [[ "$output" == *"error: unexpected archive content for rg"* ]]
+  [[ "$output" == *"error: unexpected archive content for codebase-memory-mcp"* ]]
   [ "$(home_snapshot)" = "$before" ]
 }
 
 @test "aarch64 downloads the arm64 archives" {
   stub uname 'case $1 in -s) echo Linux ;; -m) echo aarch64 ;; esac'
-  rm "$BIN/rg"
-  fake_tool rg arm64
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp arm64
   patched_script
   install --yes
   [ "$status" -eq 0 ]
-  grep -q 'aarch64-unknown-linux-gnu' "$BATS_TEST_TMPDIR/curl.log"
+  grep -q 'codebase-memory-mcp-linux-arm64-portable' "$BATS_TEST_TMPDIR/curl.log"
 }
 
 @test "the plugin question is answered before the first download and the plugin is installed after it" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
   claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
   install --yes
@@ -906,17 +899,15 @@ unpackable() {
   [ "$fetch" -lt "$(order_line '^claude plugin install')" ]
 }
 
-@test "--yes installs a missing rg and codebase-memory-mcp into ~/.local/bin and logs them" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
-  fake_tool rg
+@test "--yes installs a missing codebase-memory-mcp into ~/.local/bin and logs it" {
+  rm "$BIN/codebase-memory-mcp"
   fake_tool codebase-memory-mcp
   patched_script
   install --yes
   [ "$status" -eq 0 ]
-  [ -x "$HOME/.local/bin/rg" ]
   [ -x "$HOME/.local/bin/codebase-memory-mcp" ]
-  [[ "$output" == *"rg $(pin RG_VERSION) installed"* ]]
-  expected=$(printf 'rg\t%s\t%s\ncodebase-memory-mcp\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg" "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")
+  [[ "$output" == *"codebase-memory-mcp $(pin CBM_VERSION) installed"* ]]
+  expected=$(printf 'codebase-memory-mcp\t%s\t%s' "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")
   [ "$(tool_lines)" = "$expected" ]
 }
 
@@ -941,8 +932,7 @@ unpackable() {
 }
 
 @test "a second run finds the installed tools without ~/.local/bin in PATH and downloads no tool again" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
   fake_tool codebase-memory-mcp
   patched_script
   install --yes
@@ -951,27 +941,12 @@ unpackable() {
   logged=$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")
   install --yes
   [ "$status" -eq 0 ]
-  row rg ok
   row codebase-memory-mcp ok
   # the latest lookup, the release tarball and checksums.txt; no tool archive
   [ "$(wc -l <"$BATS_TEST_TMPDIR/curl.log")" -eq $((calls + 3)) ]
   tail -n 3 "$BATS_TEST_TMPDIR/curl.log" >"$BATS_TEST_TMPDIR/curl.last"
-  refute_grep '(BurntSushi|DeusData|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.last"
+  refute_grep '(DeusData|nodejs\.org)' "$BATS_TEST_TMPDIR/curl.last"
   [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$logged" ]
-}
-
-@test "an accepted update replaces the logged tool and logs the pin" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'old rg'
-  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
-  fake_tool rg
-  patched_script
-  install --yes
-  [ "$status" -eq 0 ]
-  row rg update
-  [[ "$output" == *"rg $(pin RG_VERSION) updated"* ]]
-  [ "$(cat "$HOME/.local/bin/rg")" != 'old rg' ]
-  [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
 }
 
 @test "updating a logged codebase-memory-mcp stops the running service before the binary is replaced" {
@@ -1006,27 +981,27 @@ exit 0"
 }
 
 @test "a binary that does not report the pinned version is not placed and not logged" {
-  rm "$BIN/rg"
-  fake_tool rg amd64 0.0.0-wrong
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp amd64 0.0.0-wrong
   patched_script
   install --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *"rg --version does not report $(pin RG_VERSION)"* ]]
-  [ ! -e "$HOME/.local/bin/rg" ]
+  [[ "$output" == *"codebase-memory-mcp --version does not report $(pin CBM_VERSION)"* ]]
+  [ ! -e "$HOME/.local/bin/codebase-memory-mcp" ]
   [ ! -e "$HOME/.local/state/aidevassist/installed-tools.tsv" ]
 }
 
 @test "a failed version check on an update keeps the existing tool and its log entry" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'old rg'
-  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
-  fake_tool rg amd64 0.0.0-wrong
+  rm "$BIN/node"
+  put_file "$HOME/.local/bin/node" 'old node'
+  seed_log node 0.0.1 "$HOME/.local/bin/node"
+  fake_tool node amd64 0.0.0-wrong
   patched_script
   install --yes
   [ "$status" -eq 1 ]
-  [ "$(cat "$HOME/.local/bin/rg")" = 'old rg' ]
-  [ ! -e "$HOME/.local/bin/.rg.new" ]
-  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'rg\t0.0.1\t%s' "$HOME/.local/bin/rg")" ]
+  [ "$(cat "$HOME/.local/bin/node")" = 'old node' ]
+  [ ! -e "$HOME/.local/share/aidevassist/tools/.node-$(pin NODE_VERSION).new" ]
+  [ "$(cat "$HOME/.local/state/aidevassist/installed-tools.tsv")" = "$(printf 'node\t0.0.1\t%s' "$HOME/.local/bin/node")" ]
 }
 
 @test "node is unpacked below ~/.local/share/aidevassist/tools and linked into ~/.local/bin" {
@@ -1057,6 +1032,9 @@ exit 0"
   row node update
   [ ! -e "$old" ]
   [ -x "$HOME/.local/share/aidevassist/tools/node-$(pin NODE_VERSION)/bin/node" ]
+  [[ "$output" == *"node $(pin NODE_VERSION) updated"* ]]
+  tree="$HOME/.local/share/aidevassist/tools/node-$(pin NODE_VERSION)"
+  [ "$(tool_lines)" = "$(printf 'node\t%s\t%s,%s,%s,%s' "$(pin NODE_VERSION)" "$tree" "$HOME/.local/bin/node" "$HOME/.local/bin/npm" "$HOME/.local/bin/npx")" ]
 }
 
 @test "a node update never removes a logged tree outside the tools directory" {
@@ -1203,23 +1181,23 @@ exit 0"
 }
 
 @test "the release is downloaded before the first tool archive" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
   install --yes
   [ "$status" -eq 0 ]
-  [ "$(order_line 'aidevassist_0\.1\.0_linux_amd64\.tar\.gz')" -lt "$(order_line 'ripgrep')" ]
+  [ "$(order_line 'aidevassist_0\.1\.0_linux_amd64\.tar\.gz')" -lt "$(order_line '^curl .*codebase-memory-mcp-linux')" ]
 }
 
 @test "a tool checksum failure leaves HOME unchanged although the release itself is valid" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   tamper "$WEB_FILE"
   patched_script
   before=$(home_snapshot)
   install --yes
   [ "$status" -eq 2 ]
-  [[ "$output" == *"checksum mismatch for ripgrep-"* ]]
+  [[ "$output" == *"checksum mismatch for codebase-memory-mcp-"* ]]
   grep -qF 'aidevassist_0.1.0_linux_amd64.tar.gz' "$BATS_TEST_TMPDIR/curl.log"
   [ "$(home_snapshot)" = "$before" ]
   [ -z "$(ls -A "$TMPDIR")" ]
@@ -1421,13 +1399,13 @@ exit 0"
 }
 
 @test "the units line holds the sha256 of both installed files and their paths, and tool lines stay intact" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
   install --yes
   [ "$status" -eq 0 ]
   units_logged
-  [ "$(tool_lines)" = "$(printf 'rg\t%s\t%s' "$(pin RG_VERSION)" "$HOME/.local/bin/rg")" ]
+  [ "$(tool_lines)" = "$(printf 'codebase-memory-mcp\t%s\t%s' "$(pin CBM_VERSION)" "$HOME/.local/bin/codebase-memory-mcp")" ]
 }
 
 @test "a foreign unit file is overwritten with --yes and the marker is written" {
@@ -1635,14 +1613,14 @@ step() {
 }
 
 @test "the summary names every step that ran with its state" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
   claude_stub '[]' '[{"name": "kwitsch-plugins"}]'
   install --yes
   [ "$status" -eq 0 ]
   [[ "$output" == *"Summary:"* ]]
-  step rg installed
+  step codebase-memory-mcp installed
   step aidevassist installed
   step units installed
   step plugin installed
@@ -1654,15 +1632,15 @@ step() {
 }
 
 @test "an updated tool, an updated plugin and a skipped plugin are named in the summary" {
-  rm "$BIN/rg"
-  put_file "$HOME/.local/bin/rg" 'old rg'
-  seed_log rg 0.0.1 "$HOME/.local/bin/rg"
-  fake_tool rg
+  rm "$BIN/node"
+  put_file "$HOME/.local/bin/node" 'old node'
+  seed_log node 0.0.1 "$HOME/.local/bin/node"
+  fake_tool node
   patched_script
   claude_stub '[{"id": "aidevassist@kwitsch-plugins"}]' '[]'
   install --yes
   [ "$status" -eq 0 ]
-  step rg updated
+  step node updated
   step plugin updated
   install --yes --no-plugin
   [ "$status" -eq 0 ]
@@ -1697,15 +1675,13 @@ calls_of() {
 }
 
 @test "configure writes the paths of the tools this script installed, node by its link and never explore.bin.tsls" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/node"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp" "$BIN/node"
   fake_tool codebase-memory-mcp
   fake_tool node
   patched_script
   install --yes
   [ "$status" -eq 0 ]
   calls="$BATS_TEST_TMPDIR/aidevassist.calls"
-  grep -qx "config set explore.bin.rg $HOME/.local/bin/rg" "$calls"
   grep -qx "config set explore.bin.cbm $HOME/.local/bin/codebase-memory-mcp" "$calls"
   grep -qx "config set explore.bin.node $HOME/.local/bin/node" "$calls"
   refute_grep 'explore.bin.tsls' "$calls"
@@ -1717,7 +1693,7 @@ calls_of() {
   install
   [ "$status" -eq 0 ]
   calls="$BATS_TEST_TMPDIR/aidevassist.calls"
-  for k in git:git claude:claude rg:rg cbm:codebase-memory-mcp node:node; do
+  for k in git:git claude:claude cbm:codebase-memory-mcp node:node; do
     grep -qx "config set explore.bin.${k%%:*} $BIN/${k#*:}" "$calls"
   done
   refute_grep 'explore.bin.tsls' "$calls"
@@ -1776,13 +1752,13 @@ calls_of() {
 }
 
 @test "a failing config set for a tool path exits 1 naming the key" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
-  echo explore.bin.rg >"$BATS_TEST_TMPDIR/fake.reject"
+  echo explore.bin.cbm >"$BATS_TEST_TMPDIR/fake.reject"
   install --yes
   [ "$status" -eq 1 ]
-  [[ "$output" == *"config set explore.bin.rg failed: explore.bin.rg: rejected"* ]]
+  [[ "$output" == *"config set explore.bin.cbm failed: explore.bin.cbm: rejected"* ]]
 }
 
 @test "a failing config show exits 1" {
@@ -1794,24 +1770,24 @@ calls_of() {
 }
 
 @test "a key named by --set is not overwritten by the tool-path step" {
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
-  install --yes --set explore.bin.rg=/custom/rg
+  install --yes --set explore.bin.cbm=/custom/cbm
   [ "$status" -eq 0 ]
-  grep -qx 'config set explore.bin.rg /custom/rg' "$BATS_TEST_TMPDIR/aidevassist.calls"
-  [ "$(calls_of '^config set explore\.bin\.rg ')" -eq 1 ]
+  grep -qx 'config set explore.bin.cbm /custom/cbm' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [ "$(calls_of '^config set explore\.bin\.cbm ')" -eq 1 ]
 }
 
 @test "a second run makes no config set, no reload and no restart and reports every step unchanged" {
   systemctl_stub
-  rm "$BIN/rg"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp"
+  fake_tool codebase-memory-mcp
   patched_script
   install --yes --no-plugin --set decide.url=http://x
   [ "$status" -eq 0 ]
   first=$(calls_of '^config set')
-  [ "$first" -eq 6 ]
+  [ "$first" -eq 5 ]
   touch "$BATS_TEST_TMPDIR/systemctl.enabled" "$BATS_TEST_TMPDIR/systemctl.active"
   : >"$BATS_TEST_TMPDIR/systemctl.log"
   install --yes --no-plugin --set decide.url=http://x
@@ -2135,6 +2111,27 @@ tty_install() {
   step config updated
 }
 
+@test "repair: an upgrade removes the two keys of the former rg process and keeps its logged copy" {
+  local log="$HOME/.local/state/aidevassist/installed-tools.tsv"
+  put_file "$HOME/.local/bin/rg" 'old rg'
+  seed_log rg 16.0.0 "$HOME/.local/bin/rg"
+  seed_invalid explore.bin.rg 'unknown key'
+  seed_invalid explore.limits.rg 'unknown key'
+  install
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"invalid configuration keys: explore.bin.rg explore.limits.rg (run the installer"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+  install --yes
+  [ "$status" -eq 0 ]
+  grep -qxF '  removed explore.bin.rg' <<<"$output"
+  grep -qxF '  removed explore.limits.rg' <<<"$output"
+  refute_grep '^config set .*rg( |$)' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  refute_grep 'BurntSushi' "$BATS_TEST_TMPDIR/curl.log"
+  grep -qx 'old rg' "$HOME/.local/bin/rg"
+  grep -qxF "$(printf 'rg\t16.0.0\t%s' "$HOME/.local/bin/rg")" "$log"
+  step config updated
+}
+
 @test "repair: on a terminal Enter removes the invalid keys" {
   command -v script >/dev/null || skip "util-linux script is not installed"
   seed_invalid s1.url 'unknown key'
@@ -2277,8 +2274,7 @@ install_fake_node() {
 }
 
 @test "a full --yes run configures, warms the language servers, installs the plugin last, verifies and summarizes" {
-  rm "$BIN/rg" "$BIN/codebase-memory-mcp" "$BIN/node"
-  fake_tool rg
+  rm "$BIN/codebase-memory-mcp" "$BIN/node"
   fake_tool codebase-memory-mcp
   fake_tool node
   patched_script
@@ -2298,7 +2294,7 @@ install_fake_node() {
   [ "$lsp" -lt "$plugin" ]
   [ "$plugin" -lt "$health" ]
   [ "$health" -lt "$doctor" ]
-  step rg installed
+  step codebase-memory-mcp installed
   step node installed
   step aidevassist installed
   step units installed
@@ -2386,7 +2382,7 @@ install_fake_node() {
 # ---- uninstall ----
 
 # seed_installed: a complete installation below HOME as install.sh leaves it, plus things it must never touch:
-# binary, both unit files, config dir, state dir with trust store, a logged rg, a logged node tree with its three links, a
+# binary, both unit files, config dir, state dir with trust store, a logged rg of an earlier version, a logged node tree with its three links, a
 # units line in the log, an unlogged gitleaks, an unrelated tool, an unlogged node-other tree, a claude that lists the plugin
 # and a systemctl stub.
 seed_installed() {

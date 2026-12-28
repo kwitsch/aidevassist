@@ -16,7 +16,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 )
 
 type fakeLanguage struct {
@@ -118,7 +118,7 @@ func TestDefinitionBySymbol(t *testing.T) {
 		syms: []lsp.Symbol{{Name: "run", SelLine: 0, SelChar: 16}},
 		locs: []lsp.Location{{Path: abs(root, "def.ts"), Line: 0, EndLine: 0}},
 	}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "def.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "def.ts", Line: 1}}, Total: 1}}
 
 	got, st := langEnv(search, &fakeProvider{lang: lang, warm: true}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "where is run", Symbol: "run"})
 
@@ -134,7 +134,7 @@ func TestDefinitionBySymbol(t *testing.T) {
 		t.Errorf("stats %+v, released %d; want warm lsp use and one release", st, lang.released)
 	}
 
-	if strings.Join(got.Backends, ",") != "lsp,rg" {
+	if strings.Join(got.Backends, ",") != "lsp,text" {
 		t.Errorf("backends = %v", got.Backends)
 	}
 }
@@ -307,7 +307,7 @@ func TestRootWithoutATypeScriptProjectIsNotAskedTheServer(t *testing.T) {
 	}
 
 	prov := &fakeProvider{lang: &fakeLanguage{}}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 
 	got, st := langEnv(search, prov).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", Symbol: "s"})
 
@@ -318,12 +318,12 @@ func TestRootWithoutATypeScriptProjectIsNotAskedTheServer(t *testing.T) {
 
 func TestUnavailableServerFallsBackToTextSearchForDefinitionAndReferences(t *testing.T) {
 	root := tsRepo(t, map[string]string{"a.ts": "target()\n"})
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
 
 	for _, err := range []error{lsp.ErrBusy, context.DeadlineExceeded, errors.New("spawn failed")} {
 		got, st := langEnv(search, &fakeProvider{err: err}).Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "target"})
 
-		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Via != "rg" || got.Evidence[0].Role != "mention" || st.LSP {
+		if got.Status != api.LensPartial || len(got.Evidence) != 1 || got.Evidence[0].Via != "text" || got.Evidence[0].Role != "mention" || st.LSP {
 			t.Errorf("%v: result %+v", err, got)
 		}
 
@@ -587,7 +587,7 @@ func TestTheServerFollowsFromTheFile(t *testing.T) {
 
 		srv := &fakeLanguage{syms: []lsp.Symbol{{Name: "(*C).Run", SelChar: 9}}, locs: []lsp.Location{{Path: abs(root, file), Line: 2}}}
 		prov := &fakeProvider{lang: srv}
-		env := langEnv(&fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "notes.md", Line: 1}, {Path: file, Line: 1}}, Total: 2}}, prov)
+		env := langEnv(&fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "notes.md", Line: 1}, {Path: file, Line: 1}}, Total: 2}}, prov)
 
 		outline, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: file, Line: 1}})
 		refs, st := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "Run"})
@@ -630,7 +630,7 @@ func TestAStartingServerLeavesTimeForTheTextSearch(t *testing.T) {
 
 	for _, l := range []api.Lens{{ID: "l", Kind: api.KindOutline, At: &api.Pos{Path: "a.ts", Line: 1}}, {ID: "l", Kind: api.KindReferences, Query: "q", Symbol: "run"}} {
 		// The deadline of the search is the lens's, not the server's.
-		search := &ctxSearch{fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}}
+		search := &ctxSearch{fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}}
 
 		got, _ := (&Env{Search: search, LSP: slowProvider{}, Slots: make(chan struct{}, 2)}).Run(context.Background(), p, l)
 		if got.Status != api.LensPartial || !strings.Contains(strings.Join(got.Gaps, " "), "still starting") {
@@ -642,9 +642,9 @@ func TestAStartingServerLeavesTimeForTheTextSearch(t *testing.T) {
 // ctxSearch fails when its context is over, as the real search does.
 type ctxSearch struct{ fakeSearch }
 
-func (c *ctxSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
+func (c *ctxSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
 	if ctx.Err() != nil {
-		return rg.Result{}, ctx.Err()
+		return search.Result{}, ctx.Err()
 	}
 
 	return c.fakeSearch.Search(ctx, q)
@@ -664,7 +664,7 @@ func TestOutlinePatterns(t *testing.T) {
 		{"ci.yml", "  build:", true},
 		{"ci.yml", "      - run: x", false},
 		{"c.toml", "[explore.bin]", true},
-		{"c.toml", "rg = \"rg\"", false},
+		{"c.toml", "git = \"git\"", false},
 		{"lib.rs", "pub fn run(a: i32) -> i32 {", true},
 		{"lib.rs", "pub(crate) struct Config {", true},
 		{"lib.rs", "    pub async fn get(&self) -> Reply {", true},
@@ -703,7 +703,7 @@ func TestShellFile(t *testing.T) {
 func TestTheWaitOfAHelperSearchIsQueueTime(t *testing.T) {
 	root := tsRepo(t, map[string]string{"def.ts": "export function run() {}\n"})
 	lang := &fakeLanguage{syms: []lsp.Symbol{{Name: "run", SelChar: 16}}, locs: []lsp.Location{{Path: abs(root, "def.ts")}}}
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "def.ts", Line: 1}}, Total: 1}}
+	search := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "def.ts", Line: 1}}, Total: 1}}
 
 	for name, prov := range map[string]Provider{"anchor": &fakeProvider{lang: lang}, "fallback": &fakeProvider{err: errors.New("down")}} {
 		env := &Env{Search: search, LSP: prov, Slots: make(chan struct{}, 1)}

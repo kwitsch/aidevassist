@@ -3,6 +3,8 @@ package lens
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -11,33 +13,51 @@ import (
 	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
 type fakeSearch struct {
 	mu    sync.Mutex
-	calls []rg.Query
-	res   rg.Result
+	calls []search.Query
+	res   search.Result
 	err   error
 	block bool
+
+	ask      []string          // asked of Query.Exclude while the search runs: later its context is over
+	excluded []map[string]bool // the answers, nil for a query without Exclude
 }
 
-func (f *fakeSearch) Search(ctx context.Context, q rg.Query) (rg.Result, error) {
+func (f *fakeSearch) Search(ctx context.Context, q search.Query) (search.Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, q)
+	f.excluded = append(f.excluded, asked(q, f.ask))
 	f.mu.Unlock()
 
 	if f.block {
 		<-ctx.Done()
 
-		return rg.Result{}, ctx.Err()
+		return search.Result{}, ctx.Err()
 	}
 
 	return skipped(f.res, q), f.err
 }
 
-// skipped applies Query.Skip and then the limit of a query with one, as the rg backend does.
-func skipped(res rg.Result, q rg.Query) rg.Result {
+func asked(q search.Query, names []string) map[string]bool {
+	if q.Exclude == nil {
+		return nil
+	}
+
+	answers := map[string]bool{}
+	for _, name := range names {
+		answers[name] = q.Exclude(name)
+	}
+
+	return answers
+}
+
+// skipped applies Query.Skip and then the limit of a query with one, as the text search does.
+func skipped(res search.Result, q search.Query) search.Result {
 	if q.Skip == nil {
 		return res
 	}
@@ -67,15 +87,15 @@ func newEnv(f *fakeSearch) *Env {
 var params = Params{Root: "/repo", EvidenceLimit: 8, Timeout: time.Second}
 
 func TestTextLensWithHits(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 3}, {Path: "pkg/b.go", Line: 9}}, Total: 2}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 3}, {Path: "pkg/b.go", Line: 9}}, Total: 2}}
 
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "Run", Scope: []string{"*.go"}, At: &api.Pos{Path: "x", Line: 1}})
 
-	if got.Status != api.LensResolved || got.Kind != api.KindText || len(got.Backends) != 1 || got.Backends[0] != "rg" {
+	if got.Status != api.LensResolved || got.Kind != api.KindText || len(got.Backends) != 1 || got.Backends[0] != "text" {
 		t.Errorf("result = %+v", got)
 	}
 
-	if len(got.Evidence) != 2 || !reflect.DeepEqual(got.Evidence[0], api.Evidence{Path: "a.go", Line: 3, Role: "match", Via: "rg"}) || got.Total != 2 || got.Truncated || len(got.Gaps) != 0 {
+	if len(got.Evidence) != 2 || !reflect.DeepEqual(got.Evidence[0], api.Evidence{Path: "a.go", Line: 3, Role: "match", Via: "text"}) || got.Total != 2 || got.Truncated || len(got.Gaps) != 0 {
 		t.Errorf("evidence %+v total %d gaps %v", got.Evidence, got.Total, got.Gaps)
 	}
 
@@ -86,7 +106,7 @@ func TestTextLensWithHits(t *testing.T) {
 }
 
 func TestSymbolLensSearchesTheSymbolAsAWord(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindSymbol, Query: "where is it used", Symbol: "Handle"})
 
@@ -94,7 +114,7 @@ func TestSymbolLensSearchesTheSymbolAsAWord(t *testing.T) {
 		t.Errorf("query = %+v, want the symbol as a word", q)
 	}
 
-	if e := got.Evidence[0]; e.Role != "mention" || e.Symbol != "Handle" || e.Via != "rg" {
+	if e := got.Evidence[0]; e.Role != "mention" || e.Symbol != "Handle" || e.Via != "text" {
 		t.Errorf("evidence = %+v", e)
 	}
 
@@ -128,7 +148,7 @@ func TestNoHitsIsUnresolved(t *testing.T) {
 }
 
 func TestTruncatedResultHintsToRefine(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a", Line: 1}}, Total: 40, Truncated: true}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a", Line: 1}}, Total: 40, Truncated: true}}
 
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
@@ -172,12 +192,12 @@ func TestKindsWithoutABackendAreUnresolved(t *testing.T) {
 	}
 
 	if len(f.calls) != 0 {
-		t.Errorf("rg was called %d times for kinds it cannot answer", len(f.calls))
+		t.Errorf("the search was called %d times for kinds it cannot answer", len(f.calls))
 	}
 }
 
 func TestHitsOutsideTheRootAreDroppedAndCounted(t *testing.T) {
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "../etc/passwd", Line: 1}, {Path: "/abs", Line: 1}, {Path: "ok.go", Line: 2}}, Total: 3}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "../etc/passwd", Line: 1}, {Path: "/abs", Line: 1}, {Path: "ok.go", Line: 2}}, Total: 3}}
 
 	got, _ := newEnv(f).Run(context.Background(), params, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
 
@@ -224,9 +244,9 @@ func TestPlannedCallLeavesOutTestsOutsideTheFocus(t *testing.T) {
 	for _, kind := range []api.Kind{api.KindSymbol, api.KindText} {
 		for _, c := range cases {
 			t.Run(string(kind)+" "+c.name, func(t *testing.T) {
-				res := rg.Result{Total: len(c.hits)}
+				res := search.Result{Total: len(c.hits)}
 				for _, h := range c.hits {
-					res.Hits = append(res.Hits, rg.Hit{Path: h, Line: 1})
+					res.Hits = append(res.Hits, search.Hit{Path: h, Line: 1})
 				}
 
 				p := params
@@ -300,7 +320,7 @@ func TestCallerCancellationIsAnError(t *testing.T) {
 
 type panicSearch struct{}
 
-func (panicSearch) Search(context.Context, rg.Query) (rg.Result, error) { panic("boom") }
+func (panicSearch) Search(context.Context, search.Query) (search.Result, error) { panic("boom") }
 
 func TestAPanicFailsOnlyTheLens(t *testing.T) {
 	env := &Env{Search: panicSearch{}, Slots: make(chan struct{}, 1)}
@@ -360,12 +380,12 @@ func TestACutKeepsWholeCharacters(t *testing.T) {
 
 // Tests outside the focus take no place of the hit limit, and a scope that names tests keeps them.
 func TestPlannedSearchReachesSourceBehindManyTests(t *testing.T) {
-	res := rg.Result{}
+	res := search.Result{}
 	for i := range 3 * spreadFactor {
-		res.Hits = append(res.Hits, rg.Hit{Path: "a_test.go", Line: i + 1})
+		res.Hits = append(res.Hits, search.Hit{Path: "a_test.go", Line: i + 1})
 	}
 
-	res.Hits = append(res.Hits, rg.Hit{Path: "z.go", Line: 1})
+	res.Hits = append(res.Hits, search.Hit{Path: "z.go", Line: 1})
 	res.Total = len(res.Hits)
 
 	p := params
@@ -382,5 +402,23 @@ func TestPlannedSearchReachesSourceBehindManyTests(t *testing.T) {
 
 	if f.calls[0].Skip != nil || len(got.Evidence) == 0 || got.Evidence[0].Path != "a_test.go" {
 		t.Errorf("with a test scope: evidence %v gaps %v", paths(got.Evidence), got.Gaps)
+	}
+}
+
+// The real search asks git first. A git that hangs costs the lens its own time limit and says so.
+func TestAHangingGitIsATimeoutOfTheLens(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "git")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	env := &Env{Search: search.Searcher{Git: projcfg.ExecGit{Bin: bin}}, Slots: make(chan struct{}, 1)}
+
+	p := params
+	p.Root, p.Timeout = t.TempDir(), 100*time.Millisecond
+
+	got, _ := env.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "q"})
+	if got.Status != api.LensError || !reflect.DeepEqual(got.Gaps, []string{"timeout after 100 ms"}) {
+		t.Errorf("result = %+v, want the time limit of the lens", got)
 	}
 }

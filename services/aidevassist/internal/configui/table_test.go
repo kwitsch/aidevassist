@@ -65,13 +65,13 @@ a.b  0123456789,0123456789,  default  strict
 }
 
 func TestTableStacked(t *testing.T) {
-	entry := api.ConfigEntry{Key: "explore.limits.rg", Value: int64(4), Source: "default", Class: "strict"}
+	entry := api.ConfigEntry{Key: "explore.limits.search", Value: int64(4), Source: "default", Class: "strict"}
 
-	if got, want := table(t, 40, entry), "KEY  SOURCE  CLASS\n  VALUE\nexplore.limits.rg  default  strict\n  4\n"; got != want {
+	if got, want := table(t, 40, entry), "KEY  SOURCE  CLASS\n  VALUE\nexplore.limits.search  default  strict\n  4\n"; got != want {
 		t.Errorf("at 40 =\n%s\nwant\n%s", got, want)
 	}
 
-	if got, want := table(t, 30, entry), "KEY  SOURCE  CLASS\n  VALUE\nexplore.limits.rg\n  default  strict\n  4\n"; got != want {
+	if got, want := table(t, 30, entry), "KEY  SOURCE  CLASS\n  VALUE\nexplore.limits.search\n  default  strict\n  4\n"; got != want {
 		t.Errorf("at 30 =\n%s\nwant\n%s", got, want)
 	}
 }

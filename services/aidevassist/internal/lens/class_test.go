@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
@@ -27,7 +29,6 @@ func classParams(root string) Params {
 
 func TestEverySearchLeavesOutSecretFiles(t *testing.T) {
 	root := tsRepo(t, map[string]string{"a.ts": "export function run() {}\n"})
-	exclusions := []string{"!/secrets", "!/**/*.pem"}
 
 	// Spare capacity: an append in place would write into the caller's array.
 	scope := append(make([]string, 0, 8), "**/*.ts")
@@ -37,29 +38,119 @@ func TestEverySearchLeavesOutSecretFiles(t *testing.T) {
 		{ID: "symbol", Kind: api.KindSymbol, Symbol: "run", Scope: scope},
 		{ID: "anchor and fallback", Kind: api.KindDefinition, Symbol: "run", Scope: scope},
 	} {
-		search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.ts", Line: 1}}, Total: 1}}
-		env := langEnv(search, &fakeProvider{err: errors.New("no server")})
+		fake := &fakeSearch{
+			res: search.Result{Hits: []search.Hit{{Path: "a.ts", Line: 1}}, Total: 1},
+			ask: []string{"secrets", "secrets/s.ts", "a.pem", "a.ts"},
+		}
+		env := langEnv(fake, &fakeProvider{err: errors.New("no server")})
 
 		env.Run(context.Background(), classParams(root), l)
 
-		if len(search.calls) == 0 {
+		if len(fake.calls) == 0 {
 			t.Errorf("%s: no search", l.ID)
 		}
 
-		for _, q := range search.calls {
-			// The last glob wins in ripgrep, so the exclusions stand behind the scope.
-			if n := len(q.Globs) - len(exclusions); n < 1 || !slices.Equal(q.Globs[n:], exclusions) || q.Globs[0] == exclusions[0] {
-				t.Errorf("%s: globs = %q", l.ID, q.Globs)
+		for i, q := range fake.calls {
+			if !slices.Equal(q.Globs, scope) {
+				t.Errorf("%s: globs = %q, want the scope as it is", l.ID, q.Globs)
 			}
+
+			wantExcluded(t, fake.excluded[i], map[string]bool{"secrets": true, "secrets/s.ts": true, "a.pem": true, "a.ts": false})
 		}
 
-		if env.Search != Searcher(search) {
+		if env.Search != Searcher(fake) {
 			t.Errorf("%s: the shared environment changed", l.ID)
 		}
 	}
 
 	if full := scope[:cap(scope)]; full[1] != "" {
 		t.Errorf("the scope of the caller was written to: %q", full)
+	}
+}
+
+// countdown is a context that ends itself when it is looked at for the last time of a number.
+type countdown struct {
+	context.Context
+
+	cancel context.CancelFunc
+	looks  atomic.Int64
+	last   int64
+}
+
+func countdownFrom(looks int64) *countdown {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	return &countdown{Context: ctx, cancel: cancel, last: looks}
+}
+
+func (c *countdown) Err() error {
+	if c.looks.Add(1) == c.last {
+		c.cancel()
+	}
+
+	return c.Context.Err()
+}
+
+// listed is a git that lists these files.
+type listed []string
+
+func (l listed) Listing(context.Context, string) (files, repos []string, err error) {
+	return l, nil, nil
+}
+
+func TestExcludeEndsWithTheContextOfTheSearch(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "needle\n", "secrets/s.ts": "needle\n"})
+
+	secret := make([]string, 0, 10_001)
+	for i := range cap(secret) - 1 {
+		secret = append(secret, fmt.Sprintf("other%d", i))
+	}
+
+	secret = append(secret, "secrets")
+
+	// While the time lasts, the search answers and leaves the secret file out.
+	q := search.Query{Root: root, Pattern: "needle", Limit: 10}
+	text := search.Searcher{Git: listed{"a.ts", "secrets/s.ts"}}
+
+	res, err := openSearch{Searcher: text, secret: secret}.Search(context.Background(), q)
+	if err != nil || len(res.Hits) != 1 || res.Hits[0].Path != "a.ts" {
+		t.Fatalf("result = %+v, %v; want the hit in a.ts", res, err)
+	}
+
+	// A search looks at its context far less often than the patterns do.
+	ctx := countdownFrom(5_000)
+	defer ctx.cancel()
+
+	res, err = openSearch{Searcher: text, secret: secret}.Search(ctx, q)
+	if !errors.Is(err, context.Canceled) || len(res.Hits) != 0 {
+		t.Errorf("result = %+v, %v; want the error of the context", res, err)
+	}
+
+	if n := ctx.looks.Load(); n > 6_000 {
+		t.Errorf("the patterns were tried on: %d looks at the context", n)
+	}
+
+	// What was not decided in time is excluded, a secret file before all.
+	for _, looks := range []int64{1, 5_000} {
+		ctx := countdownFrom(looks)
+		defer ctx.cancel()
+
+		// A search that has not seen the end itself gives no part of a result either.
+		fake := &fakeSearch{ask: []string{"a.ts", "secrets/s.ts"}, res: search.Result{Hits: []search.Hit{{Path: "b.ts", Line: 1}}, Total: 1}}
+		if res, err := (openSearch{Searcher: fake, secret: secret}).Search(ctx, q); !errors.Is(err, context.Canceled) || len(res.Hits) != 0 {
+			t.Errorf("result = %+v, %v; want the error of the context", res, err)
+		}
+
+		wantExcluded(t, fake.excluded[0], map[string]bool{"a.ts": true, "secrets/s.ts": true})
+	}
+}
+
+// wantExcluded checks which paths a query keeps from being opened.
+func wantExcluded(t *testing.T, got, want map[string]bool) {
+	t.Helper()
+
+	if !maps.Equal(got, want) {
+		t.Errorf("Exclude = %v, want %v", got, want)
 	}
 }
 
@@ -312,16 +403,18 @@ func TestImpactOfADiffLeavesOutSecretFiles(t *testing.T) {
 }
 
 func TestSearchesLeaveOutThePlainFileOfATrailingGlobstar(t *testing.T) {
-	search := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "private", Line: 1}, {Path: "a.ts", Line: 1}}, Total: 2}}
+	fake := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "private", Line: 1}, {Path: "a.ts", Line: 1}}, Total: 2}, ask: []string{"private", "private/x", "a.ts"}}
 	root := tsRepo(t, map[string]string{"a.ts": "run\n", "private": "run\n"})
 	p := langParams(root)
 	p.Classes = dataclass.Rules{C3: []string{"private/**"}}
 
-	got, _ := langEnv(search, &fakeProvider{}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "run"})
+	got, _ := langEnv(fake, &fakeProvider{}).Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "run"})
 
-	if want := []string{"!/private/**", "!/private"}; len(search.calls) != 1 || !slices.Equal(search.calls[0].Globs, want) {
-		t.Errorf("searches = %+v, want the globs %q", search.calls, want)
+	if len(fake.calls) != 1 || len(fake.calls[0].Globs) != 0 {
+		t.Fatalf("searches = %+v, want one without globs", fake.calls)
 	}
+
+	wantExcluded(t, fake.excluded[0], map[string]bool{"private": true, "private/x": true, "a.ts": false})
 
 	// A hit that a search returns nevertheless is dropped.
 	if want := []string{"1 results in C3 files were dropped (pattern private/**)"}; got.Total != 1 || len(got.Evidence) == 0 || got.Evidence[0].Path != "a.ts" || !slices.Equal(got.Gaps, want) || leaks(t, got, `"private"`) {

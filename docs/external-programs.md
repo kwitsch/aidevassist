@@ -1,15 +1,15 @@
 # External programs: what the daemon can do itself
 
-As of: 2026-12-27 · Status: step 1 implemented, the others planned · Looked at: every program the binary starts, on `main` at `c9a9fd9`
+As of: 2026-12-28 · Status: steps 1 and 2 implemented, the others planned · Looked at: every program the binary starts, on `main` at `c9a9fd9`
 
-The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process; since step 1 it no longer starts `gitleaks`. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
+The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process; since the steps 1 and 2 it no longer starts `gitleaks` and `rg`. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
 
 ## Result
 
 | Step | Program                | Replacement                                                       | Spec                                |
 | ---- | ---------------------- | ----------------------------------------------------------------- | ----------------------------------- |
 | 1    | `gitleaks`             | the Go library Betterleaks v2 (done)                              | [secret-scan](specs/secret-scan.md) |
-| 2    | `rg`                   | an own package that searches the files git lists                  | [text-search](specs/text-search.md) |
+| 2    | `rg`                   | an own package that searches the files git lists (done)           | [text-search](specs/text-search.md) |
 | 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3`                 | [shell-index](specs/shell-index.md) |
 | 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM | [call-graph](specs/call-graph.md)   |
 | 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed   | [call-graph](specs/call-graph.md)   |
@@ -50,7 +50,7 @@ This is desk research on the Rust side; no Rust prototype was built. Look at it 
 
 ## Measurements
 
-Taken on 2026-12-27 on a development machine with four cores, with throwaway programs that are not in the repository. They justify the plan; each step measures again.
+Taken on 2026-12-27 on a development machine with four cores, with throwaway programs that are not in the repository. They justify the plan; each step measures again. The row of the text search was measured with the finished search on 2026-12-28.
 
 | What                                        | Today                                    | Replacement                                                   |
 | ------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
@@ -58,7 +58,7 @@ Taken on 2026-12-27 on a development machine with four cores, with throwaway pro
 | secret scan of 1 MB                         | 1.3 s                                    | 0.72 s                                                        |
 | start of the scanner                        | part of every scan                       | 0.11 s, once                                                  |
 | size of a static program with the scanner   | –                                        | 6.0 MB more: the daemon has 19.98 MB, 13.95 MB on main        |
-| text search in this repository              | 23 to 30 ms                              | 11 to 24 ms                                                   |
+| text search in this repository              | 18 to 39 ms                              | 10 to 15 ms                                                   |
 | parsing `install/install.sh` (83 functions) | not measured                             | 5 to 7 ms                                                     |
 | direct callers of 10 Go functions           | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
 | direct callers of `cbm.Service.Trace`       | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
@@ -77,9 +77,9 @@ A graph built only from names, with tree-sitter, is ruled out: for `open`, `writ
 
 ## Decisions to confirm
 
-The owner has confirmed the second one; the first is open. The specs are written for the proposal.
+The owner has confirmed both. The specs are written for the proposal.
 
-1. **Languages without a language server lose the graph.** CBM parses many languages. After step 4b, callers and impact in Python, Rust or Java come from the text search with status `partial`. Proposed: accept it. A further language is added through its language server, not through a second graph. The alternative keeps CBM as an optional backend.
+1. **Languages without a language server lose the graph.** CBM parses many languages. After step 4b, callers and impact in Python, Rust or Java come from the text search with status `partial`. Confirmed by the owner on 2026-12-28: the loss is accepted. A further language is added through its language server, not through a second graph. The rejected alternative kept CBM as an optional backend.
 2. **The new secret rules are stricter.** Betterleaks also reports passwords in URLs. Confirmed by the owner on 2026-12-27: the rule stays on.
 
 ## Sources

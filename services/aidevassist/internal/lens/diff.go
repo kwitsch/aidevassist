@@ -16,7 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
@@ -224,7 +224,7 @@ func mapRanges(ctx context.Context, ranges []projcfg.LineRange, m mapper) (found
 	return found, outside
 }
 
-// maxScanned is the size of the largest file that is read for its declaration lines, as for rg.
+// maxScanned is the size of the largest file that is read for its declaration lines, as for the text search.
 const maxScanned = 2 << 20
 
 // plural counts things: one is the noun, with its verb where needed, for a count of one.
@@ -609,9 +609,9 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 	helper := &searchSlot{e: e, waited: p.waited}
 
 	for i, s := range h.unknown {
-		out, err := rg.Result{}, ctx.Err()
+		out, err := search.Result{}, ctx.Err()
 		if err == nil {
-			out, err = helper.Search(ctx, rg.Query{Root: p.Root, Pattern: s.Name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor})
+			out, err = helper.Search(ctx, search.Query{Root: p.Root, Pattern: s.Name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor})
 		}
 
 		if err != nil {
@@ -629,14 +629,14 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 	}
 
 	if n := len(h.mentions); n > 0 {
-		res.Backends = append(res.Backends, backendRG)
+		res.Backends = append(res.Backends, backendText)
 		res.Gaps = append(res.Gaps, clip(plural(n, "changed symbol is not in the code graph; showing text matches", "changed symbols are not in the code graph; showing text matches")))
 	}
 }
 
 // addMentions keeps the hits outside the symbol itself, spread over the files.
-func (h *diffHits) addMentions(p Params, s changedSymbol, out rg.Result) {
-	kept := make([]rg.Hit, 0, len(out.Hits))
+func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
+	kept := make([]search.Hit, 0, len(out.Hits))
 
 	for _, hit := range out.Hits {
 		own := hit.Path == s.Path && hit.Line >= s.First && hit.Line <= s.Last
@@ -652,7 +652,7 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out rg.Result) {
 
 	found := symbolHits{Name: s.qualified()}
 	for _, hit := range selected {
-		found.Hits = append(found.Hits, api.Evidence{Path: filepath.Join(p.Root, hit.Path), Line: hit.Line, Symbol: s.Name, Role: "mention", Via: backendRG, Note: "through " + s.qualified()})
+		found.Hits = append(found.Hits, api.Evidence{Path: filepath.Join(p.Root, hit.Path), Line: hit.Line, Symbol: s.Name, Role: "mention", Via: backendText, Note: "through " + s.qualified()})
 	}
 
 	h.mentions = append(h.mentions, found)

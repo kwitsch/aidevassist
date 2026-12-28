@@ -134,7 +134,7 @@ var schema = []Key{
 	{Name: "explore.tokens_per_lens", Class: Tuning, Kind: KindInt, Default: int64(300), Min: 50, Max: 2000},
 	{Name: "explore.evidence_per_lens", Class: Tuning, Kind: KindInt, Default: int64(8), Min: 1, Max: 32},
 	{Name: "explore.timeout_ms", Class: Tuning, Kind: KindInt, Default: int64(20000), Min: 1000, Max: 120000},
-	{Name: "explore.limits.rg", Class: Strict, Kind: KindInt, Default: int64(4), Min: 1, Max: 32},
+	{Name: "explore.limits.search", Class: Strict, Kind: KindInt, Default: int64(4), Min: 1, Max: 32},
 	{Name: "explore.limits.lenses_per_call", Class: Strict, Kind: KindInt, Default: int64(4), Min: 1, Max: 12},
 	{Name: "explore.limits.lenses_global", Class: Strict, Kind: KindInt, Default: int64(8), Min: 1, Max: 64},
 	{Name: "explore.limits.calls_per_conn", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
@@ -156,7 +156,6 @@ var schema = []Key{
 	{Name: "explore.cbm.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 
 	{Name: "explore.bin.git", Class: Strict, Default: "git", check: checked(checkCommand)},
-	{Name: "explore.bin.rg", Class: Strict, Default: "rg", check: checked(checkCommand)},
 	{Name: "explore.bin.cbm", Class: Strict, Default: "codebase-memory-mcp", check: checked(checkCommand)},
 	{Name: "explore.bin.npx", Class: Strict, Default: "npx", check: checked(checkCommand)},
 	{Name: "explore.bin.node", Class: Strict, Default: "node", check: checked(checkCommand)},

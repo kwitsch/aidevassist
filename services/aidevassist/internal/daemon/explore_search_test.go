@@ -25,7 +25,7 @@ func exploreOK(t *testing.T, in *instance, req api.ExploreRequest) api.ExploreOu
 	return out
 }
 
-func TestExploreSymbolAndTextLensesAnswerFromRg(t *testing.T) {
+func TestExploreSymbolAndTextLensesAnswerFromTheTextSearch(t *testing.T) {
 	in := start(t, "")
 	repo := repoWithCommit(t)
 	writeFile(t, filepath.Join(repo, "b.ts"), "import { a } from './a';\nconst unrelated = a + 1;\nconst alpha = 2;\n")
@@ -95,18 +95,55 @@ func TestExploreEvidenceLimitFromProjectFileAndConfig(t *testing.T) {
 	}
 }
 
-func TestExploreMissingRgBinaryFailsTheLensNotTheCall(t *testing.T) {
-	in := start(t, "[explore.bin]\nrg = \"/nonexistent/rg\"\n")
+// git answers every question of the call but lists no files.
+func TestExploreAFailingListingFailsTheLensNotTheCall(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\nfor arg in \"$@\"; do\n\tif [ \"$arg\" = ls-files ]; then\n\t\techo 'fatal: no list' >&2\n\t\texit 128\n\tfi\ndone\nexec git \"$@\"\n"
+
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	in := start(t, "[explore.bin]\ngit = \""+bin+"\"\n")
 	repo := repoWithCommit(t)
 
 	out := exploreOK(t, in, request(repo, "", api.Lens{ID: "a", Kind: api.KindText, Query: "a"}, api.Lens{ID: "b", Kind: api.KindDefinition, Query: "a"}))
 
-	if l := out.Lenses[0]; l.Status != api.LensError || len(l.Gaps) != 1 {
-		t.Errorf("text lens = %+v, want an error with a gap", l)
+	if l := out.Lenses[0]; l.Status != api.LensError || len(l.Gaps) != 1 || l.Gaps[0] != "git ls-files: exit status 128: fatal: no list" {
+		t.Errorf("text lens = %+v, want an error with the failure of git as its gap", l)
 	}
 
 	if l := out.Lenses[1]; l.Status != api.LensUnresolved {
 		t.Errorf("definition lens = %+v, want unresolved", l)
+	}
+}
+
+// What git and the package search do is tested there; this is the way through the daemon.
+func TestExploreSearchesHiddenFilesOfAScopeAndSubmodulesButNoC3File(t *testing.T) {
+	in := start(t, "")
+	repo := repoWithCommit(t)
+
+	for _, dir := range []string{".github", "sub"} {
+		if err := os.Mkdir(filepath.Join(repo, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gittest.Run(t, repo, "init", "-q", "sub")
+	writeFile(t, filepath.Join(repo, "sub", "s.txt"), "needle\n")
+	writeFile(t, filepath.Join(repo, "sub", "s.pem"), "needle\n")
+	gittest.CommitAll(t, filepath.Join(repo, "sub"), "sub")
+	writeFile(t, filepath.Join(repo, ".github", "w.yml"), "needle\n")
+	writeFile(t, filepath.Join(repo, "key.pem"), "needle\n")
+	gittest.CommitAll(t, repo, "files")
+
+	out := exploreOK(t, in, request(repo, "", textLensOf("all", "needle"),
+		api.Lens{ID: "hidden", Kind: api.KindText, Query: "needle", Scope: []string{".github/**", "*.pem"}}))
+
+	for i, want := range []string{"sub/s.txt", ".github/w.yml"} {
+		if l := out.Lenses[i]; l.Status != api.LensResolved || l.Total != 1 || len(l.Evidence) != 1 || l.Evidence[0].Path != want || l.Evidence[0].Via != "text" {
+			t.Errorf("lens %s = %+v, want only %s", l.ID, l, want)
+		}
 	}
 }
 
@@ -128,7 +165,7 @@ func TestExploreRunsAllLensesOfACall(t *testing.T) {
 }
 
 func TestExploreConcurrentCalls(t *testing.T) {
-	in := start(t, "[explore.limits]\nrg = 1\n")
+	in := start(t, "[explore.limits]\nsearch = 1\n")
 	repo := repoWithCommit(t)
 
 	var wg sync.WaitGroup

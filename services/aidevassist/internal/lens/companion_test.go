@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/rg"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
@@ -43,7 +43,7 @@ func TestCompanionsFollowSourceHits(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "pkg/src/a.ts", "pkg/src/a.test.ts", "pkg/package.json", "pkg/CLAUDE.md", "pkg/README.md", "package.json")
 
-	got := companions(Params{Root: root}, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "rg"}})
+	got := companions(Params{Root: root}, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "text"}})
 
 	want := []string{"pkg/src/a.test.ts"}
 	if !reflect.DeepEqual(paths(got), want) {
@@ -122,7 +122,7 @@ func TestCompanionsLeaveOutSecretFiles(t *testing.T) {
 	touch(t, root, "pkg/a.go", "pkg/a_test.go", "pkg/b.go", "pkg/b_test.go")
 
 	p := Params{Root: root, Classes: dataclass.Rules{C2: []string{"pkg/b_test.go"}, C3: []string{"**/a_test.go"}}}
-	hits := []api.Evidence{{Path: "pkg/a.go", Line: 1, Role: "match", Via: "rg"}, {Path: "pkg/b.go", Line: 1, Role: "match", Via: "rg"}}
+	hits := []api.Evidence{{Path: "pkg/a.go", Line: 1, Role: "match", Via: "text"}, {Path: "pkg/b.go", Line: 1, Role: "match", Via: "text"}}
 
 	got := paths(companions(p, hits))
 	if want := []string{"pkg/b_test.go"}; !reflect.DeepEqual(got, want) {
@@ -151,7 +151,7 @@ func TestRunAddsCompanions(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "a.go", "a_test.go")
 
-	f := &fakeSearch{res: rg.Result{Hits: []rg.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
+	f := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "a.go", Line: 1}}, Total: 1}}
 	p := params
 	p.Root = root
 
@@ -161,16 +161,16 @@ func TestRunAddsCompanions(t *testing.T) {
 	}
 }
 
-// Hits come in rg's file order, often many in one file; the evidence spreads over files first.
+// Hits come in the order of the paths, often many in one file; the evidence spreads over files first.
 func TestEvidenceSpreadsOverFiles(t *testing.T) {
-	var hits []rg.Hit
+	var hits []search.Hit
 
 	for i := 1; i <= 6; i++ {
-		hits = append(hits, rg.Hit{Path: "a.go", Line: i})
+		hits = append(hits, search.Hit{Path: "a.go", Line: i})
 	}
 
-	hits = append(hits, rg.Hit{Path: "b.go", Line: 1}, rg.Hit{Path: "c.go", Line: 1}, rg.Hit{Path: "c.go", Line: 2})
-	f := &fakeSearch{res: rg.Result{Hits: hits, Total: 9}}
+	hits = append(hits, search.Hit{Path: "b.go", Line: 1}, search.Hit{Path: "c.go", Line: 1}, search.Hit{Path: "c.go", Line: 2})
+	f := &fakeSearch{res: search.Result{Hits: hits, Total: 9}}
 	p := params
 	p.EvidenceLimit = 4
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -389,7 +388,7 @@ func TestChangesNeverInlinesASubmodule(t *testing.T) {
 	}
 }
 
-// The matcher, git and ripgrep interpret the patterns themselves; they must select the same files.
+// The matcher and git interpret the patterns themselves; they must select the same files.
 func TestThePatternEnginesAgree(t *testing.T) {
 	files := []string{
 		".env", "app/.env.local", "app/env.txt", "deploy/prod.tfvars", "deploy/sub/x.tfvars", "dir.key/inner.txt",
@@ -401,8 +400,6 @@ func TestThePatternEnginesAgree(t *testing.T) {
 	writeAll(t, dir, "old\n", files)
 	commitAll(t, dir, "")
 	writeAll(t, dir, "new\n", files)
-
-	rg, noRG := exec.LookPath("rg")
 
 	for _, pattern := range []string{
 		"**/.env*", "secrets", "secrets/a", "**/secrets", "deploy/*.tfvars", "deploy/**/*.tfvars", "**/*.pem", "keys/*.pem", "keys/é.*",
@@ -430,30 +427,6 @@ func TestThePatternEnginesAgree(t *testing.T) {
 
 		if got := diffed(t, diff); !slices.Equal(got, want) {
 			t.Errorf("%s: git keeps %q, the matcher %q", pattern, got, want)
-		}
-
-		if noRG != nil {
-			continue
-		}
-
-		args := []string{"--no-config", "--hidden", "--files", "--glob", "!/.git"}
-		for _, glob := range dataclass.Expand([]string{pattern}) {
-			args = append(args, "--glob", "!/"+glob)
-		}
-
-		cmd := exec.Command(rg, args...)
-		cmd.Dir = dir
-
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("%s: rg: %v", pattern, err)
-		}
-
-		got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-		slices.Sort(got)
-
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: rg keeps %q, the matcher %q", pattern, got, want)
 		}
 	}
 }

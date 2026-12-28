@@ -68,7 +68,7 @@ func textHits(evs []api.Evidence) []api.Evidence {
 	var out []api.Evidence
 
 	for _, ev := range evs {
-		if ev.Via == backendRG || ev.Via == backendFS {
+		if ev.Via == backendText || ev.Via == backendFS {
 			out = append(out, ev)
 		}
 	}
