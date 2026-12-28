@@ -127,7 +127,7 @@ func TestOnlyRegularFilesUpToTheLimitAreRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root := mustRoot(t, dir)
+	root, before := mustRoot(t, dir), openHandles(t)
 	done := make(chan map[string]int, 1)
 
 	go func() {
@@ -150,6 +150,11 @@ func TestOnlyRegularFilesUpToTheLimitAreRead(t *testing.T) {
 
 		if len(sizes) != 1 || sizes["limit"] != 2_097_152 {
 			t.Errorf("sizes = %v, want only the file at the limit", sizes)
+		}
+
+		// The refused ones were open too.
+		if after := openHandles(t); after != before {
+			t.Errorf("%d open handles, before %d", after, before)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("opening a named pipe waits for a writer")

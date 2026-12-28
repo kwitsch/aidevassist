@@ -86,12 +86,12 @@ type mark struct {
 	in   int32 // the function that declares the variable locally; of funcDef the function itself
 	line int32
 	char int32 // in UTF-16 units
-	ref  int32 // of a global declaration its span, and in the finished facts of a definition its symbol
+	ref  int32 // its span, none without one; in the finished facts of a function or global declaration its symbol, else the last line
 	kind kind
 }
 
-// span is the extent of a function or a global declaration: offsets first, lines after place. The one
-// around it stands in front of it.
+// span is the extent of a function, a declaration or an assignment: offsets first, lines after place. The
+// one around it stands in front of it.
 type span struct {
 	parent int32
 	first  int32
@@ -111,7 +111,7 @@ type function struct {
 type frame struct {
 	node   syntax.Node
 	fn     int32     // the function around what lies below
-	span   int32     // the function or global declaration around it
+	span   int32     // the innermost span around it
 	def    int32     // of the first statement of a body and the chains it leads: the place of its function in the stack
 	bare   bool      // the node stands where a bare name is a variable
 	target bool      // an operator assigns to the node
@@ -149,12 +149,12 @@ func (d *declaring) kind(fn int32) (k kind, ok bool) {
 	switch {
 	case d.command == "" || d.nothing:
 		return 0, false
-	case d.command == "local" && !inside:
-		return furtherUse, true
-	case d.command == "local", inside && !d.global && (d.command == "declare" || d.command == "typeset"):
-		return localDef, true
 	case inside && (d.command == "readonly" || d.command == "export"):
 		return maybeLocal, true
+	case inside && !d.global:
+		return localDef, true
+	case d.command == "local" && !d.global:
+		return furtherUse, true
 	}
 
 	return maybeDeclared, true
@@ -406,18 +406,24 @@ func (w *walker) reach(span int32, end syntax.Pos, length int32) {
 
 // open starts a span at the offset first; what lies below child belongs to it.
 func (w *walker) open(child *frame, first int32) int32 {
-	w.pay(symbolCost)
 	w.spans = append(w.spans, span{parent: child.span, first: first, end: first + 1})
 	child.span = i32(len(w.spans) - 1)
 
 	return child.span
 }
 
-// candidate opens the span of a mark that can become a global declaration.
-func (w *walker) candidate(m *mark, child *frame) {
-	if m != nil && m.kind >= maybeAssigned {
-		m.ref = w.open(child, m.at)
+// extent opens the span of a declaration or an assignment. The mark pays for the span, and one that can become
+// a global declaration for its symbol too.
+func (w *walker) extent(m *mark, child *frame) {
+	if m == nil {
+		return
 	}
+
+	if m.kind >= maybeAssigned {
+		w.pay(symbolCost)
+	}
+
+	m.ref = w.open(child, m.at)
 }
 
 // operand says how a node stands in the arithmetic of the node above it.
@@ -546,7 +552,7 @@ func (w *walker) add(k kind, name literal, fn int32) *mark {
 	}
 
 	w.pay(markCost)
-	w.marks = append(w.marks, mark{name: w.id(name.value), at: name.at, fn: fn, in: none, kind: k})
+	w.marks = append(w.marks, mark{name: w.id(name.value), at: name.at, fn: fn, in: none, ref: none, kind: k})
 
 	return &w.marks[len(w.marks)-1]
 }
@@ -581,6 +587,8 @@ func (w *walker) function(n *syntax.FuncDecl, child *frame) {
 	if m == nil {
 		return
 	}
+
+	w.pay(symbolCost)
 
 	m.in = i32(len(w.funcs))
 	w.funcs = append(w.funcs, function{parent: child.fn, span: w.open(child, offset(n.Position))})
@@ -644,7 +652,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 	args := n.Args[1:]
 
 	if name.value == "command" || name.value == "builtin" {
-		args = w.behindOptions(args)
+		args = w.behindOptions(args, "vV") // with these they only say what the words are
 		if len(args) == 0 {
 			return
 		}
@@ -662,7 +670,7 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 
 	switch name.value {
 	case "trap":
-		args = w.behindOptions(args)
+		args = w.behindOptions(args, "")
 		if len(args) < 2 {
 			return
 		}
@@ -671,14 +679,12 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 			w.call(action, child.fn)
 		}
 	case "source", ".":
-		if len(args) > 0 {
-			w.source(args[0])
-		}
+		w.source(args)
 	}
 }
 
-// behindOptions returns the words behind the options and "--".
-func (w *walker) behindOptions(args []*syntax.Word) []*syntax.Word {
+// behindOptions returns the words behind the options and "--", none behind an option that holds a letter of last.
+func (w *walker) behindOptions(args []*syntax.Word, last string) []*syntax.Word {
 	for len(args) > 0 && !w.over() {
 		option, ok := w.plain(args[0])
 		if !ok || len(option.value) < 2 || option.value[0] != '-' {
@@ -690,14 +696,28 @@ func (w *walker) behindOptions(args []*syntax.Word) []*syntax.Word {
 		if option.value == "--" {
 			break
 		}
+
+		if strings.ContainsAny(option.value, last) {
+			return nil
+		}
 	}
 
 	return args
 }
 
-// source keeps the path of a file that this one reads.
-func (w *walker) source(word *syntax.Word) {
-	path, ok := w.plain(word)
+// source keeps the path of a file that this one reads: the first argument behind an optional "--".
+func (w *walker) source(args []*syntax.Word) {
+	if len(args) > 0 {
+		if first, ok := w.plain(args[0]); ok && first.value == "--" {
+			args = args[1:]
+		}
+	}
+
+	if len(args) == 0 {
+		return
+	}
+
+	path, ok := w.plain(args[0])
 	if !ok || len(path.value) > pathLimit || w.known[path.value] {
 		return
 	}
@@ -723,17 +743,17 @@ func (w *walker) assign(n *syntax.Assign, parent, child *frame) {
 		}
 
 		if n.Name != nil {
-			w.candidate(w.variable(k, n.Name, parent.fn), child)
+			w.extent(w.variable(k, n.Name, parent.fn), child)
 		}
 	case *syntax.DeclClause:
 		switch {
 		case n.Name == nil:
 			w.declare(n.Value, parent, child)
 		case !parent.args:
-			w.variable(assignment, n.Name, parent.fn)
+			w.extent(w.variable(assignment, n.Name, parent.fn), child)
 		default:
 			if k, ok := parent.decl.kind(parent.fn); ok {
-				w.candidate(w.variable(k, n.Name, parent.fn), child)
+				w.extent(w.variable(k, n.Name, parent.fn), child)
 			}
 		}
 	}
@@ -747,7 +767,7 @@ func (w *walker) declare(word *syntax.Word, parent, child *frame) {
 	}
 
 	if name, ok := w.declared(word); ok {
-		w.candidate(w.add(k, name, parent.fn), child)
+		w.extent(w.add(k, name, parent.fn), child)
 	}
 }
 
@@ -767,7 +787,15 @@ func (w *walker) declared(word *syntax.Word) (literal, bool) {
 	}
 
 	end := strings.IndexAny(first.Value, "=+[")
-	if end < 0 || first.Value[end] == '+' && !strings.HasPrefix(first.Value[end:], "+=") {
+
+	// In a quoted declaring command Bash mode makes a literal of its own of the index.
+	if end < 0 && len(word.Parts) > 1 {
+		if index, ok := word.Parts[1].(*syntax.Lit); ok && strings.HasPrefix(index.Value, "[") {
+			end = len(first.Value)
+		}
+	}
+
+	if end < 0 || end < len(first.Value) && first.Value[end] == '+' && !strings.HasPrefix(first.Value[end:], "+=") {
 		return literal{}, false
 	}
 
@@ -798,9 +826,9 @@ func (w *walker) word(n *syntax.Word, parent, child *frame) {
 }
 
 // parameter adds the name of a parameter expansion. In arithmetic a[i] is one without a dollar, and an
-// operator can assign to it.
+// operator can assign to it. ${!pre*} and ${!pre@} hold only the start of names.
 func (w *walker) parameter(n *syntax.ParamExp, parent *frame, fn int32) {
-	if n.Param != nil {
+	if n.Param != nil && n.Names == 0 {
 		w.variable(use(parent.target && !n.Dollar.IsValid()), n.Param, fn)
 	}
 }
@@ -1034,11 +1062,13 @@ type facts struct {
 	size   int64
 	cost   int // the estimate of its memory
 
-	names   []string // sorted
-	global  []int32  // for every name its global declaration in symbols
-	first   []int32  // for every name the mark of the first assignment to a variable that is not local
-	marks   []mark   // in the order of the file
-	symbols []symbol // in the order of the file, so a function stands in front of what is in it
+	names  []string // sorted
+	global []int32  // for every name its global declaration in symbols
+	first  []int32  // for every name the mark of the first assignment to a variable that is not local
+	marks  []mark   // in the order of the file
+	// In the order of the file, so a function stands in front of what is in it, but not always right in front: in
+	// f() { cat <<E; }; g() { :; } a function in the body of the here-document stands behind g and lies in f.
+	symbols []symbol
 	funcs   []int32  // for every function its symbol
 	paths   []string // behind source
 
@@ -1224,7 +1254,9 @@ func (w *walker) build() (*facts, error) {
 			f.global[m.name] = m.ref
 			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: depth, fn: none})
 		case localDef:
+			m.ref = w.lastLine(m)
 		default:
+			m.ref = w.lastLine(m)
 			uses = append(uses, i32(i))
 
 			if m.kind == call && m.fn != none {
@@ -1243,6 +1275,15 @@ func (w *walker) build() (*facts, error) {
 	}
 
 	return f, nil
+}
+
+// lastLine is the last line of a mark that becomes no symbol.
+func (w *walker) lastLine(m *mark) int32 {
+	if m.ref == none {
+		return m.line
+	}
+
+	return w.spans[m.ref].end
 }
 
 // group sorts list by a key from 0 to n-1 and keeps the order inside of a key. The elements of the key k

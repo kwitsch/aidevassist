@@ -325,6 +325,11 @@ func TestEveryChangeIsNoticed(t *testing.T) {
 			if got, err := symbols(t, h.x.Open(h.git, h.root, nil), "a.sh"); err != nil || names(got) != "g" {
 				t.Errorf("the next handle: %q, %v; want g", names(got), err)
 			}
+
+			// The new facts are in the place of the old ones.
+			if e, _ := h.x.used.Front().Value.(*entry); len(h.x.entries) != 1 || h.x.used.Len() != 1 || h.x.cost != e.facts.cost {
+				t.Errorf("%d and %d entries of %d bytes, the first one has %d; want one", len(h.x.entries), h.x.used.Len(), h.x.cost, e.facts.cost)
+			}
 		})
 	}
 }
@@ -431,7 +436,7 @@ func TestUnusedFactsAreDropped(t *testing.T) {
 	settled(t)
 
 	old := idleTime
-	idleTime = 200 * time.Millisecond
+	idleTime = time.Second
 
 	t.Cleanup(func() { idleTime = old })
 
@@ -441,12 +446,22 @@ func TestUnusedFactsAreDropped(t *testing.T) {
 	}
 
 	h := openHandle(t, files)
-
-	for rel := range files {
+	read := func(rel string) {
 		if _, err := symbols(t, h.x.Open(h.git, h.root, nil), rel); err != nil {
 			t.Fatal(err)
 		}
 	}
+
+	// kept.sh is the oldest one, and only its use keeps it.
+	for i := range 2500 {
+		if i%100 == 0 {
+			read("kept.sh")
+		}
+
+		read(fmt.Sprintf("%04d.sh", i))
+	}
+
+	parses := countParses(t)
 
 	count := func() int {
 		h.x.mu.Lock()
@@ -460,9 +475,13 @@ func TestUnusedFactsAreDropped(t *testing.T) {
 			t.Fatalf("%d entries are still there", count())
 		}
 
-		if _, err := symbols(t, h.x.Open(h.git, h.root, nil), "kept.sh"); err != nil {
-			t.Fatal(err)
-		}
+		read("kept.sh")
+	}
+
+	read("kept.sh")
+
+	if n := parses.Load(); n != 0 {
+		t.Errorf("a file in use was dropped: %d parses", n)
 	}
 
 	for end := time.Now().Add(20 * time.Second); count() > 0; time.Sleep(20 * time.Millisecond) {

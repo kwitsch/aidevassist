@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -28,9 +29,13 @@ import (
 // The tests with hostile input compare how often a hostile form and a quarter of it look at the context. A
 // quarter of the depth or the links at the same size gives about the same for linear work and four times as much
 // for quadratic work; a quarter of the size gives four times and sixteen times as much.
+//
+// The limit lies between what the code gives and what quadratic work gives that hides behind linear work. The code
+// gives up to 1.6 times for the depth and 5.0 times for the size, mostly 1.0 and 4.0; the rest is the rounding of
+// small counts. A look at every symbol for every use gives 10.9 times for the size with the race detector.
 const (
 	apart = 4
-	limit = 2.5 // for each unit of size
+	limit = 2.0 // for each unit of size, so 8 times for the whole of a file against a quarter
 )
 
 // deadline ends the whole run when a test takes too long: work that does not end cannot be stopped.
@@ -253,6 +258,36 @@ func TestTooDeepIsBroken(t *testing.T) {
 	}
 }
 
+// The largest forms of a use far below its declaration: every step from a use to the functions around it would be
+// one of 4,999, for 77,000 uses. Nothing is compared here, the deadline is enough.
+func TestTheLargestDepthOfLocalVariables(t *testing.T) {
+	t.Parallel()
+	deadline(t)
+
+	for name, innermost := range map[string]string{"declared": numbered("export a%d;", 77_000), "used": ": " + numbered("$a%d ", 77_000) + "; "} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f, err := extract(context.Background(), []byte(deepFunctions(4999, numbered("local a%d;", 77_000), innermost)))
+			if err != nil || f.broken || len(f.funcs) != 4999 {
+				t.Fatalf("%v; want 4,999 functions", err)
+			}
+
+			local := 0
+
+			for _, m := range f.marks {
+				if (m.kind == furtherUse || m.kind == expansion) && m.fn == 4998 && m.in == 0 {
+					local++
+				}
+			}
+
+			if local != 77_000 {
+				t.Errorf("%d uses name a variable of the outermost function, want 77,000", local)
+			}
+		})
+	}
+}
+
 // The loops count on over for the end of their work, so it stays with its first answer.
 func TestTheStepsStayOver(t *testing.T) {
 	ctx := countdownFrom(2)
@@ -462,14 +497,14 @@ func TestHostileRoots(t *testing.T) {
 			{"z.sh", "f", 1, func(int) answers { return answers{1, uses, 1, 0} }},
 			{"z.sh", "X", 1, func(int) answers { return answers{1, uses, 0, 0} }},
 		}},
-		// The same number of functions, n of them inside each other.
+		// The same number of functions, n of them inside each other, each on its own line.
 		"functions inside each other": {depth, func(n int) map[string]string {
-			return map[string]string{"a.sh": strings.Repeat("f() { local x; "+strings.Repeat("f() { : $x; f; ", n-1)+strings.Repeat("} ", n)+"\n", depth/n)}
+			return map[string]string{"a.sh": strings.Repeat("f() { local x\n"+strings.Repeat("f() { : $x; f\n", n-1)+strings.Repeat("} ", n)+"\n", depth/n)}
 		}, []question{
 			{"a.sh", "f", 1, func(n int) answers { return answers{depth, depth - depth/n, depth - depth/n, depth} }},
 			{"a.sh", "x", apart, func(n int) answers { return answers{1, n - 1, 0, 0} }},
 		}},
-		"a function with calls to many names": {scaled(40_000), func(n int) map[string]string {
+		"a function with calls to many names": {scaled(100_000), func(n int) map[string]string {
 			return map[string]string{"a.sh": "main() {\n" + numbered("c%d\n", n) + "}\n", "b.sh": numbered("c%d() { :; }\n", n/2)}
 		}, []question{
 			{"a.sh", "main", apart, func(n int) answers { return answers{1, 0, 0, n / 2} }},
@@ -553,6 +588,49 @@ func TestAnAnswerOverAHostileRootEndsWithTheContext(t *testing.T) {
 	}
 }
 
+// allocated returns the bytes that a work allocates, whether they are free again or not. No other test runs next to
+// one that is not parallel.
+func allocated(work func()) int {
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+	work()
+	runtime.ReadMemStats(&after)
+
+	return int(after.TotalAlloc - before.TotalAlloc)
+}
+
+// No look at the context sees what a step copies or clears.
+func TestTheFilesNearNeedLittleMemory(t *testing.T) {
+	const lines, files = 20_000, 8000
+
+	deep := strings.Repeat(strings.Repeat("d", 199)+"/", 17) + "a.sh"
+
+	s := loaded(t, map[string]string{deep: numbered(". d/%d.sh\n", lines/2) + numbered(". ../%d.sh\n", lines/2)})
+	if got := allocated(func() { s.sourced(&steps{ctx: context.Background()}, 0) }); got > lines*64 {
+		t.Errorf("%d bytes for %d source lines in a directory of %d bytes", got, lines, len(deep))
+	}
+
+	texts := map[string]string{"z.sh": defined}
+	for i := range files {
+		texts[fmt.Sprintf("%d.sh", i)] = ". ./0.sh\nf\n"
+	}
+
+	s = loaded(t, texts)
+	h, pos := s.asked(), s.first(t, "z.sh", "f")
+
+	got := allocated(func() {
+		if locs, err := h.References(context.Background(), pos); err != nil || len(locs) != files {
+			t.Errorf("%d references, %v; want %d", len(locs), err, files)
+		}
+	})
+	if got > files*files/2 {
+		t.Errorf("%d bytes for the references in %d files", got, files)
+	}
+
+	t.Logf("%d bytes for each file", got/files)
+}
+
 // The definitions of a name are steps too, also when no function calls anything.
 func TestDefinitionsWithoutACallAreCounted(t *testing.T) {
 	t.Parallel()
@@ -571,9 +649,6 @@ func TestTimesOfHostileInput(t *testing.T) {
 	if os.Getenv("AIDEVASSIST_TIMING") == "" {
 		t.Skip("AIDEVASSIST_TIMING is not set")
 	}
-
-	// A collection of garbage looks through the whole stack, which is what is deep here.
-	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 
 	for name, size := range map[string]int{
 		"pipes": 256 << 10, "functions behind an operator": 256 << 10, "functions and their calls": 1 << 20,
@@ -609,9 +684,17 @@ func TestTimesOfHostileInput(t *testing.T) {
 func wantTime(t *testing.T, what string, growth float64, full, part func() []time.Duration) {
 	t.Helper()
 
+	// A collection of garbage looks through the whole stack, which is what is deep here. So there is none while
+	// one row is measured, and one in front of each row and pair of runs, when nothing is on the stack.
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
+	runtime.GC()
+
 	large, small := full(), part()
 
 	for range 10 {
+		runtime.GC()
+
 		for i, took := range full() {
 			large[i] = min(large[i], took)
 		}

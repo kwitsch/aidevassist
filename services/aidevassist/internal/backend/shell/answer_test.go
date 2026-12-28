@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"unsafe"
 
@@ -36,7 +39,7 @@ func cursor(t *testing.T, h *Handle, rel, text string) lsp.Position {
 	return lsp.Position{Path: path, Line: strings.Count(front, "\n"), Char: len(front) - strings.LastIndex(front, "\n") - 1}
 }
 
-// locations returns places as "a.sh:1 b.sh:3", with lines from 1.
+// locations returns places as "a.sh:1 b.sh:3-5", with lines from 1 and the last one when it is another.
 func locations(t *testing.T, h *Handle, locs []lsp.Location) string {
 	t.Helper()
 
@@ -44,11 +47,16 @@ func locations(t *testing.T, h *Handle, locs []lsp.Location) string {
 
 	for _, l := range locs {
 		rel, err := filepath.Rel(h.root, l.Path)
-		if err != nil || l.Line != l.EndLine {
+		if err != nil {
 			t.Errorf("location %+v: %v", l, err)
 		}
 
-		out = append(out, fmt.Sprintf("%s:%d", rel, l.Line+1))
+		place := fmt.Sprintf("%s:%d", rel, l.Line+1)
+		if l.EndLine != l.Line {
+			place += fmt.Sprintf("-%d", l.EndLine+1)
+		}
+
+		out = append(out, place)
 	}
 
 	return strings.Join(out, " ")
@@ -79,7 +87,7 @@ func TestDefinitionsOfACall(t *testing.T) {
 		"source over two files": {
 			map[string]string{"a.sh": defined, "c.sh": ". d/l.sh\nf", "d/l.sh": "source m.sh", "d/m.sh": defined}, "c.sh", "\n|f", "d/m.sh:1"},
 		"the nearest step": {
-			map[string]string{"a.sh": defined, "b.sh": ". a.sh", "c.sh": ". b.sh\n. d.sh\n. e.sh\nf", "d.sh": defined, "e.sh": defined}, "c.sh", "\n|f", "d.sh:1 e.sh:1"},
+			map[string]string{"a.sh": defined, "b.sh": ". a.sh", "c.sh": ". b.sh\n. e.sh\n. d.sh\nf", "d.sh": defined, "e.sh": defined}, "c.sh", "\n|f", "d.sh:1 e.sh:1"},
 		"relative to the root": {
 			map[string]string{"a.sh": defined, "d/c.sh": ". lib/b.sh\nf", "lib/b.sh": defined}, "d/c.sh", "\n|f", "lib/b.sh:1"},
 		"relative to the file first": {
@@ -96,6 +104,53 @@ func TestAnAbsoluteSourcePath(t *testing.T) {
 	h := openHandle(t, map[string]string{"a.sh": defined, "b.sh": defined, "c.sh": ""})
 	put(t, h.root, "c.sh", ". "+h.root+"/b.sh\nf")
 	wantDefinition(t, h, "c.sh", "\n|f", "b.sh:1")
+}
+
+// Where a path leads is what path.Join says, though sourced does not join it.
+func TestWhereASourcePathLeads(t *testing.T) {
+	texts := map[string]string{}
+	for _, rel := range []string{"a.sh", "..a.sh", "d/a.sh", "d/..a.sh", "d/e/a.sh", "d/e/f/a.sh", "d/e/f/b.sh", "x/a.sh"} {
+		texts[rel] = ":"
+	}
+
+	s, found := loaded(t, texts), 0
+
+	for from, f := range s.files {
+		for _, name := range []string{
+			"a.sh", "./a.sh", ".//a.sh", "b.sh", "../a.sh", "..//a.sh", "../../a.sh", "../.././a.sh", "../../../a.sh", "../../../../a.sh",
+			"e/../a.sh", "e/f/../../a.sh", "e//f/a.sh", "../x/a.sh", "../d/a.sh", "../../x/a.sh", "x/a.sh", "d/e/a.sh", "..a.sh", "./..a.sh", "../..a.sh",
+			"..", "../..", "../../../..", ".", "./", "a.sh/", "a.sh/..", "a.sh/../a.sh", "../none.sh", "/a.sh", "/root/d/a.sh", "/root/./d//e/../a.sh", "/root/../a.sh",
+		} {
+			var want []int32
+
+			to, ok := s.index[path.Join(path.Dir(f.rel), name)]
+			if !ok {
+				to, ok = s.index[path.Clean(name)]
+			}
+
+			if path.IsAbs(name) {
+				rel, _ := filepath.Rel(s.root, name)
+				to, ok = s.index[rel]
+			}
+
+			if ok && to != i32(from) {
+				want = append(want, to)
+				found++
+			}
+
+			state := s.asked().state
+			state.files = slices.Clone(s.files)
+			state.files[from].facts = &facts{paths: []string{name}}
+
+			if got := state.sourced(&steps{ctx: context.Background()}, i32(from)); !slices.Equal(got, want) {
+				t.Errorf("%s in %s leads to %d, want %d", name, f.rel, got, want)
+			}
+		}
+	}
+
+	if found < 80 {
+		t.Errorf("only %d paths lead to a file", found)
+	}
 }
 
 func TestLevelTwoIsBounded(t *testing.T) {
@@ -154,6 +209,31 @@ func TestDefinitionsOfAVariable(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { wantDefinition(t, openHandle(t, c.files), c.rel, c.text, c.want) })
 	}
+}
+
+// The line is that of the name.
+func TestTheLastLineOfADefinition(t *testing.T) {
+	for text, c := range map[string]struct{ at, want string }{
+		"f() {\n  :\n}\nf":                     {"\n|f", "a.sh:1-3"},
+		"function \\\nf {\n  :\n} && f":        {"&& |f", "a.sh:2-4"},
+		"X='a\nb'\n: $X":                       {": $|X", "a.sh:1-2"},
+		"export Y=1 X=(1\n2)\n: $X":            {": $|X", "a.sh:1-2"},
+		"f() {\nlocal x=$(\ng\n)\n: $x\n}":     {": $|x", "a.sh:2-4"},
+		"f() {\n\"local\" y x='a\nb'\n: $x\n}": {": $|x", "a.sh:2-3"},
+		"f() {\nx='a\nb'\n}\n: $x":             {": $|x", "a.sh:2-3"},
+		"x='\n' g\n: $x":                       {": $|x", "a.sh:1-2"},
+		"for x in 1 \\\n  2; do\n: $x\ndone":   {": $|x", "a.sh:1"},
+		"((x = 1 +\n1))\n: $x":                 {": $|x", "a.sh:1"},
+		"f() { :\n}; f() { :\n:\n}\nf":         {"\n|f", "a.sh:1-2 a.sh:2-4"},
+	} {
+		h := openHandle(t, map[string]string{"a.sh": text})
+		wantDefinition(t, h, "a.sh", c.at, c.want)
+	}
+
+	// A use has one line, whatever is around it.
+	h := openHandle(t, map[string]string{"a.sh": "f() {\n  :\n}\nX=$(\nf\n)\nexport X=(\n)\nX='\n'"})
+	wantReferences(t, h, "a.sh", "|f()", "a.sh:5")
+	wantReferences(t, h, "a.sh", "|X=$", "a.sh:7 a.sh:9")
 }
 
 func TestTheNameAtAPosition(t *testing.T) {
@@ -254,6 +334,65 @@ func TestADefinitionEndsWithTheContext(t *testing.T) {
 	}
 }
 
+// What a request that was cut off has found of the files of level 2 must not stay: without its last file z.sh
+// counts too.
+func TestAnEndedRequestLeavesNoPartOfTheFilesNear(t *testing.T) {
+	missing := numbered(". none%d.sh\n", 2*looks)
+	s := loaded(t, map[string]string{
+		"a.sh": missing + ". b.sh\nf", "b.sh": missing + ". c.sh\n", "c.sh": missing + ". d.sh\n", "d.sh": defined, "z.sh": defined,
+	})
+	pos := s.first(t, "a.sh", "f")
+
+	for looks := 0; ; looks++ {
+		h := s.asked()
+		_, err := h.Definition(countdownFrom(looks), pos)
+
+		locs, again := h.Definition(context.Background(), pos)
+		if got := locations(t, h, locs); again != nil || got != "d.sh:1" {
+			t.Fatalf("behind a request that ended after %d looks: %q, %v; want d.sh:1", looks, got, again)
+		}
+
+		if err == nil {
+			if looks < 6 {
+				t.Errorf("only %d looks", looks)
+			}
+
+			break
+		}
+	}
+}
+
+// Requests of one handle can run at the same time, those for a file that is not listed too.
+func TestDefinitionsAtTheSameTime(t *testing.T) {
+	h := openHandle(t, map[string]string{
+		"a.sh": ". b.sh\nf", "b.sh": defined, "c.sh": "f", "x.sh": ". b.sh\nf", "y.sh": "f() { f; }",
+	})
+	git, _ := h.git.(*fakeGit)
+	git.files = []string{"a.sh", "b.sh", "c.sh"}
+
+	var wg sync.WaitGroup
+
+	for range 4 {
+		for rel, want := range map[string]string{"a.sh": "b.sh:1", "c.sh": "b.sh:1", "x.sh": "b.sh:1", "y.sh": "y.sh:1"} {
+			pos := cursor(t, h, rel, "|f")
+
+			wg.Go(func() {
+				locs, err := h.Definition(context.Background(), pos)
+				if got := locations(t, h, locs); err != nil || got != want {
+					t.Errorf("the definition of f in %s is %q, %v; want %q", rel, got, err, want)
+				}
+			})
+		}
+	}
+
+	wg.Wait()
+	wantUse(t, h, "x.sh", "y.sh")
+
+	if n := git.calls.Load(); n != 1 {
+		t.Errorf("%d git calls, want 1", n)
+	}
+}
+
 func wantReferences(t *testing.T, h *Handle, rel, text, want string) {
 	t.Helper()
 
@@ -342,6 +481,31 @@ func TestCallersAndCallees(t *testing.T) {
 	wantCalls(t, h, "a.sh", "|jq", "main a.sh:1", "")
 	wantCalls(t, h, "e.sh", "|k()", "d.sh d.sh:0, trapped e.sh:1", "")
 	wantCalls(t, h, "e.sh", "|trapped", "", "g a.sh:3, g c.sh:0, k e.sh:0")
+}
+
+// Path, line and name tell the ends of a call apart, so two that share them are one entry.
+func TestCallersAndCalleesHoldNoEntryTwice(t *testing.T) {
+	h := openHandle(t, map[string]string{
+		"a.sh": "if x; then g() { f; }; else g() { f; g; }; fi\nf() { g; }",
+		// The script and its function b.sh are both b.sh on line 1; x is another one.
+		"b.sh": "b.sh() { k; }; k; x() { k; }\nk() { :; }",
+		"c.sh": "l\nc.sh() { l; }\nl() { :; }",
+	})
+
+	wantCalls(t, h, "a.sh", "|f()", "g a.sh:0", "g a.sh:0")
+	wantCalls(t, h, "a.sh", "|g()", "g a.sh:0, f a.sh:1", "g a.sh:0, f a.sh:1")
+	wantCalls(t, h, "b.sh", "|k()", "b.sh b.sh:0, x b.sh:0", "")
+	wantCalls(t, h, "c.sh", "|l()", "c.sh c.sh:0, c.sh c.sh:1", "")
+}
+
+// The callees of a name are those of all its definitions, however many files they are in.
+func TestCalleesOfAFunctionInTwoFiles(t *testing.T) {
+	h := openHandle(t, map[string]string{
+		"a.sh": ". g.sh\nf() { g; a; }", "b.sh": ". g.sh\nf() { g; b; }", "c.sh": "f",
+		"g.sh": "g() { :; }", "z.sh": "g() { :; }\na() { :; }\nb() { :; }",
+	})
+
+	wantCalls(t, h, "c.sh", "|f", "c.sh c.sh:0", "g g.sh:0, a z.sh:1, b z.sh:2")
 }
 
 func TestAFunctionThatIsDefinedTwice(t *testing.T) {

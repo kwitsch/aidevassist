@@ -137,6 +137,10 @@ func TestCalls(t *testing.T) {
 		"command -p source x.sh; command command trap a E": {"call command", "call source", "call command"},
 		"command; command -p; trap; source; .":             {"call command", "call command", "call trap", "call source", "call ."},
 		"readonly a; export b; declare c; typeset d":       {},
+		// With -v or -V command only says what the words are.
+		"command -v trap a EXIT; command -V trap a EXIT; command -pv trap a E; command -p -v trap a E": {
+			"call command", "call command", "call command", "call command"},
+		"command -- trap a EXIT; command -- -v trap a EXIT": {"call command", "call trap", "call a", "call command"},
 		"nameref a":                   {"call nameref"},
 		"> x; time; time a; ! { b; }": {"call a", "call b"},
 		"() a":                        {"call a"},
@@ -187,7 +191,9 @@ func TestVariables(t *testing.T) {
 		"X=1 Y+=$a run":          {"assignment X", "assignment Y", "expansion a", "call run"},
 		"f() { X=1; Y=(a $b); }": {"function f", "assignment X in f", "assignment Y in f", "expansion b in f"},
 		"a > $b {fd}> c":         {"call a", "expansion b"},
-		"echo $fo\\\no $é":       {"call echo"},
+		// The first two list the names that start with pre.
+		": ${!pre*} \"${!pre@}\" ${!a[@]} ${!b}": {"call :", "expansion a", "expansion b"},
+		"echo $fo\\\no $é":                       {"call echo"},
 	} {
 		wantList(t, src, want...)
 	}
@@ -199,6 +205,12 @@ func TestSourcePaths(t *testing.T) {
 
 	if want := []string{"a.sh", "./b.sh", "my lib.sh", "d.sh", long}; !slices.Equal(w.paths, want) {
 		t.Errorf("paths = %.300q", w.paths)
+	}
+
+	w = scan(t, "source -- a.sh; . '--' b.sh x; command . -- c.sh; . --; source -- $d; command -v source e.sh; command -V . f.sh")
+
+	if want := []string{"a.sh", "b.sh", "c.sh"}; !slices.Equal(w.paths, want) {
+		t.Errorf("behind options: paths = %q, want %q", w.paths, want)
 	}
 }
 
@@ -247,6 +259,13 @@ func TestReadingEndsWithTheContext(t *testing.T) {
 	}
 }
 
+// The walk of a small file is over before its first look; the reader looks at every read.
+func TestAContextThatIsOverStopsTheReader(t *testing.T) {
+	if w, err := parse(countdownFrom(0), []byte("a")); w != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("%v, %v; want the error of the context", w, err)
+	}
+}
+
 func TestTheFactsOfAFileAreBounded(t *testing.T) {
 	src := []byte(strings.Repeat("a $b\n", 100))
 	cost := scan(t, string(src)).cost
@@ -291,12 +310,19 @@ func TestDeclarations(t *testing.T) {
 		"f() { local x; declare -g x=1; }; export x": {"function f", "local x in f", "global x in f", "further x"},
 		"f() { local x; }; g() { : $x; }":            {"function f", "local x in f", "function g", "call : in g", "expansion x in g"},
 		"local x":                                    {"further x"},
-		"X=1; export X":                              {"global X", "further X"},
-		"export X; X=1":                              {"global X", "assignment X"},
-		"for i in a; do i=1; done":                   {"assignment i", "global i"},
-		"X=1 run; X=2":                               {"assignment X", "call run", "global X"},
-		"X=1 export Y":                               {"assignment X", "global Y"},
-		"export \"A\" 'B' \"C=1\" $D E=1 \"$F\"":     {"global A", "global B", "expansion D", "global E", "expansion F"},
+		// Like declare -g, in every rule.
+		"f() { local -g x=1; }; echo $x":                       {"function f", "global x in f", "call echo", "expansion x"},
+		"f() { local x; local -gr x=1; : $x; }; export x":      {"function f", "local x in f", "global x in f", "call : in f", "expansion x in f of f", "further x"},
+		"f() { local -g -p x; }; local -g y; \"local\" -g z=1": {"function f", "global y", "global z"},
+		// Bash gives the index as a literal of its own.
+		"f() { \"local\" a[0]=1 b[$i]=2 c[1]+=3; : $a; }; \"export\" X[0]=1 Y'[0]'=1": {
+			"function f", "local a in f", "local b in f", "expansion i in f", "local c in f", "call : in f", "expansion a in f of f", "global X"},
+		"X=1; export X":                          {"global X", "further X"},
+		"export X; X=1":                          {"global X", "assignment X"},
+		"for i in a; do i=1; done":               {"assignment i", "global i"},
+		"X=1 run; X=2":                           {"assignment X", "call run", "global X"},
+		"X=1 export Y":                           {"assignment X", "global Y"},
+		"export \"A\" 'B' \"C=1\" $D E=1 \"$F\"": {"global A", "global B", "expansion D", "global E", "expansion F"},
 		"declare -r $opts A; declare -- B; \"export\" C=$c": {
 			"expansion opts", "global A", "global B", "global C", "expansion c"},
 		"nameref a; X=1 nameref b": {"call nameref", "assignment X", "call nameref"},
@@ -311,6 +337,8 @@ func TestBothDialectsGiveTheSameDeclarations(t *testing.T) {
 		"export A=1 B C=\"$d\" E+=1 \"F\" 'G=1' H$i; readonly -p J; readonly -a K",
 		"f() { export x; local x y=1; readonly y; local -r z; x=1; }; local w; export x",
 		"X=1; export X; X=2 run; for i in $X; do readonly i; done",
+		"f() { local -g x=1; local y; local -g y; }; local -g z",
+		"f() { \"local\" a[0]=1 b[$i]=2 c[1]+=3; echo $a; }; 'export' X[0]=1; \"readonly\" -a Y[$i$j]=1",
 	} {
 		var got [][]string
 
@@ -344,6 +372,40 @@ func TestFunctionsAreNumberedInPreorder(t *testing.T) {
 	want := []string{"in -1, last 3, depth 0", "in 0, last 2, depth 1", "in 1, last 2, depth 2", "in 0, last 3, depth 1", "in -1, last 4, depth 0"}
 	if !slices.Equal(got, want) {
 		t.Errorf("functions = %q, want %q", got, want)
+	}
+}
+
+// h lies in f and is defined behind g, so the order of the file is not the preorder.
+func TestTheMarksFollowTheNumbersOfTheFunctions(t *testing.T) {
+	w := scan(t, "f() { cat <<E; }; g() { b; }\n$(h() { c; }; d)\nE\ne")
+
+	var got []string
+	for _, m := range w.marks {
+		got = append(got, fmt.Sprintf("%s %s in %d of %d", kindNames[m.kind], w.names[m.name], m.fn, m.in))
+	}
+
+	want := []string{
+		"function f in -1 of 0", "call cat in 0 of -1", "function g in -1 of 2", "call b in 2 of -1",
+		"function h in 0 of 1", "call c in 1 of -1", "call d in 0 of -1", "call e in -1 of -1",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("marks = %q, want %q", got, want)
+	}
+}
+
+// The first assignment of a variable that no file declares stands for its definition. One to a local variable
+// is none, and neither is a declaration.
+func TestTheFirstAssignments(t *testing.T) {
+	for src, want := range map[string]int32{
+		"f() { local x; x=1; }; x=2":          none,
+		"f() { local x; x=1; }; g() { x=2; }": 29,
+		"x=1 a; x=2; x=3":                     0,
+		"f() { x=1; x=2; }; : $x":             6,
+	} {
+		w := scan(t, src)
+		if at := w.first[w.ids["x"]]; at == none && want != none || at != none && w.marks[at].at != want {
+			t.Errorf("%q: the first assignment is mark %d, want that at %d", src, at, want)
+		}
 	}
 }
 
@@ -590,28 +652,15 @@ func TestACarriageReturnAloneIsABlank(t *testing.T) {
 }
 
 func TestTheScriptsOfTheRepositoryWithCarriageReturns(t *testing.T) {
-	read := 0
+	root, files := scripts(t)
 
-	for _, dir := range []string{".github/scripts", "development/scripts/test/support", "install"} {
-		files, err := filepath.Glob(filepath.Join("../../../../..", dir, "*.sh"))
-		if err != nil || len(files) == 0 {
-			t.Fatalf("%s: %q, %v; want scripts", dir, files, err)
+	for _, file := range files {
+		text, err := os.ReadFile(filepath.Join(root, file))
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		for _, file := range files {
-			text, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			read++
-
-			t.Run(filepath.Base(file), func(t *testing.T) { wantTheSameWithCarriageReturns(t, string(text)) })
-		}
-	}
-
-	if read < 13 {
-		t.Errorf("%d scripts, want at least 13", read)
+		t.Run(file, func(t *testing.T) { wantTheSameWithCarriageReturns(t, string(text)) })
 	}
 }
 
@@ -836,6 +885,16 @@ func TestHereDocuments(t *testing.T) {
 			"function h in f", "call echo in h", "expansion x in h of f", "call h in f"},
 	} {
 		wantList(t, src, want...)
+	}
+}
+
+// A body is read behind the statement that ends its line, not at the end of the file: only then the tree of the
+// statement can go.
+func TestABodyIsReadBehindItsStatement(t *testing.T) {
+	w := scan(t, "cat <<E; source b\n$(source a)\nE\nsource c")
+
+	if want := []string{"b", "a", "c"}; !slices.Equal(w.paths, want) {
+		t.Errorf("paths = %q, want %q", w.paths, want)
 	}
 }
 

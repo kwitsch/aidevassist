@@ -324,6 +324,22 @@ func TestADollarInFrontOfAName(t *testing.T) {
 		}
 	}
 
+	// A name written with its dollar: the dollar is no place of a name in a shell file.
+	for file, want := range map[string]int{"a.sh": 19, "a.ts": 2} {
+		for _, l := range []api.Lens{{Symbol: "$VERSION"}, {Query: "$VERSION"}} {
+			l.Kind, l.At = api.KindDefinition, &api.Pos{Path: file, Line: 1}
+
+			got, _, err := (&Resolver{}).Resolve(context.Background(), root, l)
+			if err != nil || got.Char != want {
+				t.Errorf("$VERSION in %s: %+v, %v; want column %d", file, got, err, want)
+			}
+		}
+	}
+
+	if got := wordIndex("a.sh", "echo $", "$"); got != 5 {
+		t.Errorf("a dollar alone stands at %d, want 5", got)
+	}
+
 	// The same for a hit of the text search.
 	for file, found := range map[string]bool{"a.sh": true, "a.ts": false} {
 		hits := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: file, Line: 1}}, Total: 1}}

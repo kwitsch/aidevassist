@@ -6,18 +6,26 @@ import (
 	"math/rand/v2"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
 // spotOf is a mark of a file.
 type spotOf struct{ file, mark int }
 
-// plainIndex answers by the rules alone. It uses the marks of the facts and none of their lists.
-type plainIndex struct{ files []file }
+// plainIndex answers by the rules alone: which definition a use has, and from that the uses, callers and callees.
+// Of the facts it takes the marks with their names and the paths behind source, and none of the lists. So the
+// kind of a mark, the function and the local variable it belongs to, and the source paths are those of the walk.
+// The tests of the facts check them, and wantTheFunctionsOf the functions.
+type plainIndex struct {
+	root  string
+	files []file
+}
 
 func (p plainIndex) mark(s spotOf) mark   { return p.files[s.file].facts.marks[s.mark] }
 func (p plainIndex) name(s spotOf) string { return p.files[s.file].facts.names[p.mark(s).name] }
@@ -41,18 +49,31 @@ func (p plainIndex) find(rel string) int {
 	return slices.IndexFunc(p.files, func(f file) bool { return f.rel == rel })
 }
 
+// leads returns the file that a path behind source in a file leads to, or -1.
+func (p plainIndex) leads(from int, source string) int {
+	if path.IsAbs(source) {
+		rel, err := filepath.Rel(p.root, source)
+		if err != nil {
+			return -1
+		}
+
+		return p.find(rel)
+	}
+
+	if to := p.find(path.Join(path.Dir(p.files[from].rel), source)); to >= 0 {
+		return to
+	}
+
+	return p.find(path.Clean(source))
+}
+
 // step returns the files that some files read with source and that are not known yet.
 func (p plainIndex) step(from, known []int) []int {
 	var out []int
 
 	for _, file := range from {
 		for _, source := range p.files[file].facts.paths {
-			to := p.find(path.Join(path.Dir(p.files[file].rel), source))
-			if to < 0 {
-				to = p.find(path.Clean(source))
-			}
-
-			if to >= 0 && !slices.Contains(known, to) && !slices.Contains(out, to) {
+			if to := p.leads(file, source); to >= 0 && !slices.Contains(known, to) && !slices.Contains(out, to) {
 				out = append(out, to)
 			}
 		}
@@ -84,6 +105,7 @@ func (p plainIndex) definitions(s spotOf) []spotOf {
 
 	known := []int{s.file}
 
+	// No random root has more than 64 files; TestLevelTwoIsBounded checks that bound.
 	for step := known; len(step) > 0 && len(known) <= 65; step = p.step(step, known) {
 		if len(step) > 1 || step[0] != s.file {
 			known = append(known, step...)
@@ -196,36 +218,121 @@ func (p plainIndex) lines(list []spotOf) []string {
 	return out
 }
 
-// script writes a random script with few names, so that they meet.
-func script(r *rand.Rand, b *strings.Builder, depth int) {
-	name := func() string { return string(rune('a' + r.IntN(4))) }
-	sources := []string{"x.sh", "./y.sh", "d/x.sh", "../x.sh", "d/z.sh", "z.sh", "none.sh"}
+// writer writes a random script with few names, so that they meet. The call in3 stands in the function number 3,
+// in0 outside of functions.
+type writer struct {
+	strings.Builder
 
-	for range 1 + r.IntN(6) {
-		switch r.IntN(12) {
-		case 0, 1:
-			b.WriteString(name() + "\n")
+	r         *rand.Rand
+	root      string // of an absolute path
+	functions int
+}
+
+func (w *writer) one(of ...string) string { return of[w.r.IntN(len(of))] }
+func (w *writer) name() string            { return w.one("a", "b", "c", "d") }
+
+// function writes a function, and behind it commands that run where it is defined: in the function fn.
+func (w *writer) function(fn, depth int) {
+	w.functions++
+	name, own := w.name(), w.functions
+
+	fmt.Fprintf(w, "%s\nin%d\n", w.one(name+"() {", "function "+name+" {", "function "+name+"() {"), own)
+	w.script(own, depth+1)
+	w.WriteString("}")
+
+	for w.r.IntN(3) == 0 {
+		w.WriteString(w.one(" && ", " || ", " | "))
+
+		switch w.r.IntN(4) {
+		case 0:
+			w.WriteString(w.name())
+		case 1:
+			w.WriteString(": $" + w.name())
 		case 2:
-			b.WriteString("trap " + name() + " EXIT\n")
-		case 3:
-			b.WriteString(name() + "=1\n")
-		case 4, 5:
-			b.WriteString(": $" + name() + "\n")
-		case 6:
-			b.WriteString("local " + name() + "\n")
-		case 7:
-			b.WriteString("export " + name() + "\n")
-		case 8:
-			b.WriteString(". " + sources[r.IntN(len(sources))] + "\n")
-		case 9:
-			b.WriteString("cat <<E; " + name() + "\n$(" + name() + ") $" + name() + "\nE\n")
+			fmt.Fprintf(w, "in%d", fn)
 		default:
-			if depth < 3 {
-				b.WriteString(name() + "() { :\n")
-				script(r, b, depth+1)
-				b.WriteString("}\n")
-			}
+			w.functions++
+			fmt.Fprintf(w, "%s() { in%d; %s; }", w.name(), w.functions, w.name())
 		}
+	}
+
+	w.WriteString("\n")
+}
+
+// script writes some commands of the function fn.
+func (w *writer) script(fn, depth int) {
+	inside := func(front, end string) {
+		w.WriteString(front + "\n")
+		w.script(fn, depth+1)
+		w.WriteString(end + "\n")
+	}
+
+	for range 1 + w.r.IntN(6) {
+		k := w.r.IntN(17)
+		if depth == 3 {
+			k = w.r.IntN(12)
+		}
+
+		switch k {
+		case 0, 1:
+			w.WriteString(w.name() + "\n")
+		case 2:
+			w.WriteString("trap " + w.name() + " EXIT\n")
+		case 3:
+			w.WriteString(w.name() + "=1\n")
+		case 4, 5:
+			w.WriteString(": $" + w.name() + "\n")
+		case 6:
+			w.WriteString("local " + w.name() + "\n")
+		case 7:
+			w.WriteString(w.one("export ", "local -g ") + w.name() + "\n")
+		case 8, 9:
+			path := w.one("x.sh", "./y.sh", "d/x.sh", "../x.sh", "d/z.sh", "z.sh", "none.sh", w.root+"/d/x.sh", w.root+"/y.sh")
+			w.WriteString(w.one(". ", "source ", "source -- ") + path + "\n")
+		case 10:
+			w.WriteString("$(" + w.name() + ")\n")
+		case 11:
+			fmt.Fprintf(w, "cat <<E; %s\n$(%s; in%d) $%s\nE\n", w.name(), w.name(), fn, w.name())
+		case 12:
+			inside("if "+w.name()+"; then", "fi")
+		case 13:
+			inside("while "+w.name()+"; do", "done")
+		case 14:
+			inside("case $"+w.name()+" in\n"+w.name()+")", ";;\nesac")
+		default:
+			w.function(fn, depth)
+		}
+	}
+}
+
+var placed = regexp.MustCompile(`\bin\d`)
+
+// wantTheFunctionsOf checks what the plain index takes from the walk: which function a command stands in, and
+// that none is missing.
+func wantTheFunctionsOf(t *testing.T, f *facts, text string) {
+	t.Helper()
+
+	found, numbers, names := 0, map[string]int32{"in0": none}, map[int32]string{none: "in0"}
+
+	for _, m := range f.marks {
+		name := f.names[m.name]
+		if m.kind != call || !strings.HasPrefix(name, "in") {
+			continue
+		}
+
+		found++
+
+		if numbers[name] == 0 && names[m.fn] == "" {
+			numbers[name], names[m.fn] = m.fn, name
+		}
+
+		if numbers[name] != m.fn || names[m.fn] != name {
+			t.Errorf("%s on line %d stands in the function %d, where %q stands", name, m.line+1, m.fn, names[m.fn])
+		}
+	}
+
+	if want := len(placed.FindAllString(text, -1)); found != want {
+		t.Errorf("%d of %d commands found", found, want)
 	}
 }
 
@@ -233,26 +340,32 @@ func TestEveryAnswerEqualsThatOfThePlainIndex(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4))
 
 	for round := range 150 {
-		files := map[string]string{}
+		h, files := openHandle(t, nil), map[string]string{}
+		git, _ := h.git.(*fakeGit)
 
 		for _, rel := range []string{"x.sh", "y.sh", "z.sh", "d/x.sh", "d/z.sh"} {
-			var b strings.Builder
+			w := writer{r: r, root: h.root}
+			w.script(0, 0)
 
-			script(r, &b, 0)
+			files[rel] = w.String()
+			if r.IntN(4) == 0 {
+				files[rel] = strings.ReplaceAll(files[rel], "\n", "\r\n")
+			}
 
-			files[rel] = b.String()
+			put(t, h.root, rel, files[rel])
+			git.files = append(git.files, rel)
 		}
-
-		h := openHandle(t, files)
 
 		s, err := h.files(context.Background())
 		if err != nil || len(s.files) != len(files) {
 			t.Fatalf("round %d: %v, %v", round, s, err)
 		}
 
-		p := plainIndex{files: s.files}
+		p := plainIndex{root: h.root, files: s.files}
 
 		for file, f := range s.files {
+			wantTheFunctionsOf(t, f.facts, files[f.rel])
+
 			for i, m := range f.facts.marks {
 				at := spotOf{file, i}
 				compare(t, h, p, at, lsp.Position{Path: filepath.Join(h.root, f.rel), Line: int(m.line), Char: int(m.char)})
@@ -309,8 +422,8 @@ func compare(t *testing.T, h *Handle, p plainIndex, at spotOf, pos lsp.Position)
 	}
 }
 
-// repository returns a handle on the shell files of this repository.
-func repository(t *testing.T) *Handle {
+// scripts returns the root of this repository and its shell files.
+func scripts(t *testing.T) (root string, files []string) {
 	t.Helper()
 
 	root, err := filepath.Abs("../../../../..")
@@ -318,20 +431,26 @@ func repository(t *testing.T) *Handle {
 		t.Fatal(err)
 	}
 
-	git := &fakeGit{}
-
-	for _, dir := range []string{".github/scripts", "development/scripts/test/support", "install"} {
-		found, err := filepath.Glob(filepath.Join(root, dir, "*.sh"))
-		if err != nil || len(found) == 0 {
-			t.Fatalf("%s: %v, %v", dir, found, err)
-		}
-
-		for _, name := range found {
-			git.files = append(git.files, strings.TrimPrefix(name, root+"/"))
+	for name := range strings.SplitSeq(gittest.Run(t, root, "ls-files", "-z"), "\x00") {
+		if lang, _ := lsp.LanguageOf(name); lang == lsp.Shell {
+			files = append(files, name)
 		}
 	}
 
-	return NewIndex().Open(git, root, nil)
+	if len(files) < 13 {
+		t.Fatalf("%q, want at least 13 scripts", files)
+	}
+
+	return root, files
+}
+
+// repository returns a handle on the shell files of this repository.
+func repository(t *testing.T) *Handle {
+	t.Helper()
+
+	root, files := scripts(t)
+
+	return NewIndex().Open(&fakeGit{files: files}, root, nil)
 }
 
 func TestTheScriptsOfThisRepository(t *testing.T) {
@@ -361,7 +480,9 @@ func TestTheScriptsOfThisRepository(t *testing.T) {
 	}
 }
 
-// A call is in the references of a definition exactly when that definition is in the definition of the call.
+// A call is in the references of a definition exactly when that definition is in the definition of the call. This
+// covers functions only: the definition of a variable can be a local declaration or a first assignment, which are
+// no symbols. TestEveryAnswerEqualsThatOfThePlainIndex covers variables.
 func TestReferencesAreTheInverseOfDefinitions(t *testing.T) {
 	h := repository(t)
 
@@ -396,7 +517,8 @@ func TestReferencesAreTheInverseOfDefinitions(t *testing.T) {
 				continue
 			}
 
-			// All calls of a name in a file have the same definitions.
+			// One question for each name and file is enough: a definition of a call depends on nothing else, neither on
+			// its place nor on the function around it.
 			name := f.facts.names[m.name]
 			if asked[name] == nil {
 				asked[name] = ask(h.Definition, f, m.line, m.char)

@@ -633,7 +633,8 @@ func shellEnv(t *testing.T, search *fakeSearch, files map[string]string) (*Env, 
 	root, git := t.TempDir(), shellGit{}
 
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o600); err != nil {
+		path := filepath.Join(root, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o600)); err != nil {
 			t.Fatal(err)
 		}
 
@@ -672,6 +673,26 @@ func TestShellFilesAreAnsweredByTheIndex(t *testing.T) {
 	got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindCallees, Query: "q", At: &api.Pos{Path: "a.sh", Line: 2}})
 	if got.Status != api.LensResolved || len(got.Evidence) != 1 || got.Evidence[0].Symbol != "f" || got.Evidence[0].Role != "callee" {
 		t.Errorf("callees: %+v", got)
+	}
+}
+
+// The index never reads a C3 file, so nothing is dropped from its answer and no gap tells of one. An index that
+// had read it would name it, and the lens would drop that with a gap.
+func TestTheIndexKnowsNothingOfASecretFile(t *testing.T) {
+	env, root := shellEnv(t, &fakeSearch{}, map[string]string{"a.sh": "f\n", "secrets/lib.sh": "f() { g; }\nf\n"})
+
+	for kind, want := range map[api.Kind]int{api.KindDefinition: 0, api.KindReferences: 1, api.KindCallers: 1, api.KindCallees: 0} {
+		got, _ := env.Run(context.Background(), classParams(root), api.Lens{ID: "l", Kind: kind, Query: "q", At: &api.Pos{Path: "a.sh", Line: 1}})
+
+		if text := fmt.Sprintf("%+v", got); len(got.Evidence) != want || strings.Contains(text, "C3") || strings.Contains(text, "secrets") || !slices.Contains(got.Backends, "lsp") {
+			t.Errorf("%s: %+v; want %d places and no word of the C3 file", kind, got, want)
+		}
+	}
+
+	// Without the pattern the file is read.
+	got, _ := env.Run(context.Background(), langParams(root), api.Lens{ID: "l", Kind: api.KindDefinition, Query: "q", At: &api.Pos{Path: "a.sh", Line: 1}})
+	if len(got.Evidence) != 1 || got.Evidence[0].Path != "secrets/lib.sh" {
+		t.Errorf("without a pattern: %+v", got)
 	}
 }
 

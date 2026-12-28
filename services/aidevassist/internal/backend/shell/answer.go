@@ -122,8 +122,10 @@ type near struct {
 	ends  []int32 // where each step ends in files
 }
 
-// source returns the file that a path behind source leads to. It opens nothing.
-func (s *state) source(from int32, name string) (to int32, ok bool) {
+// source returns the file that a path behind source leads to in a file of dir, which is empty or ends with a
+// slash. It opens nothing. The path is joined in buf: path.Join would allocate as many bytes as the directory
+// is long for every line of a file.
+func (s *state) source(dir, name string, buf *[]byte) (to int32, ok bool) {
 	if filepath.IsAbs(name) {
 		rel, err := filepath.Rel(s.root, name)
 		if err != nil {
@@ -135,11 +137,24 @@ func (s *state) source(from int32, name string) (to int32, ok bool) {
 		return to, ok
 	}
 
-	if to, ok = s.index[path.Join(path.Dir(s.files[from].rel), name)]; ok {
+	name = path.Clean(name)
+	below := name
+
+	for dir != "" {
+		behind, up := strings.CutPrefix(below, "../")
+		if !up {
+			break
+		}
+
+		dir, below = dir[:strings.LastIndexByte(dir[:len(dir)-1], '/')+1], behind
+	}
+
+	*buf = append(append((*buf)[:0], dir...), below...)
+	if to, ok = s.index[string(*buf)]; ok {
 		return to, true
 	}
 
-	to, ok = s.index[path.Clean(name)]
+	to, ok = s.index[name]
 
 	return to, ok
 }
@@ -151,14 +166,17 @@ func (s *state) sourced(work *steps, from int32) []int32 {
 		return *known
 	}
 
+	var buf []byte
+
 	out, seen := []int32{}, map[int32]bool{from: true}
+	dir, _ := path.Split(s.files[from].rel)
 
 	for _, name := range s.files[from].facts.paths {
 		if work.over() {
 			return nil
 		}
 
-		if to, ok := s.source(from, name); ok && !seen[to] {
+		if to, ok := s.source(dir, name, &buf); ok && !seen[to] {
 			seen[to] = true
 			out = append(out, to)
 		}
@@ -182,8 +200,7 @@ func (s *state) around(work *steps, from int32) *near {
 	n := &near{}
 
 	if len(s.files[from].facts.paths) > 0 {
-		seen, step := make([]bool, len(s.files)), []int32{from}
-		seen[from] = true
+		seen, step := map[int32]bool{from: true}, []int32{from}
 
 		for len(step) > 0 {
 			step = s.step(work, step, seen, nearLimit-len(n.files))
@@ -202,7 +219,7 @@ func (s *state) around(work *steps, from int32) *near {
 }
 
 // step returns what the files of the last step read and nobody before, nothing when that is more than room.
-func (s *state) step(work *steps, last []int32, seen []bool, room int) []int32 {
+func (s *state) step(work *steps, last []int32, seen map[int32]bool, room int) []int32 {
 	var next []int32
 
 	for _, from := range last {
@@ -383,12 +400,13 @@ func (s *state) path(file int32) string {
 	return name
 }
 
-// location is the place of a name.
-func (s *state) location(file, line int32) lsp.Location {
-	return lsp.Location{Path: s.path(file), Line: int(line), EndLine: int(line)}
+// location is the place of a name, or from its line to the last one of what it defines.
+func (s *state) location(file, line, last int32) lsp.Location {
+	return lsp.Location{Path: s.path(file), Line: int(line), EndLine: int(last)}
 }
 
-// Definition returns where the name at pos is defined.
+// Definition returns where the name at pos is defined: the line of the name and the last one of the function,
+// the declaration or the first assignment.
 func (h *Handle) Definition(ctx context.Context, pos lsp.Position) (out []lsp.Location, err error) {
 	defer done(ctx, &out, &err)
 
@@ -410,21 +428,22 @@ func (h *Handle) Definition(ctx context.Context, pos lsp.Position) (out []lsp.Lo
 			}
 
 			if m.kind == localDef && m.in == t.local && f.names[m.name] == t.name {
-				found.add(s.location(t.file, m.line))
+				found.add(s.location(t.file, m.line, m.ref))
 
 				break
 			}
 		}
 	case t.first:
 		id, _ := f.id(t.name)
-		found.add(s.location(t.file, f.marks[f.first[id]].line))
+		m := &f.marks[f.first[id]]
+		found.add(s.location(t.file, m.line, m.ref))
 	}
 
 	for _, file := range t.files {
 		f := s.files[file].facts
 
 		for _, i := range f.definitions(t.name, t.variable) {
-			if !found.add(s.location(file, f.symbols[i].line)) {
+			if !found.add(s.location(file, f.symbols[i].line, f.symbols[i].last)) {
 				return nil, work.err
 			}
 		}
@@ -499,7 +518,7 @@ func (h *Handle) References(ctx context.Context, pos lsp.Position) (out []lsp.Lo
 
 	found := results[lsp.Location]{work: &work}
 
-	s.uses(&work, t, func(file int32, m *mark) bool { return found.add(s.location(file, m.line)) })
+	s.uses(&work, t, func(file int32, m *mark) bool { return found.add(s.location(file, m.line, m.line)) })
 
 	return found.list, work.err
 }
@@ -538,19 +557,26 @@ func (h *Handle) Incoming(ctx context.Context, pos lsp.Position) (out []lsp.Call
 		return nil, err
 	}
 
-	type caller struct{ file, fn int32 }
+	// What tells two callers apart: two functions of one name can stand on one line.
+	type caller struct {
+		file int32
+		line int
+		name string
+	}
 
 	found, seen := results[lsp.Call]{work: &work}, map[caller]bool{}
 
 	s.uses(&work, t, func(file int32, m *mark) bool {
-		c := caller{file, m.fn}
+		call := s.call(file, m.fn)
+
+		c := caller{file, call.Line, call.Name}
 		if seen[c] {
 			return true
 		}
 
 		seen[c] = true
 
-		return found.add(s.call(file, m.fn))
+		return found.add(call)
 	})
 
 	return sortCalls(&work, found.list)
@@ -644,7 +670,7 @@ func (c *callees) add(from int32, name string) bool {
 	return true
 }
 
-// in adds the functions of a name in a file, once.
+// in adds the functions of a name in a file, once, and only one of those on the same line.
 func (c *callees) in(d def) bool {
 	if c.found.work.over() {
 		return false
@@ -655,11 +681,19 @@ func (c *callees) in(d def) bool {
 	}
 
 	c.seen[d] = true
-	f := c.s.files[d.file].facts
+	f, last := c.s.files[d.file].facts, int32(none)
 
 	for _, i := range f.definitions(d.name, false) {
-		if !c.found.add(c.s.call(d.file, f.symbols[i].fn)) {
+		if c.found.work.over() {
 			return false
+		}
+
+		if s := f.symbols[i]; s.line != last {
+			last = s.line
+
+			if !c.found.add(c.s.call(d.file, s.fn)) {
+				return false
+			}
 		}
 	}
 

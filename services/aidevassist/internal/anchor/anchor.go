@@ -132,10 +132,14 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 }
 
 // wordIndex returns the byte offset of name as a whole word in a line of the file rel, or -1. In a shell file
-// the dollar in front of a name is no part of it.
+// the dollar in front of a name is no part of it, in the line as in name.
 func wordIndex(rel, line, name string) int {
 	lang, _ := lsp.LanguageOf(rel)
 	inWord := func(b byte) bool { return isWordByte(b) || b == '$' && lang != lsp.Shell }
+
+	if lang == lsp.Shell && len(name) > 1 {
+		name = strings.TrimPrefix(name, "$")
+	}
 
 	for from := 0; ; {
 		i := strings.Index(line[from:], name)

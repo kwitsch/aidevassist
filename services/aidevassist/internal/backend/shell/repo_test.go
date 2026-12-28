@@ -31,7 +31,7 @@ func repo(t *testing.T, files map[string]string) *Handle {
 func TestWhichFilesOfARepositoryAreInTheIndex(t *testing.T) {
 	h := repo(t, map[string]string{
 		".gitignore": "ignored.sh\nout/\n", ".ignore": "hidden-by-ignore.sh\n", ".rgignore": "hidden-by-rg.sh\n",
-		"a.sh": "a", "ignored.sh": "a", "out/x.sh": "a", "hidden-by-ignore.sh": "a", "hidden-by-rg.sh": "a", ".github/ci.sh": "a", ".env.sh": "a",
+		"a.sh": "a", "ignored.sh": "a", "out/x.sh": "a", ".github/ci.sh": "a", ".env.sh": "a",
 		"f.sh": "base", "gone.sh": "a",
 	})
 	root := h.root
@@ -56,7 +56,11 @@ func TestWhichFilesOfARepositoryAreInTheIndex(t *testing.T) {
 	put(t, root, "f.sh", "ours")
 	git("commit", "-q", "-a", "-m", "ours")
 	git("read-tree", "-m", "base", "main", "other")
-	put(t, root, "new.sh", "a")
+
+	// Untracked, as a tracked file is listed whatever hides it.
+	for _, rel := range []string{"new.sh", "hidden-by-ignore.sh", "hidden-by-rg.sh"} {
+		put(t, root, rel, "a")
+	}
 
 	if err := os.Remove(filepath.Join(root, "gone.sh")); err != nil {
 		t.Fatal(err)
@@ -148,6 +152,7 @@ func TestNoC3FileIsOpened(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The watch is on the file, not on its directory: that secrets itself is not opened is no part of this.
 	opened := watchOpens(t, filepath.Join(h.root, "a.sh"), filepath.Join(h.root, "secrets", "key.sh"))
 	h.exclude = secrets("**/secrets")
 
@@ -176,6 +181,16 @@ func TestFactsOfOneSessionDoNotReachAnother(t *testing.T) {
 	wantDefinition(t, h, "a.sh", "|f", "b.sh:1 secrets/key.sh:1")
 
 	opened := watchOpens(t, filepath.Join(h.root, "secrets", "key.sh"))
+
+	// The watch sees an open, else the end of this test shows nothing.
+	if _, err := os.ReadFile(filepath.Join(h.root, "secrets", "key.sh")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := opened(); !slices.Equal(got, []string{"key.sh"}) {
+		t.Fatalf("the watch saw %q, want key.sh", got)
+	}
+
 	other := h.x.Open(h.git, h.root, secrets("secrets"))
 
 	wantDefinition(t, other, "a.sh", "|f", "b.sh:1")

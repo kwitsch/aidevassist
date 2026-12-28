@@ -206,7 +206,7 @@ type Handle struct {
 	state   *state            // the files of the root, once they are loaded
 	more    *state            // state and the last named file that is not in it, nil before one was named
 	loading *loading          // the load that runs, nil for none
-	own     map[string]*facts // of the files that were read one by one and are not in state
+	own     map[string]*facts // of the files that requests named and that are not in state
 	cost    int               // of all facts this handle uses
 }
 
@@ -220,6 +220,11 @@ func (h *Handle) held(rel string) *facts {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	return h.known(rel)
+}
+
+// known is held for a caller that holds h.mu.
+func (h *Handle) known(rel string) *facts {
 	if h.state != nil {
 		if i, ok := h.state.index[rel]; ok {
 			return h.state.files[i].facts
@@ -229,17 +234,13 @@ func (h *Handle) held(rel string) *facts {
 	return h.own[rel]
 }
 
-// keep adds the facts of one file to those the handle uses. Another request can have been faster: then its
-// facts count, so that the handle has one state of a file.
+// keep adds the facts of one file to those the handle uses. Another request or a load can have been faster:
+// then its facts count, so that the handle has one state of a file.
 func (h *Handle) keep(rel string, f *facts) (*facts, error) {
-	if first := h.held(rel); first != nil {
-		return first, nil
-	}
-
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if first := h.own[rel]; first != nil {
+	if first := h.known(rel); first != nil {
 		return first, nil
 	}
 
@@ -253,7 +254,13 @@ func (h *Handle) keep(rel string, f *facts) (*facts, error) {
 	return f, nil
 }
 
-// settle makes s the state of the root for the rest of the handle.
+// settle makes s the state of the root for the rest of the handle. A request can have named a file that the load
+// had passed, and have found a newer state of it: that one goes, because the lists of s are made of its own
+// facts. No answer mixes the two. One before this moment used the facts of the named file alone; one behind it
+// uses s, and own only for files that s does not hold.
+//
+// The loops do not look at the context, so that the state changes as a whole. They are short: each file counts
+// fileCost or more, so factsLimit leaves room for 65,536 in own, and a request that needs the root names few.
 func (h *Handle) settle(s *state) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

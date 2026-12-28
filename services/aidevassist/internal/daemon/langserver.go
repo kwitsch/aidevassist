@@ -32,7 +32,7 @@ func LanguageServer(cfg *config.Config, lang lsp.Language, version bool) ServerC
 
 		// go run builds the package on first use. gopls itself calls go, so its directory goes on PATH.
 		return ServerCommand{Bin: bin, Args: []string{"run", cfg.String("explore.lsp.go.package"), arg}, Env: pathWith(bin)}
-	default:
+	default: // TypeScript: the pool, doctor and lsp warm ask for the languages of lsp.Languages only
 		return npx(cfg, cfg.String("explore.lsp.typescript.package"), "tsc", findTSC, []string{"--lsp", "--stdio"}, version)
 	}
 }

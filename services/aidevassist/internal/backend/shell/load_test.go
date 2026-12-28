@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -375,6 +376,202 @@ func TestAnErrorEndsTheLoad(t *testing.T) {
 
 	if n := opens.Load(); n > 50 || openHandles(t) != before || len(places) != 0 {
 		t.Errorf("%d opens, %d handles, before %d, %d places taken", n, openHandles(t), before, len(places))
+	}
+}
+
+// wantNames checks the names in the outline of a file.
+func wantNames(t *testing.T, h *Handle, rel, want string) {
+	t.Helper()
+
+	if got, err := symbols(t, h, rel); err != nil || names(got) != want {
+		t.Errorf("the outline of %s is %q, %v; want %q", rel, names(got), err, want)
+	}
+}
+
+// wantUse checks what a handle that has loaded its root uses: the facts of the root and of some files beside it.
+func wantUse(t *testing.T, h *Handle, own ...string) {
+	t.Helper()
+
+	cost, others := h.state.cost, slices.Sorted(maps.Keys(h.own))
+	for _, f := range h.own {
+		cost += f.cost
+	}
+
+	if h.cost != cost || !slices.Equal(others, own) {
+		t.Errorf("the handle counts %d bytes and has %q beside the root, want %d and %q", h.cost, others, cost, own)
+	}
+}
+
+func TestALoadUsesWhatTheHandleHas(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": "a() { :; }", "b.sh": "b() { :; }", "x.sh": "x() { :; }"})
+	git, _ := h.git.(*fakeGit)
+	git.files = []string{"a.sh", "b.sh"}
+
+	// The files changed just now, so the cache does not hold them.
+	parses := countParses(t)
+
+	wantNames(t, h, "a.sh", "a")
+	wantNames(t, h, "x.sh", "x")
+
+	named := h.own["a.sh"]
+	wantFiles(t, h, "a.sh", "b.sh")
+	wantUse(t, h, "x.sh")
+
+	if h.state.files[0].facts != named {
+		t.Error("the root has other facts of a.sh than the outline before")
+	}
+
+	before := h.cost
+
+	wantNames(t, h, "a.sh", "a")
+	wantNames(t, h, "b.sh", "b")
+	wantNames(t, h, "x.sh", "x")
+	wantUse(t, h, "x.sh")
+
+	if n := parses.Load(); n != 3 || h.cost != before {
+		t.Errorf("%d parses, want one for each file; %d bytes, before %d", n, h.cost, before)
+	}
+
+	// The files that are not listed count for the bound.
+	lower(t, &factsLimit, before)
+
+	for free, text := range []string{"the shell index needs more than 64 MiB", ""} {
+		factsLimit = before - 1 + free
+		other := h.x.Open(git, h.root, nil)
+
+		wantNames(t, other, "a.sh", "a")
+		wantNames(t, other, "x.sh", "x")
+
+		_, err := other.files(context.Background())
+		if text == "" && err != nil || text != "" && (other.state != nil || len(other.own) != 2) {
+			t.Errorf("at %d bytes: %v, files %q", factsLimit, err, slices.Sorted(maps.Keys(other.own)))
+		}
+
+		if text != "" {
+			wantError(t, err, text)
+		}
+	}
+}
+
+// A load ends while a request still parses one of its files: the facts of the root count for that request too.
+func TestTheRootWinsOverARequestThatIsStillReading(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": "old() { :; }"})
+
+	old, reached, stop := reading, make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { reading = old })
+
+	reading = func(ctx context.Context, text []byte) io.Reader {
+		if strings.HasPrefix(string(text), "old") {
+			close(reached)
+			<-stop
+		}
+
+		return old(ctx, text)
+	}
+
+	var wg sync.WaitGroup
+
+	wg.Go(func() { wantNames(t, h, "a.sh", "new") })
+
+	<-reached
+	put(t, h.root, "a.sh", "new() { :; }")
+	wantFiles(t, h, "a.sh")
+	close(stop)
+	wg.Wait()
+
+	wantUse(t, h)
+}
+
+// A request reads a file anew that a running load has passed. It answers with what it read; once the load has
+// ended, every answer uses the facts of the root.
+func TestTheRootWinsOverAFileThatWasReadMeanwhile(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": "old() { :; }", "stop.sh": "a"})
+	parses := countParses(t)
+
+	open, stop := nofollow.Openat, make(chan struct{})
+	t.Cleanup(func() { nofollow.Openat = open })
+
+	nofollow.Openat = func(at int, name string, flags int, mode uint32) (int, error) {
+		if name == "stop.sh" {
+			<-stop
+		}
+
+		return open(at, name, flags, mode)
+	}
+
+	finished := make(chan error, 1)
+
+	go func() {
+		_, err := h.files(context.Background())
+		finished <- err
+	}()
+
+	for parses.Load() < 1 || len(places) > 0 {
+		time.Sleep(time.Millisecond)
+	}
+
+	put(t, h.root, "a.sh", "new() { :; }")
+	wantNames(t, h, "a.sh", "new")
+	close(stop)
+
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+
+	wantNames(t, h, "a.sh", "old")
+	wantUse(t, h)
+}
+
+// gatedGit holds up its listing until the gate opens.
+type gatedGit struct {
+	fakeGit
+
+	asked, gate chan struct{}
+}
+
+func (g *gatedGit) Listing(ctx context.Context, dir string) (files, repos []string, err error) {
+	close(g.asked)
+	<-g.gate
+
+	return g.fakeGit.Listing(ctx, dir)
+}
+
+// waiting calls once when something waits for its end.
+type waiting struct {
+	context.Context
+
+	once func()
+}
+
+func (w waiting) Done() <-chan struct{} {
+	w.once()
+
+	return w.Context.Done()
+}
+
+func TestTheErrorOfALoadIsThatOfAllWhoWait(t *testing.T) {
+	git := &gatedGit{fakeGit: fakeGit{err: errors.New("git ls-files: broken")}, asked: make(chan struct{}), gate: make(chan struct{})}
+	h := NewIndex().Open(git, t.TempDir(), nil)
+	inLine := make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	ask := func(ctx context.Context) {
+		wg.Go(func() {
+			_, err := h.files(ctx)
+			wantError(t, err, "git ls-files: broken")
+		})
+	}
+
+	ask(context.Background())
+	<-git.asked
+	ask(waiting{context.Background(), sync.OnceFunc(func() { close(inLine) })})
+	<-inLine
+	close(git.gate)
+	wg.Wait()
+
+	if n := git.calls.Load(); n != 1 {
+		t.Errorf("%d git calls, want 1", n)
 	}
 }
 

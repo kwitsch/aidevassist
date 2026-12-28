@@ -433,9 +433,13 @@ func (h *Handle) read(ctx context.Context, root *os.File, names []string) ([]fil
 		return nil, err
 	}
 
-	files := make([]file, 0, len(names))
+	files, work := make([]file, 0, len(names)), steps{ctx: ctx}
 
 	for i, f := range l.found {
+		if work.over() {
+			return nil, work.err
+		}
+
 		if f != nil {
 			files = append(files, file{rel: names[i], facts: f})
 		}
