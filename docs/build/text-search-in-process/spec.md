@@ -18,6 +18,8 @@ Built from the accepted design (`design.md` next to this file). The bounds on pa
 - Ignore rules of one search, over all ignore files: at most `20000` rules and `1048576` bytes of pattern text.
 - Length of a path: at most `4096` bytes, in git's list and in a walked directory. All names found in walked directories, per search: at most `67108864` bytes.
 - The rules of the globs of a scope count toward the same two bounds, and too many of them fail the search with `the scope holds too many globs`.
+- Names of git's list: read entry by entry. Each kept name counts its length plus 16 bytes, for files and repositories together at most `134217728` bytes. A name of more than 4,096 bytes is dropped while it is read and does not count.
+- Matching a pattern of the data classes takes time linear in the components of the pattern times those of the path. A pattern of the data classes has at most `1024` bytes.
 - Groups that are handed out ahead of the first unfinished one: at most `64`.
 - The context is looked at between two globs of a scope, at least every 1,024 places while characters are compared one by one, between two directories, between two ignore files, at least every 256 lines while an ignore file is read, between two rules when a path is matched, and during the sort.
 - Files in one group of work: `16`.
@@ -107,7 +109,8 @@ func (g ExecGit) Listing(ctx context.Context, dir string) (files, repos []string
 2. The environment is `proc.Env("LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")` and nothing else.
 3. An entry of the form `<mode> <hash> <stage>\t<name>` is tracked: with mode `160000` its name goes to `repos`, otherwise to `files`. Every other entry is untracked: with a trailing slash its name, without the slash, goes to `repos`, otherwise to `files`.
 4. The only time limit is `ctx`; `trackedTimeout` does not apply.
-5. When `ctx` is over, the error matches `ctx.Err()` with `errors.Is`. Every other failure is `git ls-files: <cause>: <first line of stderr>`, or `git ls-files: <cause>` when stderr is empty. It does not hold the command line.
+5. The output of git is read through a pipe. Beyond the bound of the global constraints git is stopped and the error is `git ls-files: too many names`.
+6. When `ctx` is over, the error matches `ctx.Err()` with `errors.Is`. Every other failure is `git ls-files: <cause>: <first line of stderr>`, or `git ls-files: <cause>` when stderr is empty. It does not hold the command line.
 
 `Search` calls `Listing` once, with `Query.Root`.
 
@@ -157,7 +160,7 @@ Files the walk finds pass section 3 like all others. A file that a nested reposi
 
 ## 5. C3
 
-`openSearch.Search` leaves `Globs` as they are and sets `Exclude` to a function that is true when `dataclass.Rules{C3: secret}.Of(rel)` gives `dataclass.C3`. `withoutSecrets` and the second check `hidden.drop` in `Env.run` stay.
+`openSearch.Search` leaves `Globs` as they are and sets `Exclude` to a function that is true when `dataclass.Rules{C3: secret}.Of(rel)` gives `dataclass.C3`. It looks at the context of the search between two patterns and is true when the context is over; the search then fails with the error of the context. `withoutSecrets` and the second check `hidden.drop` in `Env.run` stay.
 
 ## 6. Globs and ignore lines
 
@@ -261,6 +264,7 @@ The first commits add the package with the moved tests while `internal/backend/r
 - **Order and limits:** the order of section 3, also across a walked directory; equal results with one worker and with many; the 5,000th match in the middle of a group; `Limit`, `Skip` and `Truncated` together.
 - **C3:** an `inotify` watch for `IN_OPEN` on a C3 file, on one inside a submodule and on the target of a link with another name sees no opening, while the same watch sees the opening of a normal file. A goroutine that swaps a normal file for a link to the C3 file during many searches causes none either. A scope that names the C3 file last changes nothing.
 - **Failures:** a `Git` that fails, one that waits for its context; a context that ends during the scan; an `Exclude` that panics once during the walk and once in a worker: the search returns an error, and the next search works.
+- **Bounds, third part:** a pattern of the data classes with many `**` against a path with 2,048 components; a context that ends inside `Exclude`; a pattern of the data classes of more than 1,024 bytes is refused by the configuration; a git script that writes more names than the lowered bound is stopped.
 - **Bounds, second part:** a name of more than 4,096 bytes in git's list; a context that ends inside one file while characters are compared one by one; the number of groups handed out behind a blocked first group; too many globs of a scope.
 - **Bounds:** many rules in one file, over a chain of directories and over sibling directories fail the search or end with the context, within a deadline; a long line in an ignore file is left out and in a scope an error; a context that ends while rules are read, matched, and while names are sorted; a path of more than 4,096 bytes; the bound of the bytes of names, lowered by the test; no file handle left.
 - **Handles:** `fcntl` with `F_GETFD` shows `FD_CLOEXEC` on the handle of the root, of a directory below it and of a file.
