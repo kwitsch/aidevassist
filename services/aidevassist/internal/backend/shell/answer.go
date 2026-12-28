@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 )
@@ -430,4 +431,233 @@ func (h *Handle) Definition(ctx context.Context, pos lsp.Position) (out []lsp.Lo
 	}
 
 	return found.list, work.err
+}
+
+// concerned reports whether the uses of a name in a file have a definition of the target. id is the name in
+// that file, defs are the files that define it.
+func (s *state) concerned(work *steps, t *target, file, id int32, defs []def) bool {
+	switch {
+	case t.local != none, t.first:
+		return file == t.file
+	case len(t.files) == 0:
+		// No file defines the name. A variable that the file assigns has its first assignment.
+		return !t.variable || s.files[file].facts.first[id] == none
+	}
+
+	files, every := s.which(work, file, defs)
+
+	return every || slices.ContainsFunc(files, func(file int32) bool {
+		_, ok := slices.BinarySearch(t.files, file)
+
+		return ok
+	})
+}
+
+// uses hands out the uses of a target in the order of the files, until do returns false.
+func (s *state) uses(work *steps, t target, do func(file int32, m *mark) bool) {
+	defs := s.defs(t.name, t.variable)
+
+	for i := range s.files {
+		if work.over() {
+			return
+		}
+
+		f := s.files[i].facts
+
+		id, ok := f.id(t.name)
+		if !ok || !s.concerned(work, &t, i32(i), id, defs) {
+			continue
+		}
+
+		for _, at := range f.usesOf(id) {
+			if work.over() {
+				return
+			}
+
+			m := &f.marks[at]
+			if t.variable == (m.kind == call) || m.in != t.local || t.first && at == f.first[id] {
+				continue
+			}
+
+			if !do(i32(i), m) {
+				return
+			}
+		}
+	}
+}
+
+// References returns the uses of the name at pos, without its definitions.
+func (h *Handle) References(ctx context.Context, pos lsp.Position) (out []lsp.Location, err error) {
+	defer done(ctx, &out, &err)
+
+	work := steps{ctx: ctx}
+
+	s, t, ok, err := h.named(&work, pos)
+	if err != nil || !ok {
+		return nil, err
+	}
+
+	found := results[lsp.Location]{work: &work}
+
+	s.uses(&work, t, func(file int32, m *mark) bool { return found.add(s.location(file, m.line)) })
+
+	return found.list, work.err
+}
+
+// call returns one end of a call relation: a function, or the script for a call outside of functions, which
+// has the name of its file and the line 0.
+func (s *state) call(file, fn int32) lsp.Call {
+	f := s.files[file]
+	c := lsp.Call{Name: path.Base(f.rel), Path: s.path(file)}
+
+	if fn != none {
+		symbol := f.facts.symbols[f.facts.funcs[fn]]
+		c.Name, c.Line = f.facts.names[symbol.name], int(symbol.line)
+	}
+
+	return c
+}
+
+// sortCalls orders an answer by path, line and name.
+func sortCalls(work *steps, list []lsp.Call) ([]lsp.Call, error) {
+	order(work, list, func(a, b lsp.Call) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), strings.Compare(a.Name, b.Name))
+	})
+
+	return list, work.err
+}
+
+// Incoming returns the callers of the function at pos.
+func (h *Handle) Incoming(ctx context.Context, pos lsp.Position) (out []lsp.Call, err error) {
+	defer done(ctx, &out, &err)
+
+	work := steps{ctx: ctx}
+
+	s, t, ok, err := h.named(&work, pos)
+	if err != nil || !ok || t.variable {
+		return nil, err
+	}
+
+	type caller struct{ file, fn int32 }
+
+	found, seen := results[lsp.Call]{work: &work}, map[caller]bool{}
+
+	s.uses(&work, t, func(file int32, m *mark) bool {
+		c := caller{file, m.fn}
+		if seen[c] {
+			return true
+		}
+
+		seen[c] = true
+
+		return found.add(s.call(file, m.fn))
+	})
+
+	return sortCalls(&work, found.list)
+}
+
+// Outgoing returns the functions that the one at pos calls.
+func (h *Handle) Outgoing(ctx context.Context, pos lsp.Position) (out []lsp.Call, err error) {
+	defer done(ctx, &out, &err)
+
+	work := steps{ctx: ctx}
+
+	s, t, ok, err := h.named(&work, pos)
+	if err != nil || !ok || t.variable {
+		return nil, err
+	}
+
+	c := callees{s: s, found: results[lsp.Call]{work: &work}, all: map[string]bool{}, seen: map[def]bool{}}
+
+	for _, file := range t.files {
+		if !c.of(file, t.name) {
+			break
+		}
+	}
+
+	return sortCalls(&work, c.found.list)
+}
+
+// Implementation has no answer; the lenses do not ask for one.
+func (h *Handle) Implementation(context.Context, lsp.Position) ([]lsp.Location, error) {
+	return nil, &Error{"the shell index has no implementations"}
+}
+
+// callees collects the definitions of calls, each once.
+type callees struct {
+	s     *state
+	found results[lsp.Call]
+	all   map[string]bool // the names whose definitions of level 3 are in the answer
+	seen  map[def]bool    // the names and files whose definitions are
+}
+
+// of adds the callees of the functions of a name in a file. It returns false when the work is over.
+func (c *callees) of(file int32, name string) bool {
+	f, asked := c.s.files[file].facts, map[int32]bool{}
+
+	for _, i := range f.definitions(name, false) {
+		for _, at := range f.callsOf(f.symbols[i].fn) {
+			if c.found.work.over() {
+				return false
+			}
+
+			if callee := f.marks[at].name; !asked[callee] {
+				asked[callee] = true
+
+				if !c.add(file, f.names[callee]) {
+					return false
+				}
+			}
+		}
+	}
+
+	return true
+}
+
+// add adds the definitions of a name that count in a file.
+func (c *callees) add(from int32, name string) bool {
+	defs := c.s.defs(name, false)
+
+	files, every := c.s.which(c.found.work, from, defs)
+	for _, file := range files {
+		if !c.in(def{name: name, file: file}) {
+			return false
+		}
+	}
+
+	if !every || c.all[name] {
+		return c.found.work.err == nil
+	}
+
+	c.all[name] = true
+
+	for _, d := range defs {
+		if !c.in(d) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// in adds the functions of a name in a file, once.
+func (c *callees) in(d def) bool {
+	if c.found.work.over() {
+		return false
+	}
+
+	if c.seen[d] {
+		return true
+	}
+
+	c.seen[d] = true
+	f := c.s.files[d.file].facts
+
+	for _, i := range f.definitions(d.name, false) {
+		if !c.found.add(c.s.call(d.file, f.symbols[i].fn)) {
+			return false
+		}
+	}
+
+	return true
 }

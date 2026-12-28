@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 )
@@ -250,5 +251,185 @@ func TestADefinitionEndsWithTheContext(t *testing.T) {
 		if locs != nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("after %d looks: %d places, %v", looks, len(locs), err)
 		}
+	}
+}
+
+func wantReferences(t *testing.T, h *Handle, rel, text, want string) {
+	t.Helper()
+
+	locs, err := h.References(context.Background(), cursor(t, h, rel, text))
+	if got := locations(t, h, locs); err != nil || got != want {
+		t.Errorf("the references of %q in %s are %q, %v; want %q", text, rel, got, err, want)
+	}
+}
+
+// calls returns callers or callees as "f a.sh:1", with the lines of the answer.
+func calls(t *testing.T, h *Handle, list []lsp.Call) string {
+	t.Helper()
+
+	var out []string
+
+	for _, c := range list {
+		rel, err := filepath.Rel(h.root, c.Path)
+		if err != nil {
+			t.Error(err)
+		}
+
+		out = append(out, fmt.Sprintf("%s %s:%d", c.Name, rel, c.Line))
+	}
+
+	return strings.Join(out, ", ")
+}
+
+func wantCalls(t *testing.T, h *Handle, rel, text, callers, callees string) {
+	t.Helper()
+
+	pos := cursor(t, h, rel, text)
+
+	in, err := h.Incoming(context.Background(), pos)
+	if got := calls(t, h, in); err != nil || got != callers {
+		t.Errorf("the callers of %q in %s are %q, %v; want %q", text, rel, got, err, callers)
+	}
+
+	out, err := h.Outgoing(context.Background(), pos)
+	if got := calls(t, h, out); err != nil || got != callees {
+		t.Errorf("the callees of %q in %s are %q, %v; want %q", text, rel, got, err, callees)
+	}
+}
+
+func TestReferences(t *testing.T) {
+	functions := map[string]string{
+		"a.sh": "f() { f; }\nf; f\n", "b.sh": "f\n", "c.sh": defined + "f\n", "d.sh": ". c.sh\nf\n", "e.sh": ". b.sh\nf\n",
+	}
+
+	for name, c := range map[string]struct {
+		files           map[string]string
+		rel, text, want string
+	}{
+		"a function":                               {functions, "a.sh", "|f()", "a.sh:1 a.sh:2 a.sh:2 b.sh:1 e.sh:2"},
+		"one behind source":                        {functions, "c.sh", "|f()", "b.sh:1 c.sh:2 d.sh:2 e.sh:2"},
+		"a call of two":                            {functions, "b.sh", "|f", "a.sh:1 a.sh:2 a.sh:2 b.sh:1 c.sh:2 d.sh:2 e.sh:2"},
+		"a global variable":                        {map[string]string{"a.sh": "X=1\nX=2\necho $X\nexport X\nf() { local X; X=3; }", "b.sh": ": $X", "c.sh": "X=1; : $X"}, "a.sh", "|X=1", "a.sh:2 a.sh:3 a.sh:4 b.sh:1"},
+		"a local variable":                         {map[string]string{"a.sh": "f() {\nlocal x=1\nx=2\n: $x\nlocal x\n}\necho $x", "b.sh": "f() { local x; x=1; }"}, "a.sh", "local |x=", "a.sh:3 a.sh:4 a.sh:5"},
+		"next to a local one":                      {map[string]string{"a.sh": "f() {\nlocal x=1\nx=2\n: $x\n}\necho $x\n: $x"}, "a.sh", "echo $|x", "a.sh:6 a.sh:7"},
+		"a first assignment":                       {map[string]string{"a.sh": "f() {\nx=1\nx=2\n}\n: $x", "b.sh": ": $x"}, "a.sh", "$|x", "a.sh:3 a.sh:5"},
+		"a call without one":                       {map[string]string{"a.sh": "jq; X=1", "b.sh": "jq $X\nx() { jq; }"}, "a.sh", "|jq", "a.sh:1 b.sh:1 b.sh:2"},
+		"a variable without one":                   {map[string]string{"a.sh": "jq $HOME", "b.sh": ": $HOME\nf() { HOME=1; }", "c.sh": "f() { local HOME; : $HOME; }", "d.sh": ": $HOME"}, "a.sh", "$|HOME", "a.sh:1 d.sh:1"},
+		"nothing at the place":                     {functions, "a.sh", "f() { f; |}", "a.sh:1 a.sh:2 a.sh:2 b.sh:1 e.sh:2"},
+		"a function, not the variable of its name": {map[string]string{"a.sh": "x() { x=1; : $x; }\nx"}, "a.sh", "|x()", "a.sh:2"},
+	} {
+		t.Run(name, func(t *testing.T) { wantReferences(t, openHandle(t, c.files), c.rel, c.text, c.want) })
+	}
+}
+
+func TestCallersAndCallees(t *testing.T) {
+	h := openHandle(t, map[string]string{
+		"a.sh": "f() { :; }\nmain() { f; f; jq; g; h; }\nf\ng() { h() { f; }; h; }\nr() { r; }\nX=1; : $X",
+		"b.sh": "x() { f; }\nf",
+		"c.sh": "g() { :; }",
+		"d.sh": "g; k",
+		"e.sh": "k() { :; }\ntrapped() { trap k EXIT; g; }",
+	})
+
+	// b.sh has a function on line 1 next to a call outside of functions: both have line 0.
+	wantCalls(t, h, "a.sh", "|f()", "a.sh a.sh:0, main a.sh:1, h a.sh:3, b.sh b.sh:0, x b.sh:0", "")
+	wantCalls(t, h, "a.sh", "|main", "", "f a.sh:0, g a.sh:3, h a.sh:3")
+	wantCalls(t, h, "a.sh", "|r()", "r a.sh:4", "r a.sh:4")
+	wantCalls(t, h, "a.sh", "; |g", "main a.sh:1, d.sh d.sh:0, trapped e.sh:1", "h a.sh:3")
+	wantCalls(t, h, "a.sh", "|h()", "main a.sh:1, g a.sh:3", "f a.sh:0")
+	wantCalls(t, h, "a.sh", "|X", "", "")
+	wantCalls(t, h, "a.sh", "$|X", "", "")
+	wantCalls(t, h, "a.sh", "|jq", "main a.sh:1", "")
+	wantCalls(t, h, "e.sh", "|k()", "d.sh d.sh:0, trapped e.sh:1", "")
+	wantCalls(t, h, "e.sh", "|trapped", "", "g a.sh:3, g c.sh:0, k e.sh:0")
+}
+
+func TestAFunctionThatIsDefinedTwice(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": "if x; then\nf() { a; }\nelse\nf() { b; a; }\nfi\na() { :; }\nb() { :; }\nmain() { f; }"})
+
+	wantDefinition(t, h, "a.sh", "main() { |f", "a.sh:2 a.sh:4")
+	wantCalls(t, h, "a.sh", "main() { |f", "main a.sh:7", "a a.sh:5, b a.sh:6")
+}
+
+func TestImplementationIsAnError(t *testing.T) {
+	_, err := openHandle(t, nil).Implementation(context.Background(), lsp.Position{})
+	wantError(t, err, "the shell index has no implementations")
+}
+
+func TestEveryAnswerIsBounded(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": "main() { f; g; }\nf() { :; }\ng() { :; }", "b.sh": "f\nx() { f; }"})
+
+	lower(t, &resultLimit, 3)
+	wantReferences(t, h, "a.sh", "|f()", "a.sh:1 b.sh:1 b.sh:2")
+	wantCalls(t, h, "a.sh", "|f()", "main a.sh:0, b.sh b.sh:0, x b.sh:1", "")
+
+	resultLimit = 1
+
+	for name, text := range map[string]string{"References": "|f()", "Incoming": "|f()", "Outgoing": "|main"} {
+		_, err := methods(h)[name](context.Background(), cursor(t, h, "a.sh", text))
+		wantError(t, err, "more than 50000 places")
+	}
+}
+
+// methods returns the four methods that need the whole root, with the number of their results.
+func methods(h *Handle) map[string]func(context.Context, lsp.Position) (int, error) {
+	places := func(ask func(context.Context, lsp.Position) ([]lsp.Location, error)) func(context.Context, lsp.Position) (int, error) {
+		return func(ctx context.Context, pos lsp.Position) (int, error) {
+			got, err := ask(ctx, pos)
+
+			return len(got), err
+		}
+	}
+	ends := func(ask func(context.Context, lsp.Position) ([]lsp.Call, error)) func(context.Context, lsp.Position) (int, error) {
+		return func(ctx context.Context, pos lsp.Position) (int, error) {
+			got, err := ask(ctx, pos)
+
+			return len(got), err
+		}
+	}
+
+	return map[string]func(context.Context, lsp.Position) (int, error){
+		"Definition": places(h.Definition), "References": places(h.References), "Incoming": ends(h.Incoming), "Outgoing": ends(h.Outgoing),
+	}
+}
+
+func TestEveryAnswerEndsWithTheContext(t *testing.T) {
+	files := map[string]string{"main.sh": "f() {\n" + strings.Repeat("f; g $x\n", 1500) + "}\ng() { :; }"}
+	for i := range 1500 {
+		files[fmt.Sprintf("%04d.sh", i)] = fmt.Sprintf("x%d() { f; }", i)
+	}
+
+	h := openHandle(t, files)
+	if _, err := h.files(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	pos := cursor(t, h, "main.sh", "|f()")
+
+	for name, ask := range methods(h) {
+		for looks := 0; ; looks++ {
+			n, err := ask(countdownFrom(looks), pos)
+			if err == nil {
+				if n == 0 || looks < 2 && name != "Definition" {
+					t.Errorf("%s: %d results after %d looks", name, n, looks)
+				}
+
+				break
+			}
+
+			if n != 0 || !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s after %d looks: %d results, %v", name, looks, n, err)
+			}
+		}
+	}
+}
+
+// An answer has up to 50,000 places and a path up to 4,096 bytes.
+func TestThePlacesInOneFileShareItsPath(t *testing.T) {
+	h := openHandle(t, map[string]string{"a.sh": defined + "f\nf\n"})
+
+	locs, err := h.References(context.Background(), cursor(t, h, "a.sh", "|f()"))
+	if err != nil || len(locs) != 2 || unsafe.StringData(locs[0].Path) != unsafe.StringData(locs[1].Path) {
+		t.Errorf("%+v, %v; want two places with one string", locs, err)
 	}
 }

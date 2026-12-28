@@ -769,6 +769,49 @@ func TestTheEstimateIsNotFarBelowTheHeap(t *testing.T) {
 		runtime.KeepAlive(all)
 		runtime.KeepAlive(text)
 	}
+
+	// The lists that a handle makes are a part of the estimate too. References makes all of them, because
+	// every file but one uses f without defining it.
+	settled(t)
+
+	var sources strings.Builder
+	for i := range 65 {
+		fmt.Fprintf(&sources, ". %d.sh\n", i)
+	}
+
+	roots := map[string]map[string]string{"files that read each other": {}, "small files": {}, "a script and a small file": {"a.sh": installer(t)}}
+
+	for i := range 1300 {
+		roots["files that read each other"][fmt.Sprintf("%02d/%d.sh", i/65, i%65)] = sources.String() + "f\n"
+		roots["small files"][fmt.Sprintf("%04d.sh", i)] = "f\n"
+	}
+
+	for name, files := range roots {
+		files["z.sh"] = defined
+
+		h := openHandle(t, files)
+		pos := cursor(t, h, "z.sh", "|f()")
+
+		var before, after runtime.MemStats
+
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+
+		if _, err := h.References(context.Background(), pos); err != nil {
+			t.Fatal(err)
+		}
+
+		runtime.GC()
+		runtime.ReadMemStats(&after)
+
+		if heap := int(after.HeapAlloc) - int(before.HeapAlloc); 2*h.cost < heap {
+			t.Errorf("%s: %d bytes on the heap, estimated %d", name, heap, h.cost)
+		}
+
+		runtime.KeepAlive(h)
+	}
+
+	runtime.KeepAlive(roots)
 }
 
 func TestHereDocuments(t *testing.T) {
