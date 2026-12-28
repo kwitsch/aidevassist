@@ -14,7 +14,7 @@ import (
 // portion is how many entries of a directory are read at once.
 const portion = 1024
 
-// pathLimit is the length of the longest path in a walked directory.
+// pathLimit is the length of the longest path that is searched. The time of a match grows with it.
 const pathLimit = 4096
 
 // entryLimit bounds the entries that one search reads in walked directories, and nameLimit the bytes of
@@ -62,7 +62,7 @@ func (t *tree) names(files, repos []string) ([]string, error) {
 
 // walk adds the files below the directory rel. It follows no link, so it ends.
 func (w *walker) walk(rel string) {
-	if len(rel) > pathLimit {
+	if w.over() {
 		return
 	}
 

@@ -47,7 +47,7 @@ git does not run in them (13): their configuration can start programs, for examp
 - What such a repository tracks is not known, so a tracked file that an ignore rule matches is skipped there (14).
 - Its `.git/info/exclude` and the global excludes of the user are not read, so files that only they ignore are searched (15).
 - One below a hidden directory is searched only when an ignore rule re-includes every hidden component, not for a scope (16): the worktrees below `.claude/` would repeat every hit.
-- More than 500,000 entries in all walked directories of one search are an error that names `.ignore` as the remedy (17), and so are more than 64 MiB of paths. A path of more than 4,096 bytes is left out.
+- More than 500,000 entries in all walked directories of one search are an error that names `.ignore` as the remedy (17), and so are more than 64 MiB of paths. A path of more than 4,096 bytes is left out, here and in git's list.
 
 ## Matching
 
@@ -59,11 +59,11 @@ git does not run in them (13): their configuration can start programs, for examp
 
 ## Limits
 
-- As many workers as there are processors read the files, bounded over all searches of the process. The hits are the first ones in path order, whatever the workers finish first.
+- As many workers as there are processors read the files, bounded over all searches of the process. The hits are the first ones in path order, whatever the workers finish first. The workers take groups of 16 files, and none more than 64 groups behind the first unfinished one, so that a slow file does not let the results behind it pile up.
 - `maxScan` (5,000 matches) stays. `Total` is then a lower bound, as before.
 - `explore.limits.search` searches run at once, with the range and the default of the former `explore.limits.rg`. One place covers a whole search, its git call included.
-- The ignore files of one search hold at most 20,000 rules and 1 MiB of patterns, comments not counted. More fail the search with `the ignore files hold too many rules`, before anything beyond the bound is compiled.
-- No process can be killed at the time limit, so a search looks at its context everywhere: between two files, directories, lines of an ignore file and rules, and while it sorts. A context that is over is an error, never a part of a result. Only the limit of the lens applies to the git call.
+- The scope and the ignore files of one search hold together at most 20,000 rules and 1 MiB of patterns, comments not counted. More fail the search with `the scope holds too many globs` or `the ignore files hold too many rules`, before anything beyond the bound is compiled.
+- No process can be killed at the time limit, so a search looks at its context everywhere: between two files, directories, globs, lines of an ignore file and rules, inside a file at least every 1,024 places while characters are compared one by one, and while it sorts. A context that is over is an error, never a part of a result. Only the limit of the lens applies to the git call.
 - A panic fails the search with an error and does not end the daemon (12).
 
 ## Configuration

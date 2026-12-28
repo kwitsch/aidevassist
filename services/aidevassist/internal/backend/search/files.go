@@ -22,13 +22,13 @@ var ignoreNames = [3]string{".rgignore", ".ignore", ".gitignore"}
 // itself, so it is read in walked repositories only.
 const gitKind = 2
 
-// ruleLimit and ruleBytes bound the rules that one search compiles for ignore files, and the text of
-// these. Only tests change them.
+// ruleLimit and ruleBytes bound the rules that one search compiles for its scope and for ignore files
+// together, and the text of these. Only tests change them.
 var ruleLimit, ruleBytes = 20_000, 1 << 20
 
 // cleanNames returns the names as clean paths below the root. It leaves out what is not below it, the
-// root itself, everything in a .git and names that are not valid UTF-8. When the context is over it returns
-// nothing.
+// root itself, everything in a .git, names that are not valid UTF-8 and those of more than pathLimit bytes.
+// When the context is over it returns nothing.
 func cleanNames(ctx context.Context, names []string) []string {
 	out := make([]string, 0, len(names))
 
@@ -39,7 +39,7 @@ func cleanNames(ctx context.Context, names []string) []string {
 
 		rel := filepath.Clean(name)
 
-		if rel != "." && filepath.IsLocal(rel) && utf8.ValidString(rel) && !inGit(rel) {
+		if rel != "." && len(rel) <= pathLimit && filepath.IsLocal(rel) && utf8.ValidString(rel) && !inGit(rel) {
 			out = append(out, rel)
 		}
 	}
@@ -142,7 +142,7 @@ type tree struct {
 	mu      sync.Mutex
 	folders map[string]func() *folder
 	err     error // the first one, but not that of the context
-	rules   int   // compiled for ignore files
+	rules   int   // compiled for the scope and the ignore files
 	text    int   // the bytes of these rules
 }
 
@@ -150,7 +150,10 @@ type tree struct {
 func newTree(ctx context.Context, root *os.File, globs scope, exclude func(rel string) bool) *tree {
 	ctx, cancel := context.WithCancel(ctx)
 
-	return &tree{ctx: ctx, cancel: cancel, root: root, scope: globs, exclude: exclude, folders: map[string]func() *folder{}}
+	return &tree{
+		ctx: ctx, cancel: cancel, root: root, scope: globs, exclude: exclude, folders: map[string]func() *folder{},
+		rules: len(globs.globs), text: globs.text,
+	}
 }
 
 // fail ends the search with err, unless it has ended already.

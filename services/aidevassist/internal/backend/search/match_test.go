@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ func linesOf(t *testing.T, pattern string, word bool, text string, limit int) []
 		t.Fatalf("newMatcher(%q): %v", pattern, err)
 	}
 
-	return m.lines([]byte(text), limit)
+	return m.lines(context.Background(), []byte(text), limit)
 }
 
 func TestRefusedPatterns(t *testing.T) {
@@ -190,7 +191,7 @@ func FuzzFoldingAgreesWithRegexp(f *testing.F) {
 			}
 		}
 
-		if got := m.lines([]byte(text), len(text)+1); !slices.Equal(got, want) {
+		if got := m.lines(context.Background(), []byte(text), len(text)+1); !slices.Equal(got, want) {
 			t.Errorf("%q in %q: lines %v, regexp %v", pattern, text, got, want)
 		}
 	})
@@ -253,7 +254,7 @@ func FuzzWordAgreesWithEveryPosition(f *testing.F) {
 			}
 		}
 
-		if got := m.lines(bytes.Clone(text), len(text)+1); !slices.Equal(got, want) {
+		if got := m.lines(context.Background(), bytes.Clone(text), len(text)+1); !slices.Equal(got, want) {
 			t.Errorf("the word %q in %q: lines %v, want %v", pattern, text, got, want)
 		}
 	})

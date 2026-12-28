@@ -107,9 +107,9 @@ func TestGlobMatches(t *testing.T) {
 		{`tail\\ `, `tail\`, file, true},
 		{"tail\r", "tail", file, true},
 	} {
-		g, ok, err := parseGlob(c.glob)
-		if err != nil || !ok || g.not {
-			t.Errorf("parseGlob(%q) = %+v, %v, %v", c.glob, g, ok, err)
+		g, err := compileGlob(trimGlob(c.glob))
+		if err != nil || g.not {
+			t.Errorf("compileGlob(%q) = %+v, %v", c.glob, g, err)
 
 			continue
 		}
@@ -122,12 +122,12 @@ func TestGlobMatches(t *testing.T) {
 
 func TestGlobsThatCountAsNone(t *testing.T) {
 	for _, text := range []string{"", "  ", "#foo", "!", "! "} {
-		if _, ok, err := parseGlob(text); ok || err != nil {
-			t.Errorf("parseGlob(%q) = %v, %v; want no glob and no error", text, ok, err)
+		if got := trimGlob(text); got != "" {
+			t.Errorf("trimGlob(%q) = %q, want none", text, got)
 		}
 	}
 
-	got, err := parseScope([]string{"#foo", "!", ""})
+	got, err := parseScope(context.Background(), []string{"#foo", "!", ""})
 	if err != nil || len(got.globs) != 0 || got.positive {
 		t.Errorf("a scope of nothing = %+v, %v", got, err)
 	}
@@ -137,7 +137,7 @@ func TestInvalidGlobs(t *testing.T) {
 	deadline(t)
 
 	for _, text := range []string{"{a", "{a,{b}", "a}", "a}b", "[a", "[a-", `a\`, `[a\`, "[z-a]", "[!]", "[]", strings.Repeat("a", 1025), "*" + strings.Repeat("{,x}", 4000) + "z"} {
-		if _, err := parseScope([]string{"*.go", text}); err == nil || !strings.Contains(err.Error(), "invalid glob ") {
+		if _, err := parseScope(context.Background(), []string{"*.go", text}); err == nil || !strings.Contains(err.Error(), "invalid glob ") {
 			t.Errorf("scope %.40q: %v, want an error", text, err)
 		}
 
@@ -147,7 +147,7 @@ func TestInvalidGlobs(t *testing.T) {
 		}
 	}
 
-	if _, err := parseScope([]string{"src/{a"}); err == nil || !strings.Contains(err.Error(), `"src/{a"`) {
+	if _, err := parseScope(context.Background(), []string{"src/{a"}); err == nil || !strings.Contains(err.Error(), `"src/{a"`) {
 		t.Errorf("err = %v, want one that names the glob", err)
 	}
 }
@@ -157,7 +157,7 @@ func TestThePatternOfTheGreatestLength(t *testing.T) {
 
 	// The white space at the end is no part of the pattern.
 	for _, text := range []string{"/" + name, "!" + name, name + "/" + strings.Repeat(" ", 10)} {
-		if _, err := parseScope([]string{text}); err != nil {
+		if _, err := parseScope(context.Background(), []string{text}); err != nil {
 			t.Errorf("scope: %v", err)
 		}
 
@@ -168,7 +168,7 @@ func TestThePatternOfTheGreatestLength(t *testing.T) {
 }
 
 func TestTheLastMatchDecides(t *testing.T) {
-	s, err := parseScope([]string{"*.go", "!a.go", "#x", "sub/a.go"})
+	s, err := parseScope(context.Background(), []string{"*.go", "!a.go", "#x", "sub/a.go"})
 	if err != nil || !s.positive || len(s.globs) != 3 {
 		t.Fatalf("scope = %+v, %v", s, err)
 	}
@@ -184,7 +184,7 @@ func TestTheLastMatchDecides(t *testing.T) {
 		}
 	}
 
-	if s, err := parseScope([]string{"!a"}); err != nil || s.positive {
+	if s, err := parseScope(context.Background(), []string{"!a"}); err != nil || s.positive {
 		t.Errorf("a scope of exclusions = %+v, %v", s, err)
 	}
 }

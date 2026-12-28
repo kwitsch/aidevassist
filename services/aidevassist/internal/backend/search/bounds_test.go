@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -252,6 +253,237 @@ func TestTheBytesOfNamesAreBounded(t *testing.T) {
 	}
 }
 
+// A file of git's list with a very long name must not reach the rules: a match cannot be interrupted.
+func TestALongNameOfGitIsNotMatched(t *testing.T) {
+	deadline(t)
+
+	root := t.TempDir()
+	put(t, root, "a.txt", needle)
+
+	long, asked := strings.Repeat("x", 300_000), false
+
+	res, err := Searcher{Git: &fakeGit{files: []string{"a.txt", long}, repos: []string{long}}}.Search(context.Background(),
+		Query{Root: root, Pattern: "needle", Limit: 10, Exclude: func(rel string) bool {
+			asked = asked || rel == long
+
+			return false
+		}})
+	if err != nil || res.Total != 1 || asked {
+		t.Errorf("%d hits, %v, the long name was looked at: %v; want one hit and false", res.Total, err, asked)
+	}
+}
+
+// The slow ways through a file look at the context, and nothing found before counts then.
+func TestAFileIsLeftWhenTheContextIsOver(t *testing.T) {
+	deadline(t)
+
+	for name, c := range map[string]struct {
+		pattern, text string
+		word          bool
+	}{
+		"letters outside ASCII":    {strings.Repeat("ä", 200) + "b", strings.Repeat("ä", 5000), false},
+		"a pattern with an s":      {strings.Repeat("=", 80) + "s", strings.Repeat("=", 20_000) + "\u017f", false},
+		"words that are rejected":  {"foo", strings.Repeat("foox", 5000), true},
+		"rejected, one by one":     {"ä", strings.Repeat("äx", 5000), true},
+		"hits in front, then none": {"ä", "ä\n" + strings.Repeat("ö", 5000) + "ä", false},
+	} {
+		m, err := newMatcher(c.pattern, c.word)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx := countdownFrom(2)
+		if got := m.lines(ctx, []byte(c.text), maxScan); got != nil || ctx.left.Load() >= 0 {
+			t.Errorf("%s: lines %v after %d looks, want none after the context is over", name, got, 2-ctx.left.Load())
+		}
+	}
+
+	// The same in a search: the only file ends it with the error of the context.
+	root := t.TempDir()
+	put(t, root, "a.txt", "ä\n"+strings.Repeat("ö", 100_000)+"ä")
+
+	tr := testTree(t, mustRoot(t, root), scope{}, nil)
+	tr.folder(".")
+	tr.ctx = countdownFrom(20)
+
+	m, err := newMatcher("ä", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := newScan(tr, m, []string{"a.txt"}).wait(); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the error of the context", err)
+	}
+}
+
+// useWorkers lets every search of the test have n workers, and all of them together some places.
+func useWorkers(t *testing.T, n, together int) {
+	t.Helper()
+
+	procs, old := runtime.GOMAXPROCS(n), places
+	places = make(chan struct{}, together)
+
+	t.Cleanup(func() {
+		runtime.GOMAXPROCS(procs)
+
+		places = old
+	})
+}
+
+func TestNoGroupIsHandedOutFarBehindTheFirstUnfinishedOne(t *testing.T) {
+	deadline(t)
+
+	for how, end := range map[string]struct {
+		do   func(s *scan)
+		want int
+		ok   bool
+	}{
+		"the first group is finished": {func(s *scan) { s.finish(0, &groupHits{}) }, 65, true},
+		"the context is over":         {func(s *scan) { s.tree.cancel() }, 0, false},
+		"another worker fails":        {func(s *scan) { s.tree.fail(errors.New("broken")) }, 0, false},
+	} {
+		s := newScan(testTree(t, nil, scope{}, nil), nil, make([]string, 100*groupSize))
+
+		for want := range 65 {
+			if n, ok := s.next(); n != want || !ok {
+				t.Fatalf("group %d: %d, %v", want, n, ok)
+			}
+		}
+
+		// Only the first group counts.
+		s.finish(1, &groupHits{})
+		s.finish(64, &groupHits{})
+
+		type answer struct {
+			n  int
+			ok bool
+		}
+
+		got := make(chan answer)
+
+		go func() {
+			n, ok := s.next()
+			got <- answer{n, ok}
+		}()
+
+		select {
+		case early := <-got:
+			t.Errorf("%s: %+v before that", how, early)
+
+			continue
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		end.do(s)
+
+		if late := <-got; late != (answer{end.want, end.ok}) {
+			t.Errorf("%s: %+v, want %d, %v", how, late, end.want, end.ok)
+		}
+	}
+}
+
+// The first file blocks its group until the other workers have gone as far as they can.
+func TestASlowFirstGroupHoldsTheOthers(t *testing.T) {
+	deadline(t)
+	useWorkers(t, 4, 2)
+
+	const others = aheadLimit * groupSize
+
+	root, searcher := manyFiles(t, others+5*groupSize, 1)
+
+	for how, c := range map[string]struct {
+		end  func(cancel context.CancelFunc)
+		want error
+	}{
+		"goes on": {func(context.CancelFunc) {}, nil},
+		"context": {func(cancel context.CancelFunc) { cancel() }, context.Canceled},
+		"panic":   {func(context.CancelFunc) { panic("boom") }, errors.New("the text search failed with an internal error")},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+
+		var asked atomic.Int64
+
+		res, err := searcher.Search(ctx, Query{Root: root, Pattern: "needle", Limit: others * 2, Exclude: func(rel string) bool {
+			switch {
+			case strings.HasPrefix(rel, "."):
+			case rel != "f0000.txt":
+				if rel >= "f0016.txt" {
+					asked.Add(1)
+				}
+			default:
+				// The workers that wait hold no place, so other searches can go on.
+				for asked.Load() < others || len(places) > 1 {
+					time.Sleep(time.Millisecond)
+				}
+
+				if n := asked.Load(); n != others {
+					t.Errorf("%s: %d files behind the first group were read, want %d", how, n, others)
+				}
+
+				c.end(cancel)
+			}
+
+			return false
+		}})
+
+		cancel()
+
+		switch {
+		case c.want == nil:
+			if err != nil || res.Total != others+5*groupSize || !slices.IsSortedFunc(res.Hits, func(a, b Hit) int { return strings.Compare(a.Path, b.Path) }) {
+				t.Errorf("%s: %d hits, %v; want all in order", how, res.Total, err)
+			}
+		case err == nil || !errors.Is(err, c.want) && err.Error() != c.want.Error() || !reflect.DeepEqual(res, Result{}):
+			t.Errorf("%s: %d hits, %v; want %v", how, res.Total, err, c.want)
+		}
+
+		if len(places) != 0 {
+			t.Errorf("%s: %d places are still taken", how, len(places))
+		}
+	}
+}
+
+func TestTheGlobsOfAScopeAreBounded(t *testing.T) {
+	deadline(t)
+	lower(t, &ruleLimit, 10)
+	lower(t, &ruleBytes, 100)
+
+	root := t.TempDir()
+	put(t, root, "a.txt", needle)
+	put(t, root, ".ignore", "x\ny\n")
+
+	const tooManyGlobs = "the scope holds too many globs"
+
+	for name, c := range map[string]struct {
+		globs []string
+		want  string
+	}{
+		"few":                          {slices.Repeat([]string{"*.txt"}, 8), ""},
+		"blanks and comments are none": {append(slices.Repeat([]string{"#x", " "}, 50), "*.txt"), ""},
+		"too many":                     {slices.Repeat([]string{"*.txt"}, 11), tooManyGlobs},
+		"too long":                     {slices.Repeat([]string{strings.Repeat("a", 34)}, 3), tooManyGlobs},
+		"with the ignore files":        {slices.Repeat([]string{"*.txt"}, 9), tooManyRules},
+		"with their bytes":             {[]string{"**", strings.Repeat("a", 97)}, tooManyRules},
+	} {
+		res, err := Searcher{Git: &fakeGit{files: []string{"a.txt"}}}.Search(context.Background(),
+			Query{Root: root, Pattern: "needle", Globs: c.globs, Limit: 10})
+
+		if c.want == "" && (err != nil || res.Total != 1) || c.want != "" && (err == nil || err.Error() != c.want) {
+			t.Errorf("%s: %d hits, %v; want %q", name, res.Total, err, c.want)
+		}
+	}
+}
+
+func TestReadingAScopeEndsWithTheContext(t *testing.T) {
+	deadline(t)
+
+	for name, globs := range map[string][]string{"globs": {"a", "b", "c", "d"}, "comments": {"#", "#", "#", "#"}} {
+		if got, err := parseScope(countdownFrom(2), globs); !errors.Is(err, context.Canceled) || len(got.globs) != 0 {
+			t.Errorf("%s: %d globs, %v; want none and the error of the context", name, len(got.globs), err)
+		}
+	}
+}
+
 // putDeep writes a file whose path is too long for one call of the system.
 func putDeep(t *testing.T, root, name string) {
 	t.Helper()
@@ -297,7 +529,11 @@ func TestLongPathsAreLeftOut(t *testing.T) {
 	lowerEntryLimit(t, 20)
 	wantWalked(t, dir, nil, []string{"sub"}, fits)
 
-	// git can name a repository with such a path too.
+	// git can name a file and a repository with such a path too.
+	if got, err := walkTree(context.Background(), t, dir, nil, nil, []string{fits, deep + "/123456"}, nil); err != nil || !slices.Equal(got, []string{fits}) {
+		t.Errorf("%d names, %v; want only the one that fits", len(got), err)
+	}
+
 	lowerEntryLimit(t, 0)
 	wantWalked(t, dir, nil, []string{deep + "/abcdef"})
 }

@@ -23,7 +23,7 @@ func testTree(t *testing.T, root *os.File, globs scope, exclude func(string) boo
 func selected(t *testing.T, dir string, exclude func(string) bool, globs []string, names ...string) []string {
 	t.Helper()
 
-	s, err := parseScope(globs)
+	s, err := parseScope(context.Background(), globs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,13 +48,14 @@ func wantSelected(t *testing.T, got []string, want ...string) {
 }
 
 func TestCleanNames(t *testing.T) {
+	long := strings.Repeat("d/", 2047) + "xy" // 4,096 bytes
 	names := []string{
-		"a", "a//b", "./c", "x/../d", ".gitignore", "sub/.gitattributes", // kept
-		"../x", "/abs", ".", "", ".git", ".git/config", "sub/.git/hooks/x", "bad\xff.txt",
+		"a", "a//b", "./c", "x/../d", ".gitignore", "sub/.gitattributes", long, // kept
+		"../x", "/abs", ".", "", ".git", ".git/config", "sub/.git/hooks/x", "bad\xff.txt", long + "z", strings.Repeat("x", 300_000),
 	}
 
-	if got, want := cleanNames(context.Background(), names), []string{"a", "a/b", "c", "d", ".gitignore", "sub/.gitattributes"}; !slices.Equal(got, want) {
-		t.Errorf("cleanNames = %q, want %q", got, want)
+	if got, want := cleanNames(context.Background(), names), []string{"a", "a/b", "c", "d", ".gitignore", "sub/.gitattributes", long}; !slices.Equal(got, want) {
+		t.Errorf("cleanNames = %.200q, want %.200q", got, want)
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 func walkTree(ctx context.Context, t *testing.T, dir string, exclude func(string) bool, globs, files, repos []string) ([]string, error) {
 	t.Helper()
 
-	s, err := parseScope(globs)
+	s, err := parseScope(ctx, globs)
 	if err != nil {
 		t.Fatal(err)
 	}

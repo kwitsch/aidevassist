@@ -583,8 +583,8 @@ func TestNoGroupIsHandedOutBehindTheScanLimit(t *testing.T) {
 		return false
 	}})
 
-	// The first group of 16 files, and the ignore files of the root.
-	if n := asked.Load(); err != nil || res.Total != maxScan || n != 16+2 {
-		t.Errorf("total %d, %v; Exclude was asked %d times, want 18", res.Total, err, n)
+	// The first file, which ends its group too, and the ignore files of the root.
+	if n := asked.Load(); err != nil || res.Total != maxScan || n != 1+2 {
+		t.Errorf("total %d, %v; Exclude was asked %d times, want 3", res.Total, err, n)
 	}
 }

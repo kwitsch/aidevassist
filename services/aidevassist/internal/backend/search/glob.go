@@ -29,23 +29,35 @@ func (g glob) matches(rel string, dir bool) bool { return (dir || !g.dir) && g.r
 // scope holds the globs of a query that count.
 type scope struct {
 	globs    []glob
+	text     int  // the bytes of these globs
 	positive bool // one of them has no !
 }
 
-// parseScope reads the globs of a query. One that is no valid pattern is an error.
-func parseScope(texts []string) (scope, error) {
+// parseScope reads the globs of a query. One that is no valid pattern is an error, and so are too many.
+func parseScope(ctx context.Context, texts []string) (scope, error) {
 	var s scope
 
 	for _, text := range texts {
-		g, ok, err := parseGlob(text)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return scope{}, err
 		}
 
-		if ok {
-			s.globs = append(s.globs, g)
-			s.positive = s.positive || !g.not
+		pattern := trimGlob(text)
+		if pattern == "" {
+			continue
 		}
+
+		if s.text += len(pattern); s.text > ruleBytes || len(s.globs) == ruleLimit {
+			return scope{}, errors.New("the scope holds too many globs")
+		}
+
+		g, err := compileGlob(pattern)
+		if err != nil {
+			return scope{}, fmt.Errorf("text search: invalid glob %q: %w", text, err)
+		}
+
+		s.globs = append(s.globs, g)
+		s.positive = s.positive || !g.not
 	}
 
 	return s, nil
@@ -64,21 +76,6 @@ func last(ctx context.Context, globs []glob, rel string, dir bool) *glob {
 	}
 
 	return nil
-}
-
-// parseGlob reads one pattern. ok is false for a text that counts as none.
-func parseGlob(text string) (g glob, ok bool, err error) {
-	s := trimGlob(text)
-	if s == "" {
-		return glob{}, false, nil
-	}
-
-	g, err = compileGlob(s)
-	if err != nil {
-		return glob{}, false, fmt.Errorf("invalid glob %q: %w", text, err)
-	}
-
-	return g, true, nil
 }
 
 // trimGlob returns the pattern in text, empty for a text that counts as none: an empty one, a comment and

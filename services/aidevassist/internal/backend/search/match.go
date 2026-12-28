@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -25,6 +26,24 @@ type matcher struct {
 	// marks are the first character outside ASCII of folded and all that equal it. A text without any of
 	// them has no hit; comparing one by one is slow.
 	marks [][]byte
+}
+
+// pace looks at the context of a search every 1,024 steps, so that a loop over the characters of a file
+// ends with it and is not slower for it.
+type pace struct {
+	ctx   context.Context
+	steps int
+}
+
+// over counts steps and reports whether the context is over, which it finds out a little later.
+func (p *pace) over(steps int) bool {
+	if p.steps += steps; p.steps < 1024 {
+		return false
+	}
+
+	p.steps = 0
+
+	return p.ctx.Err() != nil
 }
 
 // newMatcher prepares a pattern. Case counts when the pattern has an upper-case character.
@@ -61,8 +80,9 @@ func newMatcher(pattern string, word bool) (*matcher, error) {
 
 // lines returns the numbers of the first lines, at most limit, that hold the pattern. A line counts once.
 // A text with a NUL byte is binary and has no line. data is changed when case is ignored: its ASCII
-// letters are lowered in place, which moves nothing.
-func (m *matcher) lines(data []byte, limit int) []int {
+// letters are lowered in place, which moves nothing. When the context is over it returns nothing, and the
+// caller looks at the context.
+func (m *matcher) lines(ctx context.Context, data []byte, limit int) []int {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil
 	}
@@ -83,9 +103,14 @@ func (m *matcher) lines(data []byte, limit int) []int {
 	var found []int
 
 	line, counted := 1, 0 // line is the number of the line at the offset counted
+	p := &pace{ctx: ctx}
 
 	for from := 0; len(found) < limit; {
-		start, end := index(data, from)
+		if p.over(1 + len(m.pattern)/16) { // bytes.Index looks at the whole pattern
+			return nil
+		}
+
+		start, end := index(p, data, from)
 		if start < 0 {
 			break
 		}
@@ -109,11 +134,16 @@ func (m *matcher) lines(data []byte, limit int) []int {
 		from = end + next + 1
 	}
 
+	// similar may have given up.
+	if ctx.Err() != nil {
+		return nil
+	}
+
 	return found
 }
 
 // exact returns the first place of the bytes of the pattern from from on, -1 for none.
-func (m *matcher) exact(data []byte, from int) (start, end int) {
+func (m *matcher) exact(_ *pace, data []byte, from int) (start, end int) {
 	i := bytes.Index(data[from:], m.pattern)
 	if i < 0 {
 		return -1, -1
@@ -123,9 +153,9 @@ func (m *matcher) exact(data []byte, from int) (start, end int) {
 }
 
 // similar is exact with the characters compared one by one and without case. A hit can have another
-// length than the pattern.
-func (m *matcher) similar(data []byte, from int) (start, end int) {
-	for start = from; start < len(data); {
+// length than the pattern. It gives up when the context is over.
+func (m *matcher) similar(p *pace, data []byte, from int) (start, end int) {
+	for start = from; start < len(data) && !p.over(len(m.folded)); {
 		if end := m.similarAt(data, start); end >= 0 {
 			return start, end
 		}

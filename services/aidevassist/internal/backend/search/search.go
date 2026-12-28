@@ -21,6 +21,8 @@ const (
 	maxScan = 5000
 	// groupSize is how many files of the list a worker takes at once.
 	groupSize = 16
+	// aheadLimit is how many groups behind the first unfinished one can be handed out.
+	aheadLimit = 64
 )
 
 // places bounds the groups that are worked on at once over all searches of the process, and with them the
@@ -91,9 +93,9 @@ func (s Searcher) Search(ctx context.Context, q Query) (res Result, err error) {
 		return Result{}, fmt.Errorf("text search: %w", err)
 	}
 
-	globs, err := parseScope(q.Globs)
+	globs, err := parseScope(ctx, q.Globs)
 	if err != nil {
-		return Result{}, fmt.Errorf("text search: %w", err)
+		return Result{}, err
 	}
 
 	files, repos, err := s.Git.Listing(ctx, q.Root)
@@ -115,7 +117,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (res Result, err error) {
 		return Result{}, err
 	}
 
-	run := &scan{tree: t, matcher: m, names: names, groups: make([]*groupHits, (len(names)+groupSize-1)/groupSize)}
+	run := newScan(t, m, names)
 	if err := run.wait(); err != nil {
 		return Result{}, err
 	}
@@ -149,10 +151,26 @@ type scan struct {
 	names   []string
 
 	mu     sync.Mutex
+	moved  *sync.Cond   // front has grown, or the search is over
 	groups []*groupHits // the finished groups, in the order of the list; nil for the others
 	handed int          // the groups handed out: always the first ones
 	front  int          // the finished groups at the front
 	total  int          // the matches in these
+}
+
+func newScan(t *tree, m *matcher, names []string) *scan {
+	s := &scan{tree: t, matcher: m, names: names, groups: make([]*groupHits, (len(names)+groupSize-1)/groupSize)}
+	s.moved = sync.NewCond(&s.mu)
+
+	// The end of the search wakes the workers that wait in next. Search always ends the context of the tree.
+	context.AfterFunc(t.ctx, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		s.moved.Broadcast()
+	})
+
+	return s
 }
 
 // wait runs the workers to their end. A context that is over then is an error, whatever was found.
@@ -183,9 +201,19 @@ func (s *scan) work() {
 	}
 }
 
-// group takes a place, searches the next group and gives the place back. It returns false when there is
-// no group left or the search is over.
+// group searches the next group, with a place that it gives back. It returns false when there is no group
+// left or the search is over.
+//
+// The place comes after the group, so that nobody holds a place while it waits in next. No deadlock is
+// possible: who holds a place never waits for a group, at most for another holder that computes the state
+// of a directory. So every place comes back, the worker with the first unfinished group gets one, and the
+// workers in next wait for that group only.
 func (s *scan) group(o *opener) bool {
+	n, ok := s.next()
+	if !ok {
+		return false
+	}
+
 	select {
 	case places <- struct{}{}:
 	case <-s.tree.ctx.Done():
@@ -193,11 +221,6 @@ func (s *scan) group(o *opener) bool {
 	}
 
 	defer func() { <-places }()
-
-	n, ok := s.next()
-	if !ok {
-		return false
-	}
 
 	buf, _ := buffers.Get().(*[]byte)
 	defer buffers.Put(buf)
@@ -220,9 +243,13 @@ func (s *scan) group(o *opener) bool {
 			continue
 		}
 
-		if lines := s.matcher.lines(data, maxScan); len(lines) > 0 {
+		if lines := s.matcher.lines(s.tree.ctx, data, maxScan-found.total); len(lines) > 0 {
 			found.files = append(found.files, fileHits{rel: rel, lines: lines})
 			found.total += len(lines)
+		}
+
+		if found.total == maxScan {
+			break // the merge reads no further
 		}
 	}
 
@@ -232,10 +259,15 @@ func (s *scan) group(o *opener) bool {
 }
 
 // next hands out a group. There is none after an error, and none when the finished groups at the front
-// already hold as many matches as the merge reads.
+// already hold as many matches as the merge reads. It waits while aheadLimit groups behind the first
+// unfinished one are handed out: that one can be slow, and the results of the others are in memory.
 func (s *scan) next() (n int, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	for s.handed > s.front+aheadLimit && s.handed < len(s.groups) && !s.tree.over() {
+		s.moved.Wait()
+	}
 
 	if s.tree.over() || s.total >= maxScan || s.handed == len(s.groups) {
 		return 0, false
@@ -257,6 +289,8 @@ func (s *scan) finish(n int, found *groupHits) {
 		s.total += s.groups[s.front].total
 		s.front++
 	}
+
+	s.moved.Broadcast()
 }
 
 // merge counts the matches in the order of the list, so that the result does not depend on which worker
