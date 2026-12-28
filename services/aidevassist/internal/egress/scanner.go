@@ -82,6 +82,8 @@ func libraryScan(s *scan.Scanner) ScanFunc {
 
 // stopAfterPanic switches scan off for good after its first panic. The library compiles an
 // expression once; one whose compilation panicked would match nothing from then on, without an error.
+// A scan next to the panicking one can still end clean before off is set; that window is accepted,
+// because TestEveryExpressionCompiles compiles every expression.
 func stopAfterPanic(scan ScanFunc) ScanFunc {
 	var off atomic.Bool
 

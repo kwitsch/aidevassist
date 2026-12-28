@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -303,6 +304,52 @@ func TestDecideEgressAuto(t *testing.T) {
 
 			wantDecisionLines(t, in.auditPath(), repo, "allowed", "gate")
 		})
+	}
+}
+
+// egress.scan_secrets is about the payload of a generative loop only: decision requests and records
+// are scanned with it off too.
+func TestScanSecretsOffClearsOnlyThePayload(t *testing.T) {
+	url, decisions := typedD1(t)
+
+	var sent atomic.Value
+
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sent.Store(string(body))
+
+		_, _ = w.Write([]byte(`{"model":"real-model","choices":[{"message":{"role":"assistant","content":"` + externalAnswer + `"}}]}`))
+	}))
+	t.Cleanup(llm.Close)
+
+	in := startScanned(t, checkedConfig(url)+fmt.Sprintf("[loop]\nbackend = \"external\"\n[llm]\nurl = %q\nmodels = [\"m1\"]\n[egress]\nscan_secrets = false\n", llm.URL)+collecting, (&fakeScanner{}).build)
+	repo := repoWithCommit(t)
+	writeFile(t, filepath.Join(repo, "a.ts"), "// "+testSecret+"\n")
+
+	var out api.LoopOutput
+	if code := in.post(t, "/v1/delegate/summarize", loopBody(repo, "Summarize", "a.ts"), &out); code != http.StatusOK || out.Path == "" {
+		t.Fatalf("summarize: %d %+v, want an external answer", code, out)
+	}
+
+	if body, _ := sent.Load().(string); !strings.Contains(body, testSecret) {
+		t.Errorf("llm.url got %q, want the payload with the secret", body)
+	}
+
+	// The judge of the loop.
+	before := decisions.Load()
+
+	code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repo, gateWith("use "+testSecret)))
+	if want := "gate: egress blocked by secrets: the payload holds a secret"; code != http.StatusBadGateway || e.Message != want {
+		t.Errorf("gate: %d %+v, want 502 %q", code, e, want)
+	}
+
+	if n := decisions.Load(); n != before {
+		t.Errorf("%d requests to decide.url after the blocked gate, want %d", n, before)
+	}
+
+	got := in.recorded(t)
+	if len(got) != 2 || got[1]["tool"] != "gate" || got[1]["withheld"] != "secret" || got[1]["request"] != nil {
+		t.Errorf("records = %v, want the gate call withheld", got)
 	}
 }
 

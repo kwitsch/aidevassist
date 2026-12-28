@@ -98,8 +98,8 @@ mkdir -p "$work/stage" "$work/web/$TAG" "$work/ctx" "$work/usr-local"
 echo "== release $TAG"
 arch=$(go env GOARCH)
 (cd "$root/services/aidevassist" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/kwitsch/aidevassist/services/aidevassist/internal/api.Version=${TAG#v}" -o "$work/stage/aidevassist" ./cmd/aidevassist)
-cp -r "$root/units" "$root/LICENSE" "$work/stage/"
-tar -C "$work/stage" -czf "$work/web/$TAG/aidevassist_${TAG#v}_linux_$arch.tar.gz" aidevassist units LICENSE
+cp -r "$root/units" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$work/stage/"
+tar -C "$work/stage" -czf "$work/web/$TAG/aidevassist_${TAG#v}_linux_$arch.tar.gz" aidevassist units LICENSE THIRD_PARTY_NOTICES.md
 (cd "$work/web/$TAG" && sha256sum -- *.tar.gz >checksums.txt)
 
 echo "== certificate and HTTPS server on 127.0.0.1:$PORT"

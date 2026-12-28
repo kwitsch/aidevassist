@@ -379,3 +379,11 @@ test("pr.yml can be dispatched and takes the base branch from one fallback expre
 
   assert.match(text, /^ {2}changed-plugins:$/m);
 });
+
+test("dependabot-automerge.yml leaves updates of Betterleaks to a person", () => {
+  const text = workflow("dependabot-automerge.yml");
+
+  assert.match(text, /^ {6}- if: .*&& !contains\(steps\.meta\.outputs\.dependency-names, 'github\.com\/betterleaks\/betterleaks'\)\n {8}run: gh pr merge /m);
+
+  assert.equal([...text.matchAll(/gh pr merge/g)].length, 1);
+});

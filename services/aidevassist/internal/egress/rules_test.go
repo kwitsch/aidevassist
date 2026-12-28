@@ -225,8 +225,15 @@ func TestEveryExpressionCompiles(t *testing.T) {
 	}
 }
 
-// Every id of gitleaks 8.30.1 has an own rule, or a rule of the library that reports alone. This also
-// guards updates of the library.
+// pathBound are the ids of gitleaks whose rule in the library reports only in a file of a certain
+// name. The scanner gets no path, so these never report. gitleaks 8.30.1 binds the same ones to a
+// path and got its input without one.
+var pathBound = []string{
+	"freemius-secret-key", "hashicorp-tf-password", "kubernetes-secret-yaml", "nuget-config-password", "pkcs12-file",
+}
+
+// Every id of gitleaks 8.30.1 has an own rule, or a rule of the library that reports alone and,
+// but for those of pathBound, without a path. This also guards updates of the library.
 func TestEveryIDOfGitleaksIsCovered(t *testing.T) {
 	raw, err := os.ReadFile("testdata/gitleaks-8.30.1-ids.txt")
 	if err != nil {
@@ -243,6 +250,8 @@ func TestEveryIDOfGitleaksIsCovered(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var bound []string
+
 	for _, id := range ids {
 		if _, ok := cfg.Rule(ownPrefix + id); ok {
 			continue
@@ -254,5 +263,15 @@ func TestEveryIDOfGitleaksIsCovered(t *testing.T) {
 		if !ok || rule.SkipReport || needsAnother {
 			t.Errorf("%s: in the library %v, skipReport %v, needs a second value %v", id, ok, rule.SkipReport, needsAnother)
 		}
+
+		if rule.Path != "" {
+			bound = append(bound, id)
+		}
+	}
+
+	slices.Sort(bound)
+
+	if !slices.Equal(bound, pathBound) {
+		t.Errorf("rules bound to a path: %v, want %v", bound, pathBound)
 	}
 }

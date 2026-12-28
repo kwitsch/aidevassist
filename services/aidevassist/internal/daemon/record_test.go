@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -532,6 +533,69 @@ func TestRecordScansRunOneAtATime(t *testing.T) {
 	if err := <-second; err != nil {
 		t.Errorf("the scan after the first one: %v", err)
 	}
+}
+
+// The recorder gets the scan that runs one at a time, after a reload too. Its own goroutine gives a
+// scan up only after the limit of 30 s, which passes at once in the bubble.
+func TestTheRecorderScansOneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+
+		release := make(chan struct{})
+
+		// It ignores its context, like a slow rule of the library.
+		scan := func(context.Context, string) (bool, error) {
+			calls.Add(1)
+			<-release
+
+			return false, nil
+		}
+
+		dir := t.TempDir()
+		config, debugPath := filepath.Join(dir, "config.toml"), filepath.Join(dir, "debug")
+		writeFile(t, config, collecting)
+
+		d, err := New(Options{ConfigPath: config, DebugPath: debugPath, newScanner: func() (egress.ScanFunc, error) { return scan, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(d.pool.Close)
+		t.Cleanup(func() { d.closeRecorder(context.Background()) })
+		t.Cleanup(func() { close(release) })
+
+		scans := func(want int32) {
+			t.Helper()
+			synctest.Wait()
+
+			if n := calls.Load(); n != want {
+				t.Fatalf("%d scans started, want %d", n, want)
+			}
+		}
+
+		d.recorder.Submit(record.Entry{Tool: "gate"}, nil)
+		scans(1)
+
+		d.reload()
+		d.recorder.Submit(record.Entry{Tool: "rank"}, nil)
+
+		// Past the limit of the first record, within that of the second.
+		time.Sleep(45 * time.Second)
+		scans(1)
+
+		release <- struct{}{} // the first scan ends
+
+		scans(2)
+
+		release <- struct{}{}
+
+		synctest.Wait()
+
+		got := records(t, debugPath)
+		if len(got) != 2 || got[0]["withheld"] != "scan_failed" || got[1]["tool"] != "rank" || got[1]["withheld"] != nil {
+			t.Errorf("records = %v, want the first one withheld and the second one cleared", got)
+		}
+	})
 }
 
 // slowDaemon returns a daemon, not serving, whose secret scan takes the time wait.

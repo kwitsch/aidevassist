@@ -31,7 +31,7 @@ It serves three callers: the egress check of a payload (`Gate.Check`), decision 
 
 ## Rules
 
-Betterleaks has 506 rules, gitleaks 8.30.1 has 222. Every id of gitleaks is covered, and none needs a second value or a word elsewhere in the text that gitleaks does not need. Twenty-two rules of gitleaks are added for that (corrections 4 and 8 of the nine), with the ids `gitleaks-<id>`, the expressions, descriptions and keywords unchanged (MIT, named in the source) and the entropy as a filter:
+Betterleaks has 506 rules, gitleaks 8.30.1 has 222. Every id of gitleaks has a rule, and none needs a second value or a word elsewhere in the text that gitleaks does not need. Twenty-two rules of gitleaks are added for that (corrections 4 and 8 of the nine), with the ids `gitleaks-<id>`, the expressions, descriptions and keywords unchanged (MIT, named in the source) and the entropy as a filter:
 
 | Reason                                                 | Rules                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,6 +42,8 @@ Betterleaks has 506 rules, gitleaks 8.30.1 has 222. Every id of gitleaks is cove
 The rule `generic-credential-uri` is stricter than gitleaks: a password in a URL is a finding, except on hosts such as `example.com`. It stays on. The test values of this repository are put together at run time, and a test scans every Go file of the module.
 
 ### Accepted differences
+
+Five rules of the library never report, because they are bound to a file name and the scanner gets no path: `freemius-secret-key`, `hashicorp-tf-password`, `kubernetes-secret-yaml`, `nuget-config-password` and `pkcs12-file`. gitleaks 8.30.1 binds the same five to a path and got its input without one, so nothing changed. A test fails when this list changes.
 
 Measured with the sample generator of gitleaks 8.30.1 (19,104 samples of 215 rules in assignments, 1,690 bare tokens of 115 rules in a sentence), the library misses samples of 21 rules. Fifteen of them are among the rules above. Six are accepted, because no real secret is known to be lost: `asana-client-id` (an id with a low entropy), `discord-client-secret` (samples of digits only), `dropbox-api-token` (2 of 78 samples), `jwt` (samples whose header does not start with `eyJ`), `harness-api-key` (the middle part must be hexadecimal) and `grafana-cloud-api-token` (shorter than 40 characters). In a text that holds the word `sourcegraph`, any 40 hexadecimal digits are a finding, a commit hash too, as with gitleaks.
 

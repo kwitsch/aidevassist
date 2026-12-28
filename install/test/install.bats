@@ -127,7 +127,7 @@ release_src() {
 
 # fake_release <version> <arch> [<dir below web/>]: builds a release tarball for <arch> and serves it like a GitHub release
 # (default dir github.com/kwitsch/aidevassist/releases/download). The tree holds the executable `aidevassist`, units/aidevassist.socket,
-# units/aidevassist.service and LICENSE. The binary is ONE byte-stable script (the only build-time knob is FAKE_REPORT, the version it
+# units/aidevassist.service, LICENSE and THIRD_PARTY_NOTICES.md. The binary is ONE byte-stable script (the only build-time knob is FAKE_REPORT, the version it
 # reports, default <version>); everything else is driven at run time by control files in $BATS_TEST_TMPDIR so that a second run sees
 # the same bytes. It appends its arguments to aidevassist.calls and "aidevassist <args>" to order.log and answers:
 #   version --json      compact JSON; fake.version-fail-from=N: from the Nth `version --json` call on it prints nothing and exits 1
@@ -318,6 +318,7 @@ EOF
   printf '[Socket]\nListenStream=%%t/aidevassist/test.sock\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.socket"
   printf '[Service]\nExecStart=%%h/.local/bin/aidevassist daemon\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.service"
   printf 'license\n' >"$src/LICENSE"
+  printf 'notices\n' >"$src/THIRD_PARTY_NOTICES.md"
   if [ -n "${FAKE_OMIT:-}" ]; then rm -f "$src/$FAKE_OMIT"; fi
   tar -czf "$web/aidevassist_${version}_linux_$arch.tar.gz" -C "$src" .
   { (cd "$web" && sha256sum -- *.tar.gz); printf '%064d  install.sh\n' 0; } >"$web/checksums.txt"
