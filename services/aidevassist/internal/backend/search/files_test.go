@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
 
 // testTree is newTree with a context that lasts as long as the test.
@@ -163,7 +165,7 @@ func TestIgnoreFilesThatAreNotRead(t *testing.T) {
 	dir := filepath.Join(outer, "root")
 	put(t, dir, ".gitignore", "git.txt\n") // git reads this one for the root
 	put(t, dir, "rules", "linked.txt\n")
-	put(t, dir, "big/.ignore", "big.txt\n"+strings.Repeat("#", maxFileSize))
+	put(t, dir, "big/.ignore", "big.txt\n"+strings.Repeat("#", nofollow.MaxSize))
 	put(t, dir, "excluded/.ignore", "x.txt\n")
 	put(t, dir, "directory/.ignore/x", "")
 	link(t, "rules", filepath.Join(dir, ".ignore"))

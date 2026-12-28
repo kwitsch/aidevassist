@@ -15,6 +15,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
 
 const needle = "needle\n"
@@ -93,9 +94,9 @@ func TestWhichFilesOfARepositoryAreSearched(t *testing.T) {
 
 func TestSpecialFiles(t *testing.T) {
 	root := fixture(t, map[string]string{
-		"above.txt":     needle + strings.Repeat("x", maxFileSize+1-len(needle)),
+		"above.txt":     needle + strings.Repeat("x", nofollow.MaxSize+1-len(needle)),
 		"bad\xff.txt":   needle,
-		"limit.txt":     needle + strings.Repeat("x", maxFileSize-len(needle)),
+		"limit.txt":     needle + strings.Repeat("x", nofollow.MaxSize-len(needle)),
 		"nul-first.bin": "\x00" + needle,
 		"nul-last.bin":  needle + strings.Repeat("x", 1<<20) + "\x00",
 		"utf16.txt":     "\xff\xfen\x00e\x00e\x00d\x00l\x00e\x00\n\x00",

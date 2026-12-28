@@ -1,9 +1,12 @@
-package search
+package nofollow
 
 import (
+	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,7 +37,7 @@ func link(t *testing.T, target, name string) {
 func mustRoot(t *testing.T, dir string) *os.File {
 	t.Helper()
 
-	root, err := openRoot(dir)
+	root, err := Root(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,17 +47,28 @@ func mustRoot(t *testing.T, dir string) *os.File {
 	return root
 }
 
+// read opens and reads the file name of dir.
+func read(dir *os.File, name string, buf []byte) ([]byte, error) {
+	f, err := Open(dir, name)
+	if err != nil {
+		return buf, err
+	}
+	defer f.Close()
+
+	return f.Read(buf)
+}
+
 // content reads dir/name below root; ok is false when the directory or the file is refused.
 func content(t *testing.T, root *os.File, dir, name string) (text string, ok bool) {
 	t.Helper()
 
-	d, err := openDir(root, dir)
+	d, err := Dir(root, dir)
 	if err != nil {
 		return "", false
 	}
 	defer d.Close()
 
-	data, err := readFile(d, name, nil)
+	data, err := read(d, name, nil)
 
 	return string(data), err == nil
 }
@@ -82,7 +96,7 @@ func TestLinksAreRefusedAtEveryComponent(t *testing.T) {
 		}
 	}
 
-	if _, err := openRoot(filepath.Join(dir, "none")); err == nil {
+	if _, err := Root(filepath.Join(dir, "none")); err == nil {
 		t.Error("a missing root was opened")
 	}
 }
@@ -153,7 +167,7 @@ func TestAPipeInPlaceOfADirectoryIsRefused(t *testing.T) {
 	done := make(chan bool, 1)
 
 	go func() {
-		d, err := openDir(root, "pipe")
+		d, err := Dir(root, "pipe")
 		done <- err != nil
 
 		if err == nil {
@@ -178,23 +192,18 @@ func TestReadFileUsesTheBuffer(t *testing.T) {
 
 	root := mustRoot(t, dir)
 
-	data, err := readFile(root, "a", make([]byte, 0, 4096))
+	data, err := read(root, "a", make([]byte, 0, 4096))
 	if err != nil || string(data) != "first text" {
 		t.Fatalf("a = %q, %v", data, err)
 	}
 
-	again, err := readFile(root, "b", data)
+	again, err := read(root, "b", data)
 	if err != nil || string(again) != "second" || &again[0] != &data[0] {
 		t.Errorf("b = %q, %v; want it in the same buffer", again, err)
 	}
 
-	// The buffer comes back from a failed read too.
-	if failed, err := readFile(root, "none", again); err == nil || cap(failed) != cap(again) {
-		t.Errorf("a failed read: %v, capacity %d", err, cap(failed))
-	}
-
 	// A file can be longer than its size says: those of /proc have the size 0.
-	if status, err := readFile(mustRoot(t, "/proc/self"), "status", nil); err != nil || !strings.Contains(string(status), "Name:") {
+	if status, err := read(mustRoot(t, "/proc/self"), "status", nil); err != nil || !strings.Contains(string(status), "Name:") {
 		t.Errorf("status = %q, %v", status, err)
 	}
 }
@@ -217,22 +226,178 @@ func TestHandlesCloseOnExec(t *testing.T) {
 
 	root := mustRoot(t, dir)
 
-	sub, err := openDir(root, "a/b")
+	sub, err := Dir(root, "a/b")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
 
-	file, err := openAt(int(sub.Fd()), "c.txt", fileFlags)
+	file, err := Open(sub, "c.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	for name, fd := range map[string]uintptr{"root": root.Fd(), "directory": sub.Fd(), "file": uintptr(file.fd)} {
+		if !closesOnExec(t, fd) {
+			t.Errorf("the handle of the %s has no FD_CLOEXEC", name)
+		}
+	}
+}
+
+func TestExhausted(t *testing.T) {
+	for err, want := range map[error]bool{
+		syscall.EMFILE: true, syscall.ENFILE: true, syscall.ENOMEM: true, &os.PathError{Op: "readdirent", Err: syscall.ENOMEM}: true,
+		syscall.ENOENT: false, syscall.EACCES: false, syscall.ELOOP: false, syscall.ENOTDIR: false, syscall.EIO: false, errRefused: false,
+	} {
+		if got := Exhausted(err); got != want {
+			t.Errorf("Exhausted(%v) = %v, want %v", err, got, want)
+		}
+	}
+}
+
+func TestClean(t *testing.T) {
+	long := strings.Repeat("x", 4096)
+
+	for name, want := range map[string]string{
+		"a": "a", "a//b": "a/b", "./c": "c", "x/../d": "d", ".gitignore": ".gitignore", "sub/.gitattributes": "sub/.gitattributes", long: long,
+		"../x": "", "/abs": "", ".": "", "": "", ".git": "", ".git/config": "", "sub/.git/hooks/x": "", "bad\xff.txt": "", long + "x": "",
+	} {
+		if rel, ok := Clean(name); ok != (want != "") || ok && rel != want {
+			t.Errorf("Clean(%.50q) = %.50q, %v; want %.50q", name, rel, ok, want)
+		}
+	}
+}
+
+func openHandles(t *testing.T) int {
+	t.Helper()
+
+	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer func() { _ = syscall.Close(file) }()
+	return len(entries)
+}
 
-	for name, fd := range map[string]uintptr{"root": root.Fd(), "directory": sub.Fd(), "file": uintptr(file)} {
-		if !closesOnExec(t, fd) {
-			t.Errorf("the handle of the %s has no FD_CLOEXEC", name)
+func TestOpenerKeepsTheLastDirectory(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"top", "a/one", "a/two", "b/one"} {
+		put(t, dir, name, name)
+	}
+
+	root := mustRoot(t, dir)
+
+	open := Openat
+	t.Cleanup(func() { Openat = open })
+
+	var dirs atomic.Int64
+
+	Openat = func(at int, name string, flags int, mode uint32) (int, error) {
+		if flags&syscall.O_DIRECTORY != 0 {
+			dirs.Add(1)
 		}
+
+		return open(at, name, flags, mode)
+	}
+
+	before := openHandles(t)
+	o := NewOpener(root)
+
+	for _, c := range []struct {
+		rel  string
+		ok   bool
+		dirs int64
+	}{{"top", true, 0}, {"a/one", true, 1}, {"a/two", true, 1}, {"a/none", false, 1}, {"none/x", false, 2}, {"none/y", false, 2}, {"b/one", true, 3}, {"a/one", true, 4}} {
+		f, err := o.Open(c.rel)
+		if (err == nil) != c.ok || dirs.Load() != c.dirs {
+			t.Errorf("%s: %v after %d opened directories, want %v and %d", c.rel, err, dirs.Load(), c.ok, c.dirs)
+		}
+
+		if err != nil {
+			continue
+		}
+
+		if text, err := f.Read(nil); err != nil || string(text) != c.rel {
+			t.Errorf("%s: %q, %v", c.rel, text, err)
+		}
+
+		f.Close()
+	}
+
+	o.Close()
+
+	if after := openHandles(t); after != before {
+		t.Errorf("%d open handles, before %d", after, before)
+	}
+}
+
+// Every open fails once; no handle is left behind.
+func TestAFailedOpenLeavesNoHandle(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "a/b/c.txt", "x")
+
+	root := mustRoot(t, dir)
+
+	open := Openat
+	t.Cleanup(func() { Openat = open })
+
+	before := openHandles(t)
+
+	for failing := range 4 {
+		n := 0
+		Openat = func(at int, name string, flags int, mode uint32) (int, error) {
+			if n++; n == failing+1 {
+				return -1, syscall.EMFILE
+			}
+
+			return open(at, name, flags, mode)
+		}
+
+		o := NewOpener(root)
+
+		f, err := o.Open("a/b/c.txt")
+		if err == nil {
+			f.Close()
+		}
+
+		o.Close()
+
+		if (failing < 3) != Exhausted(err) || openHandles(t) != before {
+			t.Errorf("open %d fails: %v, %d handles, before %d", failing+1, err, openHandles(t), before)
+		}
+	}
+}
+
+func TestStamp(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "a", "one")
+
+	root := mustRoot(t, dir)
+	stamp := func() Stamp {
+		f, err := Open(root, "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+
+		return f.Stamp()
+	}
+
+	first := stamp()
+	if first != stamp() || first.Size != 3 || time.Since(time.Unix(first.Changed.Unix())) > time.Minute {
+		t.Errorf("stamp = %+v", first)
+	}
+
+	// Another file of the same size and modification time in its place.
+	put(t, dir, "b", "two")
+
+	when := time.Unix(first.Modified.Unix())
+	if err := errors.Join(os.Chtimes(path.Join(dir, "b"), when, when), os.Rename(path.Join(dir, "b"), path.Join(dir, "a"))); err != nil {
+		t.Fatal(err)
+	}
+
+	if again := stamp(); again == first || again.Modified != first.Modified || again.Size != first.Size {
+		t.Errorf("after the rename %+v, before %+v; want another inode and change time only", again, first)
 	}
 }
