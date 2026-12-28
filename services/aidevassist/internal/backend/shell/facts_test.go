@@ -813,3 +813,90 @@ func TestLastLinesWithHereDocuments(t *testing.T) {
 		wantOutline(t, src, want...)
 	}
 }
+
+// The parser puts the commands behind &&, ||, | and |& into the body of a function in front of them. They run
+// where the function is defined.
+func TestTheBodyOfAFunctionEndsInFrontOfAnOperator(t *testing.T) {
+	for src, want := range map[string][]string{
+		"f() { a; } && g":               {"function f", "call a in f", "call g"},
+		"f() { a; } || g":               {"function f", "call a in f", "call g"},
+		"f() { a; } | g":                {"function f", "call a in f", "call g"},
+		"f() { a; } |& g":               {"function f", "call a in f", "call g"},
+		"f() { a; } & g":                {"function f", "call a in f", "call g"},
+		"f() { a; } | g | h":            {"function f", "call a in f", "call g", "call h"},
+		"f() { a; } && g || h && i":     {"function f", "call a in f", "call g", "call h", "call i"},
+		"f() { a; } | g && h | i":       {"function f", "call a in f", "call g", "call h", "call i"},
+		"f() { a; } || g() { b; } && h": {"function f", "call a in f", "function g", "call b in g", "call h"},
+		"f() { a; } | g() { b; } | h() { c; }; i": {
+			"function f", "call a in f", "function g", "call b in g", "function h", "call c in h", "call i"},
+		"f() { a; } >$x && g >$y":           {"function f", "call a in f", "expansion x in f", "call g", "expansion y"},
+		"f() (a) && g":                      {"function f", "call a in f", "call g"},
+		"f() if a; then b; fi && g":         {"function f", "call a in f", "call b in f", "call g"},
+		"function f { a; } && g":            {"function f", "call a in f", "call g"},
+		"x && f() { a; } && g":              {"call x", "function f", "call a in f", "call g"},
+		"! f() { a; } || g; time f() (b)|h": {"function f", "call a in f", "call g", "function f", "call b in f", "call h"},
+		// What lies in the body keeps its operators.
+		"f() { a && b | c; } && { g || h; }": {"function f", "call a in f", "call b in f", "call c in f", "call g", "call h"},
+		// Inside of a function the right side belongs to that one.
+		"o() { f() { a; } && g; h; }; i": {
+			"function o", "function f in o", "call a in f", "call g in o", "call h in o", "call i"},
+		"f() { g() { a; } && b; c; } || h() { d; } && i": {
+			"function f", "function g in f", "call a in g", "call b in f", "call c in f", "function h", "call d in h", "call i"},
+		"o() { " + strings.Repeat("f", 257) + "() { a; } && g; }": {"function o", "call a in o", "call g in o"},
+		// A variable that is local in f is another one behind it.
+		"f() { local x; x=1; } && x=1": {"function f", "local x in f", "assignment x in f of f", "global x"},
+		"f() { local x; } && : $x | export x": {
+			"function f", "local x in f", "call :", "expansion x", "global x"},
+		"o() { f() { local x; } && local x; : $x; }": {
+			"function o", "function f in o", "local x in f", "local x in o", "call : in o", "expansion x in o of o"},
+		"f() { local x; } || g() { : $x; }": {"function f", "local x in f", "function g", "call : in g", "expansion x in g"},
+		// So do the here-documents.
+		"f() { cat <<E; } && g\n$(a)\nE\n":               {"function f", "call cat in f", "call g", "call a in f"},
+		"f() { a; } <<E && g <<F\n$(b)\nE\n$(c)\nF\n":    {"function f", "call a in f", "call g", "call b in f", "call c"},
+		"f() { a; } && cat <<E; h\n$(g() { b; })\nE\n":   {"function f", "call a in f", "call cat", "call h", "function g", "call b in g"},
+		"o() { f() { a; } | cat <<E; }; h\n$(b) $x\nE\n": {"function o", "function f in o", "call a in f", "call cat in o", "call h", "call b in o", "expansion x in o"},
+	} {
+		wantList(t, src, want...)
+		wantTheSameWithCarriageReturns(t, src)
+	}
+}
+
+func TestLastLinesInFrontOfAnOperator(t *testing.T) {
+	for src, want := range map[string][]string{
+		"f() {\n  a\n} &&\n  g\n":                   {"f 0-2 0:0 0"},
+		"f() {\n  a\n} ||\n  g\n":                   {"f 0-2 0:0 0"},
+		"f() {\n  a\n} |\n  g |\n  h\n":             {"f 0-2 0:0 0"},
+		"f() {\n  a\n} |&\n  g\n":                   {"f 0-2 0:0 0"},
+		"f() (\n  a\n) &&\n  g\n":                   {"f 0-2 0:0 0"},
+		"f() if a; then\n  b\nfi &&\n  g\n":         {"f 0-2 0:0 0"},
+		"f() { a; } \\\n  >x &&\n  g\n":             {"f 0-1 0:0 0"},
+		"f() { a; } && {\n  g\n}\n":                 {"f 0-0 0:0 0"},
+		"f() {\n  a\n} ||\ng() {\n  b\n} &&\n  h":   {"f 0-2 0:0 0", "g 3-5 3:0 0"},
+		"f() { a; } && x=1 &&\n  y='\n'\n":          {"f 0-0 0:0 0", "x 0-0 0:14 0", "y 1-2 1:2 0"},
+		"o() {\n  f() {\n    a\n  } &&\n    g\n}\n": {"o 0-5 0:0 0", "f 1-3 1:2 1"},
+		"f() { g() { a; } &&\n  b; } ||\nh() { c; } &&\n  i\n": {
+			"f 0-1 0:0 0", "g 0-0 0:6 1", "h 2-2 2:0 0"},
+		// The end of the right side still counts for what stands around the function.
+		"X=$(f() { a; } &&\n  g\n)":                   {"X 0-2 0:0 0", "f 0-0 0:4 0"},
+		"o() { f() { a; } && g <<E; }\nE\nh\n":        {"o 0-1 0:0 0", "f 0-0 0:6 1"},
+		"f() { cat <<E; } && g\na\nE\nh\n":            {"f 0-2 0:0 0"},
+		"f() { a; } <<E && g <<F\nE\nb\nF\n":          {"f 0-1 0:0 0"},
+		"f() { a; } && g <<E\nb\nE\n":                 {"f 0-0 0:0 0"},
+		"f() { a; } && g <<E; h() { b; }\n$(c)\nE\ni": {"f 0-0 0:0 0", "h 0-0 0:21 0"},
+	} {
+		wantOutline(t, src, want...)
+		wantTheSameWithCarriageReturns(t, src)
+	}
+}
+
+func TestFunctionsBehindAnOperatorAreSiblings(t *testing.T) {
+	var got []string
+	for _, f := range scan(t, "a() { b() { :; } && c() { :; }; } || d() { :; } && e").funcs {
+		got = append(got, fmt.Sprintf("in %d, last %d, depth %d", f.parent, f.last, f.depth))
+	}
+
+	want := []string{"in -1, last 2, depth 0", "in 0, last 1, depth 1", "in 0, last 2, depth 1", "in -1, last 3, depth 0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("functions = %q, want %q", got, want)
+	}
+}

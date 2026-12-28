@@ -112,6 +112,7 @@ type frame struct {
 	node   syntax.Node
 	fn     int32     // the function around what lies below
 	span   int32     // the function or global declaration around it
+	def    int32     // of the first statement of a body and the chains it leads: the place of its function in the stack
 	bare   bool      // the node stands where a bare name is a variable
 	target bool      // an operator assigns to the node
 	args   bool      // the first word of the command is behind us
@@ -256,6 +257,7 @@ func (w *walker) visit(node syntax.Node) bool {
 	parent := &w.stack[len(w.stack)-1]
 	child := frame{node: node, fn: parent.fn, span: parent.span}
 	child.bare, child.target = operand(parent, node)
+	w.leave(parent, &child)
 
 	switch n := node.(type) {
 	case *syntax.Lit:
@@ -293,6 +295,31 @@ func (w *walker) visit(node syntax.Node) bool {
 	w.stack = append(w.stack, child)
 
 	return true
+}
+
+// leave takes the right side of a chain out of the function whose body leads it. The parser puts the commands
+// behind &&, ||, | and |& into the body, but they run where the function is defined. Every node looks only at
+// the one above it, so a chain costs nothing extra, however its links nest.
+func (w *walker) leave(parent, child *frame) {
+	switch p := parent.node.(type) {
+	case *syntax.FuncDecl:
+		if child.node == p.Body {
+			child.def = i32(len(w.stack) - 1)
+		}
+	case *syntax.Stmt:
+		if _, ok := child.node.(*syntax.BinaryCmd); ok {
+			child.def = parent.def
+		}
+	case *syntax.BinaryCmd:
+		switch {
+		case parent.def == 0: // the frame at the bottom of the stack is no function
+		case child.node == p.X:
+			child.def = parent.def
+		default:
+			around := &w.stack[parent.def-1]
+			child.fn, child.span = around.fn, around.span
+		}
+	}
 }
 
 // closing returns the place and the length of the word, bracket or quote that closes a node; the place is
@@ -530,7 +557,7 @@ func (w *walker) call(name literal, fn int32) {
 	}
 }
 
-// function adds a function; what lies in it belongs to it. One without a name that counts is none.
+// function adds a function; what lies in it belongs to it, but see leave. One without a name that counts is none.
 func (w *walker) function(n *syntax.FuncDecl, child *frame) {
 	if n.Name == nil {
 		return
