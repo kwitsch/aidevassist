@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -182,6 +183,22 @@ func TestNamesAreInOrderAndUnique(t *testing.T) {
 	got, err := walkTree(context.Background(), t, dir, nil, nil, []string{"a.go", "a-b/x.txt", "a/y.txt", "a.go"}, []string{"a", "a"})
 	if want := []string{"a/x.txt", "a/y.txt", "a-b/x.txt", "a.go"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("names = %q, %v; want %q", got, err, want)
+	}
+}
+
+// A directory is read in portions, and all of them count.
+func TestTheWalkReadsADirectoryOfSeveralPortions(t *testing.T) {
+	dir := t.TempDir()
+	want := make([]string, portion+6)
+
+	for i := range want {
+		want[i] = fmt.Sprintf("sub/many/f%04d", i)
+		put(t, dir, want[i], "x")
+	}
+
+	got, err := walkTree(context.Background(), t, dir, nil, nil, nil, []string{"sub"})
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("%d files, %v; want %d", len(got), err, len(want))
 	}
 }
 

@@ -261,11 +261,15 @@ func excludeSecrets(rel string) bool {
 }
 
 func TestNoC3FileIsOpened(t *testing.T) {
-	root := fixture(t, map[string]string{"a.txt": needle, "secrets/key.txt": needle, "secrets/.ignore": "x\n"})
+	root := fixture(t, map[string]string{"a.txt": needle, "d/key.txt": needle, "secrets/key.txt": needle, "secrets/.ignore": "x\n"})
 	link(t, "secrets/key.txt", filepath.Join(root, "open.txt"))
 	link(t, "secrets", filepath.Join(root, "dir"))
 	nest(t, root, "sub", map[string]string{"b.txt": needle, "secrets/key.txt": needle})
 	gittest.CommitAll(t, root, "init")
+
+	// git still lists d/key.txt, whose directory now leads to the C3 one; the path alone does not tell.
+	remove(t, filepath.Join(root, "d"))
+	link(t, "secrets", filepath.Join(root, "d"))
 
 	normal := filepath.Join(root, "a.txt")
 	opened := watchOpens(t, normal,
@@ -280,6 +284,7 @@ func TestNoC3FileIsOpened(t *testing.T) {
 		{[]string{"**/key.txt"}, nil, false},
 		{[]string{"**", "secrets/key.txt", "sub/secrets/key.txt"}, []string{"a.txt:1", "sub/b.txt:1"}, true},
 		{[]string{"open.txt", "dir/**"}, nil, false},
+		{[]string{"d/**"}, nil, false},
 	} {
 		opened()
 

@@ -3,6 +3,7 @@ package search
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -21,6 +22,9 @@ type matcher struct {
 	folded []rune
 	ascii  bool // the pattern is ASCII only
 	wide   bool // the pattern has a letter that a character outside ASCII equals
+	// marks are the first character outside ASCII of folded and all that equal it. A text without any of
+	// them has no hit; comparing one by one is slow.
+	marks [][]byte
 }
 
 // newMatcher prepares a pattern. Case counts when the pattern has an upper-case character.
@@ -46,6 +50,10 @@ func newMatcher(pattern string, word bool) (*matcher, error) {
 		m.folded = append(m.folded, canon(r))
 		m.ascii = m.ascii && r < utf8.RuneSelf
 		m.wide = m.wide || r == 'k' || r == 's'
+
+		if r >= utf8.RuneSelf && m.marks == nil {
+			m.marks = sameLetter(r)
+		}
 	}
 
 	return m, nil
@@ -62,10 +70,13 @@ func (m *matcher) lines(data []byte, limit int) []int {
 	index := m.exact
 
 	if m.folded != nil {
-		if m.ascii && (!m.wide || !bytes.Contains(data, kelvin) && !bytes.Contains(data, longS)) {
+		switch {
+		case m.ascii && (!m.wide || !bytes.Contains(data, kelvin) && !bytes.Contains(data, longS)):
 			lowerASCII(data)
-		} else {
+		case m.ascii || containsAny(data, m.marks):
 			index = m.similar
+		default:
+			return nil
 		}
 	}
 
@@ -141,6 +152,20 @@ func (m *matcher) similarAt(data []byte, start int) int {
 	}
 
 	return at
+}
+
+// sameLetter returns r and every character that equals it when case is ignored.
+func sameLetter(r rune) [][]byte {
+	all := [][]byte{[]byte(string(r))}
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		all = append(all, []byte(string(f)))
+	}
+
+	return all
+}
+
+func containsAny(data []byte, parts [][]byte) bool {
+	return slices.ContainsFunc(parts, func(part []byte) bool { return bytes.Contains(data, part) })
 }
 
 func lowerASCII(data []byte) {

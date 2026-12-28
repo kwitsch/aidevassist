@@ -68,6 +68,37 @@ func TestCase(t *testing.T) {
 	}
 }
 
+// A pattern with a letter outside ASCII skips a text that holds no form of it, so every form must count.
+func TestEveryFormOfALetterCounts(t *testing.T) {
+	for _, c := range []struct {
+		pattern, text string
+		want          bool
+	}{
+		{"å", "å", true},
+		{"å", "Å", true},
+		{"å", "\u212b", true}, // the Angstrom sign
+		{"å", "a A ä", false},
+		{"σ", "σ", true},
+		{"σ", "ς", true},
+		{"σ", "Σ", true},
+		{"σ", "s S", false},
+		{"ſ", "s", true},
+		{"ſ", "S", true},
+		{"ſ", "ſ", true},
+		{"ſ", "f", false},
+		{"xå", "XÅ", true},
+		{"xå", "X\u212b", true},
+		{"xå", "xa XA å", false},
+		// An invalid byte of the pattern stands for U+FFFD.
+		{"a\xff", "A\ufffd", true},
+		{"a\xff", "a\xff", false},
+	} {
+		if got := len(linesOf(t, c.pattern, false, c.text, 10)) == 1; got != c.want {
+			t.Errorf("%q in %q = %v, want %v", c.pattern, c.text, got, c.want)
+		}
+	}
+}
+
 func TestWord(t *testing.T) {
 	for _, c := range []struct {
 		pattern, text string
