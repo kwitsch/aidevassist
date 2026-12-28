@@ -13,7 +13,7 @@ func TestListingTheFilesReadsNoPartOfTheSpecThatChanges(t *testing.T) {
 	dir := t.TempDir()
 
 	locate := filepath.Join(dir, "locate")
-	if err := os.WriteFile(locate, []byte("#!/bin/sh\necho "+filepath.Join(dir, "server")+"\n"), 0o755); err != nil { //nolint:gosec // a script of the test
+	if err := os.WriteFile(locate, []byte("#!/bin/sh\necho "+filepath.Join(dir, "server")+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
