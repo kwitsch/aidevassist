@@ -216,7 +216,7 @@ The level is computed once per file and name, the files of level 2 once per file
 
 ## 6. Answers
 
-**The name at a position:** the use or definition on that line with start column ≤ position < end column. Otherwise, when the position lies in front of the name of the first function or global declaration that starts on that line (on the indentation, or on a word such as `function` or `export`), that symbol; a position behind the name, for example on a word in a text, names nothing. Otherwise there is no name, and the answer is empty without an error.
+**The name at a position:** the use or definition on that line with start column ≤ position < end column. Otherwise the first function or global declaration that starts on that line, when the position lies between the start of the declaration (the word `function`, the declaring command such as `export`, else the name) and its name, or on the blanks at the beginning of the line directly in front of that start; a position on another word, in front of the declaration or behind the name, names nothing. Otherwise there is no name, and the answer is empty without an error.
 
 | Method            | Answer                                                                                                                                                                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
