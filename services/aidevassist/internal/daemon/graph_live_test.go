@@ -366,9 +366,14 @@ func (c *compared) timeTable(groups []*group) string {
 	var rows []string
 
 	for _, g := range groups {
-		verdict := "missed"
-		if percentile(g.first[ofWalk], 95) <= percentile(g.first[ofCBM], 95) {
-			verdict = "held"
+		// A walk that failed or ended early is fast: its group cannot hold.
+		verdict := "held"
+
+		switch {
+		case percentile(g.first[ofWalk], 95) > percentile(g.first[ofCBM], 95):
+			verdict = "missed"
+		case len(g.incomplete) > 0:
+			verdict = "not judged"
 		}
 
 		rows = append(rows, fmt.Sprintf("| %s %s | %d | %s | %s | %s | %s | %d / %d | %d | %s |", c.lang, g.q, len(g.walks),
@@ -454,7 +459,12 @@ func TestTheWalkAgainstCBM(t *testing.T) {
 
 			c.allHits(t, sample, groups)
 
-			t.Logf("CBM did not know %d of the %d symbols that were drawn. One pass over the questions came before the groups, so the disk cache of gopls was warm.", unknown, unknown+len(known))
+			warmed := ""
+			if lang == lsp.Go {
+				warmed = ", so the disk cache of gopls was warm"
+			}
+
+			t.Logf("CBM did not know %d of the %d symbols that were drawn. One pass over the questions came before the groups%s.", unknown, unknown+len(known), warmed)
 			t.Log(c.timeTable(groups))
 
 			for _, g := range groups {

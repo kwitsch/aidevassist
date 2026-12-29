@@ -40,6 +40,26 @@ func TestTheKindAndTheColumnOfACall(t *testing.T) {
 	}
 }
 
+// Nothing calls a script and its calls are not asked. Its entry stands at line 0, column 0, where each of these
+// scripts has a call of its own.
+func TestTheEntryOfAScriptHasNoCallersAndNoCallees(t *testing.T) {
+	for _, content := range []string{"k\nk() { :; }", "k\nk() { g; }\ng() { :; }"} {
+		h := openHandle(t, map[string]string{"a.sh": content})
+		script := lsp.Call{Name: "a.sh", Path: filepath.Join(h.root, "a.sh"), Kind: lsp.KindFile}
+
+		found, err := h.Incoming(context.Background(), cursor(t, h, "a.sh", "|k()"))
+		if err != nil || !slices.Equal(found, []lsp.Call{script}) {
+			t.Fatalf("the callers of k in %q: %+v, %v; want the script", content, found, err)
+		}
+
+		for name, ask := range map[string]func(context.Context, lsp.Call) ([]lsp.Call, error){"callers": h.Callers, "callees": h.Callees} {
+			if got, err := ask(context.Background(), script); err != nil || len(got) != 0 {
+				t.Errorf("the %s of the script %q: %+v, %v; want none", name, content, got, err)
+			}
+		}
+	}
+}
+
 func TestPrepareNamesTheFunctionAtAPlace(t *testing.T) {
 	h := openHandle(t, map[string]string{"a.sh": "main() { f; jq; }\nX=1; : $X\nexport Y=1\nfunction f { :; }\n# main\n"})
 

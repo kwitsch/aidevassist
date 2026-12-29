@@ -331,3 +331,28 @@ func TestTheDrawIsTheSameTwice(t *testing.T) {
 		t.Errorf("of 12: %d and %d, want 2 and 10", len(sample), len(warm))
 	}
 }
+
+// A walk that failed or ended early is fast, so its time cannot show that the walk is fast enough.
+func TestTheVerdictOfTheTimeTable(t *testing.T) {
+	for name, c := range map[string]struct {
+		walk       time.Duration
+		incomplete []string
+		want       string
+	}{
+		"faster":                    {1 * time.Millisecond, nil, "held"},
+		"as fast":                   {2 * time.Millisecond, nil, "held"},
+		"slower":                    {3 * time.Millisecond, nil, "missed"},
+		"faster, not all complete":  {1 * time.Millisecond, []string{"f: failed"}, "not judged"},
+		"as fast, not all complete": {2 * time.Millisecond, []string{"f: failed"}, "not judged"},
+		"slower, not all complete":  {3 * time.Millisecond, []string{"f: failed"}, "missed"},
+	} {
+		theirs := []time.Duration{2 * time.Millisecond}
+		times := [2][]time.Duration{ofWalk: {c.walk}, ofCBM: theirs}
+		g := &group{q: questions[0], first: times, repeated: times, incomplete: c.incomplete}
+
+		got := (&compared{lang: lsp.Go}).timeTable([]*group{g})
+		if !strings.HasSuffix(got, fmt.Sprintf("| %d | %s |", len(c.incomplete), c.want)) {
+			t.Errorf("%s: %s\nwant the verdict %q", name, got, c.want)
+		}
+	}
+}

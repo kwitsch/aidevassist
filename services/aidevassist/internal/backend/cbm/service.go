@@ -79,7 +79,9 @@ type Hit struct {
 
 // Result of a trace.
 type Result struct {
-	Hits  []Hit
+	Hits []Hit
+	// Total is the number of different symbols that CBM answered with, also those above Limit. For an answer that
+	// CBM cut it is the whole number that CBM names beside the rows, when that is larger: a lower bound.
 	Total int
 	// Truncated is true when there are more hits than Limit, or when CBM cut an answer at MaxTokens.
 	Truncated bool
@@ -361,8 +363,11 @@ type traceResp struct {
 	} `json:"suggestions"`
 	Callers *table `json:"callers"`
 	Callees *table `json:"callees"`
-	// Truncated says that CBM cut the answer at max_output_tokens.
-	Truncated bool `json:"truncated"`
+	// Truncated says that CBM cut the answer at max_output_tokens. A cut answer keeps the whole number of its side
+	// beside the rows.
+	Truncated    bool `json:"truncated"`
+	CallersTotal int  `json:"callers_total"`
+	CalleesTotal int  `json:"callees_total"`
 }
 
 type node struct {
@@ -385,6 +390,9 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 
 	var order []string
 
+	// whole is the largest number of symbols that a cut answer names.
+	whole := 0
+
 	// An unambiguous name was answered by the probe already.
 	var answers []*traceResp
 	if first != nil {
@@ -401,7 +409,9 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 	}
 
 	for _, resp := range answers {
-		res.Truncated = res.Truncated || resp.Truncated
+		if resp.Truncated {
+			res.Truncated, whole = true, max(whole, totalOf(resp, r.Dir))
+		}
 
 		for _, nd := range nodesOf(resp, r.Dir) {
 			if old, ok := best[nd.qn]; !ok {
@@ -420,7 +430,7 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 
 	sort.SliceStable(all, func(i, j int) bool { return all[i].hop < all[j].hop })
 
-	res.Total = len(all)
+	res.Total = max(len(all), whole)
 
 	if r.Limit > 0 && len(all) > r.Limit {
 		all, res.Truncated = all[:r.Limit], true
@@ -586,6 +596,15 @@ func (s *Service) traceOne(ctx context.Context, c Caller, project, name string, 
 	}
 
 	return &resp, nil
+}
+
+// totalOf is the whole number that an answer names for a direction, zero when it names none.
+func totalOf(resp *traceResp, dir Direction) int {
+	if dir == Outbound {
+		return resp.CalleesTotal
+	}
+
+	return resp.CallersTotal
 }
 
 func nodesOf(resp *traceResp, dir Direction) []node {

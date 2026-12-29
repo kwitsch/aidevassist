@@ -644,13 +644,23 @@ func (h *Handle) Prepare(ctx context.Context, pos lsp.Position) (out []lsp.Call,
 	return []lsp.Call{{Name: f.names[m.name], Path: pos.Path, Line: pos.Line, Char: pos.Char, Kind: lsp.KindFunction}}, nil
 }
 
-// Callers returns the callers of an entry of an earlier answer, as Incoming does at its place.
+// Callers returns the callers of an entry of an earlier answer, as Incoming does at its place. A script has none:
+// nothing calls it, and its line 0 is the place of whatever else stands there.
 func (h *Handle) Callers(ctx context.Context, of lsp.Call) ([]lsp.Call, error) {
+	if of.Kind == lsp.KindFile {
+		return nil, nil
+	}
+
 	return h.Incoming(ctx, lsp.Position{Path: of.Path, Line: of.Line, Char: of.Char})
 }
 
-// Callees returns the functions that an entry of an earlier answer calls, as Outgoing does at its place.
+// Callees returns the functions that an entry of an earlier answer calls, as Outgoing does at its place. The calls of
+// a script are not asked.
 func (h *Handle) Callees(ctx context.Context, of lsp.Call) ([]lsp.Call, error) {
+	if of.Kind == lsp.KindFile {
+		return nil, nil
+	}
+
 	return h.Outgoing(ctx, lsp.Position{Path: of.Path, Line: of.Line, Char: of.Char})
 }
 
