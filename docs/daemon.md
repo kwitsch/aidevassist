@@ -313,7 +313,7 @@ Patterns:
 | Claude children                                                                                          | as C1                                        | not named; deny rules (best effort for `Grep` and `Glob`) |
 | answer of `explore`                                                                                      | as C1                                        | no lines, symbols or roles; at most the path              |
 
-No hit, summary or map row of a C2 file is sent to a remote `decide.url` or `embed.url`. The host alone decides, not `decide.egress`: `off` switches off the secret scan, not the classes. A C3 file named in `files`, also through a link inside the repository, is `bad_request` with a reason such as `keys/a.pem is C3 (data_classes.c3 pattern **/*.pem)`. A path is not content: git status, companions and planner rows may show it.
+No hit, summary or map row of a C2 file is sent to a remote `decide.url` or `embed.url`. The host alone decides, not `decide.egress`: `off` switches off the secret scan, not the classes. A C3 file named in `files`, also through a link inside the repository, is `bad_request` with a reason such as `keys/a.pem is C3 (data_classes.c3 pattern **/*.pem)`. A path that leads over more than 40 links counts as C3 as soon as there is any pattern: Linux opens no such file, and the daemon does not follow it further. A path is not content: git status, companions and planner rows may show it.
 
 What the daemon cannot enforce:
 

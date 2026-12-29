@@ -25,7 +25,7 @@ The package implements `lens.Server`. `lens.Servers` hands it out for shell file
 - **A use of a variable** is an expansion, a bare name where the shell calculates, an assignment, or a further `export X`. A bare word in an array index is none, because it can be a key. `${!pre*}` and `${!pre@}` list names and are no use of `pre`.
 - **A local variable** comes from `local`, `declare` or `typeset` without `-g` in a function (7). It counts in the whole function and in the functions inside of it. `export x` and `readonly x` there name the local one.
 - **A global declaration** is the first assignment outside of functions by a command that only assigns, or the name in `readonly`, `export`, `declare`, `typeset` or `local -g`, wherever that makes it global.
-- **A position** names what stands there. In front of the name of the first function or global declaration that starts on the line, for example on `function` or `export`, it names that one; behind it, for example on a word in a text or a comment, nothing.
+- **A position** names what stands there. The words of a declaration in front of its name, from `function` or the declaring command such as `export` on, name the first function or global declaration that starts on the line, and so do the blanks at the beginning of the line directly in front of them. Any other word names nothing, for example the pattern of a `case`, an argument, a word in a text or a comment.
 - **Here-documents** count like the text around them, also when their body stands behind later commands.
 
 ## Which definition
@@ -89,7 +89,7 @@ The measurements of the plan are in [external-programs.md](../external-programs.
 - A file that does not parse, or is too large, is missing in the answers without a hint, unless the lens names it. The parser refuses some files that bash accepts.
 - In a file with `\r\n` line ends, an escaped line break directly followed by an empty line, and a quoted `source` path with a line break in it, are read differently than with `\n`. A lone `\r` is a blank for the parser, not for bash.
 - The parser itself loses calls behind two here-documents on one line with two more nested in the body of the first. A `( )` with a line break inside, opened on the line of a here-document whose body has not come yet, can turn lines of the body into commands.
-- A lens that names only a symbol without a definition, such as the command `curl`, starts at the first text hit of the name. When that is a comment or an argument, references and callers are empty; with a position (`at`) on a call they are not. The index knows what a position names, but the search for the symbol has no way to ask it.
+- A lens that names only a symbol without a definition, such as the command `curl`, starts at the first text hit of the name. When that is a comment or an argument, references and callers are empty; when it is a part of another name, such as `curl-config`, they are those of the other name. With a position (`at`) on a call they are right. The index knows what a position names, but the search for the symbol has no way to ask it.
 - When every lens at once works on a hostile root of its own, the index needs about 1.2 GB. A lower `explore.limits.lenses_global` lowers that.
 - Two lenses can parse the same file twice when it changed at that moment.
 - A hostile file of 2 MiB can hold a place for a parse for some seconds.
