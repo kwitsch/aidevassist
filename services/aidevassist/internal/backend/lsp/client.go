@@ -91,8 +91,8 @@ type state struct {
 	told int64
 }
 
-// ErrGone is the error of Callers and Callees, wrapped with the reason, when the server is no longer in the state
-// that the entry comes from.
+// ErrGone is the error of Prepare, Callers and Callees, wrapped with the reason, when the server is no longer in
+// the state that the walk goes on from.
 var ErrGone = errors.New("the state that the walk started from is gone")
 
 var errLoad = errors.New("the language server cannot load the workspace")
@@ -385,8 +385,9 @@ const (
 
 // ready waits until the server has no work in progress, and before that until a document or a change that
 // it was told of just now had the time to start some: a language server answers project-wide requests such
-// as references from what it has loaded so far. It does not wait for a workspace that does not load. When ctx
-// has ended it returns its error, and the request must not be sent.
+// as references from what it has loaded so far. It does not wait for a workspace that does not load, nor for a
+// server that is dead, whose work never ends. When ctx has ended it returns its error, and the request must not
+// be sent.
 func (c *Client) ready(ctx context.Context) error {
 	c.pmu.Lock()
 	opened := c.opened
@@ -398,15 +399,17 @@ func (c *Client) ready(ctx context.Context) error {
 		}
 	}
 
-	for {
-		if c.idle(opened) {
+	for !c.idle(opened) && !c.dead() {
+		select {
+		case <-time.After(pollEvery):
+		case <-ctx.Done():
 			return ctx.Err()
-		}
-
-		if err := pause(ctx, pollEvery); err != nil {
-			return err
+		case <-c.exited:
+		case <-c.conn.Done():
 		}
 	}
+
+	return ctx.Err()
 }
 
 // idle reports whether the server has no work in progress. It then forgets opened, unless something was opened
@@ -467,11 +470,20 @@ func (c *Client) loads() bool {
 
 func gone(reason string) error { return fmt.Errorf("%w: %s", ErrGone, reason) }
 
+// alive returns ErrGone when the server is dead.
+func (c *Client) alive() error {
+	if c.dead() {
+		return gone("the language server ended")
+	}
+
+	return nil
+}
+
 // same returns why the server is not in the state any more, nil when it is. Whether the workspace loads is asked
 // apart (see loads). use counts the look as a use of the document.
 func (c *Client) same(st state, use bool) error {
-	if c.dead() {
-		return gone("the language server ended")
+	if err := c.alive(); err != nil {
+		return err
 	}
 
 	if st.doc == nil {
@@ -524,6 +536,11 @@ func (c *Client) Prepare(ctx context.Context, pos Position) ([]Call, error) {
 
 	told, err := c.settled(ctx)
 	if err != nil {
+		return nil, err
+	}
+
+	// The wait ends with the server too, and what that reported last says nothing about the workspace.
+	if err := c.alive(); err != nil {
 		return nil, err
 	}
 

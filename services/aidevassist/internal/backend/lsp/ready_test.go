@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -180,4 +181,85 @@ func TestNoQuestionWaitsForAWorkspaceThatDoesNotLoad(t *testing.T) {
 	report(t, reports, "end", "")
 	seen(t, c, logPath, a.Path, 2)
 	answer(t, c.References, a)
+}
+
+// A server that ends between the begin and the end of a report of work never ends that work.
+func TestAWaitForReportedWorkEndsWithTheServer(t *testing.T) {
+	kill := func(t *testing.T, c *lsp.Client, _ string) {
+		t.Helper()
+
+		if err := syscall.Kill(c.PID(), syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		// late is work that is reported when the questions wait already.
+		late []string
+		end  func(t *testing.T, c *lsp.Client, file string)
+	}{
+		"stopped": {nil, func(_ *testing.T, c *lsp.Client, _ string) { c.Stop() }},
+		"killed":  {nil, kill},
+		"killed while the workspace does not load": {[]string{"Error loading workspace"}, kill},
+		// The process stays: only the connection ends. The change that the outline tells is answered with the frame.
+		"a broken frame": {nil, func(t *testing.T, c *lsp.Client, file string) {
+			t.Helper()
+			write(t, file, "changed, and longer than it was before: 0123456789")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			_, _ = c.DocumentSymbols(ctx, file)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reports := filepath.Join(t.TempDir(), "progress")
+			c, dir, logPath := startFake(t, chain(map[string]any{"progress": reports, "garbageOn": "textDocument/didChange"}), nil)
+			pos := lsp.Position{Path: filepath.Join(dir, "a.ts")}
+			first := answer(t, c.Prepare, pos)[0]
+
+			report(t, reports, "begin", "loading")
+			seen(t, c, logPath, pos.Path, 1)
+
+			definition := asking(c.Definition, pos)
+			walk := map[string]<-chan error{"Prepare": asking(c.Prepare, pos), "Callers": asking(c.Callers, first)}
+
+			wantWaiting(t, definition)
+
+			for _, done := range walk {
+				wantWaiting(t, done)
+			}
+
+			for _, title := range tc.late {
+				report(t, reports, "begin", title)
+			}
+
+			seen(t, c, logPath, pos.Path, 1+len(tc.late))
+			tc.end(t, c, pos.Path)
+
+			limit, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			returned := func(what string, done <-chan error) error {
+				select {
+				case err := <-done:
+					return err
+				case <-limit.Done():
+					t.Errorf("%s still waits, want it to end with the server", what)
+
+					return nil
+				}
+			}
+
+			if err := returned("Definition", definition); err == nil && limit.Err() == nil {
+				t.Error("Definition of an ended server has an answer")
+			}
+
+			for what, done := range walk {
+				if err := returned(what, done); limit.Err() == nil {
+					wantGone(t, err, "the language server ended")
+				}
+			}
+		})
+	}
 }
