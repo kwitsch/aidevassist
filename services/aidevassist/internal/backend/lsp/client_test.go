@@ -414,8 +414,7 @@ func TestWaitingForLoadingEndsWithTheContext(t *testing.T) {
 	defer cancel()
 
 	started := time.Now()
-	// The request still goes out when the wait is cut short by the deadline; here the deadline also
-	// ends the request itself.
+	// The deadline cuts the wait short, and no request goes out then.
 	_, _ = c.References(ctx, lsp.Position{Path: filepath.Join(dir, "a.ts")})
 
 	if time.Since(started) > 2*time.Second {

@@ -74,7 +74,7 @@ func refreshing(c *Client) <-chan struct{} {
 	done := make(chan struct{})
 
 	go func() {
-		c.refresh(context.Background())
+		_ = c.refresh(context.Background())
 		close(done)
 	}()
 
@@ -300,7 +300,10 @@ func TestFileEventsThatWereNotSentAreSentByTheNextRefresh(t *testing.T) {
 	}
 
 	jam(t, c)
-	c.refresh(ended())
+
+	if err := c.refresh(ended()); err == nil || err.Error() != "the language server was not told of changed files" {
+		t.Errorf("refresh = %v after events that were not sent", err)
+	}
 
 	if !c.isOpen(filepath.Join(root, "gone.ts")) {
 		t.Error("gone.ts counts as closed after a didClose that was not sent")
