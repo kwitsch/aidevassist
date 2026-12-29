@@ -811,3 +811,49 @@ func TestWaitingForAnotherCallsReindexEndsWithTheContext(t *testing.T) {
 		t.Errorf("after the reindex: %v", err)
 	}
 }
+
+// CBM cuts an answer at max_output_tokens and says so in the answer. Only one whose rows are used counts.
+func TestAnAnswerThatCBMCutIsTruncated(t *testing.T) {
+	// cutting adds the field to the answers about a name.
+	cutting := func(answer func(map[string]any) (any, error), cut string) func(map[string]any) (any, error) {
+		return func(a map[string]any) (any, error) {
+			v, err := answer(a)
+
+			if payload, ok := v.(map[string]any); ok && a["function_name"] == cut {
+				payload["truncated"] = true
+			}
+
+			return v, err
+		}
+	}
+	one, several := trace([]any{"runLanguage", 1}), ambiguous("a.Resolve", "b.Resolve")
+
+	for name, c := range map[string]struct {
+		answer func(map[string]any) (any, error)
+		cut    string
+		hits   int
+		want   bool
+	}{
+		"a name that is known at once":        {one, "Resolve", 1, true},
+		"the same, whole":                     {one, "", 1, false},
+		"the first of several candidates":     {several, proj + ".a.Resolve", 2, true},
+		"the last of several candidates":      {several, proj + ".b.Resolve", 2, true},
+		"several, all whole":                  {several, "", 2, false},
+		"only the list of candidates was cut": {several, "Resolve", 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+			f.handlers["trace_path"] = cutting(c.answer, c.cut)
+
+			svc := newService(f, st)
+
+			// The second answer comes from the cache.
+			for range 2 {
+				res, err := svc.Trace(context.Background(), root, Request{Name: "Resolve", Dir: Inbound, Depth: 1, Limit: 10})
+				if err != nil || res.Truncated != c.want || len(res.Hits) != c.hits || res.Total != c.hits {
+					t.Errorf("res = %+v, %v; want truncated %v with %d hits", res, err, c.want, c.hits)
+				}
+			}
+		})
+	}
+}

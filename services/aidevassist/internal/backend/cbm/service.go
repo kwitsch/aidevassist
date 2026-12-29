@@ -79,8 +79,9 @@ type Hit struct {
 
 // Result of a trace.
 type Result struct {
-	Hits      []Hit
-	Total     int
+	Hits  []Hit
+	Total int
+	// Truncated is true when there are more hits than Limit, or when CBM cut an answer at MaxTokens.
 	Truncated bool
 	Gaps      []string
 	// Cached is true when the answer came from the cache.
@@ -360,6 +361,8 @@ type traceResp struct {
 	} `json:"suggestions"`
 	Callers *table `json:"callers"`
 	Callees *table `json:"callees"`
+	// Truncated says that CBM cut the answer at max_output_tokens.
+	Truncated bool `json:"truncated"`
 }
 
 type node struct {
@@ -383,22 +386,24 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 	var order []string
 
 	// An unambiguous name was answered by the probe already.
-	sets := [][]node{}
+	var answers []*traceResp
 	if first != nil {
-		sets = append(sets, nodesOf(first, r.Dir))
+		answers = append(answers, first)
 	}
 
 	for _, n := range names {
-		nodes, err := s.traceOne(ctx, c, project, n, r)
+		resp, err := s.traceOne(ctx, c, project, n, r)
 		if err != nil {
 			return res, err
 		}
 
-		sets = append(sets, nodes)
+		answers = append(answers, resp)
 	}
 
-	for _, nodes := range sets {
-		for _, nd := range nodes {
+	for _, resp := range answers {
+		res.Truncated = res.Truncated || resp.Truncated
+
+		for _, nd := range nodesOf(resp, r.Dir) {
 			if old, ok := best[nd.qn]; !ok {
 				best[nd.qn] = nd
 				order = append(order, nd.qn)
@@ -574,13 +579,13 @@ func (s *Service) traceArgs(project, name string, r Request) map[string]any {
 	return args
 }
 
-func (s *Service) traceOne(ctx context.Context, c Caller, project, name string, r Request) ([]node, error) {
+func (s *Service) traceOne(ctx context.Context, c Caller, project, name string, r Request) (*traceResp, error) {
 	var resp traceResp
 	if err := s.call(ctx, c, "trace_path", s.traceArgs(project, name, r), &resp); err != nil {
 		return nil, err
 	}
 
-	return nodesOf(&resp, r.Dir), nil
+	return &resp, nil
 }
 
 func nodesOf(resp *traceResp, dir Direction) []node {
