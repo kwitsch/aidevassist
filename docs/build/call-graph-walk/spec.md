@@ -174,8 +174,10 @@ A telling is
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `report`                              | everything it sends when it has at least one event; the calls of `sync` and `closeDoc` in it are tellings inside of a telling, or none. Step 3 is left out where `report` leaves it out today, because `didChangeWatchedFiles` was not sent |
 | `sync`, an open document that changed | the `didChange`. Step 3 is new here. It is left out when the notification was not sent                                                                                                                                                      |
+| `sync`, a file that is not open       | the `didOpen`, when the size or the time of the file differs from what the server was last told in `refresh`, or when the file is not in that list. Step 3 is that of today                                                                 |
+| `evict`                               | the `didClose`, when the size or the time of the file on disk differs from that of the document, or the file is gone: the server reads the disk again. Step 3 is left to the `didOpen` behind it                                            |
 
-`didOpen` and the `didClose` of `evict` are no tellings.
+A server reads a file that is not open once, so an opening can tell it a new text. The `didOpen` of a listed file that did not change and the `didClose` of an unchanged document are no tellings: else a walk would end whenever another session opens a file. Without `Spec.Files` there is no list, nobody knows what the server has read, and every `didOpen` is a telling; the daemon always has a list. The `didOpen` that `Prepare` sends itself comes before it reads `told`, so it does not end its own walk.
 
 ### 3.3 `refresh`
 
@@ -211,8 +213,9 @@ A telling is
 6. When `broken` is not empty: error `the language server cannot load the workspace`. It does not wait for the end of that report.
 7. Take the document of `pos.Path` from `docs`; when it is not open, `ErrGone` with `the file of the start was closed`. The state is this document and the value of step 3.
 8. Send `textDocument/prepareCallHierarchy`.
-9. Check in this order: the context ended: its error. The server ended (`dead`): `ErrGone`. The state no longer holds (3.7): that error. The request failed: its error.
-10. Return one `Call` per item, all with this state, `Path` from its `uri`, `Line` and `Char` from the start of `selectionRange`. No item: an empty list and no error.
+9. Check in this order: the context ended: its error, before any look that waits for `c.mu`. The server ended (`dead`): `ErrGone`. The state no longer holds (3.7): that error. The request failed: its error.
+10. More than 100 items are the error `textDocument/prepareCallHierarchy: an answer with <n> entries`. An item that cannot be read, by the rules of step 6 of 3.6, is the error `textDocument/prepareCallHierarchy: an entry of the answer cannot be read`.
+11. Return one `Call` per item, all with this state, `Path` from its `uri`, `Line` and `Char` from the start of `selectionRange`. No item: an empty list and no error.
 
 ### 3.6 `Callers` and `Callees`
 
@@ -261,9 +264,9 @@ They send what they send today: the raw item of `prepareCallHierarchy` and nothi
    4. Sort the new hits.
 5. A level without a picked symbol ends the walk.
 
-**Identity.** A symbol is known by path, line, name (the cut one) and whether its kind is `lsp.KindFile`, so that a script and a function with the name of its file on line 1 are two symbols. A new one becomes a hit with `Hop = h + 1`, a known one is left. `Hit.Call` is the entry as the server named it, except for the cut name.
+**Identity.** A symbol is known by path, line, column, name (the cut one) and whether its kind is `lsp.KindFile`, so that two methods of one name on one line are two symbols, and that a script and a function with the name of its file on line 1 are two symbols. A new one becomes a hit with `Hop = h + 1`, a known one is left. `Hit.Call` is the entry as the server named it, except for the cut name.
 
-**Order of the hits.** By hop; inside of a hop those for which `Test(rel)` is false before the others, then path, line, name, and a script before a function. Paths outside of the root count as no test.
+**Order of the hits.** By hop; inside of a hop those for which `Test(rel)` is false before the others, then path, line, name, column, and a script before a function. Paths outside of the root count as no test.
 
 **Requests** counts the questions `Callers` and `Callees` that were asked, without `Prepare`. A question that ended in `lsp.ErrGone` does not count.
 
@@ -315,7 +318,7 @@ A panic, for example in `Follow`, is not recovered: it reaches the caller.
 
 ## 7. CBM
 
-`traceResp` reads the field `truncated` of `trace_path`. When it is true in an answer whose rows are used, `Result.Truncated` is true, besides the case of today (more rows than `Limit`). `Hits` and `Total` stay as they are. The lenses then answer `truncated` with `next = "refine"` without a change of their own.
+`traceResp` reads the field `truncated` of `trace_path`. When it is true in an answer whose rows are used, `Result.Truncated` is true, besides the case of today (more rows than `Limit`). `Hits` stays as it is. `Total` is raised to the number that CBM names in such an answer, `callers_total` or `callees_total`, when that is larger; of several candidates, the largest. The lenses then answer `truncated` with `next = "refine"` without a change of their own.
 
 ## 8. `fakelsp`
 

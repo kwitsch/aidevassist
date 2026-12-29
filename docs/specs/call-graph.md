@@ -29,9 +29,9 @@ type Server interface {
 1. **Start.** One position. `Prepare` returns the functions that the name there means; all of them are asked. None is the error `no function stands at the start of the walk`. A caller with several starts asks several walks and divides the requests among them.
 2. **One request at a time.** `gopls` answers the requests of a connection one after the other, and four at once were not faster for either server. So a walk needs no goroutine, and a question of another session waits behind one short question, not behind a level.
 3. **From entry to entry.** A hop does not ask for a position again: it sends the entry of the answer before, with its name, kind, file and place. The daemon reads and opens the file of the start and no other one.
-4. **States.** A server that has no document open, or has not loaded, answers with fewer hits and no error. So every entry holds the state of the server that named it: the open document of the start, and how many changes the server had been told. When the document was closed, a change was told, the server ended or the workspace does not load any more, the error is `lsp.ErrGone`, and the walk ends; a wait for reported work also ends when the server ends. What the server has not loaded and does not report stays unknown (see "What is lost").
-5. **Symbols.** A symbol is known by path, line, name and whether it is a script. It is counted once and keeps its smallest hop. Cycles end by themselves.
-6. **Order:** by hop, inside a hop code before tests, then path, line and name.
+4. **States.** A server that has no document open, or has not loaded, answers with fewer hits and no error. So every entry holds the state of the server that named it: the open document of the start, and how many changes the server had been told. An opened file counts as a change when it differs from what the server was last told of it. When the document was closed, a change was told, the server ended or the workspace does not load any more, the error is `lsp.ErrGone`, and the walk ends; a wait for reported work also ends when the server ends. What the server has not loaded and does not report stays unknown (see "What is lost").
+5. **Symbols.** A symbol is known by path, line, column, name and whether it is a script: two methods of one name can stand on one line. It is counted once and keeps its smallest hop. Cycles end by themselves.
+6. **Order:** by hop, inside a hop code before tests, then path, line, name and column.
 
 The first row that holds says whether the walk goes on from an entry. Every entry stays among the hits.
 
@@ -46,14 +46,14 @@ The first row that holds says whether the walk goes on from an entry. Every entr
 
 The kind of an entry replaces the rule for scripts of the first version of this page: the shell index gives a script the kind File, so that a function with the name of its file on line 1 is no longer taken for it.
 
-| Limit    | Value                    | When it is reached                                                                    |
-| -------- | ------------------------ | ------------------------------------------------------------------------------------- |
-| depth    | at most 3                | nothing to report                                                                     |
-| requests | at most 200 per walk     | `Missing` names the hop, the number of symbols that were not asked, and `ErrRequests` |
-| symbols  | at most 5,000 per walk   | the same with `ErrSymbols`                                                            |
-| names    | 256 bytes                | the rest is cut; two on one line that agree up to there are one                       |
-| paths    | 4,096 bytes, as in Linux | the question fails and is counted in `Missing`; those of the start have no bound      |
-| time     | the context of the walk  | the hits so far, and `Missing` with the error of the context                          |
+| Limit    | Value                    | When it is reached                                                                                      |
+| -------- | ------------------------ | ------------------------------------------------------------------------------------------------------- |
+| depth    | at most 3                | nothing to report                                                                                       |
+| requests | at most 200 per walk     | `Missing` names the hop, the number of symbols that were not asked, and `ErrRequests`                   |
+| symbols  | at most 5,000 per walk   | the same with `ErrSymbols`                                                                              |
+| names    | 256 bytes                | the rest is cut                                                                                         |
+| paths    | 4,096 bytes, as in Linux | the question fails and is counted in `Missing`; for a function at the start it is the error of the walk |
+| time     | the context of the walk  | the hits so far, and `Missing` with the error of the context                                            |
 
 A question that fails for another reason does not end the walk: `Missing` counts it and keeps the first error.
 
@@ -119,12 +119,14 @@ The 59 hits that only CBM has were read one by one:
 
 | What it is                                                                                            | Go  | TypeScript |
 | ----------------------------------------------------------------------------------------------------- | --- | ---------- |
-| a mix-up of CBM: a local variable, a parameter or a method of the standard library with the same name | 14  | 5          |
+| a mix-up of CBM: a local variable, a parameter or a method of the standard library with the same name | 13  | 5          |
 | the module, which both name: `arms` with CBM, `arms.ts` with the walk                                 | 0   | 12         |
 | a function that is a property of an object: the walk names its file and ends there                    | 0   | 15         |
-| a call of a variable that holds a function                                                            | 11  | 2          |
+| a call of a variable that holds a function                                                            | 12  | 2          |
 
 No call that names its function is missing. The last two rows are real relations that the walk shows coarser or not at all, and the first version of "What is lost" did not name them. So point 1 is not met either.
+
+Only symbols that CBM knows were taken: 0 of 50 Go functions and 13 of 63 TypeScript functions that were drawn were unknown to it. Each row had a new language server and a new CBM frontend, both after one question about a symbol outside of the sample.
 
 How to measure: the installed service must not use CBM at that time, because CBM allows one daemon per account, and nothing else should run. The test runs `git status` first: with the stale index of a fresh clone each question to CBM took 100 ms more, because the daemon asks git for the state of the tree.
 
