@@ -95,7 +95,7 @@ Nothing here is started. Start only on the user's word.
 | 3    | Shell index, without `bash-language-server`    | done: [shell-index](specs/shell-index.md) is implemented, and shell files have callers and callees                                                         |
 | 4a   | Call graph over the language servers, compared | [call-graph](specs/call-graph.md) has its acceptance numbers from at least 50 functions; needs step 3                                                      |
 | 4b   | Switch to it, without `codebase-memory-mcp`    | the adapter, its keys and its pins are removed; needs the numbers of 4a                                                                                    |
-| 5    | Move across file systems without `mv`          | the section [Step 5](external-programs.md#step-5-mv) is implemented                                                                                        |
+| 5    | Move across file systems without `mv`          | done: the section [Step 5](external-programs.md#step-5-mv) is implemented and the binary no longer starts `mv`                                             |
 
 ### Accepted spec gaps (follow-ups before 1.0)
 
