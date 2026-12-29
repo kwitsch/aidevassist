@@ -439,6 +439,11 @@ func TestTheWalkAgainstCBM(t *testing.T) {
 	cfg := loadConfig(t, "[explore.bin]\ncbm = "+strconv.Quote(bin)+"\n")
 	root := gittest.Run(t, ".", "rev-parse", "--show-toplevel")
 
+	// This writes the index anew. With a stale one, as in a fresh clone, git reads every file again for each question
+	// to CBM, which then looks 100 ms slower than it is.
+	gittest.Run(t, root, "status")
+
+
 	for _, lang := range []lsp.Language{lsp.Go, lsp.TypeScript} {
 		t.Run(string(lang), func(t *testing.T) {
 			c := &compared{cfg: cfg, root: root, lang: lang}

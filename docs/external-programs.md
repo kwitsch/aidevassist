@@ -6,14 +6,14 @@ The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language
 
 ## Result
 
-| Step | Program                | Replacement                                                                                                     | Spec                                |
-| ---- | ---------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| 1    | `gitleaks`             | the Go library Betterleaks v2 (done)                                                                            | [secret-scan](specs/secret-scan.md) |
-| 2    | `rg`                   | an own package that searches the files git lists (done)                                                         | [text-search](specs/text-search.md) |
-| 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3` (done)                                                        | [shell-index](specs/shell-index.md) |
-| 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM (done: slower than CBM, so CBM stays)         | [call-graph](specs/call-graph.md)   |
-| 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed (not started: 4a missed its acceptance point 2) | [call-graph](specs/call-graph.md)   |
-| 5    | `mv`                   | a move across file systems in Go (done)                                                                         | [below](#step-5-mv)                 |
+| Step | Program                | Replacement                                                                                             | Spec                                |
+| ---- | ---------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| 1    | `gitleaks`             | the Go library Betterleaks v2 (done)                                                                    | [secret-scan](specs/secret-scan.md) |
+| 2    | `rg`                   | an own package that searches the files git lists (done)                                                 | [text-search](specs/text-search.md) |
+| 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3` (done)                                                | [shell-index](specs/shell-index.md) |
+| 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM (done: slower than CBM, so CBM stays) | [call-graph](specs/call-graph.md)   |
+| 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed (not started: 4a failed its acceptance) | [call-graph](specs/call-graph.md)   |
+| 5    | `mv`                   | a move across file systems in Go (done)                                                                 | [below](#step-5-mv)                 |
 
 Every step is one pull request, with its tests first and a live test before the pull request is opened. Step 4a needs step 3, and step 4b needs 4a and its acceptance numbers. Steps 1, 2, 3 and 5 are independent of each other.
 
@@ -64,7 +64,7 @@ Taken on 2026-12-27 on a development machine with four cores, with throwaway pro
 | first lens on a shell file of this repository, measured on 2026-12-29                           | about 3 s                                | 40 to 44 ms                                                   |
 | direct callers of 10 Go functions                                                               | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
 | direct callers of `cbm.Service.Trace`                                                           | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
-| first answer for callers of 40 Go functions at depth 3, 95th percentile, measured on 2026-12-29 | CBM: –                                   | the walk: –                                                   |
+| first answer for callers of 40 Go functions at depth 3, 95th percentile, measured on 2026-12-29 | CBM: 194 ms                              | the walk: 897 ms                                              |
 
 A graph built only from names, with tree-sitter, is ruled out: for `open`, `write` and `post` it found every real caller (1 to 4) and 47 or 48 wrong ones each.
 

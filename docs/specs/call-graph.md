@@ -1,6 +1,6 @@
 # Spec: call graph without CBM
 
-As of: 2026-12-29 · Status: step 4a built, its acceptance point 2 failed, step 4b not started · Kind: internal (`services/aidevassist/internal/graph`) · Steps 4a and 4b of [external-programs.md](../external-programs.md) · Needs: [shell-index](shell-index.md)
+As of: 2026-12-29 · Status: step 4a built, its two acceptance points failed, step 4b not started · Kind: internal (`services/aidevassist/internal/graph`) · Steps 4a and 4b of [external-programs.md](../external-programs.md) · Needs: [shell-index](shell-index.md)
 
 Answers `callers`, `callees` and `impact` by walking the call hierarchy of the language servers, breadth first. There is no index, so nothing is built before the first answer and nothing goes stale.
 
@@ -78,7 +78,7 @@ The package and its tests, not used by any lens. `TestTheWalkAgainstCBM` in `int
 
 **Accepted** when all of this holds; the pull request of 4a shows the numbers:
 
-1. Every hit that only CBM has is read. No real call is missing from the walk, except for those named in "What is lost".
+1. Every hit that only CBM has is read. No real call is missing from the walk, except for those named in "What is lost". **Failed.**
 2. The walk with a running server is not slower than CBM with a running frontend, at the 95th percentile of the first answer. **Failed.**
 
 A third point, the total of the arm `replay` of [explore-training.md](../explore-training.md) with the walk switched in, is left out: a planned call holds only `outline`, `symbol` and `text` lenses, so none reaches the code graph, and the total cannot change.
@@ -91,18 +91,46 @@ Milliseconds, 40 symbols per row, on this repository with CBM 0.13.0 and the lim
 
 | Question             | Walk, first: p50 / p95 / max | CBM, first: p50 / p95 / max | Walk, repeated: p95 | CBM, repeated: p95 | Point 2 |
 | -------------------- | ---------------------------- | --------------------------- | ------------------- | ------------------ | ------- |
-| Go callers 1         | –                            | –                           | –                   | –                  | –       |
-| Go callers 2         | –                            | –                           | –                   | –                  | –       |
-| Go callers 3         | –                            | –                           | –                   | –                  | –       |
-| Go callees 1         | –                            | –                           | –                   | –                  | –       |
-| TypeScript callers 1 | –                            | –                           | –                   | –                  | –       |
-| TypeScript callers 2 | –                            | –                           | –                   | –                  | –       |
-| TypeScript callers 3 | –                            | –                           | –                   | –                  | –       |
-| TypeScript callees 1 | –                            | –                           | –                   | –                  | –       |
+| Go callers 1         | 171 / 407 / 448              | 69 / 139 / 195              | 9                   | 13                 | missed  |
+| Go callers 2         | 198 / 583 / 945              | 87 / 198 / 200              | 284                 | 15                 | missed  |
+| Go callers 3         | 291 / 897 / 1868             | 107 / 194 / 201             | 635                 | 12                 | missed  |
+| Go callees 1         | 166 / 283 / 293              | 53 / 122 / 198              | 7                   | 12                 | missed  |
+| TypeScript callers 1 | 9 / 162 / 163                | 67 / 81 / 98                | 7                   | 12                 | missed  |
+| TypeScript callers 2 | 10 / 166 / 220               | 84 / 117 / 123              | 11                  | 12                 | missed  |
+| TypeScript callers 3 | 14 / 166 / 169               | 95 / 140 / 162              | 14                  | 13                 | missed  |
+| TypeScript callees 1 | 8 / 166 / 169                | 61 / 106 / 191              | 7                   | 12                 | missed  |
+
+No walk was incomplete, and the repeated walks had the hits of the first ones. On a TypeScript server that knows the project the median is far below that of CBM; its 95th percentile is the wait of 150 ms after a file is opened.
+
+Hits, one row for each hit of each symbol:
+
+| Question             | Both | Only CBM | Only the walk, code | Only the walk, tests |
+| -------------------- | ---- | -------- | ------------------- | -------------------- |
+| Go callers 1         | 79   | 1        | 13                  | 31                   |
+| Go callers 2         | 171  | 4        | 34                  | 188                  |
+| Go callers 3         | 255  | 17       | 64                  | 519                  |
+| Go callees 1         | 48   | 3        | 3                   | 0                    |
+| TypeScript callers 1 | 39   | 6        | 6                   | 17                   |
+| TypeScript callers 2 | 64   | 10       | 14                  | 26                   |
+| TypeScript callers 3 | 78   | 14       | 24                  | 31                   |
+| TypeScript callees 1 | 52   | 4        | 1                   | 0                    |
+
+The 59 hits that only CBM has were read one by one:
+
+| What it is                                                                                            | Go  | TypeScript |
+| ----------------------------------------------------------------------------------------------------- | --- | ---------- |
+| a mix-up of CBM: a local variable, a parameter or a method of the standard library with the same name | 14  | 5          |
+| the module, which both name: `arms` with CBM, `arms.ts` with the walk                                 | 0   | 12         |
+| a function that is a property of an object: the walk names its file and ends there                    | 0   | 15         |
+| a call of a variable that holds a function                                                            | 11  | 2          |
+
+No call that names its function is missing. The last two rows are real relations that the walk shows coarser or not at all, and the first version of "What is lost" did not name them. So point 1 is not met either.
+
+How to measure: the installed service must not use CBM at that time, because CBM allows one daemon per account, and nothing else should run. The test runs `git status` first: with the stale index of a fresh clone each question to CBM took 100 ms more, because the daemon asks git for the state of the tree.
 
 ## Step 4b: switch and remove
 
-Not started, because acceptance point 2 failed.
+Not started, because both acceptance points failed.
 
 - `runGraph`, `traceSymbols` and `graphAfterLanguageServer` use the walk. Evidence carries `via: "lsp"` and `hop`. Without a place, up to three candidates of one name are walked and merged, and a gap says how many there were, as today.
 - `Missing` becomes the status: a failed question, `lsp.ErrGone` or the end of the time make the answer `partial`; `ErrRequests` and `ErrSymbols` make it `truncated` with `next = "refine"`. The gap names the hop.
@@ -121,6 +149,7 @@ Not started, because acceptance point 2 failed.
 - The callers of a method in a `_test.go` file whose name is that of a test, such as `TestX`: the server names a method without its receiver.
 - The last line of a symbol: the entry of a server names only its first place, as the answers with depth 1 do today.
 - Callers in TypeScript that are properties of an object, such as `oracle: async () => outline(path)`: the server names the file as the caller, so the walk shows the file and ends there. CBM names the property.
+- A call of a variable that holds a function, such as `for _, release := range m.release { release() }`: the server knows no caller there. CBM finds some of them, because the variable has the name of the function.
 
 ## Tests
 
