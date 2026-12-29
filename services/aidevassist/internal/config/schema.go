@@ -145,7 +145,6 @@ var schema = []Key{
 	{Name: "explore.lsp.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 	{Name: "explore.lsp.max_open_documents", Class: Strict, Kind: KindInt, Default: int64(64), Min: 1, Max: 1024},
 	{Name: "explore.lsp.go.package", Class: Strict, Default: "golang.org/x/tools/gopls@v0.25.0", check: checked(checkNonEmpty)},
-	{Name: "explore.lsp.shell.package", Class: Strict, Default: "bash-language-server@5", check: checked(checkNonEmpty)},
 	{Name: "explore.plan.mode", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, planLocal, "off"}, External: []string{planLocal}},
 	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
 	{Name: "explore.concept.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(90000), Min: 5000, Max: 600000},

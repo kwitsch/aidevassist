@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -310,5 +312,148 @@ func TestTheTextAnchorPrefersAFileALanguageServerReads(t *testing.T) {
 	got, _, err = (&Resolver{Lang: &fakeLang{}, Search: fake}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "handler"})
 	if err != nil || got.Path != filepath.Join(root, "AGENTS.md") || got.Char != 5 {
 		t.Errorf("got %+v, err %v; want the only hit", got, err)
+	}
+}
+
+// In a shell file the dollar in front of a name is no part of it; in TypeScript it is.
+func TestADollarInFrontOfAName(t *testing.T) {
+	root := repo(t, map[string]string{"a.sh": "echo \"$MY_VERSION $VERSION\"\n", "a.ts": "f($VERSION);\n"})
+
+	for file, want := range map[string]int{"a.sh": 19, "a.ts": 0} {
+		got, _, err := (&Resolver{}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "VERSION", At: &api.Pos{Path: file, Line: 1}})
+		if err != nil || got.Char != want {
+			t.Errorf("%s: %+v, %v; want column %d", file, got, err, want)
+		}
+	}
+
+	// A name written with its dollar: the dollar is no place of a name in a shell file.
+	for file, want := range map[string]int{"a.sh": 19, "a.ts": 2} {
+		for _, l := range []api.Lens{{Symbol: "$VERSION"}, {Query: "$VERSION"}} {
+			l.Kind, l.At = api.KindDefinition, &api.Pos{Path: file, Line: 1}
+
+			got, _, err := (&Resolver{}).Resolve(context.Background(), root, l)
+			if err != nil || got.Char != want {
+				t.Errorf("$VERSION in %s: %+v, %v; want column %d", file, got, err, want)
+			}
+		}
+	}
+
+	if got := wordIndex("a.sh", "echo $", "$"); got != 5 {
+		t.Errorf("a dollar alone stands at %d, want 5", got)
+	}
+
+	// The same for a hit of the text search.
+	for file, found := range map[string]bool{"a.sh": true, "a.ts": false} {
+		hits := &fakeSearch{res: search.Result{Hits: []search.Hit{{Path: file, Line: 1}}, Total: 1}}
+
+		got, _, err := (&Resolver{Search: hits}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "VERSION"})
+		if (err == nil) != found || found && got.Char != 19 {
+			t.Errorf("%s: %+v, %v; want it found: %v", file, got, err, found)
+		}
+	}
+}
+
+// literalSearch finds a word as the text search does, and says which words were asked for.
+type literalSearch struct {
+	files map[string]string
+	asked []string
+}
+
+func (f *literalSearch) Search(_ context.Context, q search.Query) (search.Result, error) {
+	f.asked = append(f.asked, q.Pattern)
+
+	var res search.Result
+
+	for _, name := range slices.Sorted(maps.Keys(f.files)) {
+		for i, line := range strings.Split(f.files[name], "\n") {
+			if strings.Contains(line, q.Pattern) && (q.Skip == nil || !q.Skip(name)) && len(res.Hits) < q.Limit {
+				res.Hits = append(res.Hits, search.Hit{Path: name, Line: i + 1})
+			}
+		}
+	}
+
+	return res, nil
+}
+
+// No declaration of a shell file has the dollar, so a name written with it is searched and compared without.
+func TestANameWithItsDollarAndNoPosition(t *testing.T) {
+	files := map[string]string{
+		"a.sh": "echo \"$VERSION\"\n", "b.sh": "# the release\nVERSION=1\n",
+		"c.ts": "f($store);\n", "d.ts": "const store = 1;\nconst $store = 2;\n",
+		// More uses than the anchor looks at, in files in front of the declaration.
+		"a.yml": strings.Repeat("run: $VERSION\n", 2*maxHits),
+	}
+	root := repo(t, files)
+	lang := &fakeLang{syms: map[string][]lsp.Symbol{
+		filepath.Join(root, "b.sh"): {{Name: "VERSION", SelLine: 1}},
+		filepath.Join(root, "d.ts"): {{Name: "store", SelLine: 0, SelChar: 6}, {Name: "$store", SelLine: 1, SelChar: 6}},
+	}}
+
+	for _, c := range []struct {
+		name string
+		want Anchor
+		gaps int
+	}{
+		{"$VERSION", Anchor{Path: "b.sh", Line: 1}, 0},
+		{"VERSION", Anchor{Path: "b.sh", Line: 1}, 0},
+		{"$store", Anchor{Path: "d.ts", Line: 1, Char: 6}, 0}, // a name of its own in TypeScript
+		{"store", Anchor{Path: "d.ts", Line: 0, Char: 6}, 0},
+	} {
+		c.want.Path = filepath.Join(root, c.want.Path)
+
+		if c.name == "VERSION" {
+			files = maps.Clone(files)
+			delete(files, "a.yml") // in front of the scripts, as for every other name
+		}
+
+		for _, l := range []api.Lens{{Symbol: c.name}, {Query: c.name}} {
+			l.Kind = api.KindDefinition
+
+			got, gaps, err := (&Resolver{Lang: lang, Search: &literalSearch{files: files}}).Resolve(context.Background(), root, l)
+			if err != nil || got != c.want || len(gaps) != c.gaps {
+				t.Errorf("%s: %+v, %q, %v; want %+v", c.name, got, gaps, err, c.want)
+			}
+		}
+	}
+
+	// Nor do the uses in scripts push out the declaration in TypeScript.
+	crowded := &literalSearch{files: map[string]string{"a.sh": strings.Repeat("echo $store\n", 2*maxHits), "d.ts": files["d.ts"]}}
+
+	got, _, err := (&Resolver{Lang: lang, Search: crowded}).Resolve(context.Background(), root, api.Lens{Kind: api.KindDefinition, Symbol: "$store"})
+	if want := (Anchor{Path: filepath.Join(root, "d.ts"), Line: 1, Char: 6}); err != nil || got != want {
+		t.Errorf("%+v, %v; want %+v", got, err, want)
+	}
+
+	// Without an outline entry the first use in a script counts, at the name and not at the dollar.
+	hits := &literalSearch{files: files}
+
+	got, gaps, err := (&Resolver{Lang: &fakeLang{}, Search: hits}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "$VERSION"})
+	if want := (Anchor{Path: filepath.Join(root, "a.sh"), Char: 7}); err != nil || got != want || len(gaps) != 1 {
+		t.Errorf("%+v, %q, %v; want %+v", got, gaps, err, want)
+	}
+
+	if want := []string{"$VERSION", "VERSION"}; !slices.Equal(hits.asked, want) {
+		t.Errorf("asked for %q, want %q", hits.asked, want)
+	}
+
+	// The dollar alone is a name in TypeScript, and no name without it is left.
+	hits.asked = nil
+
+	_, _, _ = (&Resolver{Lang: &fakeLang{}, Search: hits}).Resolve(context.Background(), root, api.Lens{Kind: api.KindReferences, Symbol: "$"})
+
+	if !slices.Equal(hits.asked, []string{"$"}) {
+		t.Errorf("asked for %q, want the dollar only", hits.asked)
+	}
+}
+
+func TestTheHitsOfASymbolEndWithTheContext(t *testing.T) {
+	root := repo(t, map[string]string{"a.go": "run()\n"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	hits := &literalSearch{files: map[string]string{"a.go": "run()\n"}}
+	if got, _, err := (&Resolver{Search: hits}).Resolve(ctx, root, api.Lens{Kind: api.KindReferences, Symbol: "run"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("%+v, %v; want the error of the context", got, err)
 	}
 }

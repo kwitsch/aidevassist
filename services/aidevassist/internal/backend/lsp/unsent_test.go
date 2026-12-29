@@ -256,7 +256,7 @@ func TestADocumentWhoseDidCloseWasNotSentStaysOpenUntilTheNextSync(t *testing.T)
 
 // watchedClient returns a client that watches the files of a fresh root, with the names in it as
 // the state the server knows.
-func watchedClient(t *testing.T, openChanged bool, names ...string) (*Client, *peer, string) {
+func watchedClient(t *testing.T, names ...string) (*Client, *peer, string) {
 	t.Helper()
 
 	root := t.TempDir()
@@ -264,7 +264,7 @@ func watchedClient(t *testing.T, openChanged bool, names ...string) (*Client, *p
 		put(t, filepath.Join(root, name), name)
 	}
 
-	spec := Spec{Root: root, MaxOpenDocs: 8, OpenChanged: openChanged, Files: func(context.Context) ([]string, error) {
+	spec := Spec{Root: root, MaxOpenDocs: 8, Files: func(context.Context) ([]string, error) {
 		paths, err := filepath.Glob(filepath.Join(root, "*.ts"))
 		for i := range paths {
 			paths[i] = filepath.Base(paths[i])
@@ -288,7 +288,7 @@ func watchedClient(t *testing.T, openChanged bool, names ...string) (*Client, *p
 // File events that were not sent are still to be sent, and so are the changes to open documents
 // that go with them.
 func TestFileEventsThatWereNotSentAreSentByTheNextRefresh(t *testing.T) {
-	c, p, root := watchedClient(t, false, "a.ts", "b.ts", "gone.ts")
+	c, p, root := watchedClient(t, "a.ts", "b.ts", "gone.ts")
 	open(t, c, p, filepath.Join(root, "a.ts"))
 	open(t, c, p, filepath.Join(root, "gone.ts"))
 
@@ -333,25 +333,4 @@ func TestFileEventsThatWereNotSentAreSentByTheNextRefresh(t *testing.T) {
 	if c.isOpen(filepath.Join(root, "gone.ts")) {
 		t.Error("gone.ts is still open")
 	}
-}
-
-// A server without file events hears of a change through the opened file: one that was not opened
-// is still to be opened.
-func TestAChangedFileThatWasNotOpenedIsOpenedByTheNextRefresh(t *testing.T) {
-	c, p, root := watchedClient(t, true, "a.ts")
-	put(t, filepath.Join(root, "a.ts"), "a changed")
-
-	jam(t, c)
-	c.refresh(ended())
-	p.next(t, "jam")
-
-	time.Sleep(ScanWindow)
-
-	done := refreshing(c)
-
-	if params := p.next(t, "textDocument/didOpen"); !strings.Contains(params, "/a.ts") {
-		t.Errorf("didOpen params = %s, want a.ts", params)
-	}
-
-	<-done
 }

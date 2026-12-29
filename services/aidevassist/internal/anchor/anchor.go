@@ -122,8 +122,8 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 	switch {
 	case at.Character > 0:
 		byteCol = min(at.Character-1, len(line))
-	case name != "" && wordIndex(line, name) >= 0:
-		byteCol = wordIndex(line, name)
+	case name != "" && wordIndex(at.Path, line, name) >= 0:
+		byteCol = wordIndex(at.Path, line, name)
 	default:
 		byteCol = len(line) - len(strings.TrimLeft(line, " \t"))
 	}
@@ -131,8 +131,16 @@ func fromPosition(root string, at *api.Pos, name string) (Anchor, error) {
 	return Anchor{Path: path, Line: at.Line - 1, Char: lsp.UTF16Col(line, byteCol)}, nil
 }
 
-// wordIndex returns the byte offset of name as a whole word in line, or -1.
-func wordIndex(line, name string) int {
+// wordIndex returns the byte offset of name as a whole word in a line of the file rel, or -1. In a shell file
+// the dollar in front of a name is no part of it, in the line as in name.
+func wordIndex(rel, line, name string) int {
+	shell := isShell(rel)
+	inWord := func(b byte) bool { return isWordByte(b) || b == '$' && !shell }
+
+	if shell && len(name) > 1 {
+		name = strings.TrimPrefix(name, "$")
+	}
+
 	for from := 0; ; {
 		i := strings.Index(line[from:], name)
 		if i < 0 {
@@ -142,7 +150,7 @@ func wordIndex(line, name string) int {
 		i += from
 		end := i + len(name)
 
-		if (i == 0 || !isWordByte(line[i-1])) && (end == len(line) || !isWordByte(line[end])) {
+		if (i == 0 || !inWord(line[i-1])) && (end == len(line) || !inWord(line[end])) {
 			return i
 		}
 
@@ -151,10 +159,11 @@ func wordIndex(line, name string) int {
 }
 
 func isWordByte(b byte) bool {
-	return b == '_' || b == '$' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80
 }
 
 type candidate struct {
+	name string // the wanted one, as a file of this type writes it
 	rel  string
 	line int // 1-based
 	text string
@@ -166,25 +175,9 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 		return Anchor{}, nil, fmt.Errorf("no text search available to find %s", name)
 	}
 
-	res, err := r.Search.Search(ctx, search.Query{Root: root, Pattern: name, Word: true, Globs: l.Scope, Limit: maxHits})
+	cands, err := r.candidates(ctx, root, l, name)
 	if err != nil {
 		return Anchor{}, nil, err
-	}
-
-	decl := declaration(name)
-	src := source{root: root}
-
-	var cands []candidate
-
-	for _, h := range res.Hits {
-		text := src.line(h.Path, h.Line)
-
-		// The search ignores case for a lower-case name: a line with another spelling only is no hit.
-		if wordIndex(text, name) < 0 {
-			continue
-		}
-
-		cands = append(cands, candidate{rel: h.Path, line: h.Line, text: text, decl: decl.MatchString(text)})
 	}
 
 	if len(cands) == 0 {
@@ -243,7 +236,7 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 				continue
 			}
 
-			if s, ok := shallowest(syms, name); ok {
+			if s, ok := shallowest(syms, c.name); ok {
 				found = append(found, Anchor{Path: path, Line: s.SelLine, Char: s.SelChar})
 				where = append(where, fmt.Sprintf("%s:%d", c.rel, s.SelLine+1))
 			}
@@ -267,7 +260,58 @@ func (r *Resolver) fromSymbol(ctx context.Context, root string, l api.Lens, name
 	}), 0)]
 	path := filepath.Join(root, c.rel)
 
-	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, wordIndex(c.text, name))}, append(note, "anchor from text search: no outline entry named "+name), nil
+	return Anchor{Path: path, Line: c.line - 1, Char: lsp.UTF16Col(c.text, wordIndex(c.rel, c.text, c.name))}, append(note, "anchor from text search: no outline entry named "+name), nil
+}
+
+// candidates returns the hits of a text search for name. No declaration of a shell file has the dollar of $NAME, so
+// the shell files are searched for the name without it.
+func (r *Resolver) candidates(ctx context.Context, root string, l api.Lens, name string) ([]candidate, error) {
+	type part struct {
+		name string
+		skip func(rel string) bool
+	}
+
+	parts := []part{{name: name}}
+
+	if bare := strings.TrimPrefix(name, "$"); bare != name && bare != "" {
+		parts = []part{{name, isShell}, {bare, func(rel string) bool { return !isShell(rel) }}}
+	}
+
+	src := source{root: root}
+
+	var cands []candidate
+
+	for _, p := range parts {
+		res, err := r.Search.Search(ctx, search.Query{Root: root, Pattern: p.name, Word: true, Globs: l.Scope, Limit: maxHits, Skip: p.skip})
+		if err != nil {
+			return nil, err
+		}
+
+		decl := declaration(p.name)
+
+		for _, h := range res.Hits {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+
+			text := src.line(h.Path, h.Line)
+
+			// The search ignores case for a lower-case name: a line with another spelling only is no hit.
+			if wordIndex(h.Path, text, p.name) < 0 {
+				continue
+			}
+
+			cands = append(cands, candidate{name: p.name, rel: h.Path, line: h.Line, text: text, decl: decl.MatchString(text)})
+		}
+	}
+
+	return cands, nil
+}
+
+func isShell(rel string) bool {
+	lang, _ := lsp.LanguageOf(rel)
+
+	return lang == lsp.Shell
 }
 
 func shallowest(syms []lsp.Symbol, name string) (lsp.Symbol, bool) {

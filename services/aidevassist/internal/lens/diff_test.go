@@ -22,7 +22,7 @@ import (
 )
 
 // classOutline is an outline as the language servers give it: 0-based lines, parents before
-// children. main and tmp are flat, as the shell server lists a function and its local variable.
+// children. main and tmp are flat: a server can list a variable of a function next to it.
 var classOutline = []lsp.Symbol{
 	{Name: "A", Kind: 5, Line: 0, EndLine: 9},
 	{Name: "field", Kind: 8, Line: 1, EndLine: 1, Depth: 1},
@@ -46,7 +46,7 @@ func TestEnclosing(t *testing.T) {
 		{"field", 1, 1, "A"},
 		{"constructor", 2, 2, "A"},
 		{"function in a function", 12, 12, "helper"},
-		{"flat shell list", 21, 21, "main"},
+		{"flat list", 21, 21, "main"},
 		{"outside", 15, 15, ""},
 		{"removal inside a method", 5, 6, "(*A).run"},
 		{"removal between two members", 7, 8, "A"},

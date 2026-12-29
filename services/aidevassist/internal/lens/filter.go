@@ -114,12 +114,24 @@ func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResu
 		sent  []int // the index in the evidence of every item
 	)
 
+	// A project can add patterns without trust, so the check has the time of a lens.
+	timed, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+
 	for i, ev := range res.Evidence {
-		if class, _ := p.Classes.Of(ev.Path); p.RemoteJudge && class >= dataclass.C2 {
-			continue
+		if p.RemoteJudge {
+			if class, _ := p.Classes.OfUntil(ev.Path, func() bool { return timed.Err() != nil }); class >= dataclass.C2 {
+				continue
+			}
 		}
 
 		items, sent = append(items, item(ev)), append(sent, i)
+	}
+
+	if err := timed.Err(); p.RemoteJudge && err != nil {
+		res.Gaps = append(res.Gaps, clip("not filtered: "+reason(err, p.Timeout)))
+
+		return res
 	}
 
 	if held := len(res.Evidence) - len(items); held > 0 {

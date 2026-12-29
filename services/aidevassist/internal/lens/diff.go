@@ -74,7 +74,7 @@ func isContainer(kind int) bool {
 }
 
 // enclosing returns the symbol around the 0-based lines first to last. The first containing symbol
-// of depth 0 wins, because the shell server lists local variables at depth 0 too. From there it
+// of depth 0 wins, because a server can list local variables at depth 0 too. From there it
 // descends through containers to a container, function or method: a changed field or constructor
 // belongs to its type, and a local variable never replaces its function.
 func enclosing(syms []lsp.Symbol, first, last int) (lsp.Symbol, bool) {
@@ -307,7 +307,7 @@ func (o *leftOut) gaps(p Params) []string {
 	}
 
 	if o.secret.n > 0 {
-		add(plural(o.secret.n, "changed file is C3 and was not read", "changed files are C3 and were not read") + " (pattern " + o.secret.pattern + ")")
+		add(plural(o.secret.n, "changed file is C3 and was not read", "changed files are C3 and were not read") + " (" + o.secret.why() + ")")
 	}
 
 	if o.outside > 0 {
@@ -335,7 +335,7 @@ func hasDeclarations(rel string) bool {
 // replaced a language server or the time was up. The gaps go to res, and res.Truncated says that
 // symbols or files were left out.
 func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.ChangedFile, res *api.LensResult, st *Stats) (syms []changedSymbol, partial bool) {
-	langs := &languages{prov: e.LSP, root: p.Root}
+	langs := &languages{prov: e.LSP, root: p.Root, exclude: secretFiles(p.Classes)}
 
 	defer func() {
 		st.LSP, st.Cold = st.LSP || langs.used(), st.Cold || langs.cold
@@ -355,9 +355,20 @@ func (e *Env) changedSymbols(ctx context.Context, p Params, files []projcfg.Chan
 
 	var left leftOut
 
-	for _, f := range files {
+	for i, f := range files {
+		// A repository decides how many files there are. The rest is not looked at, whatever it is.
+		if err := ctx.Err(); err != nil {
+			left.unread, left.ended = left.unread+len(files)-i, err
+
+			break
+		}
+
 		switch {
-		case left.secret.drop(p, f.Path):
+		case left.secret.drop(ctx, p, f.Path):
+			if err := left.secret.err; err != nil {
+				left.unread, left.ended = left.unread+1, err
+			}
+
 			continue
 		case f.Deleted:
 			left.deleted++
@@ -530,7 +541,7 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 		e.traceSymbols(ctx, p, l, syms, &h, &res, st)
 		e.searchSymbols(ctx, p, l, &h, &res)
 
-		res = finishDiff(p, h, res)
+		res = finishDiff(ctx, p, h, res)
 		partial = partial || len(h.unknown) > 0 || h.graphErr != nil
 	} else if ctx.Err() != nil {
 		res.Status = api.LensError
@@ -548,7 +559,8 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 }
 
 // traceSymbols asks the graph for the callers of each symbol, one after the other. A symbol the
-// graph does not know is remembered; any other error ends the loop.
+// graph does not know is remembered; any other error ends the loop, and so does an answer whose classes were not
+// known in time.
 func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []changedSymbol, h *diffHits, res *api.LensResult, st *Stats) {
 	depth := l.Depth
 	if depth < 1 {
@@ -560,6 +572,12 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		if err == nil {
 			graph, err = e.Graph.Trace(ctx, p.Root, cbm.Request{Name: s.Name, Container: s.Container, Path: s.Path, StrictFile: true, Dir: cbm.Inbound, Depth: depth, Limit: p.EvidenceLimit})
 			st.countGraph(graph.Cached)
+		}
+
+		var secret hidden
+		if err == nil {
+			secret = secretHits(ctx, p, graph.Hits)
+			err = secret.err
 		}
 
 		if errors.Is(err, cbm.ErrNotFound) {
@@ -586,7 +604,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		h.graph = append(h.graph, found)
 		h.truncated = h.truncated || graph.Truncated
 
-		if secret := secretHits(p, graph.Hits); secret.n == 0 {
+		if secret.n == 0 {
 			h.total = max(h.total, graph.Total)
 		} else if graph.Truncated {
 			h.lowerBound = true
@@ -614,6 +632,10 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 			out, err = helper.Search(ctx, search.Query{Root: p.Root, Pattern: s.Name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor})
 		}
 
+		if err == nil {
+			err = h.addMentions(ctx, p, s, out)
+		}
+
 		if err != nil {
 			if ctx.Err() != nil {
 				err = ctx.Err()
@@ -624,8 +646,6 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 
 			break
 		}
-
-		h.addMentions(p, s, out)
 	}
 
 	if n := len(h.mentions); n > 0 {
@@ -634,8 +654,9 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 	}
 }
 
-// addMentions keeps the hits outside the symbol itself, spread over the files.
-func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
+// addMentions keeps the hits outside the symbol itself, spread over the files. The error says that the time was over
+// before all of their classes were known; then it keeps none. finishDiff drops and counts those in C3 files.
+func (h *diffHits) addMentions(ctx context.Context, p Params, s changedSymbol, out search.Result) error {
 	kept := make([]search.Hit, 0, len(out.Hits))
 
 	for _, hit := range out.Hits {
@@ -647,6 +668,12 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
 
 	selected := spread(kept, p.EvidenceLimit)
 
+	for _, hit := range selected {
+		if _, _, err := p.classOf(ctx, hit.Path); err != nil {
+			return err
+		}
+	}
+
 	h.total = max(h.total, out.Total-(len(out.Hits)-len(kept)))
 	h.truncated = h.truncated || out.Truncated || len(selected) < len(kept)
 
@@ -656,16 +683,18 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
 	}
 
 	h.mentions = append(h.mentions, found)
+
+	return nil
 }
 
 // finishDiff merges the hits, applies the evidence limit and the token budget and names what they
 // cut. Env.Run applies the token budget again, which changes nothing then.
-func finishDiff(p Params, h diffHits, res api.LensResult) api.LensResult {
+func finishDiff(ctx context.Context, p Params, h diffHits, res api.LensResult) api.LensResult {
 	found := mergeHits(h.graph, h.mentions)
 
 	// Without any hit a graph failure says more than "no result".
 	if len(found) > 0 || h.graphErr == nil {
-		res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
+		res = finishEvidence(ctx, res, p, found, "no result from the code graph", keepOrder)
 	}
 
 	res.Total = max(res.Total, h.total)
@@ -678,7 +707,7 @@ func finishDiff(p Params, h diffHits, res api.LensResult) api.LensResult {
 
 	if res.Truncated || h.truncated {
 		res.Truncated, res.Next = true, "refine"
-		res.Gaps = append(res.Gaps, clip(evidenceCut(p, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
+		res.Gaps = append(res.Gaps, clip(evidenceCut(ctx, p, res.Evidence, res.Total, slices.Concat(h.graph, h.mentions))))
 	}
 
 	if h.unsearched && len(res.Evidence) == 0 {
@@ -744,7 +773,7 @@ func takeTurns(found []symbolHits) []api.Evidence {
 // evidenceCut says how much of the evidence is shown and names the changed symbols that lost every
 // place inside the root and outside C3 files. The paths of shown are relative to the root, those of
 // found absolute. The numbers come first, so that clipping shortens only the names.
-func evidenceCut(p Params, shown []api.Evidence, total int, found []symbolHits) string {
+func evidenceCut(ctx context.Context, p Params, shown []api.Evidence, total int, found []symbolHits) string {
 	visible := map[place]bool{}
 	for _, ev := range shown {
 		visible[placeOf(ev)] = true
@@ -761,7 +790,7 @@ func evidenceCut(p Params, shown []api.Evidence, total int, found []symbolHits) 
 				continue
 			}
 
-			if class, _ := p.resultClass(rel); class == dataclass.C3 {
+			if class, _, _ := p.classOf(ctx, rel); class == dataclass.C3 {
 				continue
 			}
 

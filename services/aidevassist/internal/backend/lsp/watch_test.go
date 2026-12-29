@@ -70,7 +70,7 @@ func watched(t *testing.T, logPath string) []map[string]int {
 
 // changedTree starts a server for a.ts, b.ts and gone.ts, asks once about a.ts, then edits a.ts and
 // b.ts, adds new.ts, removes gone.ts and asks again.
-func changedTree(t *testing.T, mutate func(*lsp.Spec)) (logPath string) {
+func changedTree(t *testing.T) (logPath string) {
 	t.Helper()
 
 	var root string
@@ -81,9 +81,6 @@ func changedTree(t *testing.T, mutate func(*lsp.Spec)) (logPath string) {
 		write(t, filepath.Join(root, "gone.ts"), "gone")
 
 		s.Files = listTS(root)
-		if mutate != nil {
-			mutate(s)
-		}
 	})
 
 	ask := func() {
@@ -115,7 +112,7 @@ func changedTree(t *testing.T, mutate func(*lsp.Spec)) (logPath string) {
 }
 
 func TestChangedFilesAreReportedOnceBeforeARequest(t *testing.T) {
-	logPath := changedTree(t, nil)
+	logPath := changedTree(t)
 
 	want := map[string]int{"a.ts": 2, "b.ts": 2, "new.ts": 1, "gone.ts": 3}
 	if got := watched(t, logPath); len(got) != 1 || !maps.Equal(got[0], want) {
@@ -132,31 +129,6 @@ func TestChangedFilesAreReportedOnceBeforeARequest(t *testing.T) {
 
 	if !strings.Contains(string(log[0].Params), `"didChangeWatchedFiles":{"dynamicRegistration":true`) {
 		t.Errorf("initialize params = %s, want the didChangeWatchedFiles capability", log[0].Params)
-	}
-}
-
-// A server without file events learns of a change only from a document that is open.
-func TestChangedFilesAreOpenedForAServerWithoutFileEvents(t *testing.T) {
-	logPath := changedTree(t, func(s *lsp.Spec) { s.OpenChanged = true })
-
-	if got := watched(t, logPath); len(got) != 0 {
-		t.Errorf("events = %v, want none", got)
-	}
-
-	var opened []string
-
-	for _, e := range readLog(t, logPath) {
-		if e.Method == "textDocument/didOpen" {
-			for _, n := range []string{"a.ts", "b.ts", "new.ts", "gone.ts"} {
-				if strings.Contains(string(e.Params), "/"+n) {
-					opened = append(opened, n)
-				}
-			}
-		}
-	}
-
-	if strings.Join(opened, " ") != "a.ts b.ts new.ts" {
-		t.Errorf("opened = %v", opened)
 	}
 }
 
@@ -217,9 +189,8 @@ func TestWatchedNamesPerLanguage(t *testing.T) {
 	cases := map[lsp.Language]string{
 		lsp.TypeScript: "a.ts sub/b.jsx package.json x/tsconfig.base.json jsconfig.json",
 		lsp.Go:         "a.go go.mod sub/go.sum go.work",
-		lsp.Shell:      "a.sh b.bash",
 	}
-	all := strings.Fields(strings.Join([]string{cases[lsp.TypeScript], cases[lsp.Go], cases[lsp.Shell], "README.md data.json"}, " "))
+	all := strings.Fields(strings.Join([]string{cases[lsp.TypeScript], cases[lsp.Go], "a.sh b.bash README.md data.json"}, " "))
 
 	for lang, want := range cases {
 		var got []string

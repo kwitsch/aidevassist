@@ -19,7 +19,7 @@ func Walk(ctx context.Context, srv Server, start []lsp.Position, dir Direction, 
 
 1. **Start.** The anchor of the lens gives a position. For `impact` with `base` the changed symbols come from the outline with their positions, so the search by name, container and file (`StrictFile`, `candidates`) goes.
 2. **Several symbols of one name.** Without a place, up to three candidates are walked and merged, and a gap says how many there were, as today.
-3. **Per level,** up to four requests run at once. A symbol is identified by path and line, counted once and keeps its smallest hop. Cycles end by themselves.
+3. **Per level,** up to four requests run at once. A symbol is identified by path, line and name, counted once and keeps its smallest hop. Cycles end by themselves. The shell index names a script as caller, for a call outside of functions: its name is the base name of the file and its line is 0 in the answer of the server, where a function can stand too. A script ends the walk: nothing calls it, and its place must not be asked.
 4. **Order:** by hop, inside a hop code before tests, then path and line. CBM left tests out by default; now they are shown, but never displace code at the evidence limit.
 5. **Outside the root** nothing is followed: the standard library, module caches and `node_modules` end the walk.
 6. **C3:** a hit in such a file is dropped and counted as today, and not followed.

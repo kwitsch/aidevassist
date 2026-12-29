@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf8"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
 
 // ignoreNames are the kinds of ignore files; every file of an earlier kind comes before those of a later
@@ -27,7 +27,7 @@ const gitKind = 2
 var ruleLimit, ruleBytes = 20_000, 1 << 20
 
 // cleanNames returns the names as clean paths below the root. It leaves out what is not below it, the
-// root itself, everything in a .git, names that are not valid UTF-8 and those of more than pathLimit bytes.
+// root itself, everything in a .git, names that are not valid UTF-8 and those that are too long for nofollow.Clean.
 // When the context is over it returns nothing.
 func cleanNames(ctx context.Context, names []string) []string {
 	out := make([]string, 0, len(names))
@@ -37,19 +37,12 @@ func cleanNames(ctx context.Context, names []string) []string {
 			return nil
 		}
 
-		rel := filepath.Clean(name)
-
-		if rel != "." && len(rel) <= pathLimit && filepath.IsLocal(rel) && utf8.ValidString(rel) && !inGit(rel) {
+		if rel, ok := nofollow.Clean(name); ok {
 			out = append(out, rel)
 		}
 	}
 
 	return out
-}
-
-// inGit reports whether a component of the path is .git.
-func inGit(rel string) bool {
-	return strings.Contains(rel, ".git") && slices.Contains(strings.Split(rel, "/"), ".git")
 }
 
 // inOrder sorts names in place and returns them without duplicates. It ends with the context: from then on
@@ -181,7 +174,7 @@ func (t *tree) failure() error {
 // unread takes the error of a file or directory that was not read. It is skipped, unless the system has
 // no handle or no memory left: that says nothing about the file.
 func (t *tree) unread(err error) {
-	if exhausted(err) {
+	if nofollow.Exhausted(err) {
 		t.fail(fmt.Errorf("text search: %w", err))
 	}
 }
@@ -223,7 +216,7 @@ func (t *tree) load(rel string) *folder {
 		return f
 	}
 
-	dir, err := openDir(t.root, rel)
+	dir, err := nofollow.Dir(t.root, rel)
 	if err != nil {
 		t.unread(err)
 
@@ -357,4 +350,15 @@ func (t *tree) selects(rel string) bool {
 	hidden := f.hidden || rule == nil && strings.HasPrefix(path.Base(rel), ".")
 
 	return (named || !hidden) && !t.over()
+}
+
+// readFile reads the file name of dir into buf. data is the buffer in every case.
+func readFile(dir *os.File, name string, buf []byte) (data []byte, err error) {
+	f, err := nofollow.Open(dir, name)
+	if err != nil {
+		return buf[:0], err
+	}
+	defer f.Close()
+
+	return f.Read(buf)
 }

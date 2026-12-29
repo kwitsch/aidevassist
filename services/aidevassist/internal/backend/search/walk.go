@@ -9,6 +9,8 @@ import (
 	"path"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
 
 // portion is how many entries of a directory are read at once.
@@ -100,7 +102,7 @@ func (w *walker) walk(rel string) {
 // enter reads a directory and its ignore files and stores its state for the files below it. It returns
 // the entries, none when the directory cannot be read or is a hidden repository of its own.
 func (w *walker) enter(rel string, f *folder) []fs.DirEntry {
-	dir, err := openDir(w.root, rel)
+	dir, err := nofollow.Dir(w.root, rel)
 	if err != nil {
 		w.unread(err)
 

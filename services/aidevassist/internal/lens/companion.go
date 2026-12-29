@@ -1,6 +1,7 @@
 package lens
 
 import (
+	"context"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,9 +22,13 @@ const (
 // companions returns the sibling test of each source file of the evidence: a change to a source
 // file usually touches its test, and a text search does not find it by name. Manifests and agent
 // documents are not companions. Existing evidence is not repeated. With a focus only its files bring
-// their test. A companion in a C3 file is left out like every other result there.
-func companions(p Params, evs []api.Evidence) []api.Evidence {
+// their test. A companion in a C3 file is left out like every other result there. The error says that one was
+// left out because its class was not known within the time of a lens.
+func companions(ctx context.Context, p Params, evs []api.Evidence) ([]api.Evidence, error) {
 	root, focus := p.Root, p.Focus
+
+	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
 
 	have := map[string]bool{}
 	sources := []string{}
@@ -38,14 +43,22 @@ func companions(p Params, evs []api.Evidence) []api.Evidence {
 		}
 	}
 
-	var out []api.Evidence
+	var (
+		out   []api.Evidence
+		ended error
+	)
 
 	add := func(rel, note string) {
 		if len(out) >= maxCompanions || have[rel] || !regularFile(root, rel) {
 			return
 		}
 
-		if class, _ := p.resultClass(rel); class == dataclass.C3 {
+		class, _, err := p.classOf(ctx, rel)
+		if err != nil {
+			ended = err
+		}
+
+		if class == dataclass.C3 {
 			return
 		}
 
@@ -59,7 +72,7 @@ func companions(p Params, evs []api.Evidence) []api.Evidence {
 		}
 	}
 
-	return out
+	return out, ended
 }
 
 // textHits are the evidence of a plain text search or of a scan for declaration lines; language

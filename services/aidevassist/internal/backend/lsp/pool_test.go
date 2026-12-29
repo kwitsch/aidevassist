@@ -74,6 +74,22 @@ func TestSecondAcquireOfARootIsWarmAndShared(t *testing.T) {
 	b.Release()
 }
 
+// Shell files have an index in the daemon and no server: another one would answer nonsense for them.
+func TestALanguageWithoutAServerIsRefused(t *testing.T) {
+	p, dir := newPool(t, nil, nil)
+
+	for _, lang := range []lsp.Language{lsp.Shell, "", "rust"} {
+		l, _, err := p.Acquire(context.Background(), lang, dir())
+		if err == nil {
+			l.Release()
+		}
+
+		if err == nil || p.Starts() != 0 || p.Count() != 0 {
+			t.Errorf("%q: %v, %d starts, %d instances; want an error and no server", lang, err, p.Starts(), p.Count())
+		}
+	}
+}
+
 func TestDifferentRootsGetDifferentInstances(t *testing.T) {
 	p, dir := newPool(t, nil, nil)
 

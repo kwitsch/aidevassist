@@ -71,7 +71,7 @@ type Params struct {
 	Root string
 	// EvidenceLimit is the number of evidence items per lens.
 	EvidenceLimit int
-	// Timeout covers waiting for a slot and the search itself.
+	// Timeout covers waiting for a slot, the search itself and the check of what it found.
 	Timeout time.Duration
 	// Task is the caller's task, for the relevance filter; empty disables the filter.
 	Task string
@@ -101,8 +101,8 @@ type Params struct {
 	secrets *[]api.Evidence
 	// waited collects the time the helper searches of the lens waited for a search slot.
 	waited *time.Duration
-	// verdicts caches resultClass for one lens.
-	verdicts map[string]verdict
+	// tree classifies the results of one lens, see classOf.
+	tree *dataclass.Tree
 	// cuts collects what the token budget has to know about the evidence of one lens.
 	cuts *cuts
 }
@@ -111,28 +111,46 @@ type Params struct {
 // call: every problem becomes a status and a gap. A lens that names a C3 file is refused, and no
 // search looks into one.
 func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, Stats) {
-	if reason := namedSecret(p, l); reason != "" {
+	if Resolve(l) == api.KindConcept && p.ConceptTimeout > 0 {
+		p.Timeout = p.ConceptTimeout
+	}
+
+	p.tree = secretTree(p)
+	p.cuts = newCuts()
+
+	timed, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
+
+	if refused, err := namedSecret(timed, p, l); refused != "" || err != nil {
 		res := emptyResult(l.ID, Resolve(l))
-		res.Gaps = append(res.Gaps, clip(reason))
+		if err != nil {
+			return tooLate(res, p, err), Stats{}
+		}
+
+		res.Gaps = append(res.Gaps, clip(refused))
 
 		return res, Stats{}
 	}
 
 	e = e.withoutSecrets(p.Classes.C3)
-	p.verdicts = map[string]verdict{}
-	p.cuts = newCuts()
 
-	res, stats := e.run(ctx, p, l)
+	res, stats := e.run(timed, p, l)
 	start := time.Now()
 	res = e.refine(ctx, p, l, res, &stats)
 
-	res.Evidence = append(res.Evidence, companions(p, textHits(res.Evidence))...)
+	more, err := companions(ctx, p, textHits(res.Evidence))
+	res.Evidence = append(res.Evidence, more...)
+
+	if err != nil {
+		res.Gaps = append(res.Gaps, clip("not all companions are shown: "+reason(err, p.Timeout)))
+	}
 
 	res.Ms += time.Since(start).Milliseconds()
 
 	return res, stats
 }
 
+// run answers a lens until ctx is over, which ends with p.Timeout.
 func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensResult, stats Stats) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -159,9 +177,6 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 	}
 
 	if e.wantsGraph(p, l, kind) {
-		ctx, cancel := context.WithTimeout(ctx, p.Timeout)
-		defer cancel()
-
 		if l.Base != "" {
 			res = e.runDiff(ctx, p, l, res, &stats)
 		} else {
@@ -184,9 +199,6 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 			return finish(0)
 		}
 
-		ctx, cancel := context.WithTimeout(ctx, p.Timeout)
-		defer cancel()
-
 		res = e.runLanguage(ctx, p, l, kind, res, &stats)
 
 		if res.Status == api.LensError && e.Graph != nil && (kind == api.KindCallers || kind == api.KindCallees) {
@@ -195,9 +207,6 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 
 		return finish(0)
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, p.Timeout)
-	defer cancel()
 
 	queued := time.Now()
 
@@ -249,7 +258,13 @@ func (e *Env) run(ctx context.Context, p Params, l api.Lens) (result api.LensRes
 		}
 
 		// The search leaves C3 files out already; this is the second check.
-		if secret.drop(p, h.Path) {
+		if secret.drop(ctx, p, h.Path) {
+			if secret.err != nil {
+				res = tooLate(res, p, secret.err)
+
+				return finish(queueMs)
+			}
+
 			continue
 		}
 

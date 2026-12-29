@@ -75,7 +75,7 @@ func (r Rules) OfUntil(name string, stop func() bool) (Class, string) {
 func (r Rules) Refuse(floor Class, paths ...string) string {
 	for _, p := range paths {
 		if class, pattern := r.Of(p); class >= floor {
-			return refusal(p, class, pattern)
+			return Refusal(p, class, pattern)
 		}
 	}
 
@@ -83,30 +83,21 @@ func (r Rules) Refuse(floor Class, paths ...string) string {
 }
 
 // RefuseNamed is Refuse for files a caller names: each path is checked as given and, when it
-// resolves inside root, as resolved by filepath.EvalSymlinks, so that a link does not hide the class.
-// The reason names the path as given. No file is opened.
+// resolves inside root, as resolved, so that a link does not hide the class. The reason names the path as
+// given. No file is opened.
 func (r Rules) RefuseNamed(root string, floor Class, paths ...string) string {
 	for _, p := range paths {
 		if class, pattern := r.OfResolved(root, p); class >= floor {
-			return refusal(p, class, pattern)
+			return Refusal(p, class, pattern)
 		}
 	}
 
 	return ""
 }
 
-// OfResolved is the stricter class of name as given and, when it resolves inside root, as resolved
-// by filepath.EvalSymlinks, with its pattern. No file is opened.
+// OfResolved is the class of one path in a Tree.
 func (r Rules) OfResolved(root, name string) (Class, string) {
-	class, pattern := r.Of(name)
-
-	if target, ok := resolved(root, name); ok {
-		if c, p := r.Of(target); c > class {
-			return c, p
-		}
-	}
-
-	return class, pattern
+	return r.Below(root).OfUntil(name, func() bool { return false })
 }
 
 // Restricted returns the patterns of all classes from floor up, in a new slice.
@@ -172,25 +163,13 @@ func Check(pattern string) error {
 	return nil
 }
 
-func refusal(name string, class Class, pattern string) string {
+// Refusal is the reason why a file is refused: "<path> is C3 (data_classes.c3 pattern <pattern>)".
+func Refusal(name string, class Class, pattern string) string {
+	if pattern == "" {
+		return name + " counts as " + class.String() + " (" + TooManyLinks + ")"
+	}
+
 	return name + " is " + class.String() + " (data_classes." + strings.ToLower(class.String()) + " pattern " + pattern + ")"
-}
-
-// resolved returns where name leads, relative to root; ok is false when it does not resolve or leaves root.
-func resolved(root, name string) (rel string, ok bool) {
-	base, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", false
-	}
-
-	target, err := filepath.EvalSymlinks(filepath.Join(base, name))
-	if err != nil {
-		return "", false
-	}
-
-	rel, err = filepath.Rel(base, target)
-
-	return rel, err == nil && filepath.IsLocal(rel)
 }
 
 // matcher matches one path with one pattern after the other.

@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// Language names a language server the daemon can run. A server reads every file it is given as its
-// own language and answers nonsense for others, so a file only goes to the server of its language.
+// Language names what reads a file: a language server the daemon can run, or for Shell the index in the
+// daemon. A server reads every file it is given as its own language and answers nonsense for others, so a
+// file only goes to the server of its language.
 type Language string
 
 // The supported languages.
@@ -16,16 +17,17 @@ const (
 	Shell      Language = "shell"
 )
 
-// Languages lists the supported languages in the order `aidevassist lsp warm` prepares them.
-func Languages() []Language { return []Language{TypeScript, Go, Shell} }
+// Languages lists the languages with a server process, in the order `aidevassist lsp warm` prepares them.
+// Shell files are answered by the index in internal/backend/shell.
+func Languages() []Language { return []Language{TypeScript, Go} }
 
 type fileType struct {
-	server Language
-	id     string
+	lang Language
+	id   string // of the protocol, for a file that goes to a server
 }
 
-// fileTypes maps an extension, in lower case, to the language server and the language id of the
-// protocol. Bats files are left out: their @test blocks are not valid shell syntax.
+// fileTypes maps an extension, in lower case, to what reads the file. Bats files are left out: their
+// @test blocks are not valid shell syntax.
 var fileTypes = map[string]fileType{
 	".ts":   {TypeScript, "typescript"},
 	".mts":  {TypeScript, "typescript"},
@@ -36,15 +38,16 @@ var fileTypes = map[string]fileType{
 	".cjs":  {TypeScript, "javascript"},
 	".jsx":  {TypeScript, "javascriptreact"},
 	".go":   {Go, "go"},
-	".sh":   {Shell, "shellscript"},
-	".bash": {Shell, "shellscript"},
+	".sh":   {Shell, ""},
+	".bash": {Shell, ""},
 }
 
-// LanguageOf returns the language server of a file by its extension; ok is false when none reads it.
+// LanguageOf returns what reads a file by its extension, a language server or the shell index; ok is false when
+// nothing does.
 func LanguageOf(path string) (lang Language, ok bool) {
 	t, ok := typeOf(path)
 
-	return t.server, ok
+	return t.lang, ok
 }
 
 func languageID(path string) string {

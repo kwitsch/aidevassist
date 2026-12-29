@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 )
 
@@ -189,7 +190,7 @@ func repositoryTexts(t *testing.T) (root string, texts []string) {
 
 	for name := range strings.SplitSeq(gittest.Run(t, root, "ls-files", "-z"), "\x00") {
 		raw, err := os.ReadFile(filepath.Join(root, name))
-		if err == nil && len(raw) <= maxFileSize && utf8.Valid(raw) && !bytes.Contains(raw, []byte{0}) {
+		if err == nil && len(raw) <= nofollow.MaxSize && utf8.Valid(raw) && !bytes.Contains(raw, []byte{0}) {
 			texts = append(texts, string(raw))
 		}
 	}
@@ -260,8 +261,8 @@ func synthetic(t *testing.T, texts []string) string {
 		put(t, root, name, text)
 	}
 
-	put(t, root, "limit.txt", "needle\n"+strings.Repeat("x", maxFileSize-7))
-	put(t, root, "large.txt", "needle\n"+strings.Repeat("x", maxFileSize-6))
+	put(t, root, "limit.txt", "needle\n"+strings.Repeat("x", nofollow.MaxSize-7))
+	put(t, root, "large.txt", "needle\n"+strings.Repeat("x", nofollow.MaxSize-6))
 	put(t, root, "binary.txt", "\x00needle\n")
 	link(t, "a/x.txt", filepath.Join(root, "link.txt"))
 	link(t, "a", filepath.Join(root, "dirlink"))

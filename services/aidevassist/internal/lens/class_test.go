@@ -240,7 +240,7 @@ func TestMoreNamesNoDeclarationOfASecretFile(t *testing.T) {
 		found = append(found, api.Evidence{Path: "/r/secrets/s.ts", Line: i + 1, Symbol: fmt.Sprintf("hidden%d", i)}, api.Evidence{Path: "/r/a.ts", Line: i + 1, Symbol: fmt.Sprintf("open%d", i)})
 	}
 
-	got := finishEvidence(api.LensResult{Kind: api.KindOutline}, classParams("/r"), found, "none", keepOrder)
+	got := finishEvidence(context.Background(), api.LensResult{Kind: api.KindOutline}, classParams("/r"), found, "none", keepOrder)
 
 	if len(got.Evidence) != 8 || got.Total != 12 || got.More != "open8:9 open9:10 open10:11 open11:12" || leaks(t, got, "hidden") {
 		t.Errorf("result = %+v", got)
@@ -435,5 +435,26 @@ func TestResultsUnderALinkToASecretFileAreDropped(t *testing.T) {
 
 	if want := []string{"1 results in C3 files were dropped (pattern secrets)"}; got.Total != 1 || len(got.Evidence) != 1 || got.Evidence[0].Path != "a.ts" || !slices.Equal(got.Gaps, want) || leaks(t, got, "link.ts") {
 		t.Errorf("result = %+v", got)
+	}
+}
+
+// Where such a link leads is not looked up, so it counts as C3, with a reason that names no pattern.
+func TestAResultBehindTooManyLinksIsDropped(t *testing.T) {
+	root := tsRepo(t, map[string]string{"a.ts": "x\n"})
+
+	if err := os.Symlink("loop.ts", abs(root, "loop.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	env := langEnv(&fakeSearch{}, &fakeProvider{lang: &fakeLanguage{locs: []lsp.Location{{Path: abs(root, "loop.ts")}, {Path: abs(root, "a.ts")}}}})
+
+	got, _ := env.Run(context.Background(), classParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "a.ts", Line: 1}})
+	if want := []string{"1 results in C3 files were dropped (more than 40 links)"}; got.Status != api.LensResolved || len(got.Evidence) != 1 || got.Evidence[0].Path != "a.ts" || !slices.Equal(got.Gaps, want) {
+		t.Errorf("result = %+v, want a.ts and %q", got, want)
+	}
+
+	got, _ = env.Run(context.Background(), classParams(root), api.Lens{ID: "l", Kind: api.KindReferences, Query: "q", At: &api.Pos{Path: "loop.ts", Line: 1}})
+	if want := []string{"loop.ts counts as C3 (more than 40 links)"}; got.Status != api.LensUnresolved || len(got.Evidence) != 0 || !slices.Equal(got.Gaps, want) {
+		t.Errorf("result = %+v, want %q", got, want)
 	}
 }

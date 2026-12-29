@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -98,6 +97,12 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	}
 
 	res.Backends = append(res.Backends, backendCBM)
+
+	// The cross-check can use up the time, and what is known by then stays in the answer.
+	if secret := secretHits(ctx, p, graph.Hits); secret.err != nil {
+		return tooLate(res, p, secret.err)
+	}
+
 	res.Gaps = append(res.Gaps, graph.Gaps...)
 
 	found := make([]api.Evidence, 0, len(graph.Hits))
@@ -116,7 +121,7 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	var secrets []api.Evidence
 
 	p.secrets = &secrets
-	res = finishEvidence(res, p, found, "no result from the code graph", keepOrder)
+	res = finishEvidence(ctx, res, p, found, "no result from the code graph", keepOrder)
 
 	// The graph cut and counted before a path was seen, so its total can hold C3 hits.
 	switch {
@@ -165,18 +170,27 @@ func (e *Env) crossCheck(ctx context.Context, p Params, l api.Lens, kind api.Kin
 		found = append(found, ev)
 	}
 
+	// Two places are the same declaration, at any hop, when they share the line or the name. There can be tens of
+	// thousands of them, so they are not compared one by one.
+	known := map[place]bool{}
+	names := func(ev api.Evidence) (line, symbol place) {
+		return place{path: ev.Path, line: ev.Line}, place{path: ev.Path, line: -1, symbol: baseName(ev.Symbol)}
+	}
+
+	for _, ev := range found {
+		line, symbol := names(ev)
+		known[line], known[symbol] = true, true
+	}
+
 	for _, ev := range secrets {
-		if !slices.ContainsFunc(found, func(f api.Evidence) bool { return samePlace(f, ev) }) {
+		line, symbol := names(ev)
+		if !known[line] && !known[symbol] {
+			known[line], known[symbol] = true, true
 			found = append(found, ev)
 		}
 	}
 
 	return found, res
-}
-
-// samePlace reports whether a and b name the same declaration, at any hop.
-func samePlace(a, b api.Evidence) bool {
-	return a.Path == b.Path && (a.Line == b.Line || baseName(a.Symbol) == baseName(b.Symbol))
 }
 
 func matching(found []api.Evidence, ev api.Evidence) int {

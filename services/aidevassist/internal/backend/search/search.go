@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"sync"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
 
 const (
@@ -103,7 +103,7 @@ func (s Searcher) Search(ctx context.Context, q Query) (res Result, err error) {
 		return Result{}, err
 	}
 
-	root, err := openRoot(q.Root)
+	root, err := nofollow.Root(q.Root)
 	if err != nil {
 		return Result{}, fmt.Errorf("text search: %w", err)
 	}
@@ -188,8 +188,8 @@ func (s *scan) wait() error {
 
 // work searches groups until none is left. A panic ends this worker and the search, not the daemon.
 func (s *scan) work() {
-	o := &opener{tree: s.tree}
-	defer o.close()
+	o := nofollow.NewOpener(s.tree.root)
+	defer o.Close()
 
 	defer func() {
 		if v := recover(); v != nil {
@@ -208,7 +208,7 @@ func (s *scan) work() {
 // possible: who holds a place never waits for a group, at most for another holder that computes the state
 // of a directory. So every place comes back, the worker with the first unfinished group gets one, and the
 // workers in next wait for that group only.
-func (s *scan) group(o *opener) bool {
+func (s *scan) group(o *nofollow.Opener) bool {
 	n, ok := s.next()
 	if !ok {
 		return false
@@ -236,7 +236,7 @@ func (s *scan) group(o *opener) bool {
 			continue
 		}
 
-		data, ok := o.read(rel, *buf)
+		data, ok := s.read(o, rel, *buf)
 		*buf = data
 
 		if !ok {
@@ -256,6 +256,24 @@ func (s *scan) group(o *opener) bool {
 	s.finish(n, found)
 
 	return true
+}
+
+// read reads a file of the list into buf. ok is false for one that is skipped.
+func (s *scan) read(o *nofollow.Opener, rel string, buf []byte) (data []byte, ok bool) {
+	file, err := o.Open(rel)
+	if err != nil {
+		s.tree.unread(err)
+
+		return buf, false
+	}
+	defer file.Close()
+
+	data, err = file.Read(buf)
+	if err != nil {
+		s.tree.unread(err)
+	}
+
+	return data, err == nil
 }
 
 // next hands out a group. There is none after an error, and none when the finished groups at the front
@@ -323,54 +341,4 @@ func (s *scan) merge(q Query) (res Result) {
 	}
 
 	return res
-}
-
-// opener reads the files of one worker. It keeps the handle of the last directory, because the next files
-// of the list mostly lie in the same one.
-type opener struct {
-	tree *tree
-	rel  string
-	dir  *os.File // nil when rel cannot be opened
-}
-
-func (o *opener) read(rel string, buf []byte) (data []byte, ok bool) {
-	dir := o.directory(path.Dir(rel))
-	if dir == nil {
-		return buf, false
-	}
-
-	data, err := readFile(dir, path.Base(rel), buf)
-	if err != nil {
-		o.tree.unread(err)
-	}
-
-	return data, err == nil
-}
-
-func (o *opener) directory(rel string) *os.File {
-	if rel == "." {
-		return o.tree.root
-	}
-
-	if rel != o.rel {
-		o.close()
-
-		dir, err := openDir(o.tree.root, rel)
-		if err != nil {
-			o.tree.unread(err)
-		}
-
-		o.rel, o.dir = rel, dir
-	}
-
-	return o.dir
-}
-
-// close closes the directory; the root belongs to Search.
-func (o *opener) close() {
-	if o.dir != nil {
-		o.dir.Close()
-	}
-
-	o.rel, o.dir = "", nil
 }

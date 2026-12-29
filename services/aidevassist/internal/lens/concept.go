@@ -35,18 +35,10 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 		return res
 	}
 
-	timeout := p.Timeout
-	if p.ConceptTimeout > 0 {
-		timeout = p.ConceptTimeout
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	found, err := e.Concept.Ask(ctx, p.Root, p.Task, l.Query, p.Classes.C3)
 	if err != nil {
 		res.Status = api.LensError
-		res.Gaps = append(res.Gaps, clip(reason(err, timeout)))
+		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
 
 		return res
 	}
@@ -64,7 +56,11 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 			continue
 		}
 
-		if secret.drop(p, f.Path) {
+		if secret.drop(ctx, p, f.Path) {
+			if secret.err != nil {
+				return tooLate(res, p, secret.err)
+			}
+
 			continue
 		}
 

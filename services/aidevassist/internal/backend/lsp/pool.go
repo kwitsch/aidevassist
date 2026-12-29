@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,8 +107,12 @@ func (l *Lease) Release() { l.once.Do(l.release) }
 
 // Acquire returns the server of a language for a root and whether it was already running. A server that is not
 // running is started; the start continues in the background if ctx ends first, so that a later call
-// finds it ready.
+// finds it ready. A language that Languages does not list has no server.
 func (p *Pool) Acquire(ctx context.Context, lang Language, root string) (*Lease, bool, error) {
+	if !slices.Contains(Languages(), lang) {
+		return nil, false, fmt.Errorf("no language server reads %q files", lang)
+	}
+
 	warm := true
 	k := key{lang, root}
 

@@ -31,7 +31,7 @@ func TestLanguageServerCommands(t *testing.T) {
 	defaults := config.Defaults()
 	custom := loadConfig(t, "[explore.bin]\nnpx = \"/opt/npm/bin/npx\"\nnode = \"/opt/node/bin/node\"\ngo = \"/opt/go/bin/go\"\n"+
 		"[explore.lsp.typescript]\npackage = \"typescript@7.0.2\"\n"+
-		"[explore.lsp.go]\npackage = \"golang.org/x/tools/gopls@v0.1.0\"\n[explore.lsp.shell]\npackage = \"bash-language-server@4\"\n")
+		"[explore.lsp.go]\npackage = \"golang.org/x/tools/gopls@v0.1.0\"\n")
 
 	cases := []struct {
 		name    string
@@ -43,10 +43,8 @@ func TestLanguageServerCommands(t *testing.T) {
 		// A bare name adds no PATH entry: the child keeps the daemon's PATH.
 		{"typescript", defaults, lsp.TypeScript, false, ServerCommand{"npx", []string{"--yes", "--prefer-offline", "--package=typescript@7", "-c", findTSC}, []string{"--lsp", "--stdio"}, nil}},
 		{"go", defaults, lsp.Go, false, ServerCommand{"go", []string{"run", "golang.org/x/tools/gopls@v0.25.0", "serve"}, nil, nil}},
-		{"shell", defaults, lsp.Shell, false, ServerCommand{"npx", []string{"--yes", "--prefer-offline", "--package=bash-language-server@5", "-c", "command -v bash-language-server"}, []string{"start"}, []string{"SHELLCHECK_PATH="}}},
 		{"typescript version", custom, lsp.TypeScript, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=typescript@7.0.2", "--", "tsc", "--version"}, nil, []string{"PATH=/opt/node/bin:/usr/bin:/bin"}}},
 		{"go version", custom, lsp.Go, true, ServerCommand{"/opt/go/bin/go", []string{"run", "golang.org/x/tools/gopls@v0.1.0", "version"}, nil, []string{"PATH=/opt/go/bin:/usr/bin:/bin"}}},
-		{"shell version", custom, lsp.Shell, true, ServerCommand{"/opt/npm/bin/npx", []string{"--yes", "--package=bash-language-server@4", "--", "bash-language-server", "--version"}, nil, []string{"PATH=/opt/node/bin:/usr/bin:/bin", "SHELLCHECK_PATH="}}},
 	}
 
 	for _, c := range cases {

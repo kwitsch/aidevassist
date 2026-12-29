@@ -238,7 +238,6 @@ func TestRunWithoutDaemon(t *testing.T) {
 	find(t, r, "bin.npx")
 	find(t, r, "lsp.typescript")
 	find(t, r, "lsp.go")
-	find(t, r, "lsp.shell")
 	find(t, r, "decide.egress")
 
 	if c := find(t, r, "secret scan"); c.Status != OK {
@@ -246,7 +245,7 @@ func TestRunWithoutDaemon(t *testing.T) {
 	}
 
 	for _, c := range r.Checks {
-		if c.Name == "bin.tsls" || c.Name == "bin.gitleaks" || c.Name == "bin.rg" {
+		if c.Name == "bin.tsls" || c.Name == "bin.gitleaks" || c.Name == "bin.rg" || c.Name == "lsp.shell" {
 			t.Errorf("unexpected check: %+v", c)
 		}
 	}
@@ -265,13 +264,13 @@ func fakeNPX(t *testing.T, body string) (cfg *config.Config, log string) {
 func TestLanguageServerCache(t *testing.T) {
 	warm, log := fakeNPX(t, "echo /cache/bin/server")
 
-	if c := checkServerCache(context.Background(), warm, lsp.Shell); c.Name != "lsp.shell" || c.Status != OK || !strings.Contains(c.Detail, "/cache/bin/server") {
+	if c := checkServerCache(context.Background(), warm, lsp.TypeScript); c.Name != "lsp.typescript" || c.Status != OK || !strings.Contains(c.Detail, "/cache/bin/server") {
 		t.Errorf("warm: %+v", c)
 	}
 
 	// The check asks what the daemon asks, but must never download.
 	data, _ := os.ReadFile(log)
-	if !strings.HasPrefix(string(data), "offline=true --yes ") || !strings.Contains(string(data), "--package=bash-language-server@5 ") {
+	if !strings.HasPrefix(string(data), "offline=true --yes ") || !strings.Contains(string(data), "--package=typescript@7 ") {
 		t.Errorf("npx call = %q", data)
 	}
 
@@ -393,7 +392,7 @@ func TestLanguageServerCacheDetails(t *testing.T) {
 	}
 
 	cold := stubBinaries(t, map[string]string{"npx": "echo secret-error-output >&2; exit 1"})
-	if c := checkServerCache(context.Background(), cold, lsp.Shell); c != (Check{"lsp.shell", Warn, coldNPX}) {
+	if c := checkServerCache(context.Background(), cold, lsp.TypeScript); c != (Check{"lsp.typescript", Warn, coldNPX}) {
 		t.Errorf("cold: %+v", c)
 	}
 }
@@ -601,7 +600,7 @@ func TestServerCacheChecksShareOneLimit(t *testing.T) {
 		}
 	}
 
-	if want := []string{"lsp.typescript", "lsp.go", "lsp.shell"}; !slices.Equal(names, want) {
+	if want := []string{"lsp.typescript", "lsp.go"}; !slices.Equal(names, want) {
 		t.Errorf("checks = %q, want %q", names, want)
 	}
 }
@@ -900,7 +899,7 @@ func TestBareBinaryNameIsAWarning(t *testing.T) {
 		"binary":          {checkBinary(ctx, "bin.tool", "tool"), "explore.bin.tool", filepath.Join(dir, "tool") + ": tool 1.2.3"},
 		"go":              {checkGo(ctx, "go"), "explore.bin.go", filepath.Join(dir, "go") + ": go version go9.9"},
 		"cbm":             {checkCBM(ctx, "cbm", t.TempDir()), "explore.bin.cbm", "all required ones present"},
-		"language server": {checkServerCache(ctx, npx, lsp.Shell), "explore.bin.npx", "starts without the network: /cache/bin/server"},
+		"language server": {checkServerCache(ctx, npx, lsp.TypeScript), "explore.bin.npx", "starts without the network: /cache/bin/server"},
 	}
 
 	for name, c := range cases {

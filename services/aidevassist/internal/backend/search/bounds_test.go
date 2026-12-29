@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -14,6 +15,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
+
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/nofollow"
 )
 
 // The search runs in the daemon, where nothing ends it from outside: the content of a repository must
@@ -316,6 +320,29 @@ func TestAFileIsLeftWhenTheContextIsOver(t *testing.T) {
 	}
 }
 
+// A worker uses one buffer for all of its files. One that cannot be read must not cost it.
+func TestAFileThatIsNotReadLeavesTheBuffer(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "a.txt", "text")
+	put(t, dir, "large.txt", strings.Repeat("x", nofollow.MaxSize+1))
+	link(t, "a.txt", filepath.Join(dir, "link.txt"))
+
+	root := mustRoot(t, dir)
+	s := newScan(testTree(t, root, scope{}, nil), nil, nil)
+
+	o := nofollow.NewOpener(root)
+	defer o.Close()
+
+	buf := make([]byte, 0, 4096)
+
+	for _, rel := range []string{"missing.txt", "none/a.txt", "large.txt", "link.txt", "a.txt"} {
+		data, ok := s.read(o, rel, buf)
+		if ok != (rel == "a.txt") || cap(data) != cap(buf) || unsafe.SliceData(data) != unsafe.SliceData(buf) {
+			t.Errorf("%s: read %v, a buffer of %d bytes; want the one it got, of %d", rel, ok, cap(data), cap(buf))
+		}
+	}
+}
+
 // useWorkers lets every search of the test have n workers, and all of them together some places.
 func useWorkers(t *testing.T, n, together int) {
 	t.Helper()
@@ -496,7 +523,7 @@ func putDeep(t *testing.T, root, name string) {
 			t.Fatal(err)
 		}
 
-		next, err := openAt(at, part, dirFlags)
+		next, err := syscall.Openat(at, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -538,17 +565,6 @@ func TestLongPathsAreLeftOut(t *testing.T) {
 	wantWalked(t, dir, nil, []string{deep + "/abcdef"})
 }
 
-func TestExhausted(t *testing.T) {
-	for err, want := range map[error]bool{
-		syscall.EMFILE: true, syscall.ENFILE: true, syscall.ENOMEM: true, &os.PathError{Op: "readdirent", Err: syscall.ENOMEM}: true,
-		syscall.ENOENT: false, syscall.EACCES: false, syscall.ELOOP: false, syscall.ENOTDIR: false, syscall.EIO: false, errRefused: false,
-	} {
-		if got := exhausted(err); got != want {
-			t.Errorf("exhausted(%v) = %v, want %v", err, got, want)
-		}
-	}
-}
-
 // Without a free handle a file cannot be opened although it could be searched. Every open of a search
 // fails once, and only that one.
 func TestNoHandleLeftFailsTheSearch(t *testing.T) {
@@ -562,13 +578,13 @@ func TestNoHandleLeftFailsTheSearch(t *testing.T) {
 	put(t, root, "d/.ignore", "x\n")
 	put(t, root, "sub/.gitignore", "x\n")
 
-	open := openat
+	open := nofollow.Openat
 
-	t.Cleanup(func() { openat = open })
+	t.Cleanup(func() { nofollow.Openat = open })
 
 	var opens, failing atomic.Int64
 
-	openat = func(at int, name string, flags int, mode uint32) (int, error) {
+	nofollow.Openat = func(at int, name string, flags int, mode uint32) (int, error) {
 		if opens.Add(1) == failing.Load() {
 			return -1, syscall.EMFILE
 		}

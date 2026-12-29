@@ -19,6 +19,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/shell"
 )
 
 const backendLSP = "lsp"
@@ -34,17 +35,26 @@ type Server interface {
 }
 
 // Provider hands out the language server of a language and root. release must be called when the lens is done;
-// warm is false if the server had to be started for this request.
+// warm is false if the server had to be started for this request. exclude names the files that must not be
+// opened, nil for none: the shell index keeps to it, a server process reads the project itself.
 type Provider interface {
-	Acquire(ctx context.Context, lang lsp.Language, root string) (srv Server, release func(), warm bool, err error)
+	Acquire(ctx context.Context, lang lsp.Language, root string, exclude shell.Exclude) (srv Server, release func(), warm bool, err error)
 }
 
-// PoolProvider serves language servers from a pool.
-type PoolProvider struct{ Pool *lsp.Pool }
+// Servers hands out the shell index for shell files and a server of the pool for the others.
+type Servers struct {
+	Pool  *lsp.Pool
+	Shell *shell.Index
+	Git   shell.Git
+}
 
 // Acquire implements Provider.
-func (p PoolProvider) Acquire(ctx context.Context, lang lsp.Language, root string) (Server, func(), bool, error) {
-	l, warm, err := p.Pool.Acquire(ctx, lang, root)
+func (s Servers) Acquire(ctx context.Context, lang lsp.Language, root string, exclude shell.Exclude) (Server, func(), bool, error) {
+	if lang == lsp.Shell {
+		return s.Shell.Open(s.Git, root, exclude), func() {}, true, nil
+	}
+
+	l, warm, err := s.Pool.Acquire(ctx, lang, root)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -107,7 +117,7 @@ func (s *searchSlot) Search(ctx context.Context, q search.Query) (search.Result,
 // runLanguage answers a lens that needs a language server. The server follows from the file the lens
 // names or its symbol is found in. Without a usable server a text search answers.
 func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Kind, res api.LensResult, st *Stats) (out api.LensResult) {
-	langs := &languages{prov: e.LSP, root: p.Root}
+	langs := &languages{prov: e.LSP, root: p.Root, exclude: secretFiles(p.Classes)}
 	helper := &searchSlot{e: e, waited: p.waited}
 
 	defer func() {
@@ -181,7 +191,7 @@ func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Ki
 	}
 
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if toFallback(ctx, err) {
 			return e.fallback(ctx, p, l, kind, fresh(res), err)
 		}
 
@@ -205,7 +215,7 @@ func (e *Env) runLanguage(ctx context.Context, p Params, l api.Lens, kind api.Ki
 		res.Gaps = append(res.Gaps, fmt.Sprintf("depth %d needs the code graph backend; depth 1 is shown", l.Depth))
 	}
 
-	return finishEvidence(res, p, found, "no result from the language server")
+	return finishEvidence(ctx, res, p, found, "no result from the language server")
 }
 
 func endLine(loc lsp.Location) int {
@@ -221,6 +231,16 @@ func fresh(res api.LensResult) api.LensResult {
 	res.Backends, res.Gaps = []string{}, []string{}
 
 	return res
+}
+
+// toFallback reports whether something else answers after an error of a server: its time was up and the lens
+// still has some, or it is the shell index, which says so when it has no answer.
+func toFallback(ctx context.Context, err error) bool {
+	if _, ok := errors.AsType[*shell.Error](err); ok {
+		return true
+	}
+
+	return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 }
 
 // outline lists the declarations of a file. srvCtx bounds the language server, ctx the lens.
@@ -241,7 +261,7 @@ func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *
 
 	syms, err := lang.DocumentSymbols(srvCtx, filepath.Join(p.Root, rel))
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		if toFallback(ctx, err) {
 			return e.fallback(ctx, p, l, api.KindOutline, fresh(res), err)
 		}
 
@@ -254,7 +274,7 @@ func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *
 	var found []api.Evidence
 
 	ranks := map[string]int{}
-	lines := scriptLines(p, l, rel)
+	lines := scriptLines(ctx, p, l, rel)
 
 	for _, s := range syms {
 		ev := api.Evidence{Path: filepath.Join(p.Root, rel), Line: s.Line + 1, EndLine: endLine(lsp.Location{Line: s.Line, EndLine: s.EndLine}), Symbol: s.Name, Role: "symbol", Via: backendLSP}
@@ -269,7 +289,7 @@ func (e *Env) outline(ctx, srvCtx context.Context, p Params, l api.Lens, langs *
 		maps.Copy(p.cuts.rank, ranks)
 	}
 
-	return finishEvidence(res, p, found, "no symbols in "+rel, func(ev api.Evidence) int { return ranks[entry(ev)] })
+	return finishEvidence(ctx, res, p, found, "no symbols in "+rel, func(ev api.Evidence) int { return ranks[entry(ev)] })
 }
 
 // Ranks of the symbols of an outline: when not all of them fit, a lower rank is shown first.
@@ -305,7 +325,7 @@ var assignedFunction = regexp.MustCompile(`=\s*(?:async\s+)?(?:function\b|(?:<.*
 
 // scriptLines reads the lines of a TypeScript or JavaScript file, nil for another file or when it
 // cannot be read.
-func scriptLines(p Params, l api.Lens, rel string) []string {
+func scriptLines(ctx context.Context, p Params, l api.Lens, rel string) []string {
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
 	default:
@@ -313,7 +333,7 @@ func scriptLines(p Params, l api.Lens, rel string) []string {
 	}
 
 	// The file may have become a link to a C3 file since the lens was accepted.
-	if namedSecret(p, l) != "" {
+	if refused, err := namedSecret(ctx, p, l); refused != "" || err != nil {
 		return nil
 	}
 
@@ -373,9 +393,10 @@ func cutByRank(evs []api.Evidence, limit int, rank ranking) (shown, rest []api.E
 
 // finishEvidence makes paths relative, drops what lies outside the root or in a C3 file, orders,
 // removes duplicates, applies the evidence limit and sets the status. C3 results are dropped before
-// anything is counted or cut. Without a ranking the evidence is ordered by path and line. An outline
-// names in More what the limit leaves out.
-func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap string, ranks ...ranking) api.LensResult {
+// anything is counted or cut; when the context ends before the class of every result is known, there is no
+// answer. Without a ranking the evidence is ordered by path and line. An outline names in More what the limit
+// leaves out.
+func finishEvidence(ctx context.Context, res api.LensResult, p Params, found []api.Evidence, emptyGap string, ranks ...ranking) api.LensResult {
 	var (
 		kept    []api.Evidence
 		dropped int
@@ -390,7 +411,11 @@ func finishEvidence(res api.LensResult, p Params, found []api.Evidence, emptyGap
 			continue
 		}
 
-		if secret.drop(p, rel) {
+		if secret.drop(ctx, p, rel) {
+			if secret.err != nil {
+				return tooLate(res, p, secret.err)
+			}
+
 			if p.secrets != nil {
 				*p.secrets = append(*p.secrets, ev)
 			}
@@ -617,7 +642,7 @@ func scanDeclarations(ctx context.Context, p Params, l api.Lens, res api.LensRes
 	res.Backends = append(res.Backends, backendFS)
 	res.Gaps = append(res.Gaps, clip(why))
 
-	res = finishEvidence(res, p, found, "no declaration lines in "+rel, keepOrder)
+	res = finishEvidence(ctx, res, p, found, "no declaration lines in "+rel, keepOrder)
 	if res.Status == api.LensResolved {
 		res.Status = api.LensPartial
 	}

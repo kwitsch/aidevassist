@@ -2132,6 +2132,18 @@ tty_install() {
   step config updated
 }
 
+@test "repair: an upgrade removes the key of the former shell language server" {
+  seed_invalid explore.lsp.shell.package 'unknown key'
+  install
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"invalid configuration keys: explore.lsp.shell.package (run the installer"* ]]
+  [ "$(calls_of '^config unset')" -eq 0 ]
+  install --yes
+  [ "$status" -eq 0 ]
+  grep -qxF '  removed explore.lsp.shell.package' <<<"$output"
+  step config updated
+}
+
 @test "repair: on a terminal Enter removes the invalid keys" {
   command -v script >/dev/null || skip "util-linux script is not installed"
   seed_invalid s1.url 'unknown key'

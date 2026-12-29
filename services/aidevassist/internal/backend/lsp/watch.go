@@ -128,9 +128,8 @@ func (c *Client) refresh(ctx context.Context) {
 	}
 }
 
-// report brings open documents up to date and sends the events, or opens the changed files for a
-// server that knows no events. It reports whether the server was told all of it: false after a
-// notification that was not sent (see unsent).
+// report brings open documents up to date and sends the events. It reports whether the server was told all
+// of it: false after a notification that was not sent (see unsent).
 func (c *Client) report(ctx context.Context, events map[string]int) (told bool) {
 	if len(events) == 0 {
 		return true
@@ -149,7 +148,7 @@ func (c *Client) report(ctx context.Context, events map[string]int) (told bool) 
 		switch {
 		case events[path] == fileDeleted:
 			err = c.closeDoc(ctx, path)
-		case c.spec.OpenChanged || c.isOpen(path):
+		case c.isOpen(path):
 			err = c.sync(ctx, path)
 		}
 
@@ -158,10 +157,6 @@ func (c *Client) report(ctx context.Context, events map[string]int) (told bool) 
 
 			told = told && !unsent(err)
 		}
-	}
-
-	if c.spec.OpenChanged {
-		return told
 	}
 
 	if err := c.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": changes}); err != nil {

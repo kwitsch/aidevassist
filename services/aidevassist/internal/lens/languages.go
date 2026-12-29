@@ -9,14 +9,17 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/shell"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
 // languages serves one lens: it sends every request to the language server of the file it is about
 // and starts or borrows that server on first use. A lens that names only a symbol can so end in any
 // language. It is not safe for concurrent use.
 type languages struct {
-	prov Provider
-	root string
+	prov    Provider
+	root    string
+	exclude shell.Exclude // of the C3 patterns of the call, nil without one
 
 	held    map[lsp.Language]heldServer
 	release []func()
@@ -45,7 +48,7 @@ func (m *languages) server(ctx context.Context, path string) (Server, error) {
 	if lang == lsp.TypeScript && !hasTSProject(m.root) {
 		h.err = errors.New("no TypeScript project at the root (tsconfig.json, jsconfig.json or package.json)")
 	} else {
-		srv, release, warm, err := m.prov.Acquire(ctx, lang, m.root)
+		srv, release, warm, err := m.prov.Acquire(ctx, lang, m.root, m.exclude)
 		h.lang, h.err = srv, err
 
 		if err == nil {
@@ -92,18 +95,29 @@ func noServer(path string) error {
 	return fmt.Errorf("no language server for %s files", ext)
 }
 
-// unsupported says why the language server of path cannot answer kind, nil when it can.
+// unsupported says why no server of path can answer kind, nil when one can.
 func unsupported(path string, kind api.Kind) error {
-	if lang, _ := lsp.LanguageOf(path); lang != lsp.Shell {
-		return nil
-	}
-
-	switch kind {
-	case api.KindImplementations, api.KindCallers, api.KindCallees:
-		return fmt.Errorf("the shell language server cannot answer %s", kind)
+	if lang, _ := lsp.LanguageOf(path); lang == lsp.Shell && kind == api.KindImplementations {
+		return fmt.Errorf("the shell index cannot answer %s", kind)
 	}
 
 	return nil
+}
+
+// secretFiles names the C3 files of a call, nil without a pattern. A project can add patterns without trust:
+// once the context is over, every file counts as C3.
+func secretFiles(classes dataclass.Rules) shell.Exclude {
+	if len(classes.C3) == 0 {
+		return nil
+	}
+
+	rules := dataclass.Rules{C3: classes.C3}
+
+	return func(ctx context.Context, rel string) bool {
+		class, _ := rules.OfUntil(rel, func() bool { return ctx.Err() != nil })
+
+		return class == dataclass.C3
+	}
 }
 
 // serverTime is the part of a lens timeout the language server may use. The rest is kept for the
