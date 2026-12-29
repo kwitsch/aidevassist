@@ -128,6 +128,8 @@ No call that names its function is missing. The last two rows are real relations
 
 Only symbols that CBM knows were taken: 0 of 50 Go functions and 13 of 63 TypeScript functions that were drawn were unknown to it. Each row had a new language server and a new CBM frontend, both after one question about a symbol outside of the sample.
 
+The seed is fixed, but the sample follows the functions of the repository. A second run, after the last fixes of the review, drew other Go functions and the same TypeScript ones. It missed point 2 in every row too: for Go at the 95th percentile 394, 441, 812 and 286 ms against 142, 188, 194 and 164 ms. The TypeScript hits were the same; the Go hits of that run were not read.
+
 How to measure: the installed service must not use CBM at that time, because CBM allows one daemon per account, and nothing else should run. The test runs `git status` first: with the stale index of a fresh clone each question to CBM took 100 ms more, because the daemon asks git for the state of the tree.
 
 ## Step 4b: switch and remove
