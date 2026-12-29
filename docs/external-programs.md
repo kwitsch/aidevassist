@@ -52,16 +52,17 @@ This is desk research on the Rust side; no Rust prototype was built. Look at it 
 
 Taken on 2026-12-27 on a development machine with four cores, with throwaway programs that are not in the repository. They justify the plan; each step measures again. The row of the text search was measured with the finished search on 2026-12-28.
 
-| What                                        | Today                                    | Replacement                                                   |
-| ------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
-| secret scan of 22 KB                        | 0.9 to 1.2 s (a `gitleaks` process)      | 2 to 13 ms (Betterleaks), 21 to 37 ms (gitleaks as a library) |
-| secret scan of 1 MB                         | 1.3 s                                    | 0.72 s                                                        |
-| start of the scanner                        | part of every scan                       | 0.11 s, once                                                  |
-| size of a static program with the scanner   | –                                        | 6.0 MB more: the daemon has 19.98 MB, 13.95 MB on main        |
-| text search in this repository              | 18 to 39 ms                              | 10 to 15 ms                                                   |
-| parsing `install/install.sh` (83 functions) | not measured                             | 5 to 7 ms                                                     |
-| direct callers of 10 Go functions           | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
-| direct callers of `cbm.Service.Trace`       | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
+| What                                                                  | Today                                    | Replacement                                                   |
+| --------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
+| secret scan of 22 KB                                                  | 0.9 to 1.2 s (a `gitleaks` process)      | 2 to 13 ms (Betterleaks), 21 to 37 ms (gitleaks as a library) |
+| secret scan of 1 MB                                                   | 1.3 s                                    | 0.72 s                                                        |
+| start of the scanner                                                  | part of every scan                       | 0.11 s, once                                                  |
+| size of a static program with the scanner                             | –                                        | 6.0 MB more: the daemon has 19.98 MB, 13.95 MB on main        |
+| text search in this repository                                        | 18 to 39 ms                              | 10 to 15 ms                                                   |
+| parsing `install/install.sh` (83 functions)                           | not measured                             | 5 to 7 ms                                                     |
+| first lens on a shell file of this repository, measured on 2026-12-29 | about 3 s                                | 40 to 44 ms                                                   |
+| direct callers of 10 Go functions                                     | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
+| direct callers of `cbm.Service.Trace`                                 | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
 
 A graph built only from names, with tree-sitter, is ruled out: for `open`, `write` and `post` it found every real caller (1 to 4) and 47 or 48 wrong ones each.
 

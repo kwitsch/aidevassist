@@ -79,12 +79,13 @@ What the implementation found to be different from the first version of this pag
 
 ## Measurements
 
-The measurements of the plan are in [external-programs.md](../external-programs.md#measurements).
+The measurements of the plan are in [external-programs.md](../external-programs.md#measurements). The first lens of a new daemon needed 40 to 44 ms on this repository (13 shell files) and 0.63 to 0.66 s on one with 1,500 shell files (5.7 MB), further ones 25 to 30 ms and 57 to 71 ms; the binary grew by 0.9 MB. With `bash-language-server` the first lens on this repository took about 3 s, further ones 0.17 to 0.33 s.
 
 ## Known limits
 
 - A name that many scripts define and that do not read each other has several definitions.
 - A `source` with a path built at run time, or of a file without `.sh` or `.bash`, is not followed.
+- In `export X="some words" Y=2`, where `X` was declared before, a position on one of the words answers for `Y`.
 - A function with the name of a command can get callers in other files that mean the command.
 - A file that does not parse, or is too large, is missing in the answers without a hint, unless the lens names it. The parser refuses some files that bash accepts.
 - In a file with `\r\n` line ends, an escaped line break directly followed by an empty line, and a quoted `source` path with a line break in it, are read differently than with `\n`. A lone `\r` is a blank for the parser, not for bash.
