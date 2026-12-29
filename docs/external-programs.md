@@ -73,7 +73,7 @@ A graph built only from names, with tree-sitter, is ruled out: for `open`, `writ
 - It moves regular files, directories and symbolic links. A link is recreated, never followed.
 - Mode and modification time are kept. Anything else (a socket, a device, a named pipe) is an error, and the source stays.
 - Not kept: hard links, extended attributes and ACLs, owner and group, access time and the holes of a sparse file; setuid and setgid stay only with the same owner or group.
-- It copies to a temporary name next to the target, syncs, renames, and removes the source last. A move that ends before the rename leaves the source complete and no partial target. When only the removal fails, the target is complete and the move is an error.
+- It copies to a temporary name next to the target, syncs, renames, and removes the source last. A move that ends before the rename leaves the source complete and no partial target. When only the removal fails, the target is complete and the move is an error. A process that is killed meanwhile can leave an entry `.aidevassist-move-*` next to the target: an unfinished copy that can be deleted while no move runs.
 
 ## Decisions to confirm
 

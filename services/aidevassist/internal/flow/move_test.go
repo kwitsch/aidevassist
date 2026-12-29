@@ -275,6 +275,37 @@ func otherGroup(t *testing.T, dir string) int {
 	return groups[i]
 }
 
+// A test cannot give a file another owner, so it names another owner of the source.
+func TestMoveAcrossSetuidOnlyForTheSameOwner(t *testing.T) {
+	_, src, _ := moveDirs(t)
+	writeFile(t, src, "f", "f")
+
+	path := filepath.Join(src, "f")
+	f, err := os.Open(path)
+	must(t, err)
+
+	defer f.Close()
+
+	stat, ok := lstat(t, path).Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("no stat of the system")
+	}
+
+	for _, c := range []struct {
+		uid  uint32
+		want fs.FileMode
+	}{
+		{stat.Uid + 1, 0o755},
+		{stat.Uid, os.ModeSetuid | 0o755},
+	} {
+		must(t, setMode(f, 0o4755, c.uid, stat.Gid))
+
+		if mode := lstat(t, path).Mode(); mode != c.want {
+			t.Errorf("owner %d of the source: mode %v, want %v", c.uid, mode, c.want)
+		}
+	}
+}
+
 func TestMoveAcrossSetgidOfAnotherGroup(t *testing.T) {
 	tmp, src, dst := moveDirs(t)
 	gid := otherGroup(t, tmp)
@@ -649,6 +680,30 @@ func TestMoveAcrossIntoItself(t *testing.T) {
 	}
 
 	equalSnapshot(t, want, src)
+}
+
+// The parent of the target lies in the source only through a link, which the path text does not show.
+func TestMoveAcrossIntoItselfByAnotherPath(t *testing.T) {
+	tmp, src, _ := moveDirs(t)
+	writeFile(t, src, "tree/f", "f")
+
+	from, link := filepath.Join(src, "tree"), filepath.Join(tmp, "link")
+	sub := filepath.Join(from, "sub")
+	must(t, os.Mkdir(sub, 0o700))
+	must(t, os.Symlink(sub, link))
+	want := snapshot(t, src)
+
+	// Without the refusal the copy goes on inside itself until the deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	err := moveAcross(ctx, from, filepath.Join(link, "x"))
+	if message := "cannot move " + from + " into itself"; err == nil || err.Error() != message {
+		t.Errorf("error %.300v, want %q", err, message)
+	}
+
+	equalSnapshot(t, want, src)
+	emptyDir(t, sub)
 }
 
 // The attributes of the directories are set before the rename: a failure there leaves no target. That

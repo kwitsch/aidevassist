@@ -29,6 +29,9 @@ type treeCopy struct {
 	src, dst  *os.File
 	base, tmp string
 	dirs      []copiedDir
+	// dstDev and dstIno are those of dst: a source directory that has them holds the copy.
+	dstDev, dstIno uint64
+	itself         error // the refusal of a move into itself
 }
 
 var errSpecial = errors.New("no regular file, directory or symbolic link")
@@ -66,8 +69,10 @@ func fstat(f *os.File) (st unix.Stat_t, err error) {
 
 // moveAcross moves a file, link or directory to another file system.
 func moveAcross(ctx context.Context, from, to string) (err error) {
+	// The path text shows only the plain case; copyDir also knows the target's directory by identity.
+	itself := fmt.Errorf("cannot move %s into itself", from)
 	if inside(from, to) {
-		return fmt.Errorf("cannot move %s into itself", from)
+		return itself
 	}
 
 	src, err := nofollow.Root(filepath.Dir(from))
@@ -82,7 +87,15 @@ func moveAcross(ctx context.Context, from, to string) (err error) {
 	}
 	defer dst.Close()
 
-	c := &treeCopy{src: src, dst: dst, base: filepath.Base(from), tmp: ".aidevassist-move-" + rand.Text()}
+	st, err := fstat(dst)
+	if err != nil {
+		return err
+	}
+
+	c := &treeCopy{
+		src: src, dst: dst, base: filepath.Base(from), tmp: ".aidevassist-move-" + rand.Text(),
+		dstDev: st.Dev, dstIno: st.Ino, itself: itself,
+	}
 	renamed := false
 
 	defer func() {
@@ -164,6 +177,11 @@ func (c *treeCopy) copyDir(ctx context.Context, i int) ([]copiedDir, error) {
 	st, err := fstat(from)
 	if err != nil {
 		return c.dirs, c.failed(rel, err)
+	}
+
+	// The temporary entry lies in dst: a copy of this directory would copy itself without end.
+	if st.Dev == c.dstDev && st.Ino == c.dstIno {
+		return c.dirs, c.itself
 	}
 
 	d := &c.dirs[i]
