@@ -97,6 +97,12 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 	}
 
 	res.Backends = append(res.Backends, backendCBM)
+
+	// The cross-check can use up the time, and what is known by then stays in the answer.
+	if secret := secretHits(ctx, p, graph.Hits); secret.err != nil {
+		return tooLate(res, p, secret.err)
+	}
+
 	res.Gaps = append(res.Gaps, graph.Gaps...)
 
 	found := make([]api.Evidence, 0, len(graph.Hits))
@@ -116,9 +122,6 @@ func (e *Env) runGraph(ctx context.Context, p Params, l api.Lens, kind api.Kind,
 
 	p.secrets = &secrets
 	res = finishEvidence(ctx, res, p, found, "no result from the code graph", keepOrder)
-	if res.Status == api.LensError {
-		return res
-	}
 
 	// The graph cut and counted before a path was seen, so its total can hold C3 hits.
 	switch {

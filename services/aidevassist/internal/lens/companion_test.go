@@ -29,6 +29,18 @@ func touch(t *testing.T, root string, rels ...string) {
 	}
 }
 
+// sideTests returns the companions within a time that is long enough.
+func sideTests(t *testing.T, p Params, evs []api.Evidence) []api.Evidence {
+	t.Helper()
+
+	got, err := companions(context.Background(), p, evs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return got
+}
+
 func paths(evs []api.Evidence) []string {
 	out := []string{}
 	for _, e := range evs {
@@ -44,7 +56,7 @@ func TestCompanionsFollowSourceHits(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "pkg/src/a.ts", "pkg/src/a.test.ts", "pkg/package.json", "pkg/CLAUDE.md", "pkg/README.md", "package.json")
 
-	got := companions(context.Background(), Params{Root: root}, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "text"}})
+	got := sideTests(t, Params{Root: root}, []api.Evidence{{Path: "pkg/src/a.ts", Line: 3, Role: "match", Via: "text"}})
 
 	want := []string{"pkg/src/a.test.ts"}
 	if !reflect.DeepEqual(paths(got), want) {
@@ -61,7 +73,7 @@ func TestCompanionsAreSiblingTestsOnly(t *testing.T) {
 	root := t.TempDir()
 	touch(t, root, "internal/x/x.go", "internal/x/x_test.go", "go.mod", "AGENTS.md")
 
-	got := paths(companions(context.Background(), Params{Root: root}, []api.Evidence{{Path: "internal/x/x.go"}}))
+	got := paths(sideTests(t, Params{Root: root}, []api.Evidence{{Path: "internal/x/x.go"}}))
 	if want := []string{"internal/x/x_test.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("companions = %v, want %v", got, want)
 	}
@@ -74,7 +86,7 @@ func TestCompanionsForGoAndSkipping(t *testing.T) {
 	// x.go and y.go; the test file itself is not a source, an existing hit is not repeated.
 	hits := []api.Evidence{{Path: "internal/x/x.go"}, {Path: "internal/x/x_test.go"}, {Path: "internal/x/y.go"}}
 
-	got := paths(companions(context.Background(), Params{Root: root}, hits))
+	got := paths(sideTests(t, Params{Root: root}, hits))
 	if want := []string{}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("companions = %v, want %v", got, want)
 	}
@@ -92,12 +104,12 @@ func TestCompanionsStayInTheFocus(t *testing.T) {
 
 	hits = append(hits, api.Evidence{Path: "z.go"})
 
-	got := paths(companions(context.Background(), Params{Root: root, Focus: map[string]bool{"a.go": true, "z.go": true}}, hits))
+	got := paths(sideTests(t, Params{Root: root, Focus: map[string]bool{"a.go": true, "z.go": true}}, hits))
 	if want := []string{"a_test.go", "z_test.go"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("with a focus: companions = %v, want %v", got, want)
 	}
 
-	got = paths(companions(context.Background(), Params{Root: root}, hits[:2]))
+	got = paths(sideTests(t, Params{Root: root}, hits[:2]))
 	if want := []string{"a_test.go", "b_test.go"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("without a focus: companions = %v, want %v", got, want)
 	}
@@ -112,7 +124,7 @@ func TestCompanionsIgnoreSymlinksAndEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := companions(context.Background(), Params{Root: root}, []api.Evidence{{Path: "p/a.ts"}, {Path: "../escape.ts"}}); len(got) != 0 {
+	if got := sideTests(t, Params{Root: root}, []api.Evidence{{Path: "p/a.ts"}, {Path: "../escape.ts"}}); len(got) != 0 {
 		t.Fatalf("companions = %v", got)
 	}
 }
@@ -125,7 +137,7 @@ func TestCompanionsLeaveOutSecretFiles(t *testing.T) {
 	p := Params{Root: root, Timeout: time.Second, Classes: dataclass.Rules{C2: []string{"pkg/b_test.go"}, C3: []string{"**/a_test.go"}}}
 	hits := []api.Evidence{{Path: "pkg/a.go", Line: 1, Role: "match", Via: "text"}, {Path: "pkg/b.go", Line: 1, Role: "match", Via: "text"}}
 
-	got := paths(companions(context.Background(), p, hits))
+	got := paths(sideTests(t, p, hits))
 	if want := []string{"pkg/b_test.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("companions = %v, want %v", got, want)
 	}
@@ -142,7 +154,7 @@ func TestCompanionsAreCapped(t *testing.T) {
 		evs = append(evs, api.Evidence{Path: "s/" + n + ".ts"})
 	}
 
-	if got := companions(context.Background(), Params{Root: root}, evs); len(got) != maxCompanions {
+	if got := sideTests(t, Params{Root: root}, evs); len(got) != maxCompanions {
 		t.Fatalf("got %d companions, want %d", len(got), maxCompanions)
 	}
 }

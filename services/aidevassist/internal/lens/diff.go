@@ -17,6 +17,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/cbm"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/search"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 )
 
@@ -306,7 +307,7 @@ func (o *leftOut) gaps(p Params) []string {
 	}
 
 	if o.secret.n > 0 {
-		add(plural(o.secret.n, "changed file is C3 and was not read", "changed files are C3 and were not read") + " (pattern " + o.secret.pattern + ")")
+		add(plural(o.secret.n, "changed file is C3 and was not read", "changed files are C3 and were not read") + " (" + o.secret.why() + ")")
 	}
 
 	if o.outside > 0 {
@@ -558,7 +559,8 @@ func (e *Env) runDiff(ctx context.Context, p Params, l api.Lens, res api.LensRes
 }
 
 // traceSymbols asks the graph for the callers of each symbol, one after the other. A symbol the
-// graph does not know is remembered; any other error ends the loop.
+// graph does not know is remembered; any other error ends the loop, and so does an answer whose classes were not
+// known in time.
 func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []changedSymbol, h *diffHits, res *api.LensResult, st *Stats) {
 	depth := l.Depth
 	if depth < 1 {
@@ -570,6 +572,12 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		if err == nil {
 			graph, err = e.Graph.Trace(ctx, p.Root, cbm.Request{Name: s.Name, Container: s.Container, Path: s.Path, StrictFile: true, Dir: cbm.Inbound, Depth: depth, Limit: p.EvidenceLimit})
 			st.countGraph(graph.Cached)
+		}
+
+		var secret hidden
+		if err == nil {
+			secret = secretHits(ctx, p, graph.Hits)
+			err = secret.err
 		}
 
 		if errors.Is(err, cbm.ErrNotFound) {
@@ -596,7 +604,7 @@ func (e *Env) traceSymbols(ctx context.Context, p Params, l api.Lens, syms []cha
 		h.graph = append(h.graph, found)
 		h.truncated = h.truncated || graph.Truncated
 
-		if secret := secretHits(ctx, p, graph.Hits); secret.n == 0 {
+		if secret.n == 0 {
 			h.total = max(h.total, graph.Total)
 		} else if graph.Truncated {
 			h.lowerBound = true
@@ -624,6 +632,10 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 			out, err = helper.Search(ctx, search.Query{Root: p.Root, Pattern: s.Name, Word: true, Globs: l.Scope, Limit: p.EvidenceLimit * spreadFactor})
 		}
 
+		if err == nil {
+			err = h.addMentions(ctx, p, s, out)
+		}
+
 		if err != nil {
 			if ctx.Err() != nil {
 				err = ctx.Err()
@@ -634,8 +646,6 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 
 			break
 		}
-
-		h.addMentions(p, s, out)
 	}
 
 	if n := len(h.mentions); n > 0 {
@@ -644,8 +654,9 @@ func (e *Env) searchSymbols(ctx context.Context, p Params, l api.Lens, h *diffHi
 	}
 }
 
-// addMentions keeps the hits outside the symbol itself, spread over the files.
-func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
+// addMentions keeps the hits outside the symbol itself, spread over the files. The error says that the time was over
+// before all of their classes were known; then it keeps none. finishDiff drops and counts those in C3 files.
+func (h *diffHits) addMentions(ctx context.Context, p Params, s changedSymbol, out search.Result) error {
 	kept := make([]search.Hit, 0, len(out.Hits))
 
 	for _, hit := range out.Hits {
@@ -657,6 +668,12 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
 
 	selected := spread(kept, p.EvidenceLimit)
 
+	for _, hit := range selected {
+		if _, _, err := p.classOf(ctx, hit.Path); err != nil {
+			return err
+		}
+	}
+
 	h.total = max(h.total, out.Total-(len(out.Hits)-len(kept)))
 	h.truncated = h.truncated || out.Truncated || len(selected) < len(kept)
 
@@ -666,6 +683,8 @@ func (h *diffHits) addMentions(p Params, s changedSymbol, out search.Result) {
 	}
 
 	h.mentions = append(h.mentions, found)
+
+	return nil
 }
 
 // finishDiff merges the hits, applies the evidence limit and the token budget and names what they
@@ -676,9 +695,6 @@ func finishDiff(ctx context.Context, p Params, h diffHits, res api.LensResult) a
 	// Without any hit a graph failure says more than "no result".
 	if len(found) > 0 || h.graphErr == nil {
 		res = finishEvidence(ctx, res, p, found, "no result from the code graph", keepOrder)
-		if res.Status == api.LensError {
-			return res
-		}
 	}
 
 	res.Total = max(res.Total, h.total)
@@ -774,7 +790,7 @@ func evidenceCut(ctx context.Context, p Params, shown []api.Evidence, total int,
 				continue
 			}
 
-			if pattern, err := p.secretPattern(ctx, rel); pattern != "" || err != nil {
+			if class, _, _ := p.classOf(ctx, rel); class == dataclass.C3 {
 				continue
 			}
 

@@ -1,27 +1,30 @@
 package dataclass
 
 import (
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 func never() bool { return false }
 
-// countResolutions counts the calls that follow links from the root of the file system on.
-func countResolutions(t *testing.T) *int {
+// countLooks counts the files and directories that are looked at.
+func countLooks(t *testing.T) *int {
 	t.Helper()
 
-	old, n := evalSymlinks, new(int)
-	evalSymlinks = func(name string) (string, error) {
+	old, n := lstat, new(int)
+	lstat = func(name string) (os.FileInfo, error) {
 		*n++
 
 		return old(name)
 	}
 
-	t.Cleanup(func() { evalSymlinks = old })
+	t.Cleanup(func() { lstat = old })
 
 	return n
 }
@@ -86,6 +89,10 @@ func TestATreeSeesThroughEveryLink(t *testing.T) {
 			"open/o/x", "missing", "missing/x", ".", "", "..", "../out", "../root/secrets/k", "./open/../secrets/k", "open//o", "/open/o", "/dir/k",
 		} {
 			class, pattern := plainly(rules, dir, name)
+			if first, _, _ := strings.Cut(name, "/"); first == "loop" && filepath.Base(dir) != "missing" {
+				class, pattern = C3, "" // it never comes to an end
+			}
+
 			if class == C3 {
 				hidden++
 			}
@@ -123,8 +130,8 @@ func TestATreeResolvesEachDirectoryOnce(t *testing.T) {
 		}
 	}
 
-	names = append(names, "missing/x.sh")
-	tree, n := Rules{C3: []string{"secrets"}}.Below(root), countResolutions(t)
+	names = append(names, "missing/x.sh", "missing/y.sh")
+	tree, n := Rules{C3: []string{"secrets"}}.Below(root), countLooks(t)
 
 	for range 2 {
 		for _, name := range names {
@@ -134,14 +141,15 @@ func TestATreeResolvesEachDirectoryOnce(t *testing.T) {
 		}
 	}
 
-	if *n != 3 {
-		t.Errorf("%d resolutions, want one for the root and one for each of the two directories", *n)
+	// The components of the root, those of the two directories below it, and the files.
+	if want := strings.Count(root, "/") + 200 + 1 + 200; *n != want {
+		t.Errorf("%d looks, want %d: each directory once", *n, want)
 	}
 
 	// Without a pattern nothing depends on where a path leads.
 	*n = 0
 	if class, _ := (Rules{}).Below(root).OfUntil("a", never); class != C1 || *n != 0 {
-		t.Errorf("without a pattern: %s after %d resolutions", class, *n)
+		t.Errorf("without a pattern: %s after %d looks", class, *n)
 	}
 }
 
@@ -152,7 +160,7 @@ func TestATreeEndsWithItsCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for name, target := range map[string]string{"link": "secrets", "plain": "."} {
+	for name, target := range map[string]string{"link": "secrets", "plain": ".", "dir": "secrets"} {
 		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -160,9 +168,9 @@ func TestATreeEndsWithItsCaller(t *testing.T) {
 
 	rules := Rules{C2: []string{"x", "y"}, C3: []string{"z", "secrets"}}
 
-	for name, want := range map[string]Class{"link": C3, "plain": C1, "missing": C1} {
+	for name, want := range map[string]Class{"link": C3, "plain": C1, "dir/x": C1, "missing": C1} {
 		for looks := 1; ; looks++ {
-			tree, n, asked := rules.Below(root), countResolutions(t), 0
+			tree, n, asked := rules.Below(root), countLooks(t), 0
 
 			class, pattern := tree.OfUntil(name, func() bool {
 				asked++
@@ -183,7 +191,7 @@ func TestATreeEndsWithItsCaller(t *testing.T) {
 			}
 
 			if class != C3 || pattern != "" || asked != looks || looks <= 5 && *n != 0 {
-				t.Errorf("%s with an end at look %d: %s, %q after %d looks and %d resolutions; want C3 without a pattern", name, looks, class, pattern, asked, *n)
+				t.Errorf("%s with an end at look %d: %s, %q after %d questions and %d looks; want C3 without a pattern", name, looks, class, pattern, asked, *n)
 			}
 
 			// Nothing is kept of a path that was not decided.
@@ -191,5 +199,197 @@ func TestATreeEndsWithItsCaller(t *testing.T) {
 				t.Errorf("%s is %s behind an end at look %d, want %s", name, again, looks, want)
 			}
 		}
+	}
+}
+
+// A chain leads to a secret file. Up to 40 links its class is that of the file. Behind more of them it is C3 whatever
+// the file is, and so is everything in a directory behind such a chain.
+func TestAChainOfLinksIsFollowedToItsBound(t *testing.T) {
+	root := t.TempDir()
+
+	for _, dir := range []string{"docs", "open"} {
+		if err := errors.Join(os.Mkdir(filepath.Join(root, dir), 0o755), os.WriteFile(filepath.Join(root, dir, "f"), nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	link := func(prefix, target string) {
+		for i := 1; i <= 41; i++ {
+			name := fmt.Sprintf("%s%d", prefix, i)
+			if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+				t.Fatal(err)
+			}
+
+			target = name
+		}
+	}
+
+	link("doc", "docs/f")
+	link("file", "open/f")
+	link("dir", "open")
+
+	tree := Rules{C2: []string{"docs"}, C3: []string{"secrets"}}.Below(root)
+
+	for name, want := range map[string]Class{
+		"doc40": C2, "doc41": C3, "file40": C1, "file41": C3, "dir40/f": C1, "dir41": C3, "dir41/f": C3, "dir41/missing": C3,
+	} {
+		if class, _ := tree.OfUntil(name, never); class != want {
+			t.Errorf("%s is %s, want %s", name, class, want)
+		}
+
+		// Linux says the same about what can be opened.
+		if _, err := os.Stat(filepath.Join(root, name)); errors.Is(err, syscall.ELOOP) != strings.Contains(name, "41") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	if at, known := tree.dirs["dir41"]; known {
+		t.Errorf("dir41 leads to %q, want nothing kept", at)
+	}
+
+	// The verdict is one, also when the time is over.
+	if class, pattern := tree.OfUntil("file41", func() bool { t.Error("asked again"); return true }); class != C3 || pattern != "" {
+		t.Errorf("file41 is %s, %q", class, pattern)
+	}
+
+	if got := (Rules{C3: []string{"secrets"}}).RefuseNamed(root, C3, "file41"); got != "file41 counts as C3 (more than 40 links)" {
+		t.Errorf("refused with %q", got)
+	}
+}
+
+// Each link is a question to the caller, wherever on the way it stands.
+func TestTheWayOverLinksEndsWithItsCaller(t *testing.T) {
+	outside := t.TempDir()
+	root := filepath.Join(outside, "root")
+
+	if err := errors.Join(os.MkdirAll(filepath.Join(outside, "real", "open"), 0o755), os.Symlink("real", root)); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, target := range map[string]string{"dir": "up", "up": "open", "open/file": "last", "open/last": "missing", "loop": "loop"} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, c := range map[string]struct {
+		way   string
+		links int
+	}{"the root": {".", 1}, "a directory": {"dir", 3}, "a file": {"dir/file", 5}, "a loop": {"loop", 41}} {
+		for last := 1; ; last++ {
+			tree, asked := (Rules{C2: []string{"none"}}).Below(root), 0
+
+			class, _ := tree.OfUntil(c.way, func() bool {
+				asked++
+
+				return asked == last
+			})
+			if asked < last {
+				// One question for the pattern, one in front of the way; the link behind the bound is not asked for.
+				if want := 2 + c.links; name != "a loop" && asked != want && asked != want+1 || name == "a loop" && asked != want {
+					t.Errorf("%s: %d questions, want %d", name, asked, want)
+				}
+
+				break
+			}
+
+			if class != C3 || asked != last || len(tree.verdicts) != 0 {
+				t.Errorf("%s with an end at question %d: %s after %d, %d verdicts kept", name, last, class, asked, len(tree.verdicts))
+			}
+
+			for rel, at := range tree.dirs {
+				if want, err := filepath.EvalSymlinks(filepath.Join(root, rel)); err != nil || at != want {
+					t.Errorf("%s with an end at question %d: %s leads to %q, want %q, %v", name, last, rel, at, want, err)
+				}
+			}
+		}
+	}
+}
+
+// follow says what filepath.EvalSymlinks says, for every way of at most 40 links.
+func TestFollowEqualsEvalSymlinks(t *testing.T) {
+	random := rand.New(rand.NewPCG(5, 6))
+	one := func(of ...string) string { return of[random.IntN(len(of))] }
+	led, missing, refused := 0, 0, 0
+
+	for range 300 {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		names := []string{"a", "b", "c", "d"}
+		part := func() string { return one(append(names, "a", "b", "..", "..", ".", "", "none")...) }
+		way := func() string {
+			parts := make([]string, 1+random.IntN(4))
+			for i := range parts {
+				parts[i] = part()
+			}
+
+			return strings.Join(parts, "/")
+		}
+
+		dirs := []string{base}
+
+		for range 12 {
+			dir := dirs[random.IntN(len(dirs))]
+			name := filepath.Join(dir, one(names...))
+
+			if _, err := os.Lstat(name); err == nil {
+				continue
+			}
+
+			switch random.IntN(5) {
+			case 0:
+				err = os.WriteFile(name, nil, 0o600)
+			case 1, 2:
+				err = os.Mkdir(name, 0o755)
+				dirs = append(dirs, name)
+			case 3:
+				err = os.Symlink(base+"/"+way(), name)
+			default:
+				target := way()
+				if target == "" {
+					target = "."
+				}
+
+				err = os.Symlink(target, name)
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for range 40 {
+			// EvalSymlinks gets the path as it is: Join would take the .. away in front of the links.
+			name := way()
+			want, wantErr := filepath.EvalSymlinks(base + "/" + name)
+
+			got, err := follow(base, name, never)
+			if errors.Is(err, errRefused) {
+				refused++
+
+				if wantErr == nil || !strings.Contains(wantErr.Error(), "too many links") {
+					t.Fatalf("%s is refused; EvalSymlinks: %q, %v", name, want, wantErr)
+				}
+
+				continue
+			}
+
+			if got != want || (err == nil) != (wantErr == nil) {
+				t.Fatalf("%s leads to %q, %v; want %q, %v", name, got, err, want, wantErr)
+			}
+
+			if err == nil {
+				led++
+			} else {
+				missing++
+			}
+		}
+	}
+
+	if led < 1000 || missing < 1000 || refused < 20 {
+		t.Errorf("%d ways end, %d do not, %d are refused: the test shows little", led, missing, refused)
 	}
 }

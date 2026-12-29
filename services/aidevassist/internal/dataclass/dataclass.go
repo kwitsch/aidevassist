@@ -165,6 +165,10 @@ func Check(pattern string) error {
 
 // Refusal is the reason why a file is refused: "<path> is C3 (data_classes.c3 pattern <pattern>)".
 func Refusal(name string, class Class, pattern string) string {
+	if pattern == "" {
+		return name + " counts as " + class.String() + " (" + TooManyLinks + ")"
+	}
+
 	return name + " is " + class.String() + " (data_classes." + strings.ToLower(class.String()) + " pattern " + pattern + ")"
 }
 

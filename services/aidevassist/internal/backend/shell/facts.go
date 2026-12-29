@@ -96,6 +96,9 @@ type span struct {
 	parent int32
 	first  int32
 	end    int32 // the offset behind the last character, then the last line
+	// Where the words begin that stand for a declaration: function, the declaring command, else the name. The offset,
+	// then the line and the column; the column is 0 when only blanks are in front of them.
+	start, startChar int32
 }
 
 // function is a function of the file. In the order of the file the one around it stands in front of it;
@@ -122,6 +125,7 @@ type frame struct {
 // declaring says how a command declares the names behind it.
 type declaring struct {
 	command string // "" for every other command
+	at      int32  // its offset
 	global  bool   // an option holds g
 	nothing bool   // an option holds f, F or p
 }
@@ -404,17 +408,18 @@ func (w *walker) reach(span int32, end syntax.Pos, length int32) {
 	}
 }
 
-// open starts a span at the offset first; what lies below child belongs to it.
-func (w *walker) open(child *frame, first int32) int32 {
-	w.spans = append(w.spans, span{parent: child.span, first: first, end: first + 1})
+// open starts a span at the offset first; what lies below child belongs to it. start is where the words of a
+// declaration begin.
+func (w *walker) open(child *frame, first, start int32) int32 {
+	w.spans = append(w.spans, span{parent: child.span, first: first, end: first + 1, start: start})
 	child.span = i32(len(w.spans) - 1)
 
 	return child.span
 }
 
 // extent opens the span of a declaration or an assignment. The mark pays for the span, and one that can become
-// a global declaration for its symbol too.
-func (w *walker) extent(m *mark, child *frame) {
+// a global declaration for its symbol too. command is what declares the name.
+func (w *walker) extent(m *mark, command declaring, child *frame) {
 	if m == nil {
 		return
 	}
@@ -423,7 +428,12 @@ func (w *walker) extent(m *mark, child *frame) {
 		w.pay(symbolCost)
 	}
 
-	m.ref = w.open(child, m.at)
+	start := m.at
+	if command.command != "" {
+		start = command.at
+	}
+
+	m.ref = w.open(child, m.at, start)
 }
 
 // operand says how a node stands in the arithmetic of the node above it.
@@ -591,7 +601,7 @@ func (w *walker) function(n *syntax.FuncDecl, child *frame) {
 	w.pay(symbolCost)
 
 	m.in = i32(len(w.funcs))
-	w.funcs = append(w.funcs, function{parent: child.fn, span: w.open(child, offset(n.Position))})
+	w.funcs = append(w.funcs, function{parent: child.fn, span: w.open(child, offset(n.Position), offset(n.Position))})
 	child.fn = m.in
 }
 
@@ -615,7 +625,7 @@ func (w *walker) declaration(n *syntax.DeclClause, child *frame) {
 		return
 	}
 
-	child.decl.command = n.Variant.Value
+	child.decl.command, child.decl.at = n.Variant.Value, offset(n.Variant.ValuePos)
 
 	for _, arg := range n.Args {
 		if w.over() || arg.Name != nil || !child.decl.option(w.plain(arg.Value)) {
@@ -636,7 +646,10 @@ func (w *walker) command(n *syntax.CallExpr, child *frame) {
 	}
 
 	if declares(name.value) {
-		child.decl.command = name.value
+		child.decl.command, child.decl.at = name.value, name.at
+		if _, bare := n.Args[0].Parts[0].(*syntax.Lit); !bare {
+			child.decl.at-- // the quote
+		}
 
 		for _, arg := range n.Args[1:] {
 			if _, named := w.declared(arg); named || w.over() || !child.decl.option(w.plain(arg)) {
@@ -743,17 +756,17 @@ func (w *walker) assign(n *syntax.Assign, parent, child *frame) {
 		}
 
 		if n.Name != nil {
-			w.extent(w.variable(k, n.Name, parent.fn), child)
+			w.extent(w.variable(k, n.Name, parent.fn), declaring{}, child)
 		}
 	case *syntax.DeclClause:
 		switch {
 		case n.Name == nil:
 			w.declare(n.Value, parent, child)
 		case !parent.args:
-			w.extent(w.variable(assignment, n.Name, parent.fn), child)
+			w.extent(w.variable(assignment, n.Name, parent.fn), declaring{}, child)
 		default:
 			if k, ok := parent.decl.kind(parent.fn); ok {
-				w.extent(w.variable(k, n.Name, parent.fn), child)
+				w.extent(w.variable(k, n.Name, parent.fn), parent.decl, child)
 			}
 		}
 	}
@@ -767,7 +780,7 @@ func (w *walker) declare(word *syntax.Word, parent, child *frame) {
 	}
 
 	if name, ok := w.declared(word); ok {
-		w.extent(w.add(k, name, parent.fn), child)
+		w.extent(w.add(k, name, parent.fn), parent.decl, child)
 	}
 }
 
@@ -1054,6 +1067,23 @@ type symbol struct {
 	char  int32
 	depth int32 // the functions around it
 	fn    int32 // the number of the function, none for a variable
+	// From here to the name a position means the symbol: a line, and a column that is 0 when only blanks are in front.
+	from, fromChar int32
+}
+
+// behind sets from where on a position means the symbol, which is the next one of a list: from the start of its span,
+// but only when no other name lies in between. So the declaring command stands for its first name.
+func (s symbol) behind(list []symbol, at span) symbol {
+	s.from, s.fromChar = at.start, at.startChar
+
+	if len(list) > 0 {
+		last := list[len(list)-1]
+		if last.line > s.from || last.line == s.from && last.char >= s.fromChar {
+			s.from, s.fromChar = s.line, s.char
+		}
+	}
+
+	return s
 }
 
 // facts are what one file says. They do not change once extract has returned them.
@@ -1124,8 +1154,8 @@ func (w *walker) facts() (*facts, error) {
 	return w.build()
 }
 
-// spot is an offset whose line is wanted. to is a mark, or ^(2*s) for the first and ^(2*s+1) for the last
-// character of the span s.
+// spot is an offset whose line is wanted. to is a mark, or for the span s ^(3*s) for its first and ^(3*s+1) for
+// its last character, and ^(3*s+2) for its start.
 type spot struct{ at, to int32 }
 
 // place turns the offsets into lines and columns, with one pass over the text.
@@ -1141,7 +1171,7 @@ func (w *walker) place() {
 		}
 	}
 
-	spots := make([]spot, 0, len(w.marks)+2*len(w.spans))
+	spots := make([]spot, 0, len(w.marks)+3*len(w.spans))
 
 	for i := range w.marks {
 		if w.over() {
@@ -1156,7 +1186,7 @@ func (w *walker) place() {
 			return
 		}
 
-		spots = append(spots, spot{at: s.first, to: ^i32(2 * i)}, spot{at: s.end - 1, to: ^i32(2*i + 1)})
+		spots = append(spots, spot{at: s.first, to: ^i32(3 * i)}, spot{at: s.end - 1, to: ^i32(3*i + 1)}, spot{at: s.start, to: ^i32(3*i + 2)})
 	}
 
 	if !order(&w.steps, spots, func(a, b spot) int { return cmp.Compare(a.at, b.at) }) {
@@ -1164,6 +1194,7 @@ func (w *walker) place() {
 	}
 
 	at, line, char := 0, int32(0), int32(0)
+	blank := true // so far the line holds only blanks
 
 	for _, s := range spots {
 		for at < int(s.at) && at < len(w.text) {
@@ -1175,9 +1206,10 @@ func (w *walker) place() {
 			at += size
 
 			if r == '\n' {
-				line, char = line+1, 0
+				line, char, blank = line+1, 0, true
 			} else {
 				char += i32(utf16.RuneLen(r))
+				blank = blank && (r == ' ' || r == '\t')
 			}
 		}
 
@@ -1188,10 +1220,15 @@ func (w *walker) place() {
 		switch to := ^s.to; {
 		case s.to >= 0:
 			w.marks[s.to].line, w.marks[s.to].char = line, char
-		case to%2 == 0:
-			w.spans[to/2].first = line
+		case to%3 == 0:
+			w.spans[to/3].first = line
+		case to%3 == 1:
+			w.spans[to/3].end = line
 		default:
-			w.spans[to/2].end = line
+			w.spans[to/3].start, w.spans[to/3].startChar = line, char
+			if blank {
+				w.spans[to/3].startChar = 0
+			}
 		}
 	}
 }
@@ -1243,7 +1280,7 @@ func (w *walker) build() (*facts, error) {
 			m.ref = i32(len(f.symbols))
 			f.funcs[m.in] = m.ref
 			defs = append(defs, m.ref)
-			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: w.funcs[m.in].depth, fn: m.in})
+			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: w.funcs[m.in].depth, fn: m.in}.behind(f.symbols, at))
 		case globalDef:
 			at, depth := w.spans[m.ref], int32(0)
 			if m.fn != none {
@@ -1252,7 +1289,7 @@ func (w *walker) build() (*facts, error) {
 
 			m.ref = i32(len(f.symbols))
 			f.global[m.name] = m.ref
-			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: depth, fn: none})
+			f.symbols = append(f.symbols, symbol{name: m.name, first: at.first, last: at.end, line: m.line, char: m.char, depth: depth, fn: none}.behind(f.symbols, at))
 		case localDef:
 			m.ref = w.lastLine(m)
 		default:

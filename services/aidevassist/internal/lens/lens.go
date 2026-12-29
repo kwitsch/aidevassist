@@ -101,7 +101,7 @@ type Params struct {
 	secrets *[]api.Evidence
 	// waited collects the time the helper searches of the lens waited for a search slot.
 	waited *time.Duration
-	// tree classifies the results of one lens, see secretPattern.
+	// tree classifies the results of one lens, see classOf.
 	tree *dataclass.Tree
 	// cuts collects what the token budget has to know about the evidence of one lens.
 	cuts *cuts
@@ -138,7 +138,12 @@ func (e *Env) Run(ctx context.Context, p Params, l api.Lens) (api.LensResult, St
 	start := time.Now()
 	res = e.refine(ctx, p, l, res, &stats)
 
-	res.Evidence = append(res.Evidence, companions(ctx, p, textHits(res.Evidence))...)
+	more, err := companions(ctx, p, textHits(res.Evidence))
+	res.Evidence = append(res.Evidence, more...)
+
+	if err != nil {
+		res.Gaps = append(res.Gaps, clip("not all companions are shown: "+reason(err, p.Timeout)))
+	}
 
 	res.Ms += time.Since(start).Milliseconds()
 

@@ -53,12 +53,6 @@ func TestALensWhoseTimeEndsBehindTheBackendGivesNoPartOfTheAnswer(t *testing.T) 
 		"callees":         {language, api.Lens{Kind: api.KindCallees, Query: "q", At: at}},
 		"outline":         {language, api.Lens{Kind: api.KindOutline, Query: "q", At: at}},
 		"graph":           {graph, api.Lens{Kind: api.KindImpact, Symbol: "run"}},
-		"callers with a cross-check": {func(end func()) *Env {
-			env := graph(nil)
-			env.LSP = &fakeProvider{lang: located(end)}
-
-			return env
-		}, api.Lens{Kind: api.KindCallers, Symbol: "run", Depth: 2, Query: "q", At: at}},
 		"impact with a base": {func(end func()) *Env {
 			env := graph(end)
 			env.Git = projcfg.ExecGit{Bin: "git"}
@@ -240,8 +234,9 @@ func TestCompanionsEndWithTheContext(t *testing.T) {
 	defer cancel()
 
 	for _, want := range []int{1, 0} {
-		if got := companions(ctx, classParams(root), []api.Evidence{{Path: "a.ts"}}); len(got) != want {
-			t.Errorf("companions = %+v, want %d", got, want)
+		got, err := companions(ctx, classParams(root), []api.Evidence{{Path: "a.ts"}})
+		if len(got) != want || (err == nil) != (want == 1) {
+			t.Errorf("companions = %+v, %v; want %d", got, err, want)
 		}
 
 		cancel()

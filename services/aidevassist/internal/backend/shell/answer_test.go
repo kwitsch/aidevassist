@@ -271,7 +271,7 @@ func TestAWordBehindTheNameOfASymbolNamesNothing(t *testing.T) {
 		"|export  X": "a.sh:5", "ex|port  X": "a.sh:5", "export|  X": "a.sh:5", "export | X": "a.sh:5", "export  |X": "a.sh:5", "X|=1 #": "", "X=1 # |one": "",
 		"|  function  f": "a.sh:6", "  |function  f": "a.sh:6", "function | f": "a.sh:6", "f | {": "", "} # |f": "",
 		// The name can stand on a later line than the start.
-		"|function \\": "a.sh:8", "function |\\": "a.sh:8", "} # |g": "", "| Y=1": "a.sh:10", "Y=1 # |y": "",
+		"|function \\": "a.sh:8", "function |\\": "a.sh:8", "} # |g": "", "| Y=1": "", "|readonly \\": "a.sh:10", "read|only \\": "a.sh:10", "Y=1 # |y": "",
 		// Only the first symbol of a line counts for what stands in front of it.
 		"|Z=1": "a.sh:11", "; |export W": "", "export |W": "a.sh:11",
 	} {
@@ -284,6 +284,70 @@ func TestAWordBehindTheNameOfASymbolNamesNothing(t *testing.T) {
 	wantReferences(t, h, "a.sh", "|export  X", "b.sh:1")
 	wantCalls(t, h, "a.sh", "\"|deploy", "", "")
 	wantCalls(t, h, "a.sh", "log|() {", "", "")
+}
+
+// Only the words of a declaration stand for it, and the blanks at the beginning of its line. Any other word in front
+// of it says nothing about it.
+func TestAWordInFrontOfADeclarationNamesNothing(t *testing.T) {
+	for _, c := range []struct{ text, at, want string }{
+		{"case $1 in\n  deploy) TARGET=prod ;;\nesac", "|deploy)", ""},
+		{"case $1 in\n  deploy) TARGET=prod ;;\nesac", "|  deploy)", ""},
+		{"case $1 in\n  deploy) TARGET=prod ;;\nesac", "deploy)| TARGET", ""},
+		{"case $1 in\n  deploy) TARGET=prod ;;\nesac", "|TARGET", "a.sh:2"},
+		{"[ \"$ovr\" = \"setsock\" ] && m=x", "|setsock", ""},
+		{"[ \"$ovr\" = \"setsock\" ] && m=x", "|[ ", ""},
+		{"[ \"$ovr\" = \"setsock\" ] && m=x", "] &|& m", ""},
+		{"[ \"$ovr\" = \"setsock\" ] && m=x", "&&| m", ""},
+		{"echo curl; export X=1", "|curl", ""},
+		{"echo curl; export X=1", ";| export", ""},
+		{"echo curl; export X=1", "|export", "a.sh:1"},
+		{"echo curl; export X=1", "expor|t X", "a.sh:1"},
+		{"echo curl; function f { :; }", "|curl", ""},
+		{"echo curl; function f { :; }", "|function", "a.sh:1"},
+		{"echo curl; function f { :; }", "function| f", "a.sh:1"},
+		{"if a; then f() { :; }; fi", "|if a", ""},
+		{"if a; then f() { :; }; fi", "|then", ""},
+		{"\t \tdeclare -r  X=1", "\t| \tdeclare", "a.sh:1"},
+		{"\t \tdeclare -r  X=1", "|-r  X", "a.sh:1"},
+		{"\t \tdeclare -r  X=1", "-r | X", "a.sh:1"},
+		{"\t X=1", "\t| X", "a.sh:1"},
+		{"f() {\n  local -g X=1\n}", "|  local", "a.sh:2"},
+		{"f() {\n  local -g X=1\n}", "|-g", "a.sh:2"},
+		// The quotes of a command belong to it.
+		{"  \"export\" X=1", "|  \"export", "a.sh:1"},
+		{"  \"export\" X=1", "  |\"export", "a.sh:1"},
+		{"a; 'export' X=1", "; |'export", "a.sh:1"},
+		{"a; 'export' X=1", ";| 'export", ""},
+		// An assignment in front of the command is none of its words.
+		{"A=curl export X=1", "=|curl", ""},
+		{"A=curl export X=1", "|export", "a.sh:1"},
+		// The command stands for its first name, and for none when another symbol lies between them.
+		{"export X=1 Y=2", "|export", "a.sh:1"},
+		{"export X=1 \\\n  Y=2", "|export", "a.sh:1"},
+		{"export X=1 \\\n  Y=2", "\n|  Y", ""},
+		{"export X=1 \\\n  Y=2", "\n  |Y", "a.sh:2"},
+		{"export $(g() { :; }) X=1", "|export", ""},
+		{"export $(\ng() { :; }\n) X=1\nh() { :; }", "|g()", "a.sh:2"},
+		{"export $(\ng() { :; }\n) X=1\nh() { :; }", "|) X", ""},
+		{"export $(\ng() { :; }\n) X=1\nh() { :; }", "|h()", "a.sh:4"},
+		// The start of B is in front of that of g, which stands between the two names.
+		{"export A=$(\n  function g { :; }\n) B=2\nh() { :; }", "|function", "a.sh:2"},
+		// A line that goes on is a line; the blanks in front of its first word count.
+		{"a &&\n  X=1", "\n | X", "a.sh:2"},
+		{"é😀; export X=1", "|export", "a.sh:1"},
+	} {
+		h := openHandle(t, map[string]string{"a.sh": c.text})
+		pos := cursor(t, h, "a.sh", c.at)
+
+		if front, _, _ := strings.Cut(c.text, "export"); strings.Contains(c.text, "é") {
+			pos.Char = lsp.UTF16Col(c.text, len(front))
+		}
+
+		locs, err := h.Definition(context.Background(), pos)
+		if got := locations(t, h, locs); err != nil || got != c.want {
+			t.Errorf("%q at %q: %q, %v; want %q", c.text, c.at, got, err, c.want)
+		}
+	}
 }
 
 // An ignored script is read when a request names it, and only then.

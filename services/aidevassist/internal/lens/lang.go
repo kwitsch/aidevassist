@@ -393,8 +393,9 @@ func cutByRank(evs []api.Evidence, limit int, rank ranking) (shown, rest []api.E
 
 // finishEvidence makes paths relative, drops what lies outside the root or in a C3 file, orders,
 // removes duplicates, applies the evidence limit and sets the status. C3 results are dropped before
-// anything is counted or cut; when the context ends before all of them are known, the lens has no answer. Without a ranking the evidence is ordered by path and line. An outline
-// names in More what the limit leaves out.
+// anything is counted or cut; when the context ends before the class of every result is known, there is no
+// answer. Without a ranking the evidence is ordered by path and line. An outline names in More what the limit
+// leaves out.
 func finishEvidence(ctx context.Context, res api.LensResult, p Params, found []api.Evidence, emptyGap string, ranks ...ranking) api.LensResult {
 	var (
 		kept    []api.Evidence
