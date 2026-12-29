@@ -79,8 +79,11 @@ type Hit struct {
 
 // Result of a trace.
 type Result struct {
-	Hits      []Hit
-	Total     int
+	Hits []Hit
+	// Total is the number of different symbols that CBM answered with, also those above Limit. For an answer that
+	// CBM cut it is the whole number that CBM names beside the rows, when that is larger: a lower bound.
+	Total int
+	// Truncated is true when there are more hits than Limit, or when CBM cut an answer at MaxTokens.
 	Truncated bool
 	Gaps      []string
 	// Cached is true when the answer came from the cache.
@@ -360,6 +363,11 @@ type traceResp struct {
 	} `json:"suggestions"`
 	Callers *table `json:"callers"`
 	Callees *table `json:"callees"`
+	// Truncated says that CBM cut the answer at max_output_tokens. A cut answer keeps the whole number of its side
+	// beside the rows.
+	Truncated    bool `json:"truncated"`
+	CallersTotal int  `json:"callers_total"`
+	CalleesTotal int  `json:"callees_total"`
 }
 
 type node struct {
@@ -382,23 +390,30 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 
 	var order []string
 
+	// whole is the largest number of symbols that a cut answer names.
+	whole := 0
+
 	// An unambiguous name was answered by the probe already.
-	sets := [][]node{}
+	var answers []*traceResp
 	if first != nil {
-		sets = append(sets, nodesOf(first, r.Dir))
+		answers = append(answers, first)
 	}
 
 	for _, n := range names {
-		nodes, err := s.traceOne(ctx, c, project, n, r)
+		resp, err := s.traceOne(ctx, c, project, n, r)
 		if err != nil {
 			return res, err
 		}
 
-		sets = append(sets, nodes)
+		answers = append(answers, resp)
 	}
 
-	for _, nodes := range sets {
-		for _, nd := range nodes {
+	for _, resp := range answers {
+		if resp.Truncated {
+			res.Truncated, whole = true, max(whole, totalOf(resp, r.Dir))
+		}
+
+		for _, nd := range nodesOf(resp, r.Dir) {
 			if old, ok := best[nd.qn]; !ok {
 				best[nd.qn] = nd
 				order = append(order, nd.qn)
@@ -415,7 +430,7 @@ func (s *Service) trace(ctx context.Context, c Caller, project, root string, r R
 
 	sort.SliceStable(all, func(i, j int) bool { return all[i].hop < all[j].hop })
 
-	res.Total = len(all)
+	res.Total = max(len(all), whole)
 
 	if r.Limit > 0 && len(all) > r.Limit {
 		all, res.Truncated = all[:r.Limit], true
@@ -574,13 +589,22 @@ func (s *Service) traceArgs(project, name string, r Request) map[string]any {
 	return args
 }
 
-func (s *Service) traceOne(ctx context.Context, c Caller, project, name string, r Request) ([]node, error) {
+func (s *Service) traceOne(ctx context.Context, c Caller, project, name string, r Request) (*traceResp, error) {
 	var resp traceResp
 	if err := s.call(ctx, c, "trace_path", s.traceArgs(project, name, r), &resp); err != nil {
 		return nil, err
 	}
 
-	return nodesOf(&resp, r.Dir), nil
+	return &resp, nil
+}
+
+// totalOf is the whole number that an answer names for a direction, zero when it names none.
+func totalOf(resp *traceResp, dir Direction) int {
+	if dir == Outbound {
+		return resp.CalleesTotal
+	}
+
+	return resp.CallersTotal
 }
 
 func nodesOf(resp *traceResp, dir Direction) []node {

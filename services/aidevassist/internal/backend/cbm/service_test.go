@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -809,5 +810,104 @@ func TestWaitingForAnotherCallsReindexEndsWithTheContext(t *testing.T) {
 	// The lock is free again.
 	if _, err := svc.Prepare(context.Background(), root); err != nil {
 		t.Errorf("after the reindex: %v", err)
+	}
+}
+
+// CBM cuts an answer at max_output_tokens and says so in the answer. Only one whose rows are used counts.
+func TestAnAnswerThatCBMCutIsTruncated(t *testing.T) {
+	// cutting adds the field to the answers about a name.
+	cutting := func(answer func(map[string]any) (any, error), cut string) func(map[string]any) (any, error) {
+		return func(a map[string]any) (any, error) {
+			v, err := answer(a)
+
+			if payload, ok := v.(map[string]any); ok && a["function_name"] == cut {
+				payload["truncated"] = true
+			}
+
+			return v, err
+		}
+	}
+	one, several := trace([]any{"runLanguage", 1}), ambiguous("a.Resolve", "b.Resolve")
+
+	for name, c := range map[string]struct {
+		answer func(map[string]any) (any, error)
+		cut    string
+		hits   int
+		want   bool
+	}{
+		"a name that is known at once":        {one, "Resolve", 1, true},
+		"the same, whole":                     {one, "", 1, false},
+		"the first of several candidates":     {several, proj + ".a.Resolve", 2, true},
+		"the last of several candidates":      {several, proj + ".b.Resolve", 2, true},
+		"several, all whole":                  {several, "", 2, false},
+		"only the list of candidates was cut": {several, "Resolve", 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+			f.handlers["trace_path"] = cutting(c.answer, c.cut)
+
+			svc := newService(f, st)
+
+			// The second answer comes from the cache.
+			for range 2 {
+				res, err := svc.Trace(context.Background(), root, Request{Name: "Resolve", Dir: Inbound, Depth: 1, Limit: 10})
+				if err != nil || res.Truncated != c.want || len(res.Hits) != c.hits || res.Total != c.hits {
+					t.Errorf("res = %+v, %v; want truncated %v with %d hits", res, err, c.want, c.hits)
+				}
+			}
+		})
+	}
+}
+
+// A cut answer keeps the whole number beside its rows, so Total is at least that number.
+func TestTheTotalOfAnAnswerThatCBMCut(t *testing.T) {
+	// with adds to the answer about a name the fields that are given for it.
+	with := func(answer func(map[string]any) (any, error), fields map[string]map[string]any) func(map[string]any) (any, error) {
+		return func(a map[string]any) (any, error) {
+			v, err := answer(a)
+
+			name, _ := a["function_name"].(string)
+			if payload, ok := v.(map[string]any); ok {
+				maps.Copy(payload, fields[name])
+			}
+
+			return v, err
+		}
+	}
+	cut := func(field string, n int) map[string]any { return map[string]any{"truncated": true, field: n} }
+	one, several := trace([]any{"runLanguage", 1}), ambiguous("a.Resolve", "b.Resolve")
+	a, b := proj+".a.Resolve", proj+".b.Resolve"
+
+	for name, c := range map[string]struct {
+		dir    Direction
+		answer func(map[string]any) (any, error)
+		fields map[string]map[string]any
+		total  int
+	}{
+		"callers":                          {Inbound, one, map[string]map[string]any{"Resolve": cut("callers_total", 30)}, 30},
+		"callees":                          {Outbound, one, map[string]map[string]any{"Resolve": cut("callees_total", 30)}, 30},
+		"callers without the number":       {Inbound, one, map[string]map[string]any{"Resolve": {"truncated": true}}, 1},
+		"callees without the number":       {Outbound, one, map[string]map[string]any{"Resolve": {"truncated": true}}, 1},
+		"the number of the other side":     {Inbound, one, map[string]map[string]any{"Resolve": cut("callees_total", 30)}, 1},
+		"the number of the other side too": {Outbound, one, map[string]map[string]any{"Resolve": cut("callers_total", 30)}, 1},
+		"a whole answer":                   {Inbound, one, map[string]map[string]any{"Resolve": {"callers_total": 30}}, 1},
+		"the largest of several":           {Inbound, several, map[string]map[string]any{a: cut("callers_total", 12), b: cut("callers_total", 30)}, 30},
+		"only the cut one of several":      {Inbound, several, map[string]map[string]any{a: cut("callers_total", 12), b: {"callers_total": 30}}, 12},
+		"less than the rows that came":     {Inbound, several, map[string]map[string]any{a: cut("callers_total", 1)}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, st := baseFake(), &stamper{s: Stamp{Key: "k", Newest: indexedAt.Add(-time.Hour)}}
+			f.handlers["trace_path"] = with(c.answer, c.fields)
+
+			svc := newService(f, st)
+
+			// The second answer comes from the cache.
+			for range 2 {
+				res, err := svc.Trace(context.Background(), root, Request{Name: "Resolve", Dir: c.dir, Depth: 1, Limit: 10})
+				if err != nil || res.Total != c.total {
+					t.Errorf("res = %+v, %v; want a total of %d", res, err, c.total)
+				}
+			}
+		})
 	}
 }

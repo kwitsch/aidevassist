@@ -38,6 +38,8 @@ func TestMain(m *testing.M) {
 type logged struct {
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	// Time is when the message arrived, in microseconds of the Unix time.
+	Time int64 `json:"time"`
 }
 
 func readLog(t *testing.T, path string) []logged {
@@ -412,8 +414,7 @@ func TestWaitingForLoadingEndsWithTheContext(t *testing.T) {
 	defer cancel()
 
 	started := time.Now()
-	// The request still goes out when the wait is cut short by the deadline; here the deadline also
-	// ends the request itself.
+	// The deadline cuts the wait short, and no request goes out then.
 	_, _ = c.References(ctx, lsp.Position{Path: filepath.Join(dir, "a.ts")})
 
 	if time.Since(started) > 2*time.Second {

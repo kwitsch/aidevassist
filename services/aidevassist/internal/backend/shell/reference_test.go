@@ -166,11 +166,11 @@ func (p plainIndex) around(u spotOf) string {
 	f, fn := p.files[u.file], p.mark(u).fn
 	for _, m := range f.facts.marks {
 		if m.kind == funcDef && m.in == fn {
-			return fmt.Sprintf("%s:%06d %s", f.rel, m.line, f.facts.names[m.name])
+			return fmt.Sprintf("%s:%06d %s %02d", f.rel, m.line, f.facts.names[m.name], lsp.KindFunction)
 		}
 	}
 
-	return fmt.Sprintf("%s:%06d %s", f.rel, 0, path.Base(f.rel))
+	return fmt.Sprintf("%s:%06d %s %02d", f.rel, 0, path.Base(f.rel), lsp.KindFile)
 }
 
 func (p plainIndex) callers(s spotOf) []string {
@@ -193,7 +193,7 @@ func (p plainIndex) callees(s spotOf) []string {
 
 			for _, target := range p.definitions(spotOf{d.file, i}) {
 				t := p.mark(target)
-				out = append(out, fmt.Sprintf("%s:%06d %s", p.files[target.file].rel, t.line, p.name(target)))
+				out = append(out, fmt.Sprintf("%s:%06d %s %02d", p.files[target.file].rel, t.line, p.name(target), lsp.KindFunction))
 			}
 		}
 	}
@@ -378,6 +378,26 @@ func TestEveryAnswerEqualsThatOfThePlainIndex(t *testing.T) {
 	}
 }
 
+// The random scripts have no function with the name of a file.
+func TestTheAnswersAboutAScriptAndAFunctionOfItsName(t *testing.T) {
+	h := openHandle(t, map[string]string{
+		"b.sh": "b.sh() { k; b.sh; }; k; b.sh\nx() { k; }\nk() { :; }", "c.sh": "c.sh() { b.sh; }; k", "d.sh": "k\nd.sh() { k; }",
+	})
+
+	s, err := h.files(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := plainIndex{root: h.root, files: s.files}
+
+	for file, f := range s.files {
+		for i, m := range f.facts.marks {
+			compare(t, h, p, spotOf{file, i}, position(h, f.rel, m))
+		}
+	}
+}
+
 func compare(t *testing.T, h *Handle, p plainIndex, at spotOf, pos lsp.Position) {
 	t.Helper()
 
@@ -413,7 +433,7 @@ func compare(t *testing.T, h *Handle, p plainIndex, at spotOf, pos lsp.Position)
 
 		var got []string
 		for _, l := range list {
-			got = append(got, fmt.Sprintf("%s:%06d %s", strings.TrimPrefix(l.Path, h.root+"/"), l.Line, l.Name))
+			got = append(got, fmt.Sprintf("%s:%06d %s %02d", strings.TrimPrefix(l.Path, h.root+"/"), l.Line, l.Name, l.Kind))
 		}
 
 		if err != nil || !slices.Equal(got, c.want) {

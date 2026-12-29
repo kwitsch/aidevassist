@@ -2,6 +2,8 @@ package lsp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"os"
@@ -45,10 +47,33 @@ type fileStamp struct {
 	size  int64
 }
 
+func (s fileStamp) is(info os.FileInfo) bool {
+	return s.size == info.Size() && s.mtime.Equal(info.ModTime())
+}
+
 // tree is what the server was last told about the files of the project.
 type tree struct {
 	at    time.Time
 	files map[string]fileStamp
+}
+
+// know takes over what the server was told of the files. No map of a tree changes behind it.
+func (c *Client) know(t tree) {
+	c.tree = t
+	c.listed.Store(&t.files)
+}
+
+// news reports whether an opening tells the server something new: the file changed since the server was last told
+// of it, or nothing is known of it, as without a list of the files.
+func (c *Client) news(path string, info os.FileInfo) bool {
+	listed := c.listed.Load()
+	if listed == nil {
+		return true
+	}
+
+	stamp, known := (*listed)[path]
+
+	return !known || !stamp.is(info)
 }
 
 // scan reads the state of the project's files. A file that vanished in between is left out.
@@ -71,18 +96,18 @@ func (s Spec) scan(ctx context.Context) (map[string]fileStamp, error) {
 }
 
 // refresh tells the server which files changed since the last call: servers read a file that is not
-// open once and rely on the client for changes. When the files cannot be listed the server keeps
-// what it knows, and the request goes on.
-func (c *Client) refresh(ctx context.Context) {
+// open once and rely on the client for changes. The error says that the server does not know all of them: the
+// files could not be listed, or a notification was not sent. It then keeps what it knows, and a request can go on.
+func (c *Client) refresh(ctx context.Context) error {
 	if c.spec.Files == nil {
-		return
+		return nil
 	}
 
 	c.treeMu.Lock()
 	defer c.treeMu.Unlock()
 
 	if time.Since(c.tree.at) < ScanWindow {
-		return
+		return nil
 	}
 
 	begin := time.Now()
@@ -93,16 +118,16 @@ func (c *Client) refresh(ctx context.Context) {
 			log.Printf("language server for %s: list files: %v", c.spec.Root, err)
 		}
 
-		return
+		return fmt.Errorf("the files of the project cannot be listed: %w", err)
 	}
 
 	old := c.tree.files
 
 	// Without a first state, because listing failed at the start, nothing is known to have changed.
 	if old == nil {
-		c.tree = tree{at: begin, files: files}
+		c.know(tree{at: begin, files: files})
 
-		return
+		return nil
 	}
 
 	events := map[string]int{}
@@ -124,8 +149,12 @@ func (c *Client) refresh(ctx context.Context) {
 	// The tree follows the send, as the documents do (see sync): after a notification that was not
 	// sent the old state stays, and the next call finds the same changes again.
 	if c.report(ctx, events) {
-		c.tree = tree{at: begin, files: files}
+		c.know(tree{at: begin, files: files})
+
+		return nil
 	}
+
+	return errors.New("the language server was not told of changed files")
 }
 
 // report brings open documents up to date and sends the events. It reports whether the server was told all
@@ -136,6 +165,7 @@ func (c *Client) report(ctx context.Context, events map[string]int) (told bool) 
 	}
 
 	told = true
+	defer c.tell()()
 
 	paths := slices.Sorted(maps.Keys(events))
 	changes := make([]any, 0, len(paths))
@@ -168,9 +198,7 @@ func (c *Client) report(ctx context.Context, events map[string]int) (told bool) 
 	}
 
 	// The server may load the project again: the next request waits for that.
-	c.pmu.Lock()
-	c.opened = time.Now()
-	c.pmu.Unlock()
+	c.settle()
 
 	return told
 }
@@ -194,8 +222,14 @@ func (c *Client) closeDoc(ctx context.Context, path string) error {
 		return nil
 	}
 
+	return c.closeOpen(ctx, path)
+}
+
+// closeOpen closes a document that is open. c.mu is held.
+func (c *Client) closeOpen(ctx context.Context, path string) error {
 	err := c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(path)}})
 	if !unsent(err) {
+		c.docs[path].closed = true
 		delete(c.docs, path)
 	}
 

@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
@@ -70,18 +72,38 @@ type Symbol struct {
 	Depth   int
 }
 
-// Call is one end of a call relation.
+// Call is one end of a call relation. Line and Char are 0-based and those of the name, Char in UTF-16 units. It is
+// comparable, and it holds the state of the server that named it, which Callers and Callees go on from.
 type Call struct {
 	Name string
 	Path string
 	Line int
+	Char int
+	// Kind is a symbol kind of the protocol.
+	Kind int
+
+	from state
 }
 
+// state is what an entry holds on to: the document that Prepare opened, and how many changes the server had been
+// told by then.
+type state struct {
+	doc  *doc
+	told int64
+}
+
+// ErrGone is the error of Prepare, Callers and Callees, wrapped with the reason, when the server is no longer in
+// the state that the walk goes on from.
+var ErrGone = errors.New("the state that the walk started from is gone")
+
+var errLoad = errors.New("the language server cannot load the workspace")
+
 type doc struct {
+	fileStamp
+
 	version int
-	mtime   time.Time
-	size    int64
 	used    time.Time
+	closed  bool // it is no longer in docs
 }
 
 // Client is a running language server.
@@ -96,11 +118,18 @@ type Client struct {
 
 	treeMu sync.Mutex
 	tree   tree
+	// listed is tree.files for sync, which must not wait for treeMu: a refresh holds it while it calls sync.
+	listed atomic.Pointer[map[string]fileStamp]
 
-	// progress holds the tokens of work the server reports as running (project loading).
+	// progress holds the tokens of work the server reports as running (project loading), broken those of a
+	// workspace that it cannot load, which end only when the error is repaired.
 	pmu      sync.Mutex
 	progress map[string]bool
+	broken   map[string]bool
 	opened   time.Time
+
+	// told counts the changes that the server was told, telling those that it is being told (see tell).
+	told, telling atomic.Int64
 
 	stopOnce sync.Once
 }
@@ -182,7 +211,7 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 		return nil, fmt.Errorf("start %s: %w", spec.Bin, err)
 	}
 
-	c := &Client{spec: spec, cmd: cmd, exited: make(chan struct{}), docs: map[string]*doc{}, progress: map[string]bool{}}
+	c := &Client{spec: spec, cmd: cmd, exited: make(chan struct{}), docs: map[string]*doc{}, progress: map[string]bool{}, broken: map[string]bool{}}
 
 	go func() {
 		_ = cmd.Wait()
@@ -191,7 +220,7 @@ func Start(ctx context.Context, spec Spec) (*Client, error) {
 
 	c.conn = NewConn(pipes{Reader: stdout, Writer: stdin, closers: []io.Closer{stdin}}, c.handle)
 
-	c.tree = <-first
+	c.know(<-first)
 
 	if err := c.initialize(ctx); err != nil {
 		c.Stop() //nolint:contextcheck // the stop must also run when ctx has ended, which is what fails most starts
@@ -215,7 +244,8 @@ func (c *Client) handle(method string, params json.RawMessage) (any, error) {
 		var p struct {
 			Token json.RawMessage `json:"token"`
 			Value struct {
-				Kind string `json:"kind"`
+				Kind  string `json:"kind"`
+				Title string `json:"title"`
 			} `json:"value"`
 		}
 
@@ -224,9 +254,14 @@ func (c *Client) handle(method string, params json.RawMessage) (any, error) {
 
 			switch p.Value.Kind {
 			case "begin":
-				c.progress[string(p.Token)] = true
+				if p.Value.Title == loadFailed {
+					c.broken[string(p.Token)] = true
+				} else {
+					c.progress[string(p.Token)] = true
+				}
 			case "end":
 				delete(c.progress, string(p.Token))
+				delete(c.broken, string(p.Token))
 			}
 
 			c.pmu.Unlock()
@@ -337,59 +372,342 @@ func (c *Client) Stop() {
 // settleAfterOpen is how long a freshly opened document may take to start the server's loading work.
 const settleAfterOpen = 150 * time.Millisecond
 
-// ready waits until the server has no work in progress, if a document was opened just now: a
-// language server answers project-wide requests such as references from what it has loaded so far.
-// It returns early when ctx ends; the request is then sent anyway.
-func (c *Client) ready(ctx context.Context) {
+const (
+	// pollEvery is the time between two looks at what the server reports.
+	pollEvery = 25 * time.Millisecond
+	// lookEvery is how many entries of an answer are read between two looks at the context.
+	lookEvery = 1024
+	// maxPath is the length of the longest path of Linux: an entry with a longer one names no file.
+	maxPath = 4096
+	// maxStarts is how many functions one name can mean: an answer of Prepare with more is an error.
+	maxStarts = 100
+	// loadFailed is the title of the work that gopls reports, until the error is repaired, for a workspace that
+	// it cannot load.
+	loadFailed = "Error loading workspace"
+
+	startClosed = "the file of the start was closed"
+)
+
+// ready waits until the server has no work in progress, and before that until a document or a change that
+// it was told of just now had the time to start some: a language server answers project-wide requests such
+// as references from what it has loaded so far. It does not wait for a workspace that does not load, nor for a
+// server that is dead, whose work never ends. When ctx has ended it returns its error, and the request must not
+// be sent.
+func (c *Client) ready(ctx context.Context) error {
 	c.pmu.Lock()
 	opened := c.opened
 	c.pmu.Unlock()
 
-	if opened.IsZero() {
-		return
-	}
-
-	if wait := settleAfterOpen - time.Since(opened); wait > 0 {
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return
+	if !opened.IsZero() {
+		if err := pause(ctx, settleAfterOpen-time.Since(opened)); err != nil {
+			return err
 		}
 	}
 
+	for !c.idle(opened) && !c.dead() {
+		select {
+		case <-time.After(pollEvery):
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.exited:
+		case <-c.conn.Done():
+		}
+	}
+
+	return ctx.Err()
+}
+
+// idle reports whether the server has no work in progress. It then forgets opened, unless something was opened
+// or told since: the question about that one has to wait for its own time.
+func (c *Client) idle(opened time.Time) bool {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+
+	if len(c.progress) > 0 {
+		return false
+	}
+
+	if c.opened.Equal(opened) {
+		c.opened = time.Time{}
+	}
+
+	return true
+}
+
+// pause waits for d and returns the error of ctx when that has ended.
+func pause(ctx context.Context, d time.Duration) error {
+	if d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+		}
+	}
+
+	return ctx.Err()
+}
+
+// settle starts the time that ready gives the server to begin its work.
+func (c *Client) settle() {
+	c.pmu.Lock()
+	c.opened = time.Now()
+	c.pmu.Unlock()
+}
+
+// tell begins a telling, a change that the server is told, and returns what ends it. A question then sees one
+// that lies inside of it, one that overlaps it and one that it lies inside of.
+func (c *Client) tell() (end func()) {
+	c.telling.Add(1)
+	c.told.Add(1)
+
+	return func() {
+		c.told.Add(1)
+		c.telling.Add(-1)
+	}
+}
+
+// loads reports whether the server did not say that the workspace cannot be loaded.
+func (c *Client) loads() bool {
+	c.pmu.Lock()
+	defer c.pmu.Unlock()
+
+	return len(c.broken) == 0
+}
+
+func gone(reason string) error { return fmt.Errorf("%w: %s", ErrGone, reason) }
+
+// alive returns ErrGone when the server is dead.
+func (c *Client) alive() error {
+	if c.dead() {
+		return gone("the language server ended")
+	}
+
+	return nil
+}
+
+// same returns why the server is not in the state any more, nil when it is. Whether the workspace loads is asked
+// apart (see loads). use counts the look as a use of the document.
+func (c *Client) same(st state, use bool) error {
+	if err := c.alive(); err != nil {
+		return err
+	}
+
+	if st.doc == nil {
+		return gone("the entry comes from no answer")
+	}
+
+	c.mu.Lock()
+
+	closed := st.doc.closed
+	if use && !closed {
+		st.doc.used = time.Now()
+	}
+
+	c.mu.Unlock()
+
+	if closed {
+		return gone(startClosed)
+	}
+
+	if c.telling.Load() != 0 || c.told.Load() != st.told {
+		return gone("files changed")
+	}
+
+	return nil
+}
+
+// holds is same for an entry: it can not be asked further either while the workspace does not load.
+func (c *Client) holds(st state, use bool) error {
+	if err := c.same(st, use); err != nil {
+		return err
+	}
+
+	if !c.loads() {
+		return gone("the workspace does not load")
+	}
+
+	return nil
+}
+
+// Prepare returns the functions that the name at pos means, with the state of the server that Callers and
+// Callees go on from. It opens the file of pos.
+func (c *Client) Prepare(ctx context.Context, pos Position) ([]Call, error) {
+	if err := c.refresh(ctx); err != nil {
+		return nil, err
+	}
+
+	if err := c.sync(ctx, pos.Path); err != nil {
+		return nil, err
+	}
+
+	told, err := c.settled(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// The wait ends with the server too, and what that reported last says nothing about the workspace.
+	if err := c.alive(); err != nil {
+		return nil, err
+	}
+
+	if !c.loads() {
+		return nil, errLoad
+	}
+
+	c.mu.Lock()
+	st := state{doc: c.docs[pos.Path], told: told}
+	c.mu.Unlock()
+
+	if st.doc == nil {
+		return nil, gone(startClosed)
+	}
+
+	const method = "textDocument/prepareCallHierarchy"
+
+	var items []json.RawMessage
+
+	err = c.conn.Call(ctx, method, c.at(pos.Path, pos.Line, pos.Char), &items)
+
+	// The look at the state waits for a request that is being sent, which an ended context must not.
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	switch lost := c.same(st, false); {
+	case lost != nil:
+		return nil, lost
+	case !c.loads():
+		return nil, errLoad
+	case err != nil:
+		return nil, err
+	case len(items) > maxStarts:
+		return nil, fmt.Errorf("%s: an answer with %d entries", method, len(items))
+	}
+
+	out := make([]Call, 0, len(items))
+
+	for _, item := range items {
+		call, ok := readCall(item, st)
+		if !ok {
+			return nil, unreadable(method)
+		}
+
+		out = append(out, call)
+	}
+
+	return out, nil
+}
+
+// settled waits until no telling is under way and the server is ready, and returns the count of changes that
+// this holds for. A change that was told meanwhile makes it wait again.
+func (c *Client) settled(ctx context.Context) (told int64, err error) {
 	for {
-		c.pmu.Lock()
-		busy := len(c.progress) > 0
-		c.pmu.Unlock()
-
-		if !busy {
-			c.pmu.Lock()
-			c.opened = time.Time{}
-			c.pmu.Unlock()
-
-			return
+		for c.telling.Load() != 0 {
+			if err := pause(ctx, pollEvery); err != nil {
+				return 0, err
+			}
 		}
 
-		select {
-		case <-time.After(25 * time.Millisecond):
-		case <-ctx.Done():
-			return
+		told = c.told.Load()
+
+		if err := c.ready(ctx); err != nil {
+			return 0, err
+		}
+
+		if c.telling.Load() == 0 && c.told.Load() == told {
+			return told, nil
 		}
 	}
 }
 
+// Callers returns the callers of an entry of an earlier answer. It opens no document. The error is ErrGone when the
+// state that the entry comes from is gone.
+func (c *Client) Callers(ctx context.Context, of Call) ([]Call, error) {
+	return c.follow(ctx, of, "callHierarchy/incomingCalls", "from")
+}
+
+// Callees returns the functions that an entry of an earlier answer calls, as Callers does.
+func (c *Client) Callees(ctx context.Context, of Call) ([]Call, error) {
+	return c.follow(ctx, of, "callHierarchy/outgoingCalls", "to")
+}
+
+func (c *Client) follow(ctx context.Context, of Call, method, end string) ([]Call, error) {
+	if err := c.holds(of.from, true); err != nil {
+		return nil, err
+	}
+
+	if err := c.ready(ctx); err != nil {
+		return nil, err
+	}
+
+	if err := c.holds(of.from, false); err != nil {
+		return nil, err
+	}
+
+	at := lspPos{Line: of.Line, Character: of.Char}
+	place := lspRange{Start: at, End: at}
+	item := map[string]any{"name": of.Name, "kind": of.Kind, "uri": pathURI(of.Path), "range": place, "selectionRange": place}
+
+	var rels []map[string]json.RawMessage
+
+	err := c.conn.Call(ctx, method, map[string]any{"item": item}, &rels)
+
+	// As in Prepare.
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	switch lost := c.holds(of.from, false); {
+	case lost != nil:
+		return nil, lost
+	case err != nil:
+		return nil, err
+	}
+
+	out, skipped, err := entries(ctx, rels, end, of.from)
+	if err == nil && skipped {
+		return nil, unreadable(method)
+	}
+
+	return out, err
+}
+
+func unreadable(method string) error {
+	return errors.New(method + ": an entry of the answer cannot be read")
+}
+
+// entries reads the ends of an answer. skipped says that one could not be read.
+func entries(ctx context.Context, rels []map[string]json.RawMessage, end string, from state) (out []Call, skipped bool, err error) {
+	for i, rel := range rels {
+		if i%lookEvery == 0 && ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+
+		call, ok := readCall(rel[end], from)
+		if !ok {
+			skipped = true
+
+			continue
+		}
+
+		out = append(out, call)
+	}
+
+	return out, skipped, nil
+}
+
 // sync makes the server's copy of path match the file on disk.
 func (c *Client) sync(ctx context.Context, path string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// The document keeps this stamp from before the reading: when the file changes meanwhile, the next look sees it.
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	d, open := c.docs[path]
-	if open && d.mtime.Equal(info.ModTime()) && d.size == info.Size() {
+	if open && d.is(info) {
 		d.used = time.Now()
 
 		return nil
@@ -400,19 +718,25 @@ func (c *Client) sync(ctx context.Context, path string) error {
 		return err
 	}
 
+	now, err := os.Stat(path)
+	moved := err != nil || !fileStamp{info.ModTime(), info.Size()}.is(now)
+
 	uri := pathURI(path)
 
 	// The bookkeeping follows the send, here and wherever a document is closed: a notification that
 	// was not sent (see unsent) must not count, or the next request would ask the server about a
 	// document or a text it never got.
 	if open {
+		defer c.tell()()
+
 		err := c.conn.Notify(ctx, "textDocument/didChange", map[string]any{
 			"textDocument":   map[string]any{"uri": uri, "version": d.version + 1},
 			"contentChanges": []any{map[string]string{"text": string(text)}},
 		})
 		if !unsent(err) {
 			d.version++
-			d.mtime, d.size, d.used = info.ModTime(), info.Size(), time.Now()
+			d.fileStamp, d.used = fileStamp{info.ModTime(), info.Size()}, time.Now()
+			c.settle()
 		}
 
 		return err
@@ -422,6 +746,12 @@ func (c *Client) sync(ctx context.Context, path string) error {
 		return err
 	}
 
+	// So far the server has the text that it read from the disk, and it reads a file only once. A text that was read
+	// while the file changed can be another one.
+	if moved || c.news(path, info) {
+		defer c.tell()()
+	}
+
 	err = c.conn.Notify(ctx, "textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{"uri": uri, "languageId": languageID(path), "version": 1, "text": string(text)},
 	})
@@ -429,11 +759,9 @@ func (c *Client) sync(ctx context.Context, path string) error {
 		return err
 	}
 
-	c.docs[path] = &doc{version: 1, mtime: info.ModTime(), size: info.Size(), used: time.Now()}
+	c.docs[path] = &doc{version: 1, fileStamp: fileStamp{info.ModTime(), info.Size()}, used: time.Now()}
 
-	c.pmu.Lock()
-	c.opened = time.Now()
-	c.pmu.Unlock()
+	c.settle()
 
 	return err
 }
@@ -450,14 +778,22 @@ func (c *Client) evict(ctx context.Context) error {
 			}
 		}
 
-		if err := c.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": pathURI(oldest)}}); unsent(err) {
+		if err := c.closeForRoom(ctx, oldest); unsent(err) {
 			return err
 		}
-
-		delete(c.docs, oldest)
 	}
 
 	return nil
+}
+
+// closeForRoom closes an open document. The server then reads the file from the disk again, which tells it of one that
+// changed or is gone. c.mu is held.
+func (c *Client) closeForRoom(ctx context.Context, path string) error {
+	if info, err := os.Stat(path); err != nil || !c.docs[path].is(info) {
+		defer c.tell()()
+	}
+
+	return c.closeOpen(ctx, path)
 }
 
 func pathURI(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
@@ -486,13 +822,15 @@ func (c *Client) at(path string, line, char int) map[string]any {
 }
 
 func (c *Client) locations(ctx context.Context, method string, pos Position, extra map[string]any) ([]Location, error) {
-	c.refresh(ctx)
+	_ = c.refresh(ctx)
 
 	if err := c.sync(ctx, pos.Path); err != nil {
 		return nil, err
 	}
 
-	c.ready(ctx)
+	if err := c.ready(ctx); err != nil {
+		return nil, err
+	}
 
 	params := c.at(pos.Path, pos.Line, pos.Char)
 	maps.Copy(params, extra)
@@ -614,8 +952,22 @@ func (c *Client) DocumentSymbols(ctx context.Context, path string) ([]Symbol, er
 
 type callItem struct {
 	Name           string   `json:"name"`
+	Kind           int      `json:"kind"`
 	URI            string   `json:"uri"`
 	SelectionRange lspRange `json:"selectionRange"`
+}
+
+// readCall reads an entry of an answer. ok is false for one without a file, or with a path that no file has.
+func readCall(raw json.RawMessage, from state) (call Call, ok bool) {
+	var it callItem
+	if json.Unmarshal(raw, &it) != nil || it.URI == "" {
+		return Call{}, false
+	}
+
+	// The path is a part of the URI, whose rest must not stay in memory with it.
+	at, path := it.SelectionRange.Start, strings.Clone(uriPath(it.URI))
+
+	return Call{Name: it.Name, Path: path, Line: at.Line, Char: at.Character, Kind: it.Kind, from: from}, len(path) <= maxPath
 }
 
 // Incoming returns the callers of the function at pos.
@@ -629,13 +981,15 @@ func (c *Client) Outgoing(ctx context.Context, pos Position) ([]Call, error) {
 }
 
 func (c *Client) calls(ctx context.Context, pos Position, method, end string) ([]Call, error) {
-	c.refresh(ctx)
+	_ = c.refresh(ctx)
 
 	if err := c.sync(ctx, pos.Path); err != nil {
 		return nil, err
 	}
 
-	c.ready(ctx)
+	if err := c.ready(ctx); err != nil {
+		return nil, err
+	}
 
 	var items []json.RawMessage
 	if err := c.conn.Call(ctx, "textDocument/prepareCallHierarchy", c.at(pos.Path, pos.Line, pos.Char), &items); err != nil {
@@ -651,14 +1005,7 @@ func (c *Client) calls(ctx context.Context, pos Position, method, end string) ([
 		return nil, err
 	}
 
-	var out []Call
+	out, _, err := entries(ctx, rels, end, state{})
 
-	for _, rel := range rels {
-		var it callItem
-		if json.Unmarshal(rel[end], &it) == nil && it.URI != "" {
-			out = append(out, Call{Name: it.Name, Path: uriPath(it.URI), Line: it.SelectionRange.Start.Line})
-		}
-	}
-
-	return out, nil
+	return out, err
 }

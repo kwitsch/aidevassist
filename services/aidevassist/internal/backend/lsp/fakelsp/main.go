@@ -1,12 +1,21 @@
 // Command fakelsp is a scripted language server for tests. FAKE_LSP_SCRIPT names a JSON file:
 //
-//	{"results": {"<method>": <result>}, "initDelayMs": 0, "exitAfterInit": false, "childPidFile": "", "failInit": false,
-//	 "stallAfterInit": false, "garbageOn": "<method>"}
+//		{"results": {"<method>": <result>}, "initDelayMs": 0, "exitAfterInit": false, "childPidFile": "", "failInit": false,
+//		 "stallAfterInit": false, "garbageOn": "<method>", "itemResults": {"<method>": {"<name>": <result>}},
+//		 "holds": {"<method>": "<path>"}, "progress": "<path>"}
 //
-// Every received message is appended to FAKE_LSP_LOG as one JSON line.
+//	  - itemResults holds the results of requests that have params.item.name, by that name. They go before results.
+//	  - holds makes the answer to a request of a method wait until the file exists. The request is in the log before
+//	    the wait, and other requests are answered.
+//	  - progress names a file whose new complete lines are the params of $/progress notifications. The server sends
+//	    each one and then logs it with the method $/progress.
+//
+// Every received message is appended to FAKE_LSP_LOG as one JSON line with its method, its params and, as time, the
+// microseconds of the Unix time when it arrived.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -18,18 +27,75 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/lsp"
 )
 
+// pollEvery is the time between two looks at a file that the test writes.
+const pollEvery = 10 * time.Millisecond
+
 type script struct {
-	Results       map[string]json.RawMessage `json:"results"`
-	InitDelayMs   int                        `json:"initDelayMs"`
-	ExitAfterInit bool                       `json:"exitAfterInit"`
-	FailInit      bool                       `json:"failInit"`
-	ChildPidFile  string                     `json:"childPidFile"`
+	Results       map[string]json.RawMessage            `json:"results"`
+	ItemResults   map[string]map[string]json.RawMessage `json:"itemResults"`
+	Holds         map[string]string                     `json:"holds"`
+	Progress      string                                `json:"progress"`
+	InitDelayMs   int                                   `json:"initDelayMs"`
+	ExitAfterInit bool                                  `json:"exitAfterInit"`
+	FailInit      bool                                  `json:"failInit"`
+	ChildPidFile  string                                `json:"childPidFile"`
 	// ProgressMs makes the server report work in progress for this long after a document is opened.
 	ProgressMs int `json:"progressMs"`
 	// StallAfterInit makes the server stop reading once it is initialized; it stays alive.
 	StallAfterInit bool `json:"stallAfterInit"`
 	// GarbageOn names a method that is answered with a broken frame; the server stays alive.
 	GarbageOn string `json:"garbageOn"`
+}
+
+// result is the scripted answer to a request, null without one.
+func (sc *script) result(method string, params json.RawMessage) json.RawMessage {
+	var p struct {
+		Item struct {
+			Name string `json:"name"`
+		} `json:"item"`
+	}
+
+	if json.Unmarshal(params, &p) == nil {
+		if res, ok := sc.ItemResults[method][p.Item.Name]; ok {
+			return res
+		}
+	}
+
+	return sc.Results[method]
+}
+
+// hold waits until the file of a method exists.
+func (sc *script) hold(method string) {
+	path, held := sc.Holds[method]
+
+	for held {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+
+		time.Sleep(pollEvery)
+	}
+}
+
+// follow hands out every new complete line of a file, for as long as the process lives.
+func follow(path string, line func(text []byte)) {
+	for done := 0; ; time.Sleep(pollEvery) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+
+		for done < len(data) {
+			end := bytes.IndexByte(data[done:], '\n')
+			if end < 0 {
+				break
+			}
+
+			line(data[done : done+end])
+
+			done += end + 1
+		}
+	}
 }
 
 // stalled stops the reading of stdin.
@@ -60,7 +126,7 @@ func main() {
 
 	logFile := os.Getenv("FAKE_LSP_LOG")
 
-	record := func(method string, params json.RawMessage) {
+	record := func(arrived time.Time, method string, params json.RawMessage) {
 		if logFile == "" {
 			return
 		}
@@ -71,14 +137,14 @@ func main() {
 		}
 		defer f.Close()
 
-		line, _ := json.Marshal(map[string]any{"method": method, "params": params})
+		line, _ := json.Marshal(map[string]any{"method": method, "params": params, "time": arrived.UnixMicro()})
 		_, _ = f.Write(append(line, '\n'))
 	}
 
 	var conn *lsp.Conn
 
 	conn = lsp.NewConn(stdio{}, func(method string, params json.RawMessage) (any, error) {
-		record(method, params)
+		record(time.Now(), method, params)
 
 		if method == sc.GarbageOn {
 			_, _ = os.Stdout.WriteString("Content-Length: nope\r\n\r\n")
@@ -128,12 +194,19 @@ func main() {
 			os.Exit(0)
 		}
 
-		if res, ok := sc.Results[method]; ok {
-			return res, nil
-		}
+		sc.hold(method)
 
-		return nil, nil
+		return sc.result(method, params), nil
 	})
+
+	if sc.Progress != "" {
+		go follow(sc.Progress, func(text []byte) {
+			params := json.RawMessage(text)
+			if conn.Notify(context.Background(), "$/progress", params) == nil {
+				record(time.Now(), "$/progress", params)
+			}
+		})
+	}
 
 	<-conn.Done()
 }

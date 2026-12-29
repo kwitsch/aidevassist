@@ -62,3 +62,14 @@ func typeOf(path string) (fileType, bool) {
 
 	return t, ok
 }
+
+// Symbol kinds of the protocol, as far as a walk over the call hierarchy tells them apart.
+const (
+	KindFile      = 1
+	KindModule    = 2
+	KindNamespace = 3
+	KindPackage   = 4
+	KindMethod    = 6
+	KindFunction  = 12
+	KindVariable  = 13
+)

@@ -21,12 +21,6 @@ var resultLimit = 50_000
 // nearLimit bounds the files of level 2 for one file.
 const nearLimit = 64
 
-// Symbol kinds of the language server protocol.
-const (
-	kindFunction = 12
-	kindVariable = 13
-)
-
 // DocumentSymbols returns the outline of a file: its functions and global declarations, parents before
 // children.
 func (h *Handle) DocumentSymbols(ctx context.Context, path string) (out []lsp.Symbol, err error) {
@@ -54,9 +48,9 @@ func (h *Handle) DocumentSymbols(ctx context.Context, path string) (out []lsp.Sy
 			return nil, work.err
 		}
 
-		k := kindFunction
+		k := lsp.KindFunction
 		if s.fn == none {
-			k = kindVariable
+			k = lsp.KindVariable
 		}
 
 		out = append(out, lsp.Symbol{
@@ -116,10 +110,10 @@ func (f *facts) at(line, char int) (mark, bool) {
 	}
 
 	if s.fn == none {
-		return mark{name: s.name, in: none, kind: globalDef}, true
+		return mark{name: s.name, in: none, line: s.line, char: s.char, kind: globalDef}, true
 	}
 
-	return mark{name: s.name, in: s.fn, kind: funcDef}, true
+	return mark{name: s.name, in: s.fn, line: s.line, char: s.char, kind: funcDef}, true
 }
 
 // near are the files that a file reads with source, over several files.
@@ -347,24 +341,36 @@ func (s *state) aim(work *steps, file int32, m mark) target {
 	return t
 }
 
-// named returns the files of an answer and what a position names in them. ok is false when it names nothing.
-func (h *Handle) named(work *steps, pos lsp.Position) (s *state, t target, ok bool, err error) {
-	rel, ok := h.relative(pos.Path)
+// find returns the files of the root and the relative path of a file that a request names. more holds the facts of
+// one that is not among them, nil for one that is.
+func (h *Handle) find(ctx context.Context, name string) (s *state, rel string, more *facts, err error) {
+	rel, ok := h.relative(name)
 	if !ok {
-		return nil, target{}, false, &Error{"cannot read " + rel + " for the shell index"}
+		return nil, rel, nil, &Error{"cannot read " + rel + " for the shell index"}
 	}
 
-	if s, err = h.files(work.ctx); err != nil {
-		return nil, target{}, false, err
+	if s, err = h.files(ctx); err != nil {
+		return nil, rel, nil, err
 	}
 
 	if _, listed := s.index[rel]; !listed {
-		f, err := h.one(work.ctx, rel)
-		if err != nil {
-			return nil, target{}, false, err
+		if more, err = h.one(ctx, rel); err != nil {
+			return nil, rel, nil, err
 		}
+	}
 
-		if s, err = h.with(work.ctx, s, rel, f); err != nil {
+	return s, rel, more, nil
+}
+
+// named returns the files of an answer and what a position names in them. ok is false when it names nothing.
+func (h *Handle) named(work *steps, pos lsp.Position) (s *state, t target, ok bool, err error) {
+	s, rel, more, err := h.find(work.ctx, pos.Path)
+	if err != nil {
+		return nil, target{}, false, err
+	}
+
+	if more != nil {
+		if s, err = h.with(work.ctx, s, rel, more); err != nil {
 			return nil, target{}, false, err
 		}
 	}
@@ -530,23 +536,24 @@ func (h *Handle) References(ctx context.Context, pos lsp.Position) (out []lsp.Lo
 }
 
 // call returns one end of a call relation: a function, or the script for a call outside of functions, which
-// has the name of its file and the line 0.
+// has the kind File, the name of its file and the line 0.
 func (s *state) call(file, fn int32) lsp.Call {
 	f := s.files[file]
-	c := lsp.Call{Name: path.Base(f.rel), Path: s.path(file)}
+	c := lsp.Call{Name: path.Base(f.rel), Path: s.path(file), Kind: lsp.KindFile}
 
 	if fn != none {
 		symbol := f.facts.symbols[f.facts.funcs[fn]]
-		c.Name, c.Line = f.facts.names[symbol.name], int(symbol.line)
+		c.Name, c.Line, c.Char, c.Kind = f.facts.names[symbol.name], int(symbol.line), int(symbol.char), lsp.KindFunction
 	}
 
 	return c
 }
 
-// sortCalls orders an answer by path, line and name.
+// sortCalls orders an answer by path, line and name. The kind of a script is lower than that of a function, so the
+// script comes before a function with the name of its file on line 1.
 func sortCalls(work *steps, list []lsp.Call) ([]lsp.Call, error) {
 	order(work, list, func(a, b lsp.Call) int {
-		return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), strings.Compare(a.Name, b.Name))
+		return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), strings.Compare(a.Name, b.Name), cmp.Compare(a.Kind, b.Kind))
 	})
 
 	return list, work.err
@@ -563,11 +570,13 @@ func (h *Handle) Incoming(ctx context.Context, pos lsp.Position) (out []lsp.Call
 		return nil, err
 	}
 
-	// What tells two callers apart: two functions of one name can stand on one line.
+	// What tells two callers apart: two functions of one name can stand on one line, and a function can have the
+	// name of its script.
 	type caller struct {
-		file int32
-		line int
-		name string
+		file   int32
+		line   int
+		name   string
+		script bool
 	}
 
 	found, seen := results[lsp.Call]{work: &work}, map[caller]bool{}
@@ -575,7 +584,7 @@ func (h *Handle) Incoming(ctx context.Context, pos lsp.Position) (out []lsp.Call
 	s.uses(&work, t, func(file int32, m *mark) bool {
 		call := s.call(file, m.fn)
 
-		c := caller{file, call.Line, call.Name}
+		c := caller{file: file, line: call.Line, name: call.Name, script: m.fn == none}
 		if seen[c] {
 			return true
 		}
@@ -608,6 +617,52 @@ func (h *Handle) Outgoing(ctx context.Context, pos lsp.Position) (out []lsp.Call
 	}
 
 	return sortCalls(&work, c.found.list)
+}
+
+// Prepare returns the function whose name stands at pos, as the start of a walk with Callers and Callees: a
+// definition, or a call, also of a command that no file defines. The entry stands at the first column of the name, as
+// in every other answer, so that a walk knows its start again. For any other place it returns nothing. A file that git
+// does not list is an error: the next question of the walk would not know the calls in it.
+func (h *Handle) Prepare(ctx context.Context, pos lsp.Position) (out []lsp.Call, err error) {
+	defer done(ctx, &out, &err)
+
+	s, rel, more, err := h.find(ctx, pos.Path)
+
+	switch {
+	case err != nil:
+		return nil, err
+	case more != nil:
+		return nil, &Error{rel + " is not among the files that git lists"}
+	}
+
+	f := s.files[s.index[rel]].facts
+
+	m, ok := f.at(pos.Line, pos.Char)
+	if !ok || m.kind != call && m.kind != funcDef {
+		return nil, nil
+	}
+
+	return []lsp.Call{{Name: f.names[m.name], Path: pos.Path, Line: int(m.line), Char: int(m.char), Kind: lsp.KindFunction}}, nil
+}
+
+// Callers returns the callers of an entry of an earlier answer, as Incoming does at its place. A script has none:
+// nothing calls it, and its line 0 is the place of whatever else stands there.
+func (h *Handle) Callers(ctx context.Context, of lsp.Call) ([]lsp.Call, error) {
+	if of.Kind == lsp.KindFile {
+		return nil, nil
+	}
+
+	return h.Incoming(ctx, lsp.Position{Path: of.Path, Line: of.Line, Char: of.Char})
+}
+
+// Callees returns the functions that an entry of an earlier answer calls, as Outgoing does at its place. The calls of
+// a script are not asked.
+func (h *Handle) Callees(ctx context.Context, of lsp.Call) ([]lsp.Call, error) {
+	if of.Kind == lsp.KindFile {
+		return nil, nil
+	}
+
+	return h.Outgoing(ctx, lsp.Position{Path: of.Path, Line: of.Line, Char: of.Char})
 }
 
 // Implementation has no answer; the lenses do not ask for one.

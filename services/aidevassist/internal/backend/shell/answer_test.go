@@ -578,18 +578,18 @@ func TestCallersAndCallees(t *testing.T) {
 	wantCalls(t, h, "e.sh", "|trapped", "", "g a.sh:3, g c.sh:0, k e.sh:0")
 }
 
-// Path, line and name tell the ends of a call apart, so two that share them are one entry.
+// Path, line, name and whether it is a script tell the ends of a call apart, so two that share them are one entry.
 func TestCallersAndCalleesHoldNoEntryTwice(t *testing.T) {
 	h := openHandle(t, map[string]string{
 		"a.sh": "if x; then g() { f; }; else g() { f; g; }; fi\nf() { g; }",
-		// The script and its function b.sh are both b.sh on line 1; x is another one.
+		// The script and its function b.sh are both b.sh on line 1, and they are two entries; x is another one.
 		"b.sh": "b.sh() { k; }; k; x() { k; }\nk() { :; }",
 		"c.sh": "l\nc.sh() { l; }\nl() { :; }",
 	})
 
 	wantCalls(t, h, "a.sh", "|f()", "g a.sh:0", "g a.sh:0")
 	wantCalls(t, h, "a.sh", "|g()", "g a.sh:0, f a.sh:1", "g a.sh:0, f a.sh:1")
-	wantCalls(t, h, "b.sh", "|k()", "b.sh b.sh:0, x b.sh:0", "")
+	wantCalls(t, h, "b.sh", "|k()", "b.sh b.sh:0, b.sh b.sh:0, x b.sh:0", "")
 	wantCalls(t, h, "c.sh", "|l()", "c.sh c.sh:0, c.sh c.sh:1", "")
 }
 
