@@ -1,8 +1,8 @@
 # External programs: what the daemon can do itself
 
-As of: 2026-12-28 · Status: steps 1 to 3 implemented, the others planned · Looked at: every program the binary starts, on `main` at `c9a9fd9`
+As of: 2026-12-28 · Status: steps 1 to 3 and 5 implemented, the others planned · Looked at: every program the binary starts, on `main` at `c9a9fd9`
 
-The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process; since the steps 1 to 3 it no longer starts `gitleaks`, `rg` and `bash-language-server`. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
+The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process; since the steps 1 to 3 and 5 it no longer starts `gitleaks`, `rg`, `bash-language-server` and `mv`. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
 
 ## Result
 
@@ -13,7 +13,7 @@ The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language
 | 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3` (done)          | [shell-index](specs/shell-index.md) |
 | 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM | [call-graph](specs/call-graph.md)   |
 | 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed   | [call-graph](specs/call-graph.md)   |
-| 5    | `mv`                   | a move across file systems in Go                                  | [below](#step-5-mv)                 |
+| 5    | `mv`                   | a move across file systems in Go (done)                           | [below](#step-5-mv)                 |
 
 Every step is one pull request, with its tests first and a live test before the pull request is opened. Step 4a needs step 3, and step 4b needs 4a and its acceptance numbers. Steps 1, 2, 3 and 5 are independent of each other.
 
@@ -68,13 +68,12 @@ A graph built only from names, with tree-sitter, is ruled out: for `open`, `writ
 
 ## Step 5: `mv`
 
-`moveAcross` in `internal/flow/tree.go` runs `mv` when a rename fails with `EXDEV`. It becomes Go code in the same package.
+`moveAcross` in `internal/flow/move.go` moves an entry in Go when a rename fails with `EXDEV`; the binary starts no `mv`.
 
 - It moves regular files, directories and symbolic links. A link is recreated, never followed.
 - Mode and modification time are kept. Anything else (a socket, a device, a named pipe) is an error, and the source stays.
-- It copies to a temporary name next to the target, syncs, renames, and removes the source last. A move that ends early leaves the source complete and no partial target.
-- The three tests of `moveAcross` stay as they are, except for the one that expects the message of `mv`. New tests cover a tree with links, an executable file, a cancelled context and a file that cannot be read.
-- Live test: `aidevassist flow verify` in a repository on another file system than its git directory, with a command that leaves a stray directory with a link in it.
+- Not kept: hard links, extended attributes and ACLs, owner and group, access time and the holes of a sparse file; setuid and setgid stay only with the same owner or group.
+- It copies to a temporary name next to the target, syncs, renames, and removes the source last. A move that ends before the rename leaves the source complete and no partial target. When only the removal fails, the target is complete and the move is an error. A process that is killed meanwhile can leave an entry `.aidevassist-move-*` next to the target: an unfinished copy that can be deleted while no move runs.
 
 ## Decisions to confirm
 
