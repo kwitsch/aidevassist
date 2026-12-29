@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,18 +112,21 @@ func TestReadingAnAnswerEndsWithTheContext(t *testing.T) {
 	}
 }
 
-func TestReadingManyStartsEndsWithTheContext(t *testing.T) {
-	const n = 3 * lookEvery
+// startsAt answers the question for a start with these entries.
+func startsAt(items []map[string]any) Handler {
+	return func(string, json.RawMessage) (any, error) { return items, nil }
+}
 
-	items := slices.Repeat([]map[string]any{{"name": "f", "kind": KindFunction, "uri": "file:///r/a.ts"}}, n)
-	c, pos := answeredClient(t, func(string, json.RawMessage) (any, error) { return items, nil })
+func TestPrepareEndsWithTheContext(t *testing.T) {
+	entry := map[string]any{"name": "f", "kind": KindFunction, "uri": "file:///r/a.ts"}
+	c, pos := answeredClient(t, startsAt([]map[string]any{entry, entry}))
 
 	for looks := 0; ; looks++ {
 		got, err := c.Prepare(countdownFrom(looks), pos)
 		if err == nil {
-			// One look in ready, one behind the answer, and one for every 1,024 entries.
-			if len(got) != n || looks < 5 {
-				t.Errorf("%d entries after %d looks, want %d after 5 or more", len(got), looks, n)
+			// One look in ready, and one behind the answer.
+			if len(got) != 2 || looks < 2 {
+				t.Errorf("%d entries after %d looks, want 2 after 2 or more", len(got), looks)
 			}
 
 			break
@@ -130,6 +135,117 @@ func TestReadingManyStartsEndsWithTheContext(t *testing.T) {
 		if got != nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("after %d looks: %d entries, %v; want the error of the context only", looks, len(got), err)
 		}
+	}
+}
+
+func TestTheStartsAreBounded(t *testing.T) {
+	const method = "textDocument/prepareCallHierarchy"
+
+	entry := map[string]any{"name": "f", "kind": KindFunction, "uri": "file:///r/a.ts"}
+
+	for name, tc := range map[string]struct {
+		items []map[string]any
+		want  string
+	}{
+		"as many as the bound": {slices.Repeat([]map[string]any{entry}, 100), ""},
+		"one more":             {slices.Repeat([]map[string]any{entry}, 101), method + ": an answer with 101 entries"},
+		"no uri":               {[]map[string]any{entry, {"name": "f"}}, method + ": an entry of the answer cannot be read"},
+		"a path that no file has": {
+			[]map[string]any{{"name": "f", "uri": "file:///" + strings.Repeat("d", maxPath)}}, method + ": an entry of the answer cannot be read",
+		},
+	} {
+		c, pos := answeredClient(t, startsAt(tc.items))
+		got, err := c.Prepare(context.Background(), pos)
+
+		switch {
+		case tc.want == "" && (err != nil || len(got) != len(tc.items)):
+			t.Errorf("%s: %d entries, %v; want %d", name, len(got), err, len(tc.items))
+		case tc.want != "" && (got != nil || err == nil || err.Error() != tc.want):
+			t.Errorf("%s: %d entries, %v; want %q", name, len(got), err, tc.want)
+		}
+	}
+}
+
+// A walk holds up to 5,000 entries: none may keep the message that it came with.
+func TestAnEntryDoesNotKeepTheRestOfItsURI(t *testing.T) {
+	const fragment = 8 << 20
+
+	heap := func() int64 {
+		var m runtime.MemStats
+
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+
+		return int64(m.HeapAlloc)
+	}
+	read := func() []Call {
+		text := `{"name": "f", "uri": "file:///r/a.ts#` + strings.Repeat("x", fragment) + `"}`
+
+		got, skipped, err := entries(context.Background(), []map[string]json.RawMessage{{"from": json.RawMessage(text)}}, "from", state{})
+		if err != nil || skipped || len(got) != 1 || got[0].Path != "/r/a.ts" {
+			t.Fatalf("%d entries, skipped: %v, %v", len(got), skipped, err)
+		}
+
+		return got
+	}
+
+	before := heap()
+	got := read()
+
+	if kept := heap() - before; kept > fragment/2 {
+		t.Errorf("an entry with a path of %d bytes keeps %d bytes", len(got[0].Path), kept)
+	}
+
+	runtime.KeepAlive(got)
+}
+
+// Another request holds the lock of the documents while it sends, for as long as the server does not read.
+func TestAnEndedContextWaitsForNoOtherRequest(t *testing.T) {
+	for method, ask := range map[string]func(context.Context, *Client, Position) error{
+		"textDocument/prepareCallHierarchy": func(ctx context.Context, c *Client, pos Position) error {
+			_, err := c.Prepare(ctx, pos)
+
+			return err
+		},
+		"callHierarchy/incomingCalls": func(ctx context.Context, c *Client, pos Position) error {
+			first, err := c.Prepare(ctx, pos)
+			if err == nil {
+				_, err = c.Callers(ctx, first[0])
+			}
+
+			return err
+		},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		called := calledBy(1)
+
+		var c *Client
+
+		locked := make(chan struct{})
+		c, pos := answeredClient(t, func(asked string, params json.RawMessage) (any, error) {
+			if asked == method {
+				c.mu.Lock()
+				close(locked)
+				cancel()
+			}
+
+			return called(asked, params)
+		})
+
+		done := start(func() error { return ask(ctx, c, pos) })
+		<-locked
+
+		// The time only bounds a failure: without the look at the context the question waits for the lock.
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: %v, want the error of the context", method, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: the question waits for the lock behind the end of its context", method)
+		}
+
+		c.mu.Unlock()
 	}
 }
 

@@ -282,13 +282,18 @@ func TestTheEndOfTheContextGoesBeforeTheState(t *testing.T) {
 
 // Every question uses the file of the start, so another one is closed first.
 func TestAQuestionKeepsTheFileOfTheStartOpen(t *testing.T) {
-	c, dir, _ := startFake(t, chain(nil), func(s *lsp.Spec) { s.MaxOpenDocs = 2 })
+	others := []string{"b.ts", "c.ts", "d.ts"}
+	c, dir, _ := startFake(t, chain(nil), func(s *lsp.Spec) {
+		for _, name := range others {
+			write(t, filepath.Join(s.Root, name), name)
+		}
+
+		s.MaxOpenDocs, s.Files = 2, listTS(s.Root)
+	})
 	start := answer(t, c.Prepare, lsp.Position{Path: filepath.Join(dir, "a.ts")})
 
-	for _, name := range []string{"b.ts", "c.ts", "d.ts"} {
-		path := filepath.Join(dir, name)
-		write(t, path, name)
-		answer(t, c.Definition, lsp.Position{Path: path})
+	for _, name := range others {
+		answer(t, c.Definition, lsp.Position{Path: filepath.Join(dir, name)})
 		answer(t, c.Callers, start[0])
 	}
 }
@@ -325,6 +330,30 @@ func TestAStoppedServerEndsAWalk(t *testing.T) {
 
 	_, err := c.Callers(context.Background(), start[0])
 	wantGone(t, err, "the language server ended")
+}
+
+func TestTheServerEndsDuringAQuestion(t *testing.T) {
+	for _, held := range []string{prepareMethod, incomingMethod} {
+		c, dir, logPath := startFake(t, chain(map[string]any{"holds": map[string]string{held: filepath.Join(t.TempDir(), "never")}}), nil)
+		pos := lsp.Position{Path: filepath.Join(dir, "a.ts")}
+
+		done := aside(func() error {
+			start, err := c.Prepare(context.Background(), pos)
+			if err == nil {
+				_, err = c.Callers(context.Background(), start[0])
+			}
+
+			return err
+		})
+
+		waitLogged(t, logPath, held, 1)
+
+		if err := syscall.Kill(c.PID(), syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+
+		wantGone(t, <-done, "the language server ended")
+	}
 }
 
 func TestAChangeThatIsToldEndsAWalk(t *testing.T) {
@@ -389,6 +418,86 @@ func TestAChangeThatIsToldEndsAWalk(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A server reads a file from the disk while it is not open, so an opening and a closing can tell it a new text.
+func TestAnOpenedFileThatChangedEndsAWalk(t *testing.T) {
+	const changed = "changed and longer"
+
+	for name, tc := range map[string]struct {
+		unlisted bool
+		// before happens in front of the start, behind it another session asks for the outline of file.
+		before, behind func(t *testing.T, c *lsp.Client, dir string)
+		file           string
+		gone           bool
+	}{
+		"unchanged": {file: "b.ts"},
+		"changed": {file: "b.ts", gone: true, behind: func(t *testing.T, _ *lsp.Client, dir string) {
+			t.Helper()
+			write(t, filepath.Join(dir, "b.ts"), changed)
+		}},
+		"new": {file: "new.ts", gone: true, behind: func(t *testing.T, _ *lsp.Client, dir string) {
+			t.Helper()
+			write(t, filepath.Join(dir, "new.ts"), "new")
+		}},
+		"without a list":      {file: "b.ts", gone: true, unlisted: true},
+		"for room, unchanged": {file: "c.ts", before: outlineOfB},
+		"for room, the closed one changed": {file: "c.ts", gone: true, before: outlineOfB, behind: func(t *testing.T, _ *lsp.Client, dir string) {
+			t.Helper()
+			write(t, filepath.Join(dir, "b.ts"), changed)
+		}},
+		"for room, the closed one is deleted": {file: "c.ts", gone: true, before: outlineOfB, behind: func(t *testing.T, _ *lsp.Client, dir string) {
+			t.Helper()
+
+			if err := os.Remove(filepath.Join(dir, "b.ts")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The start opens its own file.
+		"the start changed": {file: "b.ts", before: func(t *testing.T, _ *lsp.Client, dir string) {
+			t.Helper()
+			write(t, filepath.Join(dir, "a.ts"), changed)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, dir, _ := startFake(t, chain(nil), func(s *lsp.Spec) {
+				write(t, filepath.Join(s.Root, "b.ts"), "b")
+				write(t, filepath.Join(s.Root, "c.ts"), "c")
+
+				s.MaxOpenDocs = 2
+				if !tc.unlisted {
+					s.Files = listTS(s.Root)
+				}
+			})
+
+			if tc.before != nil {
+				tc.before(t, c, dir)
+			}
+
+			start := answer(t, c.Prepare, lsp.Position{Path: filepath.Join(dir, "a.ts")})
+			answer(t, c.Callers, start[0])
+
+			if tc.behind != nil {
+				tc.behind(t, c, dir)
+			}
+
+			answer(t, c.DocumentSymbols, filepath.Join(dir, tc.file))
+
+			_, err := c.Callers(context.Background(), start[0])
+
+			switch {
+			case tc.gone:
+				wantGone(t, err, "files changed")
+			case err != nil:
+				t.Errorf("Callers = %v, want an answer", err)
+			}
+		})
+	}
+}
+
+func outlineOfB(t *testing.T, c *lsp.Client, dir string) {
+	t.Helper()
+	answer(t, c.DocumentSymbols, filepath.Join(dir, "b.ts"))
 }
 
 func TestPrepareWaitsAgainWhenAChangeIsTold(t *testing.T) {
@@ -517,20 +626,32 @@ func TestNoWalkInAWorkspaceThatDoesNotLoad(t *testing.T) {
 	answer(t, c.Prepare, pos)
 }
 
-func TestTheWorkspaceStopsLoadingWhilePrepareAsks(t *testing.T) {
-	dir := t.TempDir()
-	reports, release := filepath.Join(dir, "progress"), filepath.Join(dir, "release")
-	c, root, logPath := startFake(t, chain(map[string]any{"progress": reports, "holds": map[string]string{prepareMethod: release}}), nil)
-	pos := lsp.Position{Path: filepath.Join(root, "a.ts")}
+func TestTheWorkspaceStopsLoadingDuringAQuestion(t *testing.T) {
+	for _, held := range []string{prepareMethod, incomingMethod} {
+		dir := t.TempDir()
+		reports, release := filepath.Join(dir, "progress"), filepath.Join(dir, "release")
+		c, root, logPath := startFake(t, chain(map[string]any{"progress": reports, "holds": map[string]string{held: release}}), nil)
+		pos := lsp.Position{Path: filepath.Join(root, "a.ts")}
 
-	done := asking(c.Prepare, pos)
+		done := aside(func() error {
+			start, err := c.Prepare(context.Background(), pos)
+			if err == nil {
+				_, err = c.Callers(context.Background(), start[0])
+			}
 
-	waitLogged(t, logPath, prepareMethod, 1)
-	report(t, reports, "begin", "Error loading workspace")
-	seen(t, c, logPath, pos.Path, 1)
-	write(t, release, "")
+			return err
+		})
 
-	if err := <-done; err == nil || err.Error() != cannotLoad {
-		t.Errorf("Prepare = %v, want %q", err, cannotLoad)
+		waitLogged(t, logPath, held, 1)
+		report(t, reports, "begin", "Error loading workspace")
+		seen(t, c, logPath, pos.Path, 1)
+		write(t, release, "")
+
+		err := <-done
+		if held == incomingMethod {
+			wantGone(t, err, "the workspace does not load")
+		} else if err == nil || err.Error() != cannotLoad {
+			t.Errorf("Prepare = %v, want %q", err, cannotLoad)
+		}
 	}
 }

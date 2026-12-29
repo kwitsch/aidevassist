@@ -73,12 +73,13 @@ type Query struct {
 	Test func(rel string) bool
 }
 
-// Result holds each symbol once, with its smallest hop, by hop, code before tests, path, line and name.
+// Result holds each symbol once, with its smallest hop, by hop, code before tests, path, line, name and column.
 type Result struct {
 	Hits []Hit
 	// Requests is the number of questions for calls, without one that ended in lsp.ErrGone.
 	Requests int
-	// Tests is the number of hits that are Go test functions, whose callers were not asked.
+	// Tests is the number of hits in front of the last hop that are Go test functions, whose callers were not asked.
+	// The callers of the last hop are not asked anyway, so its tests are not counted.
 	Tests   int
 	Missing Missing
 }
@@ -163,16 +164,18 @@ func Walk(ctx context.Context, srv Server, start lsp.Position, q Query) (Result,
 	return w.res, nil
 }
 
-// symbol is what tells two symbols apart. A script and a function with the name of its file on line 1 are two.
+// symbol is what tells two symbols apart. Two methods of one name can stand on one line. A script and a function with
+// the name of its file on line 1 are two.
 type symbol struct {
 	path   string
 	line   int
+	char   int
 	name   string
 	script bool
 }
 
 func symbolOf(c lsp.Call) symbol {
-	return symbol{path: c.Path, line: c.Line, name: cut(c.Name), script: c.Kind == lsp.KindFile}
+	return symbol{path: c.Path, line: c.Line, char: c.Char, name: cut(c.Name), script: c.Kind == lsp.KindFile}
 }
 
 // cut returns the first 256 bytes of a longer name, without a part of a character. The rest of it does not stay in
@@ -309,6 +312,7 @@ func (w *walk) compare(a, b Hit) int {
 		strings.Compare(a.Path, b.Path),
 		cmp.Compare(a.Line, b.Line),
 		strings.Compare(a.Name, b.Name),
+		cmp.Compare(a.Char, b.Char),
 		first(a.Kind == lsp.KindFile, b.Kind == lsp.KindFile),
 	)
 }

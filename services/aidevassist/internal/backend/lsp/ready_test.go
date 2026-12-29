@@ -69,27 +69,30 @@ func TestAQuestionWaitsForAnOpeningNextToAnother(t *testing.T) {
 	}
 }
 
+// Only the exact title of a workspace that does not load is no work.
 func TestAQuestionWaitsForWorkThatIsReportedLater(t *testing.T) {
-	reports := filepath.Join(t.TempDir(), "progress")
-	c, dir, logPath := startFake(t, map[string]any{"progress": reports}, nil)
-	pos := lsp.Position{Path: filepath.Join(dir, "a.ts")}
+	for _, title := range []string{"Loading packages", "Error loading workspace folders", "error loading workspace"} {
+		reports := filepath.Join(t.TempDir(), "progress")
+		c, dir, logPath := startFake(t, map[string]any{"progress": reports}, nil)
+		pos := lsp.Position{Path: filepath.Join(dir, "a.ts")}
 
-	answer(t, c.References, pos)
-	report(t, reports, "begin", "Loading packages")
-	seen(t, c, logPath, pos.Path, 1)
+		answer(t, c.References, pos)
+		report(t, reports, "begin", title)
+		seen(t, c, logPath, pos.Path, 1)
 
-	done := asking(c.References, pos)
+		done := asking(c.References, pos)
 
-	time.Sleep(200 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 
-	if n := count(readLog(t, logPath), "textDocument/references"); n != 1 {
-		t.Errorf("%d questions reached the server while it works, want the first one only", n)
-	}
+		if n := count(readLog(t, logPath), "textDocument/references"); n != 1 {
+			t.Errorf("%s: %d questions reached the server while it works, want the first one only", title, n)
+		}
 
-	report(t, reports, "end", "")
+		report(t, reports, "end", "")
 
-	if err := <-done; err != nil {
-		t.Error(err)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
 	}
 }
 

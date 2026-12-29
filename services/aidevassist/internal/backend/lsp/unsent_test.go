@@ -280,7 +280,7 @@ func watchedClient(t *testing.T, names ...string) (*Client, *peer, string) {
 		t.Fatal(err)
 	}
 
-	c.tree = tree{files: files}
+	c.know(tree{files: files})
 
 	return c, p, root
 }

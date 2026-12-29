@@ -226,13 +226,27 @@ func TestWhatTellsSymbolsApart(t *testing.T) {
 		at("z.go", 3, "x"), at("x.go", 5, "x"), at("x.go", 3, "y"), at("x.go", 3, "x"), at("p.sh", 0, "p.sh"), script, twice,
 	}}}
 
-	res := wantWalk(context.Background(), t, m, Query{Depth: 2, Requests: 10}, "p.sh1 p.sh1 x1 y1 x1 x1", "a p.sh x y x x", Missing{})
+	res := wantWalk(context.Background(), t, m, Query{Depth: 2, Requests: 10}, "p.sh1 p.sh1 x1 x1 y1 x1 x1", "a p.sh x x y x x", Missing{})
 
-	want := []lsp.Call{script, at("p.sh", 0, "p.sh"), at("x.go", 3, "x"), at("x.go", 3, "y"), at("x.go", 5, "x"), at("z.go", 3, "x")}
+	want := []lsp.Call{script, at("p.sh", 0, "p.sh"), at("x.go", 3, "x"), twice, at("x.go", 3, "y"), at("x.go", 5, "x"), at("z.go", 3, "x")}
 	for i, h := range res.Hits {
 		if h.Call != want[i] {
 			t.Errorf("hit %d = %+v, want %+v", i, h.Call, want[i])
 		}
+	}
+}
+
+// Two methods of one name on one line, as in func (T) M() { g() }; func (U) M() { g() }.
+func TestTwoFunctionsOfOneNameOnOneLine(t *testing.T) {
+	first, second := at("m.go", 3, "M"), at("m.go", 3, "M")
+	first.Char, second.Char = 9, 32
+
+	m := &memory{start: []lsp.Call{first}, in: map[string][]lsp.Call{"M": {second, first, second}}}
+
+	// The start is not asked again, the other one is.
+	res := wantWalk(context.Background(), t, m, Query{Depth: 2, Requests: 9}, "M1 M1", "M M", Missing{})
+	if len(res.Hits) == 2 && (res.Hits[0].Call != first || res.Hits[1].Call != second) {
+		t.Errorf("hits = %+v, want them in the order of their columns", res.Hits)
 	}
 }
 
@@ -309,7 +323,7 @@ func TestTheLengthOfAName(t *testing.T) {
 		}
 	}
 
-	// Two names on one line that agree up to there are one.
+	// Two names at one place that agree up to there are one.
 	m := &memory{start: functions("a"), in: map[string][]lsp.Call{"a": {at("b.go", 1, x+"1"), at("b.go", 1, x+"2")}}}
 	if res := walked(context.Background(), t, m, Query{Depth: 1, Requests: 1}); len(res.Hits) != 1 {
 		t.Errorf("%d hits, want one", len(res.Hits))
