@@ -38,6 +38,8 @@ func TestMain(m *testing.M) {
 type logged struct {
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params"`
+	// Time is when the message arrived, in microseconds of the Unix time.
+	Time int64 `json:"time"`
 }
 
 func readLog(t *testing.T, path string) []logged {
