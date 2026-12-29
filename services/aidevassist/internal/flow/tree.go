@@ -677,18 +677,6 @@ func (t *tree) move(ctx context.Context, path string) error {
 	return nil
 }
 
-// moveAcross moves a file, link or directory to another file system.
-func moveAcross(ctx context.Context, from, to string) error {
-	cmd := exec.CommandContext(ctx, "mv", "--", from, to)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as in git: a SIGINT of the terminal must not end it
-
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("mv: %w: %s", err, strings.TrimSpace(string(out[:min(len(out), maxGitMessage)])))
-	}
-
-	return nil
-}
-
 // sortedKeys never returns nil: an empty list is [] in the output.
 func sortedKeys(set map[string]bool) []string {
 	return append([]string{}, slices.Sorted(maps.Keys(set))...)
