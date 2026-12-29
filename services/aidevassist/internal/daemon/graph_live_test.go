@@ -443,7 +443,6 @@ func TestTheWalkAgainstCBM(t *testing.T) {
 	// to CBM, which then looks 100 ms slower than it is.
 	gittest.Run(t, root, "status")
 
-
 	for _, lang := range []lsp.Language{lsp.Go, lsp.TypeScript} {
 		t.Run(string(lang), func(t *testing.T) {
 			c := &compared{cfg: cfg, root: root, lang: lang}
