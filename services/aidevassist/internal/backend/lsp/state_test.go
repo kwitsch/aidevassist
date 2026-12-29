@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -329,5 +331,86 @@ func TestAnErrorOfTheServerIsNotTheEndOfAWalk(t *testing.T) {
 	var rpcErr *RPCError
 	if !errors.As(err, &rpcErr) || errors.Is(err, ErrGone) {
 		t.Errorf("Callers = %v, want the error of the server", err)
+	}
+}
+
+// The file is a pipe that the test fills: sync has read its stamp when it opens it, and does not get on before the
+// test has put another file in its place.
+func TestAFileThatChangesWhileItIsOpened(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, path string)
+		tells  bool
+	}{
+		"unchanged": {change: func(*testing.T, string) {}},
+		"changed": {tells: true, change: func(t *testing.T, path string) {
+			t.Helper()
+			put(t, path+".new", "the new text")
+
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"deleted": {tells: true, change: func(t *testing.T, path string) {
+			t.Helper()
+
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, p, root := watchedClient(t)
+			path := filepath.Join(root, "a.ts")
+
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			files, err := c.spec.scan(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			c.know(tree{at: time.Now(), files: files})
+
+			done := start(func() error { return c.sync(context.Background(), path) })
+
+			// It opens when sync opens the other end, and sync reads until it is closed.
+			w, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tc.change(t, path)
+
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			p.next(t, "textDocument/didOpen")
+
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+
+			if told := c.told.Load() != 0; told != tc.tells {
+				t.Errorf("the opening is a telling: %v, want %v", told, tc.tells)
+			}
+
+			if name != "changed" {
+				return
+			}
+
+			// The server got the text from before the change.
+			done = start(func() error { return c.sync(context.Background(), path) })
+
+			if params := p.next(t, "textDocument/didChange"); !strings.Contains(params, "the new text") {
+				t.Errorf("didChange with %s, want the new text", params)
+			}
+
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

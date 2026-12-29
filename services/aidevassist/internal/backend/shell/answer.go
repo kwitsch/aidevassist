@@ -110,10 +110,10 @@ func (f *facts) at(line, char int) (mark, bool) {
 	}
 
 	if s.fn == none {
-		return mark{name: s.name, in: none, kind: globalDef}, true
+		return mark{name: s.name, in: none, line: s.line, char: s.char, kind: globalDef}, true
 	}
 
-	return mark{name: s.name, in: s.fn, kind: funcDef}, true
+	return mark{name: s.name, in: s.fn, line: s.line, char: s.char, kind: funcDef}, true
 }
 
 // near are the files that a file reads with source, over several files.
@@ -620,8 +620,9 @@ func (h *Handle) Outgoing(ctx context.Context, pos lsp.Position) (out []lsp.Call
 }
 
 // Prepare returns the function whose name stands at pos, as the start of a walk with Callers and Callees: a
-// definition, or a call, also of a command that no file defines. For any other place it returns nothing. A file
-// that git does not list is an error: the next question of the walk would not know the calls in it.
+// definition, or a call, also of a command that no file defines. The entry stands at the first column of the name, as
+// in every other answer, so that a walk knows its start again. For any other place it returns nothing. A file that git
+// does not list is an error: the next question of the walk would not know the calls in it.
 func (h *Handle) Prepare(ctx context.Context, pos lsp.Position) (out []lsp.Call, err error) {
 	defer done(ctx, &out, &err)
 
@@ -641,7 +642,7 @@ func (h *Handle) Prepare(ctx context.Context, pos lsp.Position) (out []lsp.Call,
 		return nil, nil
 	}
 
-	return []lsp.Call{{Name: f.names[m.name], Path: pos.Path, Line: pos.Line, Char: pos.Char, Kind: lsp.KindFunction}}, nil
+	return []lsp.Call{{Name: f.names[m.name], Path: pos.Path, Line: int(m.line), Char: int(m.char), Kind: lsp.KindFunction}}, nil
 }
 
 // Callers returns the callers of an entry of an earlier answer, as Incoming does at its place. A script has none:

@@ -60,22 +60,71 @@ func TestTheEntryOfAScriptHasNoCallersAndNoCallees(t *testing.T) {
 	}
 }
 
+// The entry stands at the first column of the name, wherever in the name or in front of it the position is.
 func TestPrepareNamesTheFunctionAtAPlace(t *testing.T) {
-	h := openHandle(t, map[string]string{"a.sh": "main() { f; jq; }\nX=1; : $X\nexport Y=1\nfunction f { :; }\n# main\n"})
+	h := openHandle(t, map[string]string{"a.sh": "main() { f; jq; }\nX=1; : $X\nexport Y=1\nfunction f { :; }\n# main\n  g() { :; }\nfunction \\\n  far { :; }\n"})
 
-	for text, want := range map[string]string{
-		"|main()": "main", "ma|in()": "main", "{ |f;": "f", "; |jq": "jq", "|function f": "f",
+	for text, name := range map[string]string{
+		"|main()": "|main()", "ma|in()": "|main()", "{ |f;": "{ |f;", "; |jq": "; |jq", "; j|q": "; |jq",
+		"|function f": "function |f", "func|tion f": "function |f", "| g()": " |g()", "\n|  g()": " |g()", "|function \\": "|far",
 		"|X=1": "", "$|X": "", "|export Y": "", "# |main": "", "main() |{": "",
 	} {
 		pos := cursor(t, h, "a.sh", text)
 
 		var entries []lsp.Call
-		if want != "" {
-			entries = []lsp.Call{{Name: want, Path: pos.Path, Line: pos.Line, Char: pos.Char, Kind: lsp.KindFunction}}
+
+		if name != "" {
+			at := cursor(t, h, "a.sh", name)
+			word := strings.TrimRight(name[strings.Index(name, "|")+1:], "();")
+			entries = []lsp.Call{{Name: word, Path: at.Path, Line: at.Line, Char: at.Char, Kind: lsp.KindFunction}}
 		}
 
-		if got, err := h.Prepare(context.Background(), pos); err != nil || !slices.Equal(got, entries) {
+		got, err := h.Prepare(context.Background(), pos)
+		if err != nil || !slices.Equal(got, entries) {
 			t.Errorf("%q: %+v, %v; want %+v", text, got, err, entries)
+
+			continue
+		}
+
+		for _, entry := range got {
+			sameAtItsPlace(t, h, entry, pos)
+		}
+	}
+}
+
+// sameAtItsPlace checks that an entry is answered as the position that it was prepared for.
+func sameAtItsPlace(t *testing.T, h *Handle, entry lsp.Call, pos lsp.Position) {
+	t.Helper()
+
+	for name, ask := range map[string]struct {
+		entry func(context.Context, lsp.Call) ([]lsp.Call, error)
+		place func(context.Context, lsp.Position) ([]lsp.Call, error)
+	}{"callers": {h.Callers, h.Incoming}, "callees": {h.Callees, h.Outgoing}} {
+		got, err := ask.entry(context.Background(), entry)
+		want, wantErr := ask.place(context.Background(), pos)
+
+		if err != nil || wantErr != nil || !slices.Equal(got, want) {
+			t.Errorf("the %s of %s: %+v, %v; at its place %+v, %v", name, entry.Name, got, err, want, wantErr)
+		}
+	}
+}
+
+// A recursive function calls itself: the walk knows it as its start and does not ask it again.
+func TestAWalkAsksARecursiveStartOnce(t *testing.T) {
+	h := openHandle(t, map[string]string{
+		"a.sh": "recurse() {\n  recurse\n}\n", "b.sh": "function again {\n  again\n}\n", "c.sh": "  blank() {\n  blank\n}\n",
+	})
+
+	for _, at := range [][2]string{
+		{"a.sh", "|recurse()"}, {"a.sh", "rec|urse()"}, {"b.sh", "function |again"}, {"b.sh", "|function again"},
+		{"b.sh", "function ag|ain"}, {"c.sh", "|  blank()"}, {"c.sh", "  bl|ank()"},
+	} {
+		for _, dir := range []graph.Direction{graph.In, graph.Out} {
+			res, err := graph.Walk(context.Background(), h, cursor(t, h, at[0], at[1]),
+				graph.Query{Root: h.root, Dir: dir, Depth: 3, Requests: 1})
+			if err != nil || res.Missing != (graph.Missing{}) || res.Requests != 1 || len(res.Hits) != 1 {
+				t.Errorf("%q, direction %d: %+v, %v; want one hit after one request, complete", at[1], dir, res, err)
+			}
 		}
 	}
 }
@@ -122,17 +171,7 @@ func TestAnEntryOfEveryFunctionOfThisRepository(t *testing.T) {
 
 			asked++
 
-			for name, ask := range map[string]struct {
-				entry func(context.Context, lsp.Call) ([]lsp.Call, error)
-				place func(context.Context, lsp.Position) ([]lsp.Call, error)
-			}{"callers": {h.Callers, h.Incoming}, "callees": {h.Callees, h.Outgoing}} {
-				got, err := ask.entry(context.Background(), entries[0])
-				want, wantErr := ask.place(context.Background(), pos)
-
-				if err != nil || wantErr != nil || !slices.Equal(got, want) {
-					t.Errorf("the %s of %s: %+v, %v; at its place %+v, %v", name, entries[0].Name, got, err, want, wantErr)
-				}
-			}
+			sameAtItsPlace(t, h, entries[0], pos)
 		}
 	}
 

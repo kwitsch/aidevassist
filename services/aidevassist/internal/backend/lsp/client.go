@@ -697,13 +697,14 @@ func entries(ctx context.Context, rels []map[string]json.RawMessage, end string,
 
 // sync makes the server's copy of path match the file on disk.
 func (c *Client) sync(ctx context.Context, path string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// The document keeps this stamp from before the reading: when the file changes meanwhile, the next look sees it.
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	d, open := c.docs[path]
 	if open && d.is(info) {
@@ -716,6 +717,9 @@ func (c *Client) sync(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+
+	now, err := os.Stat(path)
+	moved := err != nil || !fileStamp{info.ModTime(), info.Size()}.is(now)
 
 	uri := pathURI(path)
 
@@ -742,8 +746,9 @@ func (c *Client) sync(ctx context.Context, path string) error {
 		return err
 	}
 
-	// So far the server has the text that it read from the disk, and it reads a file only once.
-	if c.news(path, info) {
+	// So far the server has the text that it read from the disk, and it reads a file only once. A text that was read
+	// while the file changed can be another one.
+	if moved || c.news(path, info) {
 		defer c.tell()()
 	}
 
