@@ -1,19 +1,19 @@
 # External programs: what the daemon can do itself
 
-As of: 2026-12-28 · Status: steps 1 to 3 and 5 implemented, the others planned · Looked at: every program the binary starts, on `main` at `c9a9fd9`
+As of: 2026-12-29 · Status: steps 1 to 3 and 5 implemented, step 4a built, step 4b not started · Looked at: every program the binary starts, on `main` at `c9a9fd9`
 
 The binary started `gitleaks`, `rg`, `codebase-memory-mcp` (CBM), `bash-language-server` and `mv` for work that a Go library or a small package can do in the process; since the steps 1 to 3 and 5 it no longer starts `gitleaks`, `rg`, `bash-language-server` and `mv`. This page says which programs go, which stay and in which order. Each large step has a spec in [specs/](specs/); the open work is listed in [handover.md](handover.md#replacing-external-programs).
 
 ## Result
 
-| Step | Program                | Replacement                                                       | Spec                                |
-| ---- | ---------------------- | ----------------------------------------------------------------- | ----------------------------------- |
-| 1    | `gitleaks`             | the Go library Betterleaks v2 (done)                              | [secret-scan](specs/secret-scan.md) |
-| 2    | `rg`                   | an own package that searches the files git lists (done)           | [text-search](specs/text-search.md) |
-| 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3` (done)          | [shell-index](specs/shell-index.md) |
-| 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM | [call-graph](specs/call-graph.md)   |
-| 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed   | [call-graph](specs/call-graph.md)   |
-| 5    | `mv`                   | a move across file systems in Go (done)                           | [below](#step-5-mv)                 |
+| Step | Program                | Replacement                                                                                                     | Spec                                |
+| ---- | ---------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| 1    | `gitleaks`             | the Go library Betterleaks v2 (done)                                                                            | [secret-scan](specs/secret-scan.md) |
+| 2    | `rg`                   | an own package that searches the files git lists (done)                                                         | [text-search](specs/text-search.md) |
+| 3    | `bash-language-server` | an own index on the shell parser `mvdan.cc/sh/v3` (done)                                                        | [shell-index](specs/shell-index.md) |
+| 4a   | `codebase-memory-mcp`  | a breadth-first walk over the language servers, compared with CBM (done: slower than CBM, so CBM stays)         | [call-graph](specs/call-graph.md)   |
+| 4b   | `codebase-memory-mcp`  | the switch: the lenses use the walk, the CBM adapter is removed (not started: 4a missed its acceptance point 2) | [call-graph](specs/call-graph.md)   |
+| 5    | `mv`                   | a move across file systems in Go (done)                                                                         | [below](#step-5-mv)                 |
 
 Every step is one pull request, with its tests first and a live test before the pull request is opened. Step 4a needs step 3, and step 4b needs 4a and its acceptance numbers. Steps 1, 2, 3 and 5 are independent of each other.
 
@@ -27,14 +27,15 @@ Every step is one pull request, with its tests first and a live test before the 
 
 ## What stays external
 
-| Program              | Reason                                                                                                                                                                  |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `git`                | `flow merge` and `flow verify` depend on merges, linked worktrees, hooks and filters exactly as git runs them. A partial library would add a second behavior next to it |
-| `gopls` through `go` | its packages are `internal`, and it needs the Go toolchain anyway                                                                                                       |
-| TypeScript 7         | its language server lives in `internal` packages; only unofficial forks export them. `npx` finds the package, so `node` stays, which the plugin needs too               |
-| `claude`             | the backend itself                                                                                                                                                      |
-| `gh`, `glab`         | they hold the user's sign-in for `flow ci`                                                                                                                              |
-| `bash`               | `flow verify` runs the commands of a plan                                                                                                                               |
+| Program               | Reason                                                                                                                                                                  |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `git`                 | `flow merge` and `flow verify` depend on merges, linked worktrees, hooks and filters exactly as git runs them. A partial library would add a second behavior next to it |
+| `gopls` through `go`  | its packages are `internal`, and it needs the Go toolchain anyway                                                                                                       |
+| TypeScript 7          | its language server lives in `internal` packages; only unofficial forks export them. `npx` finds the package, so `node` stays, which the plugin needs too               |
+| `claude`              | the backend itself                                                                                                                                                      |
+| `gh`, `glab`          | they hold the user's sign-in for `flow ci`                                                                                                                              |
+| `bash`                | `flow verify` runs the commands of a plan                                                                                                                               |
+| `codebase-memory-mcp` | the walk that would replace it is slower at the 95th percentile of the first answer ([call-graph](specs/call-graph.md#measurements))                                    |
 
 ## Go or Rust
 
@@ -52,17 +53,18 @@ This is desk research on the Rust side; no Rust prototype was built. Look at it 
 
 Taken on 2026-12-27 on a development machine with four cores, with throwaway programs that are not in the repository. They justify the plan; each step measures again. The row of the text search was measured with the finished search on 2026-12-28.
 
-| What                                                                  | Today                                    | Replacement                                                   |
-| --------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
-| secret scan of 22 KB                                                  | 0.9 to 1.2 s (a `gitleaks` process)      | 2 to 13 ms (Betterleaks), 21 to 37 ms (gitleaks as a library) |
-| secret scan of 1 MB                                                   | 1.3 s                                    | 0.72 s                                                        |
-| start of the scanner                                                  | part of every scan                       | 0.11 s, once                                                  |
-| size of a static program with the scanner                             | –                                        | 6.0 MB more: the daemon has 19.98 MB, 13.95 MB on main        |
-| text search in this repository                                        | 18 to 39 ms                              | 10 to 15 ms                                                   |
-| parsing `install/install.sh` (83 functions)                           | not measured                             | 5 to 7 ms                                                     |
-| first lens on a shell file of this repository, measured on 2026-12-29 | about 3 s                                | 40 to 44 ms                                                   |
-| direct callers of 10 Go functions                                     | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
-| direct callers of `cbm.Service.Trace`                                 | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
+| What                                                                                            | Today                                    | Replacement                                                   |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------- |
+| secret scan of 22 KB                                                                            | 0.9 to 1.2 s (a `gitleaks` process)      | 2 to 13 ms (Betterleaks), 21 to 37 ms (gitleaks as a library) |
+| secret scan of 1 MB                                                                             | 1.3 s                                    | 0.72 s                                                        |
+| start of the scanner                                                                            | part of every scan                       | 0.11 s, once                                                  |
+| size of a static program with the scanner                                                       | –                                        | 6.0 MB more: the daemon has 19.98 MB, 13.95 MB on main        |
+| text search in this repository                                                                  | 18 to 39 ms                              | 10 to 15 ms                                                   |
+| parsing `install/install.sh` (83 functions)                                                     | not measured                             | 5 to 7 ms                                                     |
+| first lens on a shell file of this repository, measured on 2026-12-29                           | about 3 s                                | 40 to 44 ms                                                   |
+| direct callers of 10 Go functions                                                               | CBM agrees with `gopls`                  | the walk asks `gopls` itself                                  |
+| direct callers of `cbm.Service.Trace`                                                           | CBM: 23, the two production callers miss | `gopls`: 25, with both callers that go through an interface   |
+| first answer for callers of 40 Go functions at depth 3, 95th percentile, measured on 2026-12-29 | CBM: –                                   | the walk: –                                                   |
 
 A graph built only from names, with tree-sitter, is ruled out: for `open`, `write` and `post` it found every real caller (1 to 4) and 47 or 48 wrong ones each.
 
