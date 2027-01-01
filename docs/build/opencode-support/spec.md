@@ -458,7 +458,8 @@ Already settled by probes on 2.7.0, no open points any more: a run through a pro
 ## 17. Known limits
 
 - A link made after the walk is not denied, and a hard link or a copy of a denied file is readable under its own name. `glob` shows the names of denied files.
-- A child reads no `.git` and no path with a colon, also not an ordinary file of such a name.
+- A child reads no `.git` and no path with a colon, also not an ordinary file of such a name. The path of the repository itself counts for the rules too: in a repository whose absolute path holds a colon or a `.git` directory, a child can read no file.
+- `glob` can list file names behind a directory link, outside the repository too; their content stays unreadable.
 - The budget can be exceeded by one step, and it caps nothing when the provider reports no cost.
 - opencode stores the sessions of the children, with prompts and read code. No flag prevents this.
 - The secret scan sees what the daemon sends, not what a child reads itself.
