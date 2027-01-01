@@ -1,7 +1,8 @@
 // Package advise asks a stronger model for a second opinion at a decision point of a session. It
-// decides whether a consult may run (once at a time, a few per session, only for the main session,
-// only with a Claude model above the caller's), collects the context and turns the answer into a verdict
-// with advice. A refused or failed consult is an answer too: the caller goes on without advice.
+// decides whether a consult may run (once at a time, a few per session, only for the main session, and
+// a Claude reviewer only with a model above the caller's), collects the context and turns the answer
+// into a verdict with advice. A refused or failed consult is an answer too: the caller goes on without
+// advice.
 package advise
 
 import (
