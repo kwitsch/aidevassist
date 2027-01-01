@@ -36,7 +36,7 @@ func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, 
 		external.LLM.MaxTokens = int(n)
 	}
 
-	return &advise.Advisor{
+	a := &advise.Advisor{
 		Mode:      cfg.String("advise.mode"),
 		Backend:   cfg.String("advise.backend"),
 		MaxCalls:  int(cfg.Int("advise.max_calls")),
@@ -60,6 +60,15 @@ func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, 
 		External:        external,
 		Git:             projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
 	}
+
+	backend := cfg.String("advise.backend")
+	if backend == egress.BackendOpencode || (backend == egress.BackendExternal && a.Fallback == egress.BackendOpencode) {
+		runner := newOpencode(cfg, "advise.opencode_run.model", "advise.opencode_run.max_budget_usd", slots, audit, scanner)
+		a.Reviewer, a.ReviewerBackend, a.Check = runner, egress.BackendOpencode, runner.Check
+		a.Model, a.MaxTurns = runner.Model, int(cfg.Int("advise.opencode_run.max_turns"))
+	}
+
+	return a
 }
 
 // adviseEntry is one line of the advise journal. It holds no question, advice or file name.

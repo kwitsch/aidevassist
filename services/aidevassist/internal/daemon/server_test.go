@@ -31,10 +31,10 @@ type instance struct {
 	stop       context.CancelFunc
 }
 
-// withoutRealBinaries points cbm, npx and claude at missing binaries unless the test sets its own, so
-// that no test indexes, downloads or spends anything through a tool found on the developer's PATH.
+// withoutRealBinaries points cbm, npx, claude and opencode at missing binaries unless the test sets its
+// own, so that no test indexes, downloads or spends anything through a tool found on the developer's PATH.
 func withoutRealBinaries(toml string) string {
-	for _, bin := range []string{"cbm", "npx", "claude"} {
+	for _, bin := range []string{"cbm", "npx", "claude", "opencode"} {
 		if regexp.MustCompile(`(?m)^` + bin + ` = "`).MatchString(toml) {
 			continue
 		}
