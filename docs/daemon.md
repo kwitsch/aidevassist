@@ -265,6 +265,8 @@ The decision keys are all `strict`. `decide.backend` selects the decision backen
 
 In tests with opencode 2.7.0 the free `opencode/*` models refused requests without tools, and decisions and plans send none. So `decide.opencode_run.model` and the model of `explore.plan.mode = "opencode_run"` need a model of another provider.
 
+Start opencode once as the user of the daemon before the daemon uses it: in tests with 2.7.0, one of two children that started at the same time on a machine where opencode had never run failed with `Standalone server exited before reporting readiness`. Later parallel starts worked.
+
 All of them are `strict` except `loop.backend`, `explore.plan.mode` and `explore.concept.mode`, which are `policy`. `config check`, `/v1/status` and `doctor` name a model that is needed and empty.
 
 What a child may do:
