@@ -112,15 +112,16 @@ func Judge(ctx context.Context, d Decider, in api.JudgeInput) (*api.JudgeOutput,
 
 // askError names the tool of a failed decision. A text too long for the backend is the caller's to fix.
 func askError(tool, field string, err error) error {
-	if errors.Is(err, d1.ErrStateTooLong) {
-		return Invalid("%s is longer than %d characters, the most the decision backend claude_p takes", field, d1.MaxStateRunes)
+	if long, ok := errors.AsType[*d1.StateTooLongError](err); ok {
+		return Invalid("%s is longer than %d characters, the most the decision backend %s takes", field, d1.MaxStateRunes, long.Backend)
 	}
 
 	return fmt.Errorf("%s: %w", tool, err)
 }
 
 // checkText requires a text that is not blank. Its length is bounded by the request body, and by
-// d1.MaxStateRunes when the decision backend is claude_p, which refuses a longer one (askError).
+// d1.MaxStateRunes when the decision backend is claude_p or opencode_run, which refuse a longer one
+// (askError).
 func checkText(field, s string) error {
 	if strings.TrimSpace(s) == "" {
 		return Invalid("%s must not be blank", field)

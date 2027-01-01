@@ -133,14 +133,16 @@ func millis(cfg *config.Config, key string) time.Duration {
 func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *shell.Index, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters, scanner egress.ScanFunc) *loadedConfig {
 	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 	judge := &d1.Client{
-		Counters:  decisions,
-		URL:       cfg.String("decide.url"),
-		TokenFile: cfg.String("decide.token_file"),
-		Timeout:   millis(cfg, "decide.timeout_ms"),
-		Model:     cfg.String("decide.model"),
-		Limit:     int(cfg.Int("explore.limits.d1")),
-		Backend:   cfg.String("decide.backend"),
-		Fallback:  cfg.String("decide.fallback") == d1.BackendClaudeP,
+		Counters:     decisions,
+		URL:          cfg.String("decide.url"),
+		TokenFile:    cfg.String("decide.token_file"),
+		Timeout:      millis(cfg, "decide.timeout_ms"),
+		Model:        cfg.String("decide.model"),
+		Limit:        int(cfg.Int("explore.limits.d1")),
+		Backend:      cfg.String("decide.backend"),
+		Fallback:     cfg.String("decide.fallback") == d1.BackendClaudeP,
+		ChildModel:   cfg.String("decide.claude_p.model"),
+		ChildBackend: d1.BackendClaudeP,
 		// Always built; no child starts until a decision needs one. Its slots are the concept lenses'.
 		Claude: &claudep.Runner{
 			Bin:       cfg.String("explore.bin.claude"),

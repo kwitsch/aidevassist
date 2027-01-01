@@ -15,7 +15,7 @@ import (
 func (c *Client) Ask(ctx context.Context, state string, qs map[string]Question) (string, map[string]Answer, error) {
 	c.init()
 
-	wq, err := wireQuestions(qs)
+	wq, err := wireQuestions(c.childName(), qs)
 	if err != nil {
 		return "", nil, err
 	}
@@ -31,7 +31,7 @@ func (c *Client) Ask(ctx context.Context, state string, qs map[string]Question) 
 // wireQuestions converts qs to the wire format and checks each one, so that a malformed question
 // fails before any request: it neither counts as a failure nor opens the cooldown. A noul question
 // carries no criteria, so its wire bytes match those of Score.
-func wireQuestions(qs map[string]Question) (map[string]wireQuestion, error) {
+func wireQuestions(backend string, qs map[string]Question) (map[string]wireQuestion, error) {
 	if len(qs) == 0 {
 		return nil, errors.New("decision model: no questions")
 	}
@@ -49,7 +49,7 @@ func wireQuestions(qs map[string]Question) (map[string]wireQuestion, error) {
 			w.Criteria = q.Levels
 		}
 
-		if _, err := questionSchema(id, w); err != nil {
+		if _, err := questionSchema(backend, id, w); err != nil {
 			return nil, err
 		}
 
@@ -62,7 +62,7 @@ func wireQuestions(qs map[string]Question) (map[string]wireQuestion, error) {
 // checkTypesafe checks one answer of the typesafe endpoint against its question. It requires what
 // the API reference guarantees and does not calibrate: probabilities are only range-checked where
 // present and returned as they came. The endpoint's score is the most likely level; when the answer
-// holds a probability for every level, it is replaced by the expected level, as for claude_p, so
+// holds a probability for every level, it is replaced by the expected level, as for a child, so
 // that items sharing the most likely level still differ. A score answer without a legend gets one
 // from the levels.
 func checkTypesafe(id string, q wireQuestion, a Answer) (Answer, error) {
