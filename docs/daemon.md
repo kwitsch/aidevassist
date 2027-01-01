@@ -246,22 +246,22 @@ The decision keys are all `strict`. `decide.backend` selects the decision backen
 
 `opencode_run` lets [opencode](https://opencode.ai) 2 or newer do the work that a `claude -p` child does. Each part is switched on its own; nothing uses it by default.
 
-| Key                                                 | Meaning                                                                                                |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `decide.backend`, `decide.fallback`                 | `opencode_run`: an opencode child answers decisions, or steps in when `decide.url` fails               |
-| `loop.backend`, `loop.fallback`                     | `opencode_run`: for `summarize` and `draft`, or after a failed `external` call (`loop.fallback`)       |
-| `explore.plan.mode`, `explore.concept.mode`         | `opencode_run`: plans the lenses of a call, answers concept lenses                                     |
-| `advise.backend`, `advise.fallback`                 | `opencode_run`: the reviewer of `advise`, or after a failed external model, see [advise.md](advise.md) |
-| `decide.opencode_run.model`                         | model of the decisions, `provider/model` or `provider/model#variant`; no default                       |
-| `loop.opencode_run.model`                           | model of loops, plans and concept lenses; no default                                                   |
-| `advise.opencode_run.model`                         | model of the reviewer; no default                                                                      |
-| `loop.opencode_run.max_budget_usd`                  | spend of one child of decisions, loops, plans and concept lenses, default 0.25                         |
-| `loop.opencode_run.max_children`                    | these children at once, default 2; apart from the slots of `claude_p`; read at start                   |
-| `advise.opencode_run.max_turns`, `….max_budget_usd` | steps (default 12) and spend (default 3) of a reviewer                                                 |
-| `opencode_run.config_dir`                           | configuration directory of the children; empty, the default, gives each child a new empty one          |
-| `explore.bin.opencode`                              | the binary                                                                                             |
+| Key                                                                   | Meaning                                                                                                |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `decide.backend`, `decide.fallback`                                   | `opencode_run`: an opencode child answers decisions, or steps in when `decide.url` fails               |
+| `loop.backend`, `loop.fallback`                                       | `opencode_run`: for `summarize` and `draft`, or after a failed `external` call (`loop.fallback`)       |
+| `explore.plan.mode`, `explore.concept.mode`                           | `opencode_run`: plans the lenses of a call, answers concept lenses                                     |
+| `advise.backend`, `advise.fallback`                                   | `opencode_run`: the reviewer of `advise`, or after a failed external model, see [advise.md](advise.md) |
+| `decide.opencode_run.model`                                           | model of the decisions, `provider/model` or `provider/model#variant`; no default                       |
+| `loop.opencode_run.model`                                             | model of loops, plans and concept lenses; no default                                                   |
+| `advise.opencode_run.model`                                           | model of the reviewer; no default                                                                      |
+| `loop.opencode_run.max_budget_usd`                                    | spend of one child of decisions, loops, plans and concept lenses, default 0.25                         |
+| `loop.opencode_run.max_children`                                      | these children at once, default 2; apart from the slots of `claude_p`; read at start                   |
+| `advise.opencode_run.max_turns`, `advise.opencode_run.max_budget_usd` | steps (default 12) and spend (default 3) of a reviewer                                                 |
+| `opencode_run.config_dir`                                             | configuration directory of the children; empty, the default, gives each child a new empty one          |
+| `explore.bin.opencode`                                                | the binary                                                                                             |
 
-The free `opencode/*` models refuse requests without tools, and decisions and plans send none. So `decide.opencode_run.model` and the model of `explore.plan.mode = "opencode_run"` need a model of another provider.
+In tests with opencode 2.7.0 the free `opencode/*` models refused requests without tools, and decisions and plans send none. So `decide.opencode_run.model` and the model of `explore.plan.mode = "opencode_run"` need a model of another provider.
 
 All of them are `strict` except `loop.backend`, `explore.plan.mode` and `explore.concept.mode`, which are `policy`. `config check`, `/v1/status` and `doctor` name a model that is needed and empty.
 
