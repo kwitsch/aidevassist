@@ -1,6 +1,6 @@
 // Package advise asks a stronger model for a second opinion at a decision point of a session. It
 // decides whether a consult may run (once at a time, a few per session, only for the main session,
-// only with a model above the caller's), collects the context and turns the answer into a verdict
+// only with a Claude model above the caller's), collects the context and turns the answer into a verdict
 // with advice. A refused or failed consult is an answer too: the caller goes on without advice.
 package advise
 
@@ -16,26 +16,28 @@ import (
 	"unicode"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/child"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/loop"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/projcfg"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 )
 
-// Backends of a consult (advise.backend).
+// Backends of a consult (advise.backend, advise.fallback).
 const (
 	backendClaudeP  = "claude_p"
 	backendExternal = "external"
+	backendOpencode = "opencode_run"
 )
 
 // minRetry is the time a second attempt needs to be worth starting.
 const minRetry = 20 * time.Second
 
-// Reviewer runs one consult; *claudep.Runner implements it.
+// Reviewer runs one consult; *claudep.Runner and *opencoderun.Runner implement it.
 type Reviewer interface {
-	Consult(ctx context.Context, c claudep.Consult) (*claudep.Reply, error)
+	Consult(ctx context.Context, c child.Consult) (*child.Reply, error)
 }
 
 // External sends a consult through the egress checks to the external model; *loop.Loop implements it.
@@ -64,9 +66,27 @@ type Advisor struct {
 	ConfigDir string
 	Settle    time.Duration
 
-	Claude   Reviewer
+	// Reviewer answers a brief or forks the session. ReviewerBackend says what it is: claude_p (also
+	// when empty) or opencode_run. It also steps in for a failed external model.
+	Reviewer        Reviewer
+	ReviewerBackend string
+	// Fallback is advise.fallback.
+	Fallback string
+	// Check scans the uncut diff before an opencode reviewer gets the cut one; nil for claude_p.
+	Check func(ctx context.Context, text string) error
+
 	External External
 	Git      Changes
+}
+
+func (a *Advisor) opencode() bool { return a.ReviewerBackend == backendOpencode }
+
+func (a *Advisor) reviewerBackend() string {
+	if a.opencode() {
+		return backendOpencode
+	}
+
+	return backendClaudeP
 }
 
 // Call is one advise call after the scope checks.
@@ -179,6 +199,11 @@ func (a *Advisor) admit(c Call) (model string, notes []string, reason string) {
 		return "", nil, api.AdviseSubagent
 	}
 
+	if a.opencode() {
+		// Models of other providers have no order either.
+		return a.Model, nil, ""
+	}
+
 	model, note, ok := reviewer(a.Model, c.In.CallerModel)
 	if a.Backend == backendExternal {
 		// Models of other families have no order; the choice is the user's.
@@ -199,20 +224,23 @@ func (a *Advisor) admit(c Call) (model string, notes []string, reason string) {
 func (a *Advisor) consult(ctx context.Context, c Call, model string) *Result {
 	var notes []string
 
-	if a.Backend == backendExternal {
+	switch {
+	case a.Backend == backendExternal:
 		res, note := a.external(ctx, c)
 		if res != nil {
 			return res
 		}
 
-		if model == "" {
+		if model == "" && !a.opencode() {
 			res = &Result{Out: api.AdviseOutput{Level: api.LevelBrief, Backend: backendExternal, Notes: []string{"the external model failed and no Claude model is stronger than yours"}}}
 
 			return unavailable(res, api.AdviseUpstream)
 		}
 
 		notes = append(notes, note)
-	} else if a.Mode == api.LevelFull {
+	case a.Mode == api.LevelFull && a.opencode():
+		notes = append(notes, "level brief: opencode cannot fork a session")
+	case a.Mode == api.LevelFull:
 		res, note := a.full(ctx, c, model)
 		if res != nil {
 			return res
@@ -243,7 +271,7 @@ func (a *Advisor) full(ctx context.Context, c Call, model string) (*Result, stri
 
 	settle(ctx, transcript, a.Settle)
 
-	reply, err := a.Claude.Consult(ctx, claudep.Consult{
+	reply, err := a.Reviewer.Consult(ctx, child.Consult{
 		Dir: c.Eff.Home, Model: model, Effort: a.Effort, Transcript: transcript, ConfigDir: a.ConfigDir,
 		Input: prompt(c.In, api.LevelFull, ""), Schema: schema,
 	})
@@ -261,12 +289,34 @@ func (a *Advisor) full(ctx context.Context, c Call, model string) (*Result, stri
 }
 
 func (a *Advisor) brief(ctx context.Context, c Call, model string) *Result {
-	changes, notes := a.changes(ctx, c, dataclass.C3)
+	rules := projcfg.Rules(c.Eff)
+	deny, floor, source := rules.C3, dataclass.C3, api.LevelBrief
 
-	reply, err := a.Claude.Consult(ctx, claudep.Consult{
-		Dir: c.Root, Model: model, Effort: a.Effort, MaxTurns: a.MaxTurns, ConfigDir: a.ConfigDir,
-		Input: prompt(c.In, api.LevelBrief, changes), Schema: schema, Deny: projcfg.Rules(c.Eff).C3,
-	})
+	if a.opencode() {
+		if reason := rules.RefuseNamed(c.Root, dataclass.C2, c.In.Files...); reason != "" {
+			return a.failed(&egress.Blocked{Check: "class", Reason: reason}, api.LevelBrief, model)
+		}
+
+		deny, floor, source = rules.Restricted(dataclass.C2), dataclass.C2, sourceOpencode
+	}
+
+	changes, uncut, notes := a.changes(ctx, c, floor)
+
+	var (
+		reply *child.Reply
+		err   error
+	)
+
+	if uncut != "" && a.opencode() {
+		err = a.scan(ctx, uncut)
+	}
+
+	if err == nil {
+		reply, err = a.Reviewer.Consult(ctx, child.Consult{
+			Dir: c.Root, Model: model, Effort: a.Effort, MaxTurns: a.MaxTurns, ConfigDir: a.ConfigDir,
+			Input: prompt(c.In, source, changes), Schema: schema, Deny: deny,
+		})
+	}
 
 	var res *Result
 	if err != nil {
@@ -280,12 +330,26 @@ func (a *Advisor) brief(ctx context.Context, c Call, model string) *Result {
 	return res
 }
 
-// external asks the external model. It returns no result, and a note, when a Claude model should
+// scan clears a diff that is cut for an opencode reviewer: the scan of the runner sees only what is left.
+func (a *Advisor) scan(ctx context.Context, diff string) error {
+	if a.Check == nil {
+		return errors.New("advise: no secret scan is set")
+	}
+
+	err := a.Check(ctx, diff)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	return err
+}
+
+// external asks the external model. It returns no result, and a note, when the reviewer should
 // answer instead: the endpoint failed or its answer was rejected.
 func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
-	changes, notes := a.changes(ctx, c, dataclass.C2)
+	changes, _, notes := a.changes(ctx, c, dataclass.C2)
 
-	// The Claude model that steps in needs time too.
+	// The reviewer that steps in needs time too.
 	first, cancel := context.WithTimeout(ctx, a.Timeout*6/10)
 	defer cancel()
 
@@ -317,7 +381,12 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 
 		return unavailable(res, api.AdviseUpstream), ""
 	case out.Text == "":
-		return nil, "answered by Claude: the external model failed (" + out.Fallback + ")"
+		name := "Claude"
+		if a.Fallback == backendOpencode {
+			name = "opencode"
+		}
+
+		return nil, "answered by " + name + ": the external model failed (" + out.Fallback + ")"
 	}
 
 	res.Out.Status, res.Out.Model = api.AdviseOK, out.Model
@@ -327,10 +396,11 @@ func (a *Advisor) external(ctx context.Context, c Call) (*Result, string) {
 }
 
 // changes returns the text about uncommitted work for the prompt, empty when it was not asked for.
+// uncut is the whole diff when the text holds a cut one, else empty.
 // Files of class floor and stricter are left out of the status and the diff, and the headings say so.
-func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (text string, notes []string) {
+func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (text, uncut string, notes []string) {
 	if !c.In.Diff {
-		return "", nil
+		return "", "", nil
 	}
 
 	rules := projcfg.Rules(c.Eff)
@@ -340,7 +410,7 @@ func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (t
 	if err != nil {
 		log.Printf("advise: %v", err)
 
-		return "", []string{"git status and diff could not be read"}
+		return "", "", []string{"git status and diff could not be read"}
 	}
 
 	// The record of the call holds the cut diff: a secret across the cut must still be found.
@@ -348,6 +418,7 @@ func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (t
 
 	cut, was := delegate.CutMiddle(diff, a.DiffBytes)
 	if was {
+		uncut = diff
 		notes = append(notes, "the diff was cut in the middle for the reviewer")
 	}
 
@@ -363,7 +434,7 @@ func (a *Advisor) changes(ctx context.Context, c Call, floor dataclass.Class) (t
 		status = visibleStatus(status, rules, c.Root, floor)
 	}
 
-	return "git status --porcelain" + without + ":\n" + status + "\n\n" + "git diff HEAD" + without + ":\n" + cut, notes
+	return "git status --porcelain" + without + ":\n" + status + "\n\n" + "git diff HEAD" + without + ":\n" + cut, uncut, notes
 }
 
 // visibleStatus returns the lines of a porcelain status whose paths are all below class floor: the
@@ -429,8 +500,8 @@ func statusPaths(line string) (paths []string, ok bool) {
 	}
 }
 
-func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
-	res := &Result{CostUSD: r.CostUSD, Out: api.AdviseOutput{Status: api.AdviseOK, Level: level, Backend: backendClaudeP, Model: r.Model}}
+func (a *Advisor) answered(r *child.Reply, level, requested string) *Result {
+	res := &Result{CostUSD: r.CostUSD, Out: api.AdviseOutput{Status: api.AdviseOK, Level: level, Backend: a.reviewerBackend(), Model: r.Model}}
 
 	if res.Out.Model == "" {
 		res.Out.Model = requested
@@ -451,10 +522,19 @@ func (a *Advisor) answered(r *claudep.Reply, level, requested string) *Result {
 }
 
 func (a *Advisor) failed(err error, level, model string) *Result {
+	res := &Result{Out: api.AdviseOutput{Level: level, Backend: a.reviewerBackend(), Model: model}}
+
+	if blocked, ok := errors.AsType[*egress.Blocked](err); ok {
+		log.Printf("advise: %s: blocked (%s)", level, blocked.Check)
+
+		res.Out.Notes = append(res.Out.Notes, "blocked by the egress check "+blocked.Check+": "+blocked.Reason)
+
+		return unavailable(res, api.AdviseEgress)
+	}
+
 	// The class only: the error text can quote the conversation.
 	log.Printf("advise: %s: %s", level, loop.FailureClass(err))
 
-	res := &Result{Out: api.AdviseOutput{Level: level, Backend: backendClaudeP, Model: model}}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return unavailable(res, api.AdviseTimeout)
 	}

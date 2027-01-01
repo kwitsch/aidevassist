@@ -49,14 +49,16 @@ func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, 
 		MaxTurns:  int(cfg.Int("advise.claude_p.max_turns")),
 		ConfigDir: cfg.String("advise.full.config_dir"),
 		Settle:    millis(cfg, "advise.full.settle_ms"),
-		Claude: &claudep.Runner{
+		Reviewer: &claudep.Runner{
 			Bin:       cfg.String("explore.bin.claude"),
 			BudgetUSD: cfg.Float("advise.claude_p.max_budget_usd"),
 			Limit:     slots,
 			Grace:     2 * time.Second,
 		},
-		External: external,
-		Git:      projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+		ReviewerBackend: "claude_p",
+		Fallback:        cfg.String("advise.fallback"),
+		External:        external,
+		Git:             projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
 	}
 }
 
