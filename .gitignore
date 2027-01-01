@@ -1,6 +1,7 @@
 node_modules/
 .pnpm-store/
 plugins/*/plugin/
+opencode/*/dist/
 *.tsbuildinfo
 
 # Go build output

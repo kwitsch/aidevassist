@@ -1,5 +1,6 @@
 packages:
   - "plugins/*"
+  - "opencode/*"
   - "development/scripts"
   - "development/explore-training"
 
