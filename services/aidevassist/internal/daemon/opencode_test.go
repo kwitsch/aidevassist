@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
@@ -320,5 +322,70 @@ func TestOpencodeDecidesALocalPlanWithoutConfidentialContent(t *testing.T) {
 
 	if log := logged(t, logf); !strings.Contains(log, "conf/c.go") || !strings.Contains(log, "keep.go | Package keep") || strings.Contains(log, "plums") || strings.Contains(log, "Plum") {
 		t.Errorf("log = %s", log)
+	}
+}
+
+// Every case has a daemon of its own, so that the endpoint is asked and fails before opencode may step in.
+func TestOpencodeStepsInForAFailedDecision(t *testing.T) {
+	for _, secret := range []bool{false, true} {
+		var calls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(srv.Close)
+
+		bin, logf := scriptedOpencode(t, `{"answers":{"q0":{"type":"noul","noul":0.95}}}`)
+		in := startScanned(t, decideTOML(bin, srv.URL, "fallback"), (&fakeScanner{}).build)
+		repo := repoWithCommit(t)
+
+		if secret {
+			code, e := in.failed(t, "/v1/delegate/gate", delegateReq(repo, gateWith("use "+testSecret)))
+			if code != http.StatusBadGateway || e.Message != "gate: egress blocked by secrets: the payload holds a secret" || logged(t, logf) != "" {
+				t.Errorf("secret: %d %+v, log = %s", code, e, logged(t, logf))
+			}
+		} else {
+			var out api.GateOutput
+			if code := in.post(t, "/v1/delegate/gate", delegateReq(repo, sampleGate), &out); code != http.StatusOK || out.Model != "acme/decide" || out.Verdict != api.VerdictAccept {
+				t.Errorf("gate: %d %+v", code, out)
+			}
+
+			if log := logged(t, logf); !strings.Contains(log, "-m acme/decide\n") {
+				t.Errorf("log = %s", log)
+			}
+		}
+
+		if calls.Load() != 1 {
+			t.Errorf("secret %v: %d requests to decide.url, want 1", secret, calls.Load())
+		}
+	}
+}
+
+// The child gets a diff without its middle, the scan the whole one.
+func TestOpencodeAdvisesOnACutDiff(t *testing.T) {
+	for _, secret := range []bool{false, true} {
+		bin, logf := scriptedOpencode(t, `{"verdict":"adjust","advice":"look at a.ts"}`)
+		in := startScanned(t, opencodeTOML(bin, "[advise]\nmode = \"brief\"\nbackend = \"opencode_run\"\n[advise.brief]\ndiff_bytes = 1000\n"), (&fakeScanner{}).build)
+		repo := repoWithCommit(t)
+
+		middle := "the middle"
+		if secret {
+			middle += " " + testSecret
+		}
+
+		filler := strings.Repeat("// filler\n", 200)
+
+		writeFile(t, filepath.Join(repo, "a.ts"), "// the head\n"+filler+"// "+middle+"\n"+filler+"// the tail\n")
+
+		out, _ := consult(t, in, api.Scope{ProjectDir: repo}, api.AdviseInput{Stage: "verify", Question: "q", Diff: true})
+		log := logged(t, logf)
+
+		switch {
+		case secret && (out.Status != api.AdviseUnavailable || out.Reason != api.AdviseEgress || log != ""):
+			t.Errorf("secret: %+v, log = %s", out, log)
+		case !secret && (out.Status != api.AdviseOK || out.Backend != "opencode_run" || !strings.Contains(log, "the tail") || strings.Contains(log, "the middle")):
+			t.Errorf("out = %+v, log = %s", out, log)
+		}
 	}
 }
