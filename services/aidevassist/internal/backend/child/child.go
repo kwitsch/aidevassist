@@ -183,13 +183,22 @@ func Tail(s string) string {
 	return ": " + s
 }
 
-// Limited keeps at most MaxOutput bytes and drops the rest.
-type Limited struct{ bytes.Buffer }
+// Limited keeps at most MaxOutput bytes and drops the rest. The buffer is not embedded: its ReadFrom
+// would let io.Copy, and so os/exec, go around the limit.
+type Limited struct{ buf bytes.Buffer }
 
 func (l *Limited) Write(p []byte) (int, error) {
-	if room := MaxOutput - l.Len(); room > 0 {
-		l.Buffer.Write(p[:min(room, len(p))])
+	if room := MaxOutput - l.buf.Len(); room > 0 {
+		l.buf.Write(p[:min(room, len(p))])
 	}
 
 	return len(p), nil
 }
+
+// Len is the number of bytes kept.
+func (l *Limited) Len() int { return l.buf.Len() }
+
+// Bytes returns what was kept; it is valid until the next Write.
+func (l *Limited) Bytes() []byte { return l.buf.Bytes() }
+
+func (l *Limited) String() string { return l.buf.String() }

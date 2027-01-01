@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,5 +129,18 @@ func TestTailAndLimited(t *testing.T) {
 
 	if n, err := l.Write(make([]byte, MaxOutput+5)); n != MaxOutput+5 || err != nil || l.Len() != 1048576 {
 		t.Errorf("Write = %d, %v; %d bytes kept", n, err, l.Len())
+	}
+}
+
+// os/exec copies the pipes with io.Copy, which bypasses Write when the writer has a ReadFrom.
+func TestRunCutsTheOutputOfAChild(t *testing.T) {
+	var out Limited
+
+	flood := fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x", MaxOutput+100000)
+	p := process(script(t, flood+"; "+flood+" >&2"), nil)
+	p.Stdout = &out
+
+	if err := Run(context.Background(), p); err != nil || out.Len() != MaxOutput {
+		t.Errorf("%d bytes kept, want %d; err = %v", out.Len(), MaxOutput, err)
 	}
 }
