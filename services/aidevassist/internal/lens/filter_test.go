@@ -365,7 +365,7 @@ func TestARemoteJudgeSeesNoConfidentialHit(t *testing.T) {
 	for _, remote := range []bool{true, false} {
 		j := &fakeJudge{scores: scores}
 		e, p := judged(&fakeSearch{res: search.Result{Hits: hits, Total: 4}}, j)
-		p.Classes, p.RemoteJudge = dataclass.Rules{C2: []string{"conf"}}, remote
+		p.Classes, p.RemoteJudge, p.JudgeName = dataclass.Rules{C2: []string{"conf"}}, remote, "a remote decide.url"
 
 		got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
@@ -393,7 +393,7 @@ func TestARemoteJudgeSeesNoConfidentialHit(t *testing.T) {
 func TestOnlyConfidentialHitsAskNothing(t *testing.T) {
 	j := &fakeJudge{}
 	e, p := judged(&fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "conf/a.go", Line: 1}, {Path: "conf/b.go", Line: 1}}, Total: 2}}, j)
-	p.Classes, p.RemoteJudge = dataclass.Rules{C2: []string{"conf"}}, true
+	p.Classes, p.RemoteJudge, p.JudgeName = dataclass.Rules{C2: []string{"conf"}}, true, "a remote decide.url"
 
 	got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"})
 
@@ -416,5 +416,14 @@ func TestTokenBudgetCutsByRankAndKeepsTheOrder(t *testing.T) {
 
 	if names := evidenceNames(got.Evidence); !slices.Equal(names, []string{"f1", "f2"}) || got.More != "v1:1 v2:3" || !got.Truncated {
 		t.Errorf("evidence %q more %q truncated %v", names, got.More, got.Truncated)
+	}
+}
+
+func TestTheGapNamesTheRecipient(t *testing.T) {
+	e, p := judged(&fakeSearch{res: search.Result{Hits: []search.Hit{{Path: "conf/a.go", Line: 1}}, Total: 1}}, &fakeJudge{})
+	p.Classes, p.RemoteJudge, p.JudgeName = dataclass.Rules{C2: []string{"conf"}}, true, "opencode"
+
+	if got, _ := e.Run(context.Background(), p, api.Lens{ID: "l", Kind: api.KindText, Query: "x"}); !hasGap(got.Gaps, "1 hits not filtered: C2 files are not sent to opencode") {
+		t.Errorf("gaps = %q", got.Gaps)
 	}
 }

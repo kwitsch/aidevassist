@@ -57,8 +57,8 @@ type Env struct {
 	Graph Graph
 	// Git reads the changed lines of an impact lens with a base.
 	Git projcfg.ExecGit
-	// Concept answers concept lenses. Nil means the mode is off.
-	Concept Concept
+	// Concepts answer concept lenses, by the value of explore.concept.mode. A mode without an entry is off.
+	Concepts map[string]Concept
 	// Judge scores how relevant text and symbol hits are for the task. Nil means no filter.
 	Judge Judge
 	// Slots limits concurrent searches over all calls: a search holds one slot while it runs.
@@ -94,8 +94,12 @@ type Params struct {
 	Focus map[string]bool
 	// Classes are the data classes of the call.
 	Classes dataclass.Rules
-	// RemoteJudge is true when Judge runs on another machine: hits in C2 files are not sent there.
+	// RemoteJudge is true when Judge is not on this machine and not Claude: hits in C2 files are not sent there.
 	RemoteJudge bool
+	// JudgeName names the recipient in the gap of the hits that RemoteJudge holds back.
+	JudgeName string
+	// ConceptMode is the effective explore.concept.mode of the call.
+	ConceptMode string
 
 	// secrets collects the results that finishEvidence drops as C3, with absolute paths; nil: not wanted.
 	secrets *[]api.Evidence

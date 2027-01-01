@@ -23,6 +23,8 @@ import (
 func classParams(root string) Params {
 	p := langParams(root)
 	p.Classes = dataclass.Rules{C3: []string{"secrets", "**/*.pem"}}
+	// The concept fakes of these tests are registered under claude_p.
+	p.ConceptMode = "claude_p"
 
 	return p
 }

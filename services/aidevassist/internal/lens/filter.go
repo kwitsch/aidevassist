@@ -107,7 +107,7 @@ func recordFilter(ctx context.Context, query string, items []string, scores []fl
 }
 
 // filter drops the hits the judge finds irrelevant and gives the others their score. Hits in C2 files
-// are not sent to a remote judge: they stay in their place without a score.
+// are not sent to a judge that is not on this machine: they stay in their place without a score.
 func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResult, st *Stats) api.LensResult {
 	var (
 		items []string
@@ -135,7 +135,7 @@ func (e *Env) filter(ctx context.Context, p Params, l api.Lens, res api.LensResu
 	}
 
 	if held := len(res.Evidence) - len(items); held > 0 {
-		res.Gaps = append(res.Gaps, fmt.Sprintf("%d hits not filtered: C2 files are not sent to a remote decide.url", held))
+		res.Gaps = append(res.Gaps, fmt.Sprintf("%d hits not filtered: C2 files are not sent to %s", held, p.JudgeName))
 	}
 
 	if len(items) == 0 {

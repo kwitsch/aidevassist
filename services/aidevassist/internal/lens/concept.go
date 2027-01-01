@@ -7,16 +7,17 @@ import (
 	"strings"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/child"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
 
-const backendClaudeP = "claude_p"
+const conceptOpencode = "opencode_run"
 
 // Finding is one location a concept lens got from the agent.
-type Finding = claudep.Finding
+type Finding = child.Finding
 
-// Concept answers concept lenses with an agent. Nil in Env means the mode is off. deny are the
-// patterns relative to root that the agent must not read.
+// Concept answers concept lenses with an agent. deny are the patterns relative to root that the
+// agent must not read.
 type Concept interface {
 	Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error)
 }
@@ -24,18 +25,26 @@ type Concept interface {
 // runConcept answers one concept lens. Inside an agent that explore started (Depth > 0) it starts
 // no further agent.
 func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.LensResult) api.LensResult {
+	concept := e.Concepts[p.ConceptMode]
+
 	switch {
 	case p.Depth > 0:
 		res.Gaps = append(res.Gaps, "concept lenses cannot be nested: this call comes from an agent started by explore")
 
 		return res
-	case e.Concept == nil:
-		res.Gaps = append(res.Gaps, "concept lenses are off: set explore.concept.mode = \"claude_p\"")
+	case concept == nil:
+		res.Gaps = append(res.Gaps, `concept lenses are off: set explore.concept.mode = "claude_p" or "opencode_run"`)
 
 		return res
 	}
 
-	found, err := e.Concept.Ask(ctx, p.Root, p.Task, l.Query, p.Classes.C3)
+	deny := p.Classes.C3
+	if p.ConceptMode == conceptOpencode {
+		// opencode can send what it reads to any provider.
+		deny = p.Classes.Restricted(dataclass.C2)
+	}
+
+	found, err := concept.Ask(ctx, p.Root, p.Task, l.Query, deny)
 	if err != nil {
 		res.Status = api.LensError
 		res.Gaps = append(res.Gaps, clip(reason(err, p.Timeout)))
@@ -43,7 +52,7 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 		return res
 	}
 
-	res.Backends = append(res.Backends, backendClaudeP)
+	res.Backends = append(res.Backends, p.ConceptMode)
 
 	var secret hidden
 
@@ -69,7 +78,7 @@ func (e *Env) runConcept(ctx context.Context, p Params, l api.Lens, res api.Lens
 			role = "related"
 		}
 
-		res.Evidence = append(res.Evidence, api.Evidence{Path: f.Path, Line: f.Line, Symbol: f.Symbol, Role: clipTo(role, 40), Via: backendClaudeP})
+		res.Evidence = append(res.Evidence, api.Evidence{Path: f.Path, Line: f.Line, Symbol: f.Symbol, Role: clipTo(role, 40), Via: p.ConceptMode})
 	}
 
 	res.Total = len(res.Evidence)

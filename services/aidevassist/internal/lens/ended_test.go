@@ -62,7 +62,7 @@ func TestALensWhoseTimeEndsBehindTheBackendGivesNoPartOfTheAnswer(t *testing.T) 
 		"text":   {text, api.Lens{Kind: api.KindText, Query: "run"}},
 		"symbol": {text, api.Lens{Kind: api.KindSymbol, Symbol: "run"}},
 		"concept": {func(end func()) *Env {
-			return &Env{Concept: &fakeConcept{end: end, found: []Finding{{Path: "a.ts", Line: 1}, {Path: "secrets/s.ts", Line: 1}}}}
+			return &Env{Concepts: map[string]Concept{"claude_p": &fakeConcept{end: end, found: []Finding{{Path: "a.ts", Line: 1}, {Path: "secrets/s.ts", Line: 1}}}}}
 		}, api.Lens{Kind: api.KindConcept, Query: "q"}},
 	} {
 		c.lens.ID = "l"
@@ -70,6 +70,7 @@ func TestALensWhoseTimeEndsBehindTheBackendGivesNoPartOfTheAnswer(t *testing.T) 
 		// With enough time the lens answers, so the end below comes from the time alone.
 		p := classParams(root)
 		p.Timeout = diffParams(root).Timeout
+		p.ConceptMode = "claude_p"
 
 		if got, _ := c.env(nil).Run(context.Background(), p, c.lens); got.Status == api.LensError || len(got.Evidence) == 0 {
 			t.Fatalf("%s: %+v, want an answer", name, got)

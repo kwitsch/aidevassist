@@ -10,6 +10,7 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
 )
 
 type fakeConcept struct {
@@ -34,8 +35,8 @@ func (f *fakeConcept) Ask(_ context.Context, _, task, query string, deny []strin
 }
 
 func conceptEnv(c Concept) (*Env, Params, api.Lens) {
-	env := &Env{Search: &fakeSearch{}, Slots: make(chan struct{}, 2), Concept: c}
-	p := Params{Root: "/r", EvidenceLimit: 10, Timeout: time.Second, Task: "the task"}
+	env := &Env{Search: &fakeSearch{}, Slots: make(chan struct{}, 2), Concepts: map[string]Concept{"claude_p": c}}
+	p := Params{Root: "/r", EvidenceLimit: 10, Timeout: time.Second, Task: "the task", ConceptMode: "claude_p"}
 
 	return env, p, api.Lens{ID: "c", Kind: api.KindConcept, Query: "how is login handled"}
 }
@@ -59,14 +60,43 @@ func TestConceptResolves(t *testing.T) {
 	}
 }
 
-func TestConceptOffWithoutRunner(t *testing.T) {
-	env, p, l := conceptEnv(nil)
-	env.Concept = nil
+func TestConceptWithoutAnEntryForTheModeIsOff(t *testing.T) {
+	c := &fakeConcept{}
+
+	for _, mode := range []string{"off", "", "opencode_run"} {
+		env, p, l := conceptEnv(c)
+		p.ConceptMode = mode
+
+		res, _ := env.Run(context.Background(), p, l)
+		if res.Status != api.LensUnresolved || !slices.Equal(res.Gaps, []string{`concept lenses are off: set explore.concept.mode = "claude_p" or "opencode_run"`}) || c.calls != 0 {
+			t.Errorf("%q: res = %+v, %d calls", mode, res, c.calls)
+		}
+	}
+}
+
+func TestAnOpencodeConceptIsNamedAndKeptFromConfidentialFiles(t *testing.T) {
+	claude, opencode := &fakeConcept{}, &fakeConcept{found: []Finding{{Path: "a.go", Line: 1}}}
+	env, p, l := conceptEnv(claude)
+	env.Concepts["opencode_run"] = opencode
+	p.ConceptMode, p.Classes = "opencode_run", dataclass.Rules{C2: []string{"docs"}, C3: []string{"secrets"}}
 
 	res, _ := env.Run(context.Background(), p, l)
 
-	if res.Status != api.LensUnresolved || !strings.Contains(strings.Join(res.Gaps, " "), "explore.concept.mode") {
-		t.Fatalf("res = %+v", res)
+	if claude.calls != 0 || len(res.Evidence) != 1 || res.Evidence[0].Via != "opencode_run" || !slices.Equal(res.Backends, []string{"opencode_run"}) {
+		t.Errorf("res = %+v, claude called %d times", res, claude.calls)
+	}
+
+	if !slices.Equal(opencode.deny, []string{"docs", "secrets"}) {
+		t.Errorf("deny = %q, want the C2 and the C3 patterns", opencode.deny)
+	}
+}
+
+func TestABlockedConceptIsAnErrorWithTheBlock(t *testing.T) {
+	env, p, l := conceptEnv(&fakeConcept{err: &egress.Blocked{Check: "secrets", Reason: "the payload holds a secret"}})
+
+	res, _ := env.Run(context.Background(), p, l)
+	if res.Status != api.LensError || !slices.Equal(res.Gaps, []string{"egress blocked by secrets: the payload holds a secret"}) {
+		t.Errorf("res = %+v", res)
 	}
 }
 

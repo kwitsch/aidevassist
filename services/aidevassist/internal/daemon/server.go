@@ -179,13 +179,13 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *sh
 	}
 
 	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, judge, store, audit, scanner), lenses: &lens.Env{
-		Search:  search.Searcher{Git: git},
-		LSP:     lens.Servers{Pool: pool, Shell: index, Git: git},
-		Graph:   graph,
-		Git:     git,
-		Judge:   judge,
-		Concept: concept,
-		Slots:   searches,
+		Search:   search.Searcher{Git: git},
+		LSP:      lens.Servers{Pool: pool, Shell: index, Git: git},
+		Graph:    graph,
+		Git:      git,
+		Judge:    judge,
+		Concepts: map[string]lens.Concept{"claude_p": concept},
+		Slots:    searches,
 	}}
 }
 
