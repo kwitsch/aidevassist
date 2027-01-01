@@ -159,3 +159,13 @@ func TestOpencodeBudgetsAreChecked(t *testing.T) {
 		t.Errorf("default loop.project_may_set = %v", got)
 	}
 }
+
+// opencode_run sends data to a model of the project's choice, a recipient outside this machine and
+// Claude: every policy key that can select it needs trust, whatever model is set.
+func TestOpencodeIsExternal(t *testing.T) {
+	for _, name := range []string{"loop.backend", "explore.plan.mode", "explore.concept.mode"} {
+		if k, _ := Lookup(name); !k.IsExternal("opencode_run") || k.IsExternal("claude_p") {
+			t.Errorf("%s: external values %v", name, k.External)
+		}
+	}
+}

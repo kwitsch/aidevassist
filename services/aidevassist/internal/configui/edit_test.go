@@ -458,12 +458,14 @@ func TestExternalValuesAreMarked(t *testing.T) {
 	const mark = "sends data outside this machine and Claude"
 
 	m, _ := open(t, "")
+	m = resize(t, m, 200, 40)
 
 	for name, want := range map[string]string{"loop.backend": "external", "advise.backend": "external", "explore.plan.mode": "local"} {
 		m := send(t, goTo(t, m, name), "enter")
 
 		for line := range strings.SplitSeq(content(m), "\n") {
-			if strings.Contains(line, mark) != strings.HasPrefix(strings.TrimLeft(line, "> "), want+gap) {
+			option := strings.TrimLeft(line, "> ")
+			if strings.Contains(line, mark) != (strings.HasPrefix(option, want+gap) || strings.HasPrefix(option, "opencode_run"+gap)) {
 				t.Errorf("%s: %q", name, line)
 			}
 		}
@@ -474,6 +476,21 @@ func TestExternalValuesAreMarked(t *testing.T) {
 	// In a narrow window the mark wraps below its option and scrolls with it.
 	narrow := send(t, resize(t, goTo(t, m, "loop.backend"), 40, 10), "enter", "down")
 	says(t, narrow, "> external "+mark)
+}
+
+// An opencode value sends data to the model of its group: the mark names that model, or the key of
+// it while the model is not set.
+func TestAnOpencodeValueNamesItsModel(t *testing.T) {
+	const mark = "sends data outside this machine and Claude: "
+
+	for name, want := range map[string]string{
+		"decide.backend": "decide.opencode_run.model", "decide.fallback": "decide.opencode_run.model",
+		"loop.backend": "acme/fast", "loop.fallback": "acme/fast", "explore.plan.mode": "acme/fast", "explore.concept.mode": "acme/fast",
+		"advise.backend": "advise.opencode_run.model", "advise.fallback": "advise.opencode_run.model",
+	} {
+		m, _ := open(t, "[loop.opencode_run]\nmodel = \"acme/fast\"\n")
+		says(t, send(t, goTo(t, resize(t, m, 200, 40), name), "enter"), "opencode_run "+mark+want)
+	}
 }
 
 func TestTheMinimumSizeShowsTheActiveControl(t *testing.T) {

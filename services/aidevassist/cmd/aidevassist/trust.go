@@ -27,9 +27,20 @@ var openTTY = func() (io.ReadWriteCloser, error) {
 	return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 }
 
-// endpointOf names, for a policy key with an external value, the key of the endpoint that value
-// sends data to. The approval dialog shows it.
-var endpointOf = map[string]string{"loop.backend": "llm.url", "explore.plan.mode": "embed.url"}
+// endpointOf names, for a policy key with an external value, the key that holds the recipient: the
+// endpoint or the model. It is "" for a value that sends data to nobody new.
+func endpointOf(key, value string) string {
+	switch {
+	case key == "loop.backend" && value == "external":
+		return "llm.url"
+	case key == "explore.plan.mode" && value == "local":
+		return "embed.url"
+	case value == "opencode_run" && (key == "loop.backend" || key == "explore.plan.mode" || key == "explore.concept.mode"):
+		return "loop.opencode_run.model"
+	}
+
+	return ""
+}
 
 func runTrust(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("trust", flag.ContinueOnError)
@@ -128,6 +139,31 @@ func gitBinary() string {
 	return cfg.String("explore.bin.git")
 }
 
+// printRecipients prints who gets the data of the requested values, each recipient once.
+func printRecipients(w io.Writer, eff *api.EffectiveConfig, loosened []api.ConfigEntry) {
+	named := map[string]bool{}
+
+	for _, e := range loosened {
+		target, ok := eff.Entry(endpointOf(e.Key, config.Format(e.Requested)))
+		if !ok || named[target.Key] {
+			continue
+		}
+
+		named[target.Key] = true
+
+		kind, value := "endpoint", config.Format(target.Value)
+		if strings.HasSuffix(target.Key, ".model") {
+			kind = "model"
+
+			if value == "" {
+				value = "not set"
+			}
+		}
+
+		fmt.Fprintf(w, "Target %s (%s): %s\n", kind, target.Key, value)
+	}
+}
+
 func trustGrant(store *trust.Store, eff *api.EffectiveConfig, stdout, stderr io.Writer) int {
 	if eff.File == "" {
 		fmt.Fprintf(stderr, "aidevassist trust: %s has no project file\n", eff.Home)
@@ -160,11 +196,7 @@ func trustGrant(store *trust.Store, eff *api.EffectiveConfig, stdout, stderr io.
 
 	fmt.Fprintln(stdout)
 
-	for _, key := range keys {
-		if target, ok := eff.Entry(endpointOf[key]); ok {
-			fmt.Fprintf(stdout, "Target endpoint (%s): %s\n", target.Key, config.Format(target.Value))
-		}
-	}
+	printRecipients(stdout, eff, loosened)
 
 	tty, err := openTTY()
 	if err != nil {

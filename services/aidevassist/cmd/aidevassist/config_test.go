@@ -630,14 +630,45 @@ func TestLocalPlanModeOfAProjectNeedsTrust(t *testing.T) {
 	}
 }
 
-// The approval dialog names the endpoint of every key it lists: a key with an external value and no
-// entry here would be approved without its recipient.
+// The approval dialog names the recipient of every value it lists: an external value without one
+// would be approved without its recipient.
 func TestEveryExternalKeyHasItsEndpoint(t *testing.T) {
 	for _, k := range config.Keys() {
-		target, ok := config.Lookup(endpointOf[k.Name])
-		if len(k.External) > 0 && (!ok || target.Class != config.Strict) {
-			t.Errorf("%s has external values and no strict endpoint key in endpointOf", k.Name)
+		for _, value := range k.External {
+			if target, ok := config.Lookup(endpointOf(k.Name, value)); !ok || target.Class != config.Strict {
+				t.Errorf("%s = %s has no strict recipient key", k.Name, value)
+			}
 		}
+	}
+
+	if got := endpointOf("loop.backend", "claude_p"); got != "" {
+		t.Errorf("claude_p has the recipient key %q", got)
+	}
+}
+
+func TestTrustNamesTheOpencodeModelOnce(t *testing.T) {
+	dir := home(t)
+	repo := gitRepo(t, "[explore.plan]\nmode = \"opencode_run\"\n[explore.concept]\nmode = \"opencode_run\"\n")
+
+	if got := planMode(t, repo); got != "claude_p project-untrusted" {
+		t.Errorf("before the approval: %s", got)
+	}
+
+	withTTY(t, "n\n", nil)
+
+	if _, out, _ := exec1(t, "trust", repo); strings.Count(out, "Target model (loop.opencode_run.model): not set\n") != 1 || strings.Contains(out, "Target endpoint") {
+		t.Errorf("dialog without a model = %q", out)
+	}
+
+	writeConfig(t, dir, "[loop.opencode_run]\nmodel = \"acme/fast\"\n")
+	withTTY(t, "y\n", nil)
+
+	if out := mustRun(t, "trust", repo); !strings.Contains(out, "explore.plan.mode = opencode_run") || strings.Count(out, "Target model (loop.opencode_run.model): acme/fast\n") != 1 {
+		t.Errorf("dialog = %q", out)
+	}
+
+	if got := planMode(t, repo); got != "opencode_run project" {
+		t.Errorf("after the approval: %s", got)
 	}
 }
 
