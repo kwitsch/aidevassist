@@ -58,7 +58,7 @@ The secret scan knows the formats of common keys and tokens. An invented AWS sec
 
 ## opencode as reviewer
 
-`advise.backend = "opencode_run"` asks `advise.opencode_run.model` through `opencode run`, and `advise.fallback = "opencode_run"` lets it step in for a failed external model in place of Claude. The model has no default, and it is not compared with the caller's: the choice is yours. opencode cannot fork a session, so level `full` answers with `brief` and a note. `advise.opencode_run.max_turns` and `advise.opencode_run.max_budget_usd` bound a consult.
+`advise.backend = "opencode_run"` asks `advise.opencode_run.model` through `opencode run`, and `advise.fallback = "opencode_run"` lets it step in for a failed external model in place of Claude. The model has no default, and it is not compared with the caller's: the choice is yours. opencode cannot fork a session, so level `full` answers with `brief` and a note. `advise.opencode_run.max_turns` and `advise.opencode_run.max_budget_usd` bound a consult. When the reviewer fails, the answer is `unavailable`; no other reviewer steps in.
 
 The reviewer counts as a recipient outside this machine and Claude. A named C2 file, or a secret in the question, the context or the uncut diff, starts no child: the answer is `unavailable` with `egress` and a note with the check. C2 files are left out of git status and the diff and are denied to the reviewer's `read`. What the child may do and what opencode stores: [daemon.md](daemon.md#opencode-children).
 
