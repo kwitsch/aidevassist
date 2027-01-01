@@ -69,7 +69,7 @@ func newLoop(cfg *config.Config, claude, opencode loop.Child, judge delegate.Dec
 
 // serveLoop answers POST /v1/delegate/<tool> for a generative tool: the body as for gate, blank
 // instructions as bad_request, then runLoop with lead in front of the instructions. With subagent
-// the loop never starts a claude_p child and hands the call to the controlling session instead
+// the loop never starts a child and hands the call to the controlling session instead
 // (run_task). Route results, egress blocks included, are 200.
 func serveLoop(d *Daemon, tool, lead string, subagent bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

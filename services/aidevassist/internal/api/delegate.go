@@ -237,7 +237,7 @@ type LoopJudge struct {
 // call to the controlling session and no model runs. Source is the source of the effective
 // loop.backend (default, daemon, project, project-untrusted). Route "claude" means the controlling
 // session does the work; Reason is policy (backend route), subagent (run_task hands the call over
-// instead of running a claude_p child), timeout, canceled, failed, no_model or the egress block
+// instead of running a child), timeout, canceled, failed, no_model or the egress block
 // reason, Check the egress check that blocked. Fallback (llm_failed, judge_rejected, judge_failed, instructions_too_long) says
 // why the loop.fallback child ran (or was due, or for run_task why the call was handed over) after external;
 // instructions_too_long means that the instructions leave the judge no room for an answer, so nothing
