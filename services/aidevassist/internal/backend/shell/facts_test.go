@@ -714,8 +714,8 @@ func TestEveryNameOfTheInstallerStandsAtItsPlace(t *testing.T) {
 		}
 	}
 
-	if functions != 82 {
-		t.Errorf("%d functions, want 82", functions)
+	if functions != 91 {
+		t.Errorf("%d functions, want 91", functions)
 	}
 }
 
