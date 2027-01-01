@@ -85,7 +85,7 @@ The MCP tool has `readOnlyHint` and is not idempotent, like `gate`.
 
 ## What leaves the machine
 
-The task text and the subsystem lines go to the decision backend: `decide.url`, local by default, or Claude with `decide.backend = "claude_p"`. Nothing else is read; the tool does not look at the repository.
+The task text and the subsystem lines go to the decision backend: `decide.url`, local by default, Claude with `decide.backend = "claude_p"`, or the provider of `decide.opencode_run.model` with `decide.backend` or `decide.fallback = "opencode_run"`. Nothing else is read; the tool does not look at the repository.
 
 ## Configuration
 

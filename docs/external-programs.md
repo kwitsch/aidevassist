@@ -33,6 +33,7 @@ Every step is one pull request, with its tests first and a live test before the 
 | `gopls` through `go`  | its packages are `internal`, and it needs the Go toolchain anyway                                                                                                       |
 | TypeScript 7          | its language server lives in `internal` packages; only unofficial forks export them. `npx` finds the package, so `node` stays, which the plugin needs too               |
 | `claude`              | the backend itself                                                                                                                                                      |
+| `opencode`            | the second backend for the same work (`opencode_run`); optional                                                                                                         |
 | `gh`, `glab`          | they hold the user's sign-in for `flow ci`                                                                                                                              |
 | `bash`                | `flow verify` runs the commands of a plan                                                                                                                               |
 | `codebase-memory-mcp` | the walk that would replace it is slower at the 95th percentile of the first answer ([call-graph](specs/call-graph.md#measurements))                                    |
