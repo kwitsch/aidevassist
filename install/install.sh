@@ -95,6 +95,8 @@ RM_BINARY=0
 RM_UNITS=()
 # uninstall plan: 1 when claude lists the plugin
 RM_PLUGIN=0
+# uninstall plan: 1 when the directory of the opencode plugin exists
+RM_OPENCODE=0
 # uninstall plan: why the plugin is left alone (claude is missing, or it cannot list its plugins)
 PLUGIN_NOTE=""
 # uninstall plan: 1 when `claude plugin list` failed, so that nobody knows whether the plugin is installed
@@ -107,18 +109,21 @@ RM_TOOLS=()
 # binary_path: where the installer puts the aidevassist binary.
 binary_path() { printf '%s\n' "$HOME/.local/bin/aidevassist"; }
 
+# opencode_plugin_dir: where the plugin of opencode goes. It is taken from the release archive as it is.
+opencode_plugin_dir() { printf '%s\n' "$HOME/.local/share/aidevassist/opencode-plugin"; }
+
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
 Installs aidevassist for the current user: binary in ~/.local/bin, systemd user units,
-configuration in ~/.config/aidevassist and the Claude Code plugin. Never uses sudo.
+configuration in ~/.config/aidevassist and the plugins for Claude Code and opencode. Never uses sudo.
 
 Options:
   --version <tag>     install this release, vX.Y.Z (default: latest)
   --yes               answer every question with yes, install missing tools without asking
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
-  --no-plugin         do not install the Claude Code plugin (also skips node)
+  --no-plugin         do not install the Claude Code plugin and the opencode plugin (also skips node)
   --no-tools          never install missing tools
   --uninstall         remove the units, the binary and the plugin (asks first)
   --purge             with --uninstall: also remove configuration, state and the tools this script installed
@@ -512,6 +517,31 @@ install_plugin() {
     record_step plugin skipped
     ;;
   esac
+}
+
+# install_opencode_plugin: with opencode there and without --no-plugin, puts opencode-plugin/ of the archive in its place (staged next
+# to it, then moved) and prints the entry for opencode's configuration, which this script never edits.
+install_opencode_plugin() {
+  local src="$DL_DIR/release/opencode-plugin" dir staged result=installed
+  if [ "$INSTALL_PLUGIN" != 1 ] || ! have_opencode; then return 0; fi
+  if [ ! -d "$src" ]; then
+    record_step "opencode plugin" skipped
+    return 0
+  fi
+  dir=$(opencode_plugin_dir)
+  if cmp -s "$src/index.mjs" "$dir/index.mjs" && cmp -s "$src/package.json" "$dir/package.json"; then
+    result=unchanged
+  else
+    if [ -e "$dir" ] || [ -L "$dir" ]; then result=updated; fi
+    staged="$dir.new"
+    mkdir -p "${dir%/*}"
+    rm -rf -- "$staged"
+    cp -R "$src" "$staged" || die "$EXIT_FAILED" "could not copy the opencode plugin to $staged"
+    rm -rf -- "$dir"
+    mv -T "$staged" "$dir" || die "$EXIT_FAILED" "could not place $dir"
+  fi
+  log "opencode plugin: add this entry to plugins in the configuration of opencode, if it is not there yet: \"$dir\""
+  record_step "opencode plugin" "$result"
 }
 
 # cleanup: EXIT trap; removes the temporary download directory.
@@ -1316,6 +1346,7 @@ plan_uninstall() {
   local dir unit bin listed=0
   RM_BINARY=0
   RM_PLUGIN=0
+  RM_OPENCODE=0
   RM_UNITS=()
   RM_DIRS=()
   RM_TOOLS=()
@@ -1339,6 +1370,8 @@ plan_uninstall() {
   else
     PLUGIN_NOTE="claude not found: the plugin is left alone"
   fi
+  dir=$(opencode_plugin_dir)
+  if [ -e "$dir" ] || [ -L "$dir" ]; then RM_OPENCODE=1; fi
   if [ "$PURGE" = 1 ]; then plan_purge; fi
 }
 
@@ -1346,6 +1379,7 @@ plan_uninstall() {
 nothing_to_remove() {
   [ "$RM_BINARY" = 0 ] || return 1
   [ "$RM_PLUGIN" = 0 ] || return 1
+  [ "$RM_OPENCODE" = 0 ] || return 1
   [ ${#RM_UNITS[@]} -eq 0 ] || return 1
   [ ${#RM_TOOLS[@]} -eq 0 ] || return 1
   [ ${#RM_DIRS[@]} -eq 0 ] || return 1
@@ -1359,6 +1393,7 @@ show_plan() {
   for item in "${RM_UNITS[@]}"; do log "  $item"; done
   if [ "$RM_BINARY" = 1 ]; then log "  $(binary_path)"; fi
   if [ "$RM_PLUGIN" = 1 ]; then log "  Claude Code plugin $PLUGIN_ID"; fi
+  if [ "$RM_OPENCODE" = 1 ]; then log "  $(opencode_plugin_dir)"; fi
   for item in "${RM_TOOLS[@]}"; do log "  $item"; done
   for item in "${RM_DIRS[@]}"; do log "  $item"; done
   if [ -n "$PLUGIN_NOTE" ]; then log "Note: $PLUGIN_NOTE"; fi
@@ -1388,6 +1423,17 @@ remove_plugin() {
   else
     record_step plugin absent
   fi
+}
+
+# remove_opencode_plugin: removes the directory of the opencode plugin when the plan lists it; no row otherwise. The entry in
+# opencode's configuration is the user's.
+remove_opencode_plugin() {
+  local dir
+  [ "$RM_OPENCODE" = 1 ] || return 0
+  dir=$(opencode_plugin_dir)
+  rm -rf -- "$dir" || die "$EXIT_FAILED" "could not remove $dir"
+  record_step "opencode plugin" removed
+  log "Remove the entry \"$dir\" from plugins in the configuration of opencode"
 }
 
 # check_plugin_unknown: ends the uninstall with a warning and exit 1 when `claude plugin list` failed: the plugin may still be installed.
@@ -1423,6 +1469,7 @@ uninstall() {
   remove_units
   remove_binary
   remove_plugin
+  remove_opencode_plugin
   if [ "$PURGE" = 1 ]; then purge; fi
   print_summary
   uninstall_hints
@@ -1449,6 +1496,7 @@ main() {
   start_units
   warm_lsp
   install_plugin
+  install_opencode_plugin
   verify
 }
 

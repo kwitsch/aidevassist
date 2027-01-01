@@ -147,7 +147,9 @@ release_src() {
 #   lsp warm            writes $PATH to lsp.path; fake.lsp: absent = stderr + exit 2, fail = exit 1, else exit 0
 #   cli health          exit 1 with stderr "daemon unreachable" while fake.health-fail exists, else JSON
 #   doctor              prints one line, exit code from fake.doctor-exit (default 0)
-# Other env knobs: FAKE_UNIT_REV = text revision of both units (default 1), FAKE_OMIT = one archive member to leave out.
+# The tree also holds opencode-plugin/ (index.mjs and package.json). Other env knobs: FAKE_UNIT_REV = text revision of both units (default 1),
+# FAKE_PLUGIN_REV = text revision of the opencode plugin (default 1), FAKE_OMIT = one archive member to leave out (FAKE_OMIT=opencode-plugin
+# leaves out the directory, with its files).
 # checksums.txt is REGENERATED over every *.tar.gz of the directory plus an unrelated install.sh line, so calling this for amd64 and
 # then arm64 keeps both lines. latest.effective always points at <version>.
 fake_release() {
@@ -155,7 +157,7 @@ fake_release() {
   src="$BATS_TEST_TMPDIR/src/release-$arch"
   web="$BATS_TEST_TMPDIR/web/$dir/v$version"
   rm -rf "$src"
-  mkdir -p "$src/units" "$web"
+  mkdir -p "$src/units" "$src/opencode-plugin" "$web"
   {
     printf '#!%s\nT=%q\nREPORT=%q\n' "$BASH" "$BATS_TEST_TMPDIR" "{\"version\":\"${FAKE_REPORT:-$version}\",\"commit\":\"c\",\"date\":\"d\",\"protocol\":1}"
     cat <<'EOF'
@@ -321,7 +323,9 @@ EOF
   printf '[Service]\nExecStart=%%h/.local/bin/aidevassist daemon\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.service"
   printf 'license\n' >"$src/LICENSE"
   printf 'notices\n' >"$src/THIRD_PARTY_NOTICES.md"
-  if [ -n "${FAKE_OMIT:-}" ]; then rm -f "$src/$FAKE_OMIT"; fi
+  printf 'export default { id: "aidevassist" }; // rev %s\n' "${FAKE_PLUGIN_REV:-1}" >"$src/opencode-plugin/index.mjs"
+  printf '{"type":"module"}\n' >"$src/opencode-plugin/package.json"
+  if [ -n "${FAKE_OMIT:-}" ]; then rm -rf "${src:?}/$FAKE_OMIT"; fi
   tar -czf "$web/aidevassist_${version}_linux_$arch.tar.gz" -C "$src" .
   { (cd "$web" && sha256sum -- *.tar.gz); printf '%064d  install.sh\n' 0; } >"$web/checksums.txt"
   latest="$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases"
@@ -532,7 +536,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 @test "--help says that --no-plugin also skips node and documents exit code 1" {
   install --help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
+  [[ "$output" == *"do not install the Claude Code plugin and the opencode plugin (also skips node)"* ]]
   [[ "$output" == *"Exit codes: 1 a step failed after installation started or the uninstall could not tell whether the plugin is installed, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
   [[ "$output" == *"--uninstall         remove the units, the binary and the plugin (asks first)"* ]]
   [[ "$output" == *"--purge             with --uninstall: also remove configuration, state and the tools this script installed"* ]]
@@ -745,6 +749,73 @@ opencode_only() {
   claude_stub '[]' '[]'
   install --yes --no-plugin
   refute_grep 'plugin' "$CLAUDE_LOG"
+}
+
+@test "opencode plugin: it is installed with and without Claude Code, and the entry is printed" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin"
+  stub opencode 'echo 2.7.0'
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' installed
+  cmp "$(release_src)/opencode-plugin/index.mjs" "$dir/index.mjs"
+  cmp "$(release_src)/opencode-plugin/package.json" "$dir/package.json"
+  [[ "$output" == *"\"$dir\""* ]]
+  [ ! -e "$dir.new" ]
+  opencode_only
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' unchanged
+  step plugin skipped
+  FAKE_PLUGIN_REV=2 fake_release 0.1.0 amd64
+  touch "$dir/stale"
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' updated
+  cmp "$(release_src)/opencode-plugin/index.mjs" "$dir/index.mjs"
+  [ ! -e "$dir/stale" ]
+}
+
+@test "opencode plugin: an archive without it is skipped" {
+  stub opencode 'echo 2.7.0'
+  FAKE_OMIT=opencode-plugin fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' skipped
+  [ ! -e "$HOME/.local/share/aidevassist/opencode-plugin" ]
+}
+
+@test "opencode plugin: no row and no directory without opencode or with --no-plugin" {
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *opencode* ]]
+  stub opencode 'echo 2.7.0'
+  install --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"opencode plugin"* ]]
+  [ ! -e "$HOME/.local/share/aidevassist/opencode-plugin" ]
+}
+
+@test "uninstall: the opencode plugin is listed and removed without --purge" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin"
+  seed_installed
+  put_file "$dir/index.mjs" 'x'
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  $dir"* ]]
+  [ -e "$dir" ]
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' removed
+  [[ "$output" == *"Remove the entry \"$dir\" from plugins in the configuration of opencode"* ]]
+  [ ! -e "$dir" ]
+  [ -d "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  # It counts as something to remove on its own.
+  put_file "$dir/index.mjs" 'x'
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' removed
+  install --uninstall
+  [[ "$output" == *"Nothing to remove."* ]]
 }
 
 @test "every tool has a pinned version, node stays on major 26" {
