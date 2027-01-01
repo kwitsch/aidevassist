@@ -39,7 +39,7 @@ func TestCheckSeesEveryCallerString(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := "the \"state\"\nline 2\nwhich?\na: first\nb: second\nyes?\nhow much?\nlow\nmid\nhigh\n"; text != want {
+	if want := "the \"state\"\nline 2\nwhich?\na\na: first\nb\nb: second\nyes?\nhow much?\nlow\nmid\nhigh\n"; text != want {
 		t.Errorf("checked text = %q, want %q", text, want)
 	}
 
@@ -86,7 +86,7 @@ func TestBlockedRequestSendsNothingAndOpensNoCooldown(t *testing.T) {
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
 	blocked := true
-	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), Check: func(context.Context, string) error {
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel, Check: func(context.Context, string) error {
 		if blocked {
 			return errBlocked
 		}
@@ -119,7 +119,7 @@ func TestBlockAlsoPrecedesTheCooldownFallback(t *testing.T) {
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
 	blocked := false
-	c := &Client{URL: refusing(t, http.StatusInternalServerError, "", &calls).URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin),
+	c := &Client{URL: refusing(t, http.StatusInternalServerError, "", &calls).URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel,
 		Check: func(context.Context, string) error {
 			if blocked {
 				return errBlocked
@@ -174,7 +174,7 @@ func TestCooldownWithoutFallbackChecksNothing(t *testing.T) {
 
 func TestClaudeBackendIsNotChecked(t *testing.T) {
 	bin, _ := claudeStandIn(t, "", oneAnswer)
-	c := &Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin), Check: func(context.Context, string) error { return errBlocked }}
+	c := &Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel, Check: func(context.Context, string) error { return errBlocked }}
 
 	if _, _, err := c.Ask(context.Background(), "s", yesNo); err != nil {
 		t.Errorf("err = %v, want claude's answer", err)

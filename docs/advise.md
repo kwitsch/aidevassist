@@ -27,12 +27,12 @@ Invalid input, a foreign root and the like stay errors, as for the other tools. 
 
 ## Levels
 
-|                                         | `brief`                                                                                                                      | `full`                                                                         |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| The reviewer sees                       | the question, the context and, with `diff`, git status and the diff; it reads the repository itself (`Read`, `Grep`, `Glob`) | the whole conversation, as a fork of the session; it has no tools              |
-| Needs                                   | nothing                                                                                                                      | the session reference of the plugin                                            |
-| Cost                                    | bounded by the input and the budget                                                                                          | the whole conversation is read uncached at the reviewer's rates, on every call |
-| Measured (small task, Sonnet asks Opus) | 14 s, $0.10                                                                                                                  | 11 s, $0.29                                                                    |
+|                                         | `brief`                                                                                                                                                       | `full`                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| The reviewer sees                       | the question, the context and, with `diff`, git status and the diff; it reads the repository itself (`Read`, `Grep`, `Glob`; opencode only `read` and `glob`) | the whole conversation, as a fork of the session; it has no tools              |
+| Needs                                   | nothing                                                                                                                                                       | the session reference of the plugin                                            |
+| Cost                                    | bounded by the input and the budget                                                                                                                           | the whole conversation is read uncached at the reviewer's rates, on every call |
+| Measured (small task, Sonnet asks Opus) | 14 s, $0.10                                                                                                                                                   | 11 s, $0.29                                                                    |
 
 `full` can be far more expensive than the example. In a test, a session of two lines already had a conversation of 300,000 tokens, because the tool lists of many connectors are part of it. Start with `brief`.
 
@@ -40,7 +40,7 @@ Invalid input, a foreign root and the like stay errors, as for the other tools. 
 
 ## Rules
 
-- **Reviewer above caller.** `advise.claude_p.model = "auto"` asks Opus for Haiku and Sonnet, and Fable for Opus. Fable has no stronger Claude model, so its calls are refused, unless `advise.backend` is `external`. A fixed model must belong to a stronger family than the caller's. Without the plugin the caller's model is unknown; the call runs with a note.
+- **Reviewer above caller.** `advise.claude_p.model = "auto"` asks Opus for Haiku and Sonnet, and Fable for Opus. Fable has no stronger Claude model, so its calls are refused, unless `advise.backend` is `external` or `opencode_run`. A fixed model must belong to a stronger family than the caller's. Without the plugin the caller's model is unknown; the call runs with a note.
 - **Main session only**, unless `advise.subagents` is true. Users of the built-in advisor reported that most of its calls came from subagents.
 - **`advise.max_calls` per session** (4), one at a time. A failed consult counts, because it cost something. The counters live in memory: they start again when the daemon does, and after a day.
 - **Two minutes.** Claude Code moves a longer tool call to the background, which would defeat the purpose, so a consult ends after `advise.timeout_ms` (110 s, at most 115 s). It has child slots of its own and does not wait for concept lenses or loops.
@@ -50,11 +50,19 @@ Invalid input, a foreign root and the like stay errors, as for the other tools. 
 
 The rules rest on what the plugin's hook reports. The fields arrive as tool arguments and are not authenticated: without the plugin a model could fill them in itself. They keep mistakes out, not an attacker with the rights of the user.
 
+In an opencode session there is no such hook. The wrapper empties these fields, and the calls are counted by the session that opencode sends with every tool call. Subagents of opencode are not recognized, and a call that is sent again is consulted again.
+
 ## External reviewer
 
 `advise.backend = "external"` sends the question, the context, the files and the diff to `llm.url` with `advise.external.model` (else the first of `llm.models`). While advise is on with this backend, `llm.url` must be set: `config check`, the status of the daemon and `doctor` list it as missing. It never gets the conversation: level `full` answers with `brief` there. Everything passes the egress checks of [daemon.md](daemon.md#generative-loops-and-egress), the question and context included. A consult over 1 MiB (prompt plus files), or naming a file that is missing or cannot be read as a regular file, sends nothing and is `unavailable` with `egress`. A consult whose prompt is too long for the judge (its state holds at most 100000 bytes) passes the egress checks, is not sent and goes to the Claude reviewer, with a note naming `instructions_too_long`. A block ends the consult; a failed or rejected answer goes once to a Claude reviewer, with a note. Files of the [data class](daemon.md#data-classes) C2 block an external consult when they are named (`egress`, check `class`) and are left out of its git status and diff. On another working tree (`root`) the files are read from that tree, like the diff.
 
 The secret scan knows the formats of common keys and tokens. An invented AWS secret key was found as an assignment on its own line and inside a sentence ("is this key fine: ..."), but a value that no rule matches passes. Do not rely on it for text you write.
+
+## opencode as reviewer
+
+`advise.backend = "opencode_run"` asks `advise.opencode_run.model` through `opencode run`, and `advise.fallback = "opencode_run"` lets it step in for a failed external model in place of Claude. The model has no default, and it is not compared with the caller's: the choice is yours. opencode cannot fork a session, so level `full` answers with `brief` and a note. `advise.opencode_run.max_turns` and `advise.opencode_run.max_budget_usd` bound a consult. When the reviewer fails, the answer is `unavailable`; no other reviewer steps in.
+
+The reviewer counts as a recipient outside this machine and Claude. A named C2 file, or a secret in the question, the context or the uncut diff, starts no child: the answer is `unavailable` with `egress` and a note with the check. C2 files are left out of git status and the diff and are denied to the reviewer's `read`. What the child may do and what opencode stores: [daemon.md](daemon.md#opencode-children).
 
 ## How the pieces fit
 

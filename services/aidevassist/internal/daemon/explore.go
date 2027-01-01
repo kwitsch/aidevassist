@@ -95,16 +95,14 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		ConceptTimeout: millis(cfg, "explore.concept.timeout_ms"),
 		TokensPerLens:  budgetValue(budget.TokensPerLens, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
 		Classes:        projcfg.Rules(eff),
-		RemoteJudge:    cfg.DecideRemote(),
+		RemoteJudge:    cfg.DecideExternal(),
+		JudgeName:      judgeName(cfg),
+		ConceptMode:    effString(eff, "explore.concept.mode"),
 	}
 
 	conn := sessionKey(ctx, req.Scope)
 
 	env := state.lenses
-	if effString(eff, "explore.concept.mode") != "claude_p" {
-		off := *env
-		off.Concept, env = nil, &off
-	}
 
 	release, err := d.calls.Acquire(ctx, conn)
 	if err != nil {
@@ -263,6 +261,16 @@ func (d *Daemon) prepareIndex(ctx context.Context, cfg *config.Config, root stri
 	}
 
 	return api.IndexState{Fresh: true}
+}
+
+// judgeName names who gets the hits of the relevance filter when they leave for a recipient other
+// than this machine and Claude.
+func judgeName(cfg *config.Config) string {
+	if cfg.DecideRemote() {
+		return "a remote decide.url"
+	}
+
+	return "opencode"
 }
 
 // effString reads a string key of the session's effective configuration.

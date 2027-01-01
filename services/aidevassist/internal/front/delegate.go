@@ -31,7 +31,7 @@ const (
 	triageDescription = "Say where the findings of code reviews lie against the changes of a branch (git diff base...HEAD) and give the state of the checkout. Per finding, in input order: hunk (its line was changed), near (within 3 lines of a change), file (the file changed, the line is elsewhere or missing) or outside (the file did not change, or the path leaves the root). It only reads git: no model is asked, and no finding is merged, rated, dropped or checked for truth."
 
 	// loopNote is the shared part of the generative tools' descriptions.
-	loopNote = " The daemon chooses the backend (a claude -p child, the external LLM after the egress checks, or route: no model runs and the work is handed back with reason \"policy\")." +
+	loopNote = " The daemon chooses the backend (a claude -p or opencode run child, the external LLM after the egress checks, or route: no model runs and the work is handed back with reason \"policy\")." +
 		" The full result is written to the file at `path` under .git/aidevassist/out/ and must be read from there;" +
 		" `text` appears only when that file could not be written." +
 		` route "claude" means: do the work yourself; this also follows an egress block (see check and reason).`

@@ -13,10 +13,11 @@ import (
 )
 
 // Backends of a generative loop (loop.backend). route runs none: the controlling session does the
-// work.
+// work. opencode runs an opencode child, which is an external recipient whatever model it uses.
 const (
 	BackendClaudeP  = "claude_p"
 	BackendExternal = "external"
+	BackendOpencode = "opencode_run"
 	BackendRoute    = "route"
 )
 
@@ -48,7 +49,7 @@ type Gate struct {
 
 // Decision is the backend that applies to one call and the source recorded for it.
 type Decision struct {
-	Backend string // BackendClaudeP, BackendExternal or BackendRoute
+	Backend string // BackendClaudeP, BackendExternal, BackendOpencode or BackendRoute
 	Source  string // an api.Source* value
 }
 
@@ -82,11 +83,12 @@ type Blocked struct{ Check, Reason string }
 
 func (b *Blocked) Error() string { return "egress blocked by " + b.Check + ": " + b.Reason }
 
-// Policy returns the backend of one call. External applies only when the effective loop.backend is
-// external and comes from the daemon, or from a project file while the daemon itself is external,
-// project.require_trust is off, or the trust store approves the file's hash now. The source label
-// alone is never enough. Route applies from any source; a project's external that is not approved
-// keeps a daemon route.
+// Policy returns the backend of one call. External and opencode_run apply under the same rule: the
+// effective loop.backend comes from the daemon, or from a project file while the daemon itself
+// runs that backend, project.require_trust is off, or the trust store approves the file's hash
+// now. The source label alone is never enough. Route applies from any source. A project's external
+// or opencode_run that is not approved keeps a daemon route or opencode_run; otherwise it falls back
+// to claude_p.
 func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
 	if g.Fixed {
 		return Decision{g.DaemonBackend, api.SourceDaemon}
@@ -101,33 +103,39 @@ func (g *Gate) Policy(eff *api.EffectiveConfig) Decision {
 		return Decision{BackendClaudeP, api.SourceDefault}
 	}
 
-	if e.Value == BackendRoute {
+	// A value that is no string is no recipient: it is claude_p.
+	value, _ := e.Value.(string)
+
+	switch {
+	case value == BackendRoute:
 		return Decision{BackendRoute, e.Source}
-	}
-
-	if e.Value != BackendExternal {
+	case value != BackendExternal && value != BackendOpencode:
 		return Decision{BackendClaudeP, e.Source}
-	}
-
-	switch e.Source {
-	case api.SourceDaemon:
-		return Decision{BackendExternal, api.SourceDaemon}
-	case api.SourceProject:
-		switch {
-		case g.DaemonBackend == BackendExternal:
-			return Decision{BackendExternal, api.SourceDaemon}
-		case !g.RequireTrust || g.trusted(eff):
-			return Decision{BackendExternal, api.SourceProject}
-		default:
-			if g.DaemonBackend == BackendRoute {
-				return Decision{BackendRoute, api.SourceProjectUntrusted}
-			}
-
-			return Decision{BackendClaudeP, api.SourceProjectUntrusted}
-		}
+	case e.Source == api.SourceDaemon:
+		return Decision{value, api.SourceDaemon}
+	case e.Source == api.SourceProject:
+		return g.projectPolicy(eff, value)
+	case e.Source == api.SourceProjectUntrusted && value == BackendOpencode && g.DaemonBackend == BackendOpencode:
+		// The entry holds the daemon's value while the one of the project file is not approved.
+		return Decision{BackendOpencode, api.SourceProjectUntrusted}
 	}
 
 	return Decision{BackendClaudeP, e.Source}
+}
+
+// projectPolicy is the backend for a value of a project file that sends data to a recipient other
+// than this machine and Claude.
+func (g *Gate) projectPolicy(eff *api.EffectiveConfig, value string) Decision {
+	switch {
+	case g.DaemonBackend == value:
+		return Decision{value, api.SourceDaemon}
+	case !g.RequireTrust || g.trusted(eff):
+		return Decision{value, api.SourceProject}
+	case g.DaemonBackend == BackendOpencode || g.DaemonBackend == BackendRoute:
+		return Decision{g.DaemonBackend, api.SourceProjectUntrusted}
+	}
+
+	return Decision{BackendClaudeP, api.SourceProjectUntrusted}
 }
 
 // trusted asks the trust store whether the project file's current hash is approved. A missing

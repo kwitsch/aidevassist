@@ -281,12 +281,13 @@ func (c *Config) Strings(name string) []string { return typed[[]string](c, name)
 
 // Missing returns the keys that must be set explicitly and are not: the required keys (decide.url
 // only while decide.backend is typesafe), llm.url once loop.backend or an advise that is switched on
-// selects the external endpoint, and embed.url for the local plan mode.
+// selects the external endpoint, embed.url for the local plan mode, and the model of opencode_run
+// once a key selects that backend.
 func (c *Config) Missing() []Key {
 	var missing []Key
 
 	for _, k := range schema {
-		if c.needs(k) && !c.IsSet(k.Name) {
+		if c.needs(k) && !c.given(k.Name) {
 			missing = append(missing, k)
 		}
 	}
@@ -304,9 +305,70 @@ func (c *Config) needs(k Key) bool {
 	case "llm.url":
 		return c.String("loop.backend") == backendExternal ||
 			(c.String("advise.backend") == backendExternal && c.String("advise.mode") != "off")
+	case "decide.opencode_run.model":
+		return c.opencodeNeeds("decide.")
+	case "loop.opencode_run.model":
+		return c.opencodeNeeds("loop.") || c.opencodeNeeds("explore.")
+	case "advise.opencode_run.model":
+		return c.opencodeNeeds("advise.")
 	}
 
 	return k.Required
+}
+
+// given reports whether a needed key has a value. A model of opencode_run has no default, so an
+// empty one is missing even when the file sets it.
+func (c *Config) given(name string) bool {
+	if strings.HasSuffix(name, ".opencode_run.model") {
+		return c.String(name) != ""
+	}
+
+	return c.IsSet(name)
+}
+
+// opencodeNeeds reports whether a key under group (such as "loop.") selects opencode_run.
+func (c *Config) opencodeNeeds(group string) bool {
+	return slices.ContainsFunc(c.Selecting(backendOpencode), func(key string) bool {
+		return strings.HasPrefix(key, group)
+	})
+}
+
+// Selecting returns, in schema order, the keys that select backend (claude_p or opencode_run) under
+// the current values. A key that has no effect under the current values selects nothing.
+func (c *Config) Selecting(backend string) []string {
+	var keys []string
+
+	for _, k := range schema {
+		if c.selects(k.Name) && c.String(k.Name) == backend {
+			keys = append(keys, k.Name)
+		}
+	}
+
+	return keys
+}
+
+// selects reports whether the key chooses a backend that is used under the current values.
+func (c *Config) selects(name string) bool {
+	switch name {
+	case "decide.backend", "loop.backend", "explore.plan.mode", "explore.concept.mode":
+		return true
+	case "decide.fallback":
+		return c.String("decide.backend") == backendTypesafe
+	case "loop.fallback":
+		return c.String("loop.backend") == backendExternal
+	case "advise.backend":
+		return c.String("advise.mode") != "off"
+	case "advise.fallback":
+		return c.String("advise.mode") != "off" && c.String("advise.backend") == backendExternal
+	}
+
+	return false
+}
+
+// DecideExternal reports whether a decision request can leave this machine for a recipient other
+// than Claude: a remote decide.url, or opencode as the backend or the fallback that is in use.
+func (c *Config) DecideExternal() bool {
+	return c.DecideRemote() || c.opencodeNeeds("decide.")
 }
 
 // DecideEgress reports whether requests to decide.url pass the egress check: decide.egress decides

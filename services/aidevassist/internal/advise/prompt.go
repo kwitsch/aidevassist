@@ -9,10 +9,13 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
 
+// sourceOpencode is a brief for a reviewer that runs in opencode, where it gets no Grep.
+const sourceOpencode = "brief, opencode"
+
 //go:embed reviewer.md
 var reviewerText string
 
-// schema is the answer format of a Claude reviewer.
+// schema is the answer format of a reviewer in Claude Code or opencode.
 var schema = []byte(`{"type":"object","properties":{"verdict":{"type":"string","enum":["proceed","adjust","stop"]},"advice":{"type":"string"}},"required":["verdict","advice"],"additionalProperties":false}`)
 
 var stages = map[string]string{
@@ -24,6 +27,7 @@ var stages = map[string]string{
 var sources = map[string]string{
 	api.LevelFull:   "The conversation above is the author's session. You are not its author any more: do not continue the task and do not call its tools. The author's newest step may be missing or show as interrupted; the question below states the current intent.",
 	api.LevelBrief:  "You are in the author's repository and can read it (Read, Grep, Glob). You do not see the author's conversation. Read the files named below and what else decides the question, not more.",
+	sourceOpencode:  "You are in the author's repository and can read it (Read, Glob). You do not see the author's conversation. Read the files named below and what else decides the question, not more.",
 	backendExternal: "You see only what is below: the question, the context and the content of the named files.",
 }
 

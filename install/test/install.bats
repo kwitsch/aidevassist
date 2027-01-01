@@ -134,7 +134,8 @@ release_src() {
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default);
 #                       stderr + exit 1 while fake.show-fail exists or fake.invalid has lines
 #   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.cbm explore.bin.node,
-#                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
+#                       plus explore.bin.npx while fake.npx-key exists, plus explore.bin.opencode loop.backend explore.plan.mode
+#                       advise.backend loop.opencode_run.model advise.opencode_run.model while fake.opencode-keys exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config, where one trailing "/" of the
 #                       value is dropped, as the real binary stores 0.90 as 0.9
@@ -146,7 +147,9 @@ release_src() {
 #   lsp warm            writes $PATH to lsp.path; fake.lsp: absent = stderr + exit 2, fail = exit 1, else exit 0
 #   cli health          exit 1 with stderr "daemon unreachable" while fake.health-fail exists, else JSON
 #   doctor              prints one line, exit code from fake.doctor-exit (default 0)
-# Other env knobs: FAKE_UNIT_REV = text revision of both units (default 1), FAKE_OMIT = one archive member to leave out.
+# The tree also holds opencode-plugin/ (index.mjs and package.json). Other env knobs: FAKE_UNIT_REV = text revision of both units (default 1),
+# FAKE_PLUGIN_REV = text revision of the opencode plugin (default 1), FAKE_OMIT = one archive member to leave out (FAKE_OMIT=opencode-plugin
+# leaves out the directory, with its files).
 # checksums.txt is REGENERATED over every *.tar.gz of the directory plus an unrelated install.sh line, so calling this for amd64 and
 # then arm64 keeps both lines. latest.effective always points at <version>.
 fake_release() {
@@ -154,7 +157,7 @@ fake_release() {
   src="$BATS_TEST_TMPDIR/src/release-$arch"
   web="$BATS_TEST_TMPDIR/web/$dir/v$version"
   rm -rf "$src"
-  mkdir -p "$src/units" "$web"
+  mkdir -p "$src/units" "$src/opencode-plugin" "$web"
   {
     printf '#!%s\nT=%q\nREPORT=%q\n' "$BASH" "$BATS_TEST_TMPDIR" "{\"version\":\"${FAKE_REPORT:-$version}\",\"commit\":\"c\",\"date\":\"d\",\"protocol\":1}"
     cat <<'EOF'
@@ -162,6 +165,7 @@ echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
 schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.cbm explore.bin.node"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
+if [ -e "$T/fake.opencode-keys" ]; then schema="$schema explore.bin.opencode loop.backend explore.plan.mode advise.backend loop.opencode_run.model advise.opencode_run.model"; fi
 cfg="$T/fake.config"
 
 # stored <key>: prints the value written by `config set`; fails when the key is not in fake.config.
@@ -319,7 +323,9 @@ EOF
   printf '[Service]\nExecStart=%%h/.local/bin/aidevassist daemon\n# rev %s\n' "${FAKE_UNIT_REV:-1}" >"$src/units/aidevassist.service"
   printf 'license\n' >"$src/LICENSE"
   printf 'notices\n' >"$src/THIRD_PARTY_NOTICES.md"
-  if [ -n "${FAKE_OMIT:-}" ]; then rm -f "$src/$FAKE_OMIT"; fi
+  printf 'export default { id: "aidevassist" }; // rev %s\n' "${FAKE_PLUGIN_REV:-1}" >"$src/opencode-plugin/index.mjs"
+  printf '{"type":"module"}\n' >"$src/opencode-plugin/package.json"
+  if [ -n "${FAKE_OMIT:-}" ]; then rm -rf "${src:?}/$FAKE_OMIT"; fi
   tar -czf "$web/aidevassist_${version}_linux_$arch.tar.gz" -C "$src" .
   { (cd "$web" && sha256sum -- *.tar.gz); printf '%064d  install.sh\n' 0; } >"$web/checksums.txt"
   latest="$BATS_TEST_TMPDIR/web/github.com/kwitsch/aidevassist/releases"
@@ -530,7 +536,7 @@ install() { PATH="$BIN" run "$(command -v setsid)" "$BASH" "${RUN_SCRIPT:-$SCRIP
 @test "--help says that --no-plugin also skips node and documents exit code 1" {
   install --help
   [ "$status" -eq 0 ]
-  [[ "$output" == *"do not install the Claude Code plugin (also skips node)"* ]]
+  [[ "$output" == *"do not install the Claude Code plugin and the opencode plugin (also skips node)"* ]]
   [[ "$output" == *"Exit codes: 1 a step failed after installation started or the uninstall could not tell whether the plugin is installed, 2 a required tool is missing or a download failed its checksum, 3 configuration values are missing or invalid, 64 usage error, or a removal that was declined or could not be confirmed without a terminal."* ]]
   [[ "$output" == *"--uninstall         remove the units, the binary and the plugin (asks first)"* ]]
   [[ "$output" == *"--purge             with --uninstall: also remove configuration, state and the tools this script installed"* ]]
@@ -569,6 +575,8 @@ esac"
   install --yes
   [ "$status" -eq 2 ]
   [[ "$output" == *"Claude Code is not installed"* ]]
+  [[ "$output" == *"opencode"* ]]
+  [[ "$output" == *"--no-plugin"* ]]
   [[ "$output" != *"Install claude"* ]]
 }
 
@@ -577,6 +585,93 @@ esac"
   install --no-plugin
   [ "$status" -eq 0 ]
   [[ "$output" != *"Claude Code is not installed"* ]]
+}
+
+# opencode_only: opencode 2.7.0 is installed, Claude Code is not, and the binary knows the keys of opencode_run.
+opencode_only() {
+  rm -f "$BIN/claude"
+  stub opencode 'echo 2.7.0'
+  touch "$BATS_TEST_TMPDIR/fake.opencode-keys"
+}
+
+@test "opencode: without a terminal nothing is switched and the commands are printed" {
+  opencode_only
+  install
+  [ "$status" -eq 0 ]
+  row claude missing
+  grep -qx "config set explore.bin.opencode $BIN/opencode" "$BATS_TEST_TMPDIR/aidevassist.calls"
+  refute_grep 'opencode_run' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  for key in loop.backend explore.plan.mode advise.backend; do [[ "$output" == *"aidevassist config set $key opencode_run"* ]]; done
+  [[ "$output" == *"aidevassist config set loop.opencode_run.model <provider/model>"* ]]
+  [[ "$output" == *"aidevassist config set advise.opencode_run.model <provider/model>"* ]]
+  [[ "$output" == *"child work fails until then"* ]]
+  grep -Eq '^  plugin +skipped$' <<<"$output"
+  [[ "$output" != *"Restart Claude Code"* ]]
+  [[ "$output" != *"Run claude"* ]]
+  [[ "$output" != *"claude plugin"* ]]
+}
+
+@test "opencode: --yes switches nothing and prints the commands" {
+  opencode_only
+  install --yes
+  [ "$status" -eq 0 ]
+  refute_grep 'opencode_run' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"aidevassist config set loop.backend opencode_run"* ]]
+}
+
+@test "opencode: the answer y sets the three keys and the model is asked" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  opencode_only
+  seed_required loop.opencode_run.model '' 'opencode model for generative work (provider/model)'
+  tty_install 'y\nacme/fast\n'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Claude Code is not installed. Let opencode do the child work? Code then goes to the provider of the model you choose. [y/N]"* ]]
+  for key in loop.backend explore.plan.mode advise.backend; do grep -qxF "$key"$'\topencode_run' "$BATS_TEST_TMPDIR/fake.config"; done
+  grep -qxF $'loop.opencode_run.model\tacme/fast' "$BATS_TEST_TMPDIR/fake.config"
+}
+
+@test "opencode: Enter and any other answer mean no" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  opencode_only
+  for answer in '\n' 'n\n' 'yep\n'; do
+    tty_install "$answer"
+    [ "$status" -eq 0 ]
+    refute_grep 'opencode_run' "$BATS_TEST_TMPDIR/fake.config"
+    [[ "$output" == *"aidevassist config set loop.backend opencode_run"* ]]
+  done
+}
+
+@test "opencode: a key that is given or set is neither asked for nor changed" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  opencode_only
+  tty_install 'YES\n' --set loop.backend=route
+  [ "$status" -eq 0 ]
+  grep -qxF $'loop.backend\troute' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'explore.plan.mode\topencode_run' "$BATS_TEST_TMPDIR/fake.config"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"config set loop.backend opencode_run"* ]]
+  [[ "$output" != *"child work"* ]]
+}
+
+@test "opencode: with Claude Code, or a binary without the keys, nothing is asked or printed" {
+  stub opencode 'echo 2.7.0'
+  touch "$BATS_TEST_TMPDIR/fake.opencode-keys"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"child work"* ]]
+  opencode_only
+  rm "$BATS_TEST_TMPDIR/fake.opencode-keys"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"child work"* ]]
+}
+
+@test "opencode: --no-plugin works without claude and the next steps do not name it" {
+  rm "$BIN/claude"
+  install --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Run claude"* ]]
 }
 
 @test "an installed plugin is updated, not installed again" {
@@ -654,6 +749,104 @@ esac"
   claude_stub '[]' '[]'
   install --yes --no-plugin
   refute_grep 'plugin' "$CLAUDE_LOG"
+}
+
+@test "opencode plugin: it is installed with and without Claude Code, and the entry is printed" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin"
+  stub opencode 'echo 2.7.0'
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' installed
+  cmp "$(release_src)/opencode-plugin/index.mjs" "$dir/index.mjs"
+  cmp "$(release_src)/opencode-plugin/package.json" "$dir/package.json"
+  [[ "$output" == *"\"$dir\""* ]]
+  [ ! -e "$dir.new" ]
+  opencode_only
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' unchanged
+  step plugin skipped
+  FAKE_PLUGIN_REV=2 fake_release 0.1.0 amd64
+  touch "$dir/stale"
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' updated
+  cmp "$(release_src)/opencode-plugin/index.mjs" "$dir/index.mjs"
+  [ ! -e "$dir/stale" ]
+}
+
+@test "opencode plugin: an archive without it is skipped" {
+  stub opencode 'echo 2.7.0'
+  FAKE_OMIT=opencode-plugin fake_release 0.1.0 amd64
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' skipped
+  [ ! -e "$HOME/.local/share/aidevassist/opencode-plugin" ]
+}
+
+@test "opencode plugin: an archive without index.mjs or package.json fails and leaves the installed plugin as it is" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin" member
+  stub opencode 'echo 2.7.0'
+  install
+  [ "$status" -eq 0 ]
+  cp "$dir/index.mjs" "$BATS_TEST_TMPDIR/old-index.mjs"
+  cp "$dir/package.json" "$BATS_TEST_TMPDIR/old-package.json"
+  for member in index.mjs package.json; do
+    FAKE_OMIT=opencode-plugin/$member fake_release 0.1.0 amd64
+    install
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the opencode plugin in the archive has no index.mjs or package.json"* ]]
+    cmp "$BATS_TEST_TMPDIR/old-index.mjs" "$dir/index.mjs"
+    cmp "$BATS_TEST_TMPDIR/old-package.json" "$dir/package.json"
+    [ ! -e "$dir.new" ]
+  done
+}
+
+@test "opencode plugin: a file in the installed directory that the archive lacks is removed by an update" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin"
+  stub opencode 'echo 2.7.0'
+  install
+  [ "$status" -eq 0 ]
+  put_file "$dir/extra.mjs" 'extra'
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' updated
+  [ ! -e "$dir/extra.mjs" ]
+  cmp "$(release_src)/opencode-plugin/index.mjs" "$dir/index.mjs"
+}
+
+@test "opencode plugin: no row and no directory without opencode or with --no-plugin" {
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *opencode* ]]
+  stub opencode 'echo 2.7.0'
+  install --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"opencode plugin"* ]]
+  [ ! -e "$HOME/.local/share/aidevassist/opencode-plugin" ]
+}
+
+@test "uninstall: the opencode plugin is listed and removed without --purge" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin"
+  seed_installed
+  put_file "$dir/index.mjs" 'x'
+  install --uninstall
+  [ "$status" -eq 64 ]
+  [[ "$output" == *"  $dir"* ]]
+  [ -e "$dir" ]
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' removed
+  [[ "$output" == *"Remove the entry \"$dir\" from plugins in the configuration of opencode"* ]]
+  [ ! -e "$dir" ]
+  [ -d "$HOME/.local/share/aidevassist/tools/node-26.15.1" ]
+  # It counts as something to remove on its own.
+  put_file "$dir/index.mjs" 'x'
+  install --uninstall --yes
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' removed
+  install --uninstall
+  [[ "$output" == *"Nothing to remove."* ]]
 }
 
 @test "every tool has a pinned version, node stays on major 26" {

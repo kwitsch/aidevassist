@@ -71,8 +71,10 @@ func gone(t *testing.T, pid int) {
 	}
 }
 
+const childModel = "claude-haiku-5-5"
+
 func decider(bin string) *claudep.Runner {
-	return &claudep.Runner{Bin: bin, Model: "claude-haiku-5-5", Limit: sched.New(2), Grace: 200 * time.Millisecond}
+	return &claudep.Runner{Bin: bin, Model: childModel, Limit: sched.New(2), Grace: 200 * time.Millisecond}
 }
 
 const (
@@ -93,7 +95,7 @@ func TestClaudeBackendScoresWithoutTheEndpoint(t *testing.T) {
 	defer srv.Close()
 
 	bin, logf := claudeStandIn(t, "", twoAnswers)
-	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	got, _, err := c.Score(context.Background(), "task", "query", []string{"a", "b"})
 	if err != nil || len(got) != 2 || got[0] != 0.9994 || got[1] != 0.0303 {
@@ -115,7 +117,7 @@ func TestClaudeBackendScoresWithoutTheEndpoint(t *testing.T) {
 
 func TestClaudeBackendRejectsInvalidAnswersAndCoolsDown(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"noul","noul":1.5}}`)
-	c := &Client{Timeout: 5 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 5 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	_, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 	if err == nil || !strings.Contains(err.Error(), "decision model (claude_p): no valid noul answer for q0") {
@@ -137,7 +139,7 @@ func TestClaudeBackendRejectsInvalidAnswersAndCoolsDown(t *testing.T) {
 
 func TestClaudeBackendCachesByTheClaudeModel(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{Timeout: 5 * time.Second, Model: "jev-latest", Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 5 * time.Second, Model: "jev-latest", Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	for range 2 {
 		got, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
@@ -158,14 +160,14 @@ func TestClaudeBackendCachesByTheClaudeModel(t *testing.T) {
 	model := c.model
 	c.mu.Unlock()
 
-	if model != "claude-haiku-5-5" {
+	if model != childModel {
 		t.Errorf("answering model = %q, want decide.claude_p.model", model)
 	}
 }
 
 func TestClaudeBackendIsBoundByTimeout(t *testing.T) {
 	bin, logf := claudeStandIn(t, "sleep 30", oneAnswer)
-	c := &Client{Timeout: 300 * time.Millisecond, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 300 * time.Millisecond, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	start := time.Now()
 
@@ -187,7 +189,7 @@ func TestFallbackAnswersStatusErrors(t *testing.T) {
 			srv := refusing(t, code, "", &calls)
 
 			bin, logf := claudeStandIn(t, "", oneAnswer)
-			c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin)}
+			c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin), ChildModel: childModel}
 
 			got, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 			if err != nil || got[0] != 0.9994 {
@@ -211,7 +213,7 @@ func TestFallbackAnswersDuringAStatusCooldown(t *testing.T) {
 	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel}
 
 	for _, item := range []string{"a", "b"} {
 		got, _, err := c.Score(context.Background(), "t", "q", []string{item})
@@ -255,7 +257,7 @@ func TestFallbackLeavesOtherFailuresAlone(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			bin, logf := claudeStandIn(t, "", oneAnswer)
-			c := &Client{URL: tc.url, Timeout: tc.timeout, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+			c := &Client{URL: tc.url, Timeout: tc.timeout, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel}
 
 			if _, _, err := c.Score(context.Background(), "t", "q", []string{"a"}); err == nil {
 				t.Fatal("want an error")
@@ -278,7 +280,7 @@ func TestWithoutFallbackTheStatusErrorStays(t *testing.T) {
 	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{URL: srv.URL, Timeout: time.Second, Claude: decider(bin)}
+	c := &Client{URL: srv.URL, Timeout: time.Second, Claude: decider(bin), ChildModel: childModel}
 
 	_, _, err := c.Score(context.Background(), "t", "q", []string{"a"})
 	if err == nil || err.Error() != "decision model: status 500" {
@@ -305,7 +307,7 @@ func TestFallbackGetsOnlyTheTimeLeft(t *testing.T) {
 	defer srv.Close()
 
 	bin, logf := claudeStandIn(t, "sleep 0.3", oneAnswer)
-	c := &Client{URL: srv.URL, Timeout: 400 * time.Millisecond, Fallback: true, Claude: decider(bin)}
+	c := &Client{URL: srv.URL, Timeout: 400 * time.Millisecond, Fallback: true, Claude: decider(bin), ChildModel: childModel}
 
 	start := time.Now()
 
@@ -336,7 +338,7 @@ func TestFallbackFailureOpensItsOwnCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
+	c := &Client{URL: srv.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel}
 
 	for _, item := range []string{"a", "b", "c"} {
 		if _, _, err := c.Score(context.Background(), "t", "q", []string{item}); err == nil {
@@ -355,12 +357,12 @@ func TestFallbackFailureOpensItsOwnCooldown(t *testing.T) {
 
 func TestAskClaudeBackend(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"score","score":1.2,"confidence":0.6,"probabilities":{"0":0.2,"1":0.2,"2":0.6}}}`)
-	c := &Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	model, answers, err := c.Ask(context.Background(), "a text", map[string]Question{
 		"q0": {Type: "score", Instructions: "how much?", Levels: []string{"low", "mid", "high"}},
 	})
-	if err != nil || model != "claude-haiku-5-5" {
+	if err != nil || model != childModel {
 		t.Fatalf("model %q, err %v", model, err)
 	}
 
@@ -382,16 +384,23 @@ func TestAskClaudeBackend(t *testing.T) {
 	}
 }
 
+// tooLong reports whether err is the refusal of a long state by claude_p.
+func tooLong(err error) bool {
+	var e *StateTooLongError
+
+	return errors.As(err, &e) && e.Backend == BackendClaudeP
+}
+
 // longState has n two-byte characters, so that a limit counted in bytes would show.
 func longState(n int) string { return strings.Repeat("ä", n) }
 
 func TestClaudeBackendRefusesAStateOverTheLimit(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{Timeout: 10 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 10 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	_, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo)
-	if !errors.Is(err, ErrStateTooLong) || !strings.Contains(err.Error(), "150000") {
-		t.Fatalf("err = %v, want ErrStateTooLong naming 150000", err)
+	if !tooLong(err) || !strings.Contains(err.Error(), "150000") {
+		t.Fatalf("err = %v, want a StateTooLongError of claude_p naming 150000", err)
 	}
 
 	if n := len(starts(t, logf)); n != 0 || c.Stats() != (Stats{}) {
@@ -412,7 +421,7 @@ func TestClaudeBackendRefusesAStateOverTheLimit(t *testing.T) {
 // The answer to the same input does not depend on the state of the backend.
 func TestClaudeBackendRefusesALongStateDuringTheCooldown(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", `{"q0":{"type":"noul","noul":1.5}}`)
-	c := &Client{Timeout: 10 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 10 * time.Second, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 
 	if _, _, err := c.Ask(context.Background(), "s", yesNo); err == nil {
 		t.Fatal("want an error for the invalid answer")
@@ -422,8 +431,8 @@ func TestClaudeBackendRefusesALongStateDuringTheCooldown(t *testing.T) {
 		t.Fatalf("short state: err = %v, want ErrCoolingDown", err)
 	}
 
-	if _, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo); !errors.Is(err, ErrStateTooLong) {
-		t.Errorf("long state: err = %v, want ErrStateTooLong", err)
+	if _, _, err := c.Ask(context.Background(), longState(MaxStateRunes+1), yesNo); !tooLong(err) {
+		t.Errorf("long state: err = %v, want a StateTooLongError of claude_p", err)
 	}
 
 	if n := len(starts(t, logf)); n != 1 {
@@ -437,7 +446,7 @@ func TestFallbackDoesNotStepInForALongState(t *testing.T) {
 	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), Check: func(context.Context, string) error {
+	c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel, Check: func(context.Context, string) error {
 		checks.Add(1)
 
 		return nil
@@ -491,7 +500,7 @@ func TestEndpointGetsALongStateInFull(t *testing.T) {
 			defer srv.Close()
 
 			bin, logf := claudeStandIn(t, "", oneAnswer)
-			c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Fallback: fallback, Claude: decider(bin)}
+			c := &Client{URL: srv.URL, Timeout: 10 * time.Second, Fallback: fallback, Claude: decider(bin), ChildModel: childModel}
 			state := longState(MaxStateRunes + 1)
 
 			if _, _, err := c.Ask(context.Background(), state, yesNo); err != nil {
@@ -523,7 +532,7 @@ func TestClaudeChildGetsTheWholeState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := &Client{Timeout: 10 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}
+	c := &Client{Timeout: 10 * time.Second, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}
 	state := longState(MaxStateRunes)
 
 	if _, _, err := c.Ask(context.Background(), state, yesNo); err != nil {
@@ -543,10 +552,11 @@ func TestClaudeChildGetsTheWholeState(t *testing.T) {
 // A decision that got no child slot in time says nothing about claude: no cooldown, no failure.
 func TestSlotWaitTimeoutDoesNotCoolTheClaudeBackendDown(t *testing.T) {
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{Timeout: 100 * time.Millisecond, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: decider(bin)}
-	c.Claude.Limit = sched.New(1)
+	r := decider(bin)
+	r.Limit = sched.New(1)
+	c := &Client{Timeout: 100 * time.Millisecond, Cooldown: time.Minute, Backend: BackendClaudeP, Claude: r, ChildModel: childModel}
 
-	release, err := c.Claude.Limit.Acquire(context.Background(), nil)
+	release, err := r.Limit.Acquire(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,10 +586,11 @@ func TestSlotWaitTimeoutDoesNotCloseTheFallback(t *testing.T) {
 	srv := refusing(t, http.StatusInternalServerError, "", &calls)
 
 	bin, logf := claudeStandIn(t, "", oneAnswer)
-	c := &Client{URL: srv.URL, Timeout: 200 * time.Millisecond, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}
-	c.Claude.Limit = sched.New(1)
+	r := decider(bin)
+	r.Limit = sched.New(1)
+	c := &Client{URL: srv.URL, Timeout: 200 * time.Millisecond, Cooldown: time.Minute, Fallback: true, Claude: r, ChildModel: childModel}
 
-	release, err := c.Claude.Limit.Acquire(context.Background(), nil)
+	release, err := r.Limit.Acquire(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

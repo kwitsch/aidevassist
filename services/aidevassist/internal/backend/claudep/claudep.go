@@ -7,37 +7,34 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/child"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/proc"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
 
-const maxOutput = 1 << 20
-
 // noAdvisor keeps Claude Code from adding its own advisor, a second model without a cap, to a child.
 const noAdvisor = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1"
 
-// ErrSlotWait marks a call that ended while it waited for a child slot: no child ran, so the error
-// says nothing about claude. It wraps the error of the context.
-var ErrSlotWait = errors.New("waiting for a claude child")
+// Names of the shared child code that callers of this package use.
+type (
+	// Finding is one location the agent named.
+	Finding = child.Finding
+	// Consult is one question to a reviewer model.
+	Consult = child.Consult
+	// Reply is the answer of a consult.
+	Reply = child.Reply
+)
 
-// Finding is one location the agent named.
-type Finding struct {
-	Path   string `json:"path"`
-	Line   int    `json:"line"`
-	Role   string `json:"role,omitempty"`
-	Symbol string `json:"symbol,omitempty"`
-}
+// ErrSlotWait is child.ErrSlotWait: no child ran, so the error says nothing about claude.
+var ErrSlotWait = child.ErrSlotWait
 
 // Runner starts claude children, at most Limit at a time over everything that shares the limit.
 type Runner struct {
@@ -55,7 +52,7 @@ type Runner struct {
 // Ask runs one question with cwd = root and returns the findings. deny are patterns relative to root
 // that the child must not read, see denyArgs. The wait for a child slot and the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []string) ([]Finding, error) {
-	out, err := r.run(ctx, root, append(os.Environ(), api.EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), prompt(task, query))
+	out, err := r.run(ctx, root, append(os.Environ(), api.EnvDepth+"=1"), append(r.readOnlyArgs(), denyArgs(deny)...), child.ConceptPrompt("Read, Grep and Glob", task, query))
 	if err != nil {
 		return nil, err
 	}
@@ -127,84 +124,29 @@ func generated(raw []byte) (string, error) {
 	return env.Result, nil
 }
 
-// childStep is what a debug record holds of one child. It never holds the environment.
-type childStep struct {
-	Args  []string `json:"args"`
-	Stdin string   `json:"stdin"`
-	// Stdout is the text, or record.Omitted when it reached maxOutput and is therefore cut.
-	Stdout any    `json:"stdout"`
-	Error  string `json:"error,omitempty"`
-	Ms     int64  `json:"ms"`
-}
-
-// run runs one child, see child, and adds the step to the debug record of the call.
+// run runs one child in dir with env, args and stdin, returns its stdout and adds the step to the
+// debug record of the call. See child.Run for the errors.
 func (r *Runner) run(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
+	var out child.Limited
+
 	start := time.Now()
-	out, err := r.child(ctx, dir, env, args, stdin)
+	err := child.Run(ctx, child.Process{
+		Name: "claude", Bin: r.Bin, Dir: dir, Args: args, Env: slices.Concat(env, []string{noAdvisor}),
+		Stdin: stdin, Stdout: &out, Limit: r.Limit, Grace: r.Grace,
+	})
 
-	step := childStep{Args: append([]string{}, args...), Stdin: stdin, Stdout: string(out), Ms: time.Since(start).Milliseconds()}
-	if len(out) >= maxOutput {
-		step.Stdout = record.Omitted{Bytes: maxOutput}
+	var stdout any = out.String()
+	if out.Len() >= child.MaxOutput {
+		stdout = record.Omitted{Bytes: child.MaxOutput}
 	}
 
-	if err != nil {
-		step.Error = err.Error()
-	}
-
-	record.Step(ctx, "child", step)
+	child.Step(ctx, args, stdin, stdout, time.Since(start), err)
 
 	if err != nil {
 		return nil, err
 	}
 
-	return out, nil
-}
-
-// child acquires a child slot, starts bin with args in dir with env and stdin, and returns stdout.
-// A call that ends while it waits for the slot returns ErrSlotWait around the error of ctx.
-// On ctx.Done it kills the process group (SIGTERM, SIGKILL after r.Grace) and returns ctx.Err().
-// A non-zero exit returns "claude: <err>: <tail of stderr>". With an error after the start, what
-// the child printed is returned too; a failed slot wait or start returns no output.
-func (r *Runner) child(ctx context.Context, dir string, env, args []string, stdin string) ([]byte, error) {
-	release, err := r.Limit.Acquire(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSlotWait, err)
-	}
-
-	defer release()
-
-	var out, errb limited
-
-	cmd := proc.Command(ctx, r.Bin, args...)
-	cmd.Dir = dir
-	cmd.Env = slices.Concat(env, []string{noAdvisor})
-	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	// A descendant that keeps the pipes open must not hold Wait back once the child has exited.
-	cmd.WaitDelay = time.Second
-
-	if err := proc.Start(cmd); err != nil {
-		return nil, fmt.Errorf("starting claude: %w", err)
-	}
-
-	// exec.ErrWaitDelay means just that: the child exited cleanly and its answer is complete.
-	if err := proc.Wait(ctx, cmd, r.Grace); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
-			return out.Bytes(), cause
-		}
-
-		return out.Bytes(), fmt.Errorf("claude: %w%s", err, tail(errb.String()))
-	}
-
 	return out.Bytes(), nil
-}
-
-func prompt(task, query string) string {
-	return "You explore the code in the current directory. Answer the question with locations only.\n" +
-		"Use Read, Grep and Glob. Never quote source or write prose: reply with one JSON object\n" +
-		`{"findings":[{"path":"relative/path","line":1,"role":"entry|definition|caller|related","symbol":"Name"}]}` + "\n" +
-		"and nothing else. Paths are relative to the current directory; lines are 1-based; at most 12 findings.\n\n" +
-		"task: " + task + "\nquestion: " + query + "\n"
 }
 
 // envelope is the answer of `claude -p --output-format json`.
@@ -225,7 +167,7 @@ func open(raw []byte) (envelope, error) {
 	}
 
 	if env.IsError {
-		return env, errors.New("claude reported an error" + tail(env.Result))
+		return env, errors.New("claude reported an error" + child.Tail(env.Result))
 	}
 
 	return env, nil
@@ -246,43 +188,5 @@ func parse(raw []byte) ([]Finding, error) {
 		return nil, err
 	}
 
-	start, end := strings.Index(env.Result, "{"), strings.LastIndex(env.Result, "}")
-	if start < 0 || end < start {
-		return nil, errors.New("claude's answer holds no findings object")
-	}
-
-	var body struct {
-		Findings *[]Finding `json:"findings"`
-	}
-
-	if err := json.Unmarshal([]byte(env.Result[start:end+1]), &body); err != nil || body.Findings == nil {
-		return nil, errors.New("claude's answer holds no findings object")
-	}
-
-	return *body.Findings, nil
-}
-
-// tail returns a short, single-line excerpt for an error message.
-func tail(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 120 {
-		s = s[:120]
-	}
-
-	if s == "" {
-		return ""
-	}
-
-	return ": " + s
-}
-
-// limited keeps at most maxOutput bytes and drops the rest.
-type limited struct{ bytes.Buffer }
-
-func (l *limited) Write(p []byte) (int, error) {
-	if room := maxOutput - l.Len(); room > 0 {
-		l.Buffer.Write(p[:min(room, len(p))])
-	}
-
-	return len(p), nil
+	return child.Findings("claude", env.Result)
 }

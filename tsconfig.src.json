@@ -4,11 +4,14 @@
     "plugins/*/src/**/*.ts",
     "plugins/*/src/**/*.mts",
     "plugins/*/tsdown.config.ts",
+    "opencode/*/src/**/*.ts",
+    "opencode/*/tsdown.config.ts",
     "development/scripts/*.ts",
     "vitest.config.mts",
     "node_modules/@kwitsch/vitest-plugin-claude-code-mod/dist/claude-code.d.ts"
   ],
   "exclude": [
-    "plugins/*/src/**/*.test.ts"
+    "plugins/*/src/**/*.test.ts",
+    "opencode/*/src/**/*.test.ts"
   ]
 }

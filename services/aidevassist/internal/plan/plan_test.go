@@ -456,3 +456,18 @@ func TestTheClaudePlannerSeesConfidentialButNoSecretFiles(t *testing.T) {
 		t.Errorf("prompt = %s", claude.user)
 	}
 }
+
+func TestTheOpencodePlannerGetsOnlyThePathOfAConfidentialFile(t *testing.T) {
+	root, git, rules := classifiedRepo(t)
+	claude, opencode := &fakeClaude{}, &fakeClaude{answer: `{"lenses":[{"kind":"outline","target":"conf/c.go"}]}`}
+
+	got, err := (&Planner{Git: git, Claude: claude, Opencode: opencode}).Plan(context.Background(), ModeOpencode, root, "t", 3, rules)
+	if err != nil || len(got) != 1 || got[0].At.Path != "conf/c.go" || claude.user != "" {
+		t.Errorf("lenses = %+v, %v; claude got %q", got, err, claude.user)
+	}
+
+	if !strings.Contains(opencode.user, "conf/c.go\n") || strings.Contains(opencode.user, "plums") || strings.Contains(opencode.user, "Plum") || strings.Contains(opencode.user, "keys") ||
+		!strings.Contains(opencode.user, "a.go | Package a runs jobs. | Run") {
+		t.Errorf("prompt = %s", opencode.user)
+	}
+}

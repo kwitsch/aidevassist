@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
@@ -221,5 +222,78 @@ func TestAnExternalAdvisorGetsNoConfidentialFile(t *testing.T) {
 
 	if e.hits.Load() != 0 || e.claudeRan() {
 		t.Errorf("%d requests to [llm], claude ran: %v", e.hits.Load(), e.claudeRan())
+	}
+}
+
+// opencode can send what it gets to any provider: where it answers, or only may step in for a local
+// endpoint, no C2 hit is given to the judge, and the gap names opencode.
+func TestAJudgeThatMayBeOpencodeSeesNoConfidentialHit(t *testing.T) {
+	url, _ := fakeD1(t)
+
+	for role, decide := range map[string]string{
+		"backend":  "backend = \"opencode_run\"\n",
+		"fallback": fmt.Sprintf("url = %q\nfallback = \"opencode_run\"\n", url),
+	} {
+		in := start(t, "[decide]\n"+decide+"[decide.opencode_run]\nmodel = \"acme/decide\"\n[explore.bin]\nopencode = \"/nonexistent/opencode\"\n"+collecting)
+		repo := d1Repo(t)
+		put(t, repo, "conf/c.go", "package conf // needle\n")
+		put(t, repo, ".aidevassist.toml", "[data_classes]\nc2 = [\"conf\"]\n")
+
+		l := exploreOK(t, in, request(repo, "", textLensOf("n", "needle"))).Lenses[0]
+		if !strings.Contains(strings.Join(l.Gaps, "|"), "1 hits not filtered: C2 files are not sent to opencode") {
+			t.Errorf("%s: gaps = %q", role, l.Gaps)
+		}
+
+		in.stopAndWait(t) // writes the debug record
+
+		if got := judged(t, in); !strings.Contains(got, "keep.txt:1") || strings.Contains(got, "conf/c.go") {
+			t.Errorf("%s: the judge got %q", role, got)
+		}
+	}
+}
+
+// judged returns the items that the relevance filter gave the judge, from the debug records of a
+// stopped daemon.
+func judged(t *testing.T, in *instance) string {
+	t.Helper()
+
+	var items []string
+
+	for _, r := range records(t, in.debugPath()) {
+		steps, _ := r["steps"].([]any)
+		for _, s := range steps {
+			if step, _ := s.(map[string]any); step["kind"] == "filter" {
+				items = append(items, fmt.Sprint(step["items"]))
+			}
+		}
+	}
+
+	return strings.Join(items, "\n")
+}
+
+// The name is shown only with cfg.DecideExternal: with claude_p no hit is held back.
+func TestJudgeName(t *testing.T) {
+	const near = "url = \"http://127.0.0.1:1\"\n"
+
+	for role, c := range map[string]struct {
+		decide, name string
+		external     bool
+	}{
+		"remote decide.url": {"url = \"http://192.0.2.1:1\"\n", "a remote decide.url", true},
+		"opencode backend":  {"backend = \"opencode_run\"\n", "opencode", true},
+		"opencode fallback": {near + "fallback = \"opencode_run\"\n", "opencode", true},
+		"claude_p":          {"backend = \"claude_p\"\n", "opencode", false},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		writeFile(t, path, "[decide]\n"+c.decide)
+
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := judgeName(cfg); got != c.name || cfg.DecideExternal() != c.external {
+			t.Errorf("%s: judgeName = %q, DecideExternal = %v", role, got, cfg.DecideExternal())
+		}
 	}
 }

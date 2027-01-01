@@ -61,6 +61,21 @@ func TestPolicy(t *testing.T) {
 		{"daemon route, trust store error", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: fixedTrust{ok: true, err: errors.New("unreadable")}}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendRoute, api.SourceProjectUntrusted}},
 		{"daemon route, require_trust off", Gate{DaemonBackend: BackendRoute, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendExternal, api.SourceProject}},
 		{"daemon route, project claude_p", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendClaudeP, "abc"), Decision{BackendClaudeP, api.SourceProject}},
+		{"daemon opencode", Gate{DaemonBackend: BackendOpencode, RequireTrust: true}, effWith("/r", api.SourceDaemon, BackendOpencode, ""), Decision{BackendOpencode, api.SourceDaemon}},
+		{"daemon and project opencode", Gate{DaemonBackend: BackendOpencode, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendOpencode, "abc"), Decision{BackendOpencode, api.SourceDaemon}},
+		{"project opencode trusted", Gate{DaemonBackend: BackendClaudeP, RequireTrust: true, Trust: trusted}, effWith("/r", api.SourceProject, BackendOpencode, "abc"), Decision{BackendOpencode, api.SourceProject}},
+		{"project opencode, require_trust off", Gate{DaemonBackend: BackendClaudeP, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendOpencode, "abc"), Decision{BackendOpencode, api.SourceProject}},
+		{"project opencode not trusted", Gate{DaemonBackend: BackendClaudeP, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendOpencode, "abc"), Decision{BackendClaudeP, api.SourceProjectUntrusted}},
+		{"daemon external, project opencode not trusted", Gate{DaemonBackend: BackendExternal, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendOpencode, "abc"), Decision{BackendClaudeP, api.SourceProjectUntrusted}},
+		{"daemon opencode, project external trusted", Gate{DaemonBackend: BackendOpencode, RequireTrust: true, Trust: trusted}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendExternal, api.SourceProject}},
+		{"daemon opencode, project external not trusted", Gate{DaemonBackend: BackendOpencode, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendExternal, "abc"), Decision{BackendOpencode, api.SourceProjectUntrusted}},
+		{"daemon route, project opencode not trusted", Gate{DaemonBackend: BackendRoute, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendOpencode, "abc"), Decision{BackendRoute, api.SourceProjectUntrusted}},
+		{"daemon opencode, project claude_p", Gate{DaemonBackend: BackendOpencode, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendClaudeP, "abc"), Decision{BackendClaudeP, api.SourceProject}},
+		{"daemon opencode, project route", Gate{DaemonBackend: BackendOpencode, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProject, BackendRoute, "abc"), Decision{BackendRoute, api.SourceProject}},
+		{"daemon opencode kept over an untrusted project", Gate{DaemonBackend: BackendOpencode, RequireTrust: true, Trust: fixedTrust{}}, effWith("/r", api.SourceProjectUntrusted, BackendOpencode, "abc"), Decision{BackendOpencode, api.SourceProjectUntrusted}},
+		{"untrusted label opencode", Gate{DaemonBackend: BackendClaudeP, RequireTrust: true, Trust: trusted}, effWith("/r", api.SourceProjectUntrusted, BackendOpencode, "abc"), Decision{BackendClaudeP, api.SourceProjectUntrusted}},
+		{"opencode as a default", Gate{DaemonBackend: BackendOpencode}, effWith("/r", api.SourceDefault, BackendOpencode, ""), Decision{BackendClaudeP, api.SourceDefault}},
+		{"a value that is no string", Gate{DaemonBackend: BackendOpencode}, effWith("/r", api.SourceDaemon, 3, ""), Decision{BackendClaudeP, api.SourceDaemon}},
 	}
 
 	for i := range cases {
@@ -113,5 +128,18 @@ func TestGateCheckBlocksRoute(t *testing.T) {
 
 	if _, err := os.Stat(audit); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("audit: %v, want no audit file", err)
+	}
+}
+
+// An opencode child never passes Gate.Check: its runner and the callers check classes and secrets. So the
+// gate blocks the backend as policy.
+func TestGateCheckBlocksOpencode(t *testing.T) {
+	g := &Gate{DaemonBackend: BackendOpencode, RequireTrust: true}
+
+	_, err := g.Check(context.Background(), effWith(t.TempDir(), api.SourceDaemon, BackendOpencode, ""), Payload{Text: "x"})
+
+	var blocked *Blocked
+	if !errors.As(err, &blocked) || blocked.Check != "policy" {
+		t.Errorf("Check error = %v, want a policy block", err)
 	}
 }

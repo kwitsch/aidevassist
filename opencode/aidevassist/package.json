@@ -1,0 +1,14 @@
+{
+  "name": "aidevassist-opencode",
+  "private": true,
+  "description": "Connects opencode to the local aidevassist daemon.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsdown",
+    "test": "vitest run --config \"$(git rev-parse --show-toplevel)/vitest.config.mts\""
+  },
+  "devDependencies": {
+    "tsdown": "catalog:"
+  }
+}

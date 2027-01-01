@@ -12,15 +12,16 @@ Keep this repository entirely in English: all text, code, identifiers, comments,
 
 ## Repository layout and commands
 
-| Path                            | Content                                                                                |
-| ------------------------------- | -------------------------------------------------------------------------------------- |
-| `plugins/<name>/`               | Claude Code plugins (TypeScript); the directory is named after its plugin              |
-| `services/aidevassist/`         | Go module: daemon, session wrapper and CLI in one binary                               |
-| `install/`                      | Bash install script and its bats tests                                                 |
-| `units/`                        | systemd user units, shipped in the release archive                                     |
-| `development/scripts/`          | developer tooling, not a plugin                                                        |
-| `development/explore-training/` | cases and harness to train `explore`, see `docs/explore-training.md`                   |
-| `policy/`                       | contract fixtures of the gate catalog (`services/aidevassist/internal/gates/catalog/`) |
+| Path                            | Content                                                                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `plugins/<name>/`               | Claude Code plugins (TypeScript); the directory is named after its plugin                                                   |
+| `opencode/aidevassist/`         | plugin for opencode (TypeScript): the MCP server and one hint; shipped in the release archive, without a version of its own |
+| `services/aidevassist/`         | Go module: daemon, session wrapper and CLI in one binary                                                                    |
+| `install/`                      | Bash install script and its bats tests                                                                                      |
+| `units/`                        | systemd user units, shipped in the release archive                                                                          |
+| `development/scripts/`          | developer tooling, not a plugin                                                                                             |
+| `development/explore-training/` | cases and harness to train `explore`, see `docs/explore-training.md`                                                        |
+| `policy/`                       | contract fixtures of the gate catalog (`services/aidevassist/internal/gates/catalog/`)                                      |
 
 ```bash
 pnpm install
@@ -82,7 +83,7 @@ claude plugin validate plugins/<name>/plugin
 ## Install script
 
 - `install/install.sh` is the only source of the script; releases attach it unchanged. Check it with `shellcheck` and `bats install/test`.
-- It never installs Claude Code: when `claude` is missing it aborts with exit 2 (unless `--no-plugin`). If the plugin `aidevassist@kwitsch-plugins` is installed it runs `claude plugin update`; otherwise it asks before installing it.
+- It never installs Claude Code or opencode: it aborts with exit 2 only when both `claude` and `opencode` are missing (unless `--no-plugin`). It never switches a backend to opencode under `--yes`. If the plugin `aidevassist@kwitsch-plugins` is installed it runs `claude plugin update`; otherwise it asks before installing it.
 - It never calls `sudo`, writes only below the user's home directory, and reads answers from `/dev/tty` because stdin is the download pipe.
 - All code lives in functions; the last line `main "$@"` starts it.
 - Units live only in `units/`; do not copy their content into the script.

@@ -1,8 +1,10 @@
 package front
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,7 +36,9 @@ func markAsked(ctx context.Context) {
 // unknown tool, or an input that does not match the schema.
 type reporter struct {
 	send  func(context.Context, api.RejectedCall) error
-	scope api.Scope
+	scope scopeFunc
+	// opencode reports whether a call comes from an opencode session.
+	opencode func(*mcp.CallToolRequest) (string, bool)
 
 	mu     sync.Mutex
 	closed bool
@@ -53,7 +57,12 @@ func (r *reporter) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 
 		res, err := next(context.WithValue(ctx, askedKey{}, asked), method, req)
 		if text, refused := refusal(res, err); refused && !asked.Load() {
-			r.report(ctx, api.RejectedCall{Scope: r.scope, Tool: call.Params.Name, Arguments: call.Params.Arguments, Error: text})
+			arguments := call.Params.Arguments
+			if _, ok := r.opencode(call); ok && call.Params.Name == AdviseTool {
+				arguments = withoutReferences(arguments)
+			}
+
+			r.report(ctx, api.RejectedCall{Scope: r.scope(ctx, call), Tool: call.Params.Name, Arguments: arguments, Error: text})
 		}
 
 		return res, err
@@ -80,6 +89,52 @@ func refusal(res mcp.Result, err error) (string, bool) {
 	}
 
 	return strings.Join(texts, "\n"), true
+}
+
+// references are the fields of an advise call that only the hook of the Claude Code plugin sets.
+var references = []string{"session_id", "transcript_path", "agent_id", "caller_model", "tool_use_id"}
+
+// withoutReferences returns the arguments without the reference fields; the rest stays byte for byte.
+// Names are compared without regard to case, as encoding/json does. What is no object stays as it is.
+func withoutReferences(arguments json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(arguments))
+
+	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
+		return arguments
+	}
+
+	var kept [][]byte
+
+	removed := false
+
+	for dec.More() {
+		from := dec.InputOffset()
+
+		key, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil
+		}
+
+		name, _ := key.(string)
+		if slices.ContainsFunc(references, func(field string) bool { return strings.EqualFold(field, name) }) {
+			removed = true
+
+			continue
+		}
+
+		kept = append(kept, bytes.TrimLeft(arguments[from:dec.InputOffset()], ", \t\r\n"))
+	}
+
+	if !removed {
+		return arguments
+	}
+
+	return slices.Concat([]byte("{"), bytes.Join(kept, []byte(",")), []byte("}"))
 }
 
 // report sends the report in the background, with a limit of its own.

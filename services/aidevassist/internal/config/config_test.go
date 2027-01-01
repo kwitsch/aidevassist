@@ -52,7 +52,7 @@ func TestSchemaDefaultsAreValid(t *testing.T) {
 func TestDecideKeysLeadTheSchema(t *testing.T) {
 	want := []string{
 		"decide.backend", "decide.url", "decide.model", "decide.token_file", "decide.timeout_ms",
-		"decide.fallback", "decide.claude_p.model", "decide.egress", "embed.url",
+		"decide.fallback", "decide.claude_p.model", "decide.opencode_run.model", "decide.egress", "embed.url",
 	}
 
 	keys := Keys()
@@ -354,8 +354,8 @@ func TestDecideValueMessages(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 
 	cases := map[[2]string]string{
-		{"decide.backend", "bogus"}:      `"bogus" is not one of typesafe, claude_p`,
-		{"decide.fallback", "bogus"}:     `"bogus" is not one of off, claude_p`,
+		{"decide.backend", "bogus"}:      `"bogus" is not one of typesafe, claude_p, opencode_run`,
+		{"decide.fallback", "bogus"}:     `"bogus" is not one of off, claude_p, opencode_run`,
 		{"decide.egress", "maybe"}:       `"maybe" is not one of auto, on, off`,
 		{"decide.model", ""}:             "must not be empty",
 		{"decide.claude_p.model", "   "}: "must not be empty",
@@ -678,7 +678,7 @@ func TestLoopBackendRoute(t *testing.T) {
 	}
 
 	advise, _ := Lookup("advise.backend")
-	if want := []string{"claude_p", "external"}; !slices.Equal(advise.Enum, want) {
+	if want := []string{"claude_p", "external", "opencode_run"}; !slices.Equal(advise.Enum, want) {
 		t.Errorf("advise.backend enum = %v, want %v", advise.Enum, want)
 	}
 }
@@ -860,7 +860,7 @@ func TestCheckOfAnotherTypeIsAnError(t *testing.T) {
 func TestNonFiniteNumbersAreRejected(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 
-	for _, key := range []string{"gates.accept", "gates.reject", "loop.claude_p.max_budget_usd", "advise.claude_p.max_budget_usd"} {
+	for _, key := range []string{"gates.accept", "gates.reject", "loop.claude_p.max_budget_usd", "advise.claude_p.max_budget_usd", "loop.opencode_run.max_budget_usd", "advise.opencode_run.max_budget_usd"} {
 		for _, value := range []string{"nan", "NaN", "inf", "+Inf", "-inf"} {
 			if err := Set(path, key, value); err == nil {
 				t.Errorf("Set(%s, %s) succeeded", key, value)
@@ -1010,8 +1010,8 @@ func TestBinaryKeysAreNamesOrAbsolutePaths(t *testing.T) {
 		}
 	}
 
-	if len(keys) != 6 {
-		t.Fatalf("explore.bin keys = %q, want 6", keys)
+	if len(keys) != 7 {
+		t.Fatalf("explore.bin keys = %q, want 7", keys)
 	}
 
 	for _, key := range keys {

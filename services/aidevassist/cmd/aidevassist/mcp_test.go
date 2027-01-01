@@ -363,3 +363,43 @@ func TestMCPReadsBothSwitchesWithOneRequest(t *testing.T) {
 		})
 	}
 }
+
+// The plugin for opencode says who the client is: the session id of an outer Claude Code session in the
+// environment is not the one of the call.
+func TestMCPForOpencodeSendsNoInheritedSession(t *testing.T) {
+	for client, want := range map[string]string{"opencode": "", "OpenCode": "outer", "": "outer"} {
+		bodies := make(chan string, 1)
+		socket := filepath.Join(t.TempDir(), "d.sock")
+
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/config" {
+				_, _ = w.Write([]byte(`{"entries":[]}`))
+
+				return
+			}
+
+			raw, _ := io.ReadAll(r.Body)
+			bodies <- string(raw)
+
+			_, _ = w.Write([]byte(`{"verdict":"accept","p":0.9,"model":"m"}`))
+		})}
+
+		go func() { _ = srv.Serve(ln) }()
+
+		t.Cleanup(func() { _ = srv.Close() })
+		t.Setenv("CLAUDE_CODE_SESSION_ID", "outer")
+		t.Setenv("AIDEVASSIST_CLIENT", client)
+
+		structured(t, callTool(t, mcpSession(t, socket, gitRepo(t, "")), front.GateTool, map[string]any{"question": "q", "text": "t"}), new(api.GateOutput))
+
+		var req api.DelegateRequest[api.GateInput]
+		if err := json.Unmarshal([]byte(<-bodies), &req); err != nil || req.Scope.SessionID != want {
+			t.Errorf("%q: session %q (%v), want %q", client, req.Scope.SessionID, err, want)
+		}
+	}
+}

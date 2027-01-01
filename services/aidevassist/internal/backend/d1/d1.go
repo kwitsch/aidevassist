@@ -23,7 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/child"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/secret"
 )
@@ -39,15 +39,26 @@ const (
 // ErrCoolingDown is returned while a recent failure keeps the client from calling the endpoint.
 var ErrCoolingDown = errors.New("decision model unavailable (cooling down after an error)")
 
-// ErrStateTooLong is returned when BackendClaudeP is asked about a state longer than MaxStateRunes.
-// Nothing was asked, so it counts as no request and opens no cooldown.
-var ErrStateTooLong = fmt.Errorf("decision model (claude_p): the text is longer than %d characters", MaxStateRunes)
+// StateTooLongError is returned when a child (claude_p or opencode_run) is asked about a state longer
+// than MaxStateRunes. Nothing was asked, so it counts as no request and opens no cooldown.
+type StateTooLongError struct{ Backend string }
+
+func (e *StateTooLongError) Error() string {
+	return fmt.Sprintf("decision model (%s): the text is longer than %d characters", e.Backend, MaxStateRunes)
+}
 
 // Decision backends (decide.backend).
 const (
 	BackendTypesafe = "typesafe"
 	BackendClaudeP  = "claude_p"
+	BackendOpencode = "opencode_run"
 )
+
+// Child answers a prompt without tools in the shape of a JSON schema; *claudep.Runner and
+// *opencoderun.Runner implement it.
+type Child interface {
+	Structured(ctx context.Context, system, user string, schema []byte) (json.RawMessage, error)
+}
 
 // StatusError is a non-200 answer of the endpoint. Message is the endpoint's own reason, without
 // the token and cut to maxReason bytes; it may quote the request.
@@ -91,15 +102,24 @@ type Client struct {
 	TokenFile string
 	// Model is the model alias sent with each request (`decide.model`).
 	Model string
-	// Backend is decide.backend: "" or BackendTypesafe asks the endpoint, BackendClaudeP sends every decision to Claude.
+	// Backend is decide.backend: "" or BackendTypesafe asks the endpoint, BackendClaudeP and
+	// BackendOpencode send every decision to a child.
 	Backend string
-	// Fallback (decide.fallback = claude_p) answers an HTTP 4xx/5xx of the endpoint through Claude.
-	// It is not used for a state over MaxStateRunes.
+	// Fallback (decide.fallback is claude_p or opencode_run) answers an HTTP 4xx/5xx of the endpoint
+	// through the child. It is not used for a state over MaxStateRunes.
 	Fallback bool
-	// Claude runs the decision children (model decide.claude_p.model); needed when Backend is claude_p or Fallback is set.
-	Claude *claudep.Runner
+	// Claude runs the decision children: that of Backend, or that of the fallback of the endpoint.
+	Claude Child
+	// ChildModel is the model of the children, the model that answers name.
+	ChildModel string
+	// ChildBackend says what Claude is: BackendClaudeP (also when empty) or BackendOpencode.
+	ChildBackend string
+	// ChildCheck clears everything an opencode child gets. Without it no opencode child starts. It is
+	// not used for claude_p. Like the error of Check its error ends the decision and opens no cooldown.
+	ChildCheck func(ctx context.Context, text string) error
 	// Check clears the text of a request before it goes to the endpoint; nil sends unchecked. It is
-	// not used with BackendClaudeP. Its error ends the decision: no request, no cooldown, no fallback.
+	// not used when a child answers every decision. Its error ends the decision: no request, no
+	// cooldown, no fallback.
 	Check func(ctx context.Context, text string) error
 	// Counters hold the numbers of Stats; nil means the client's own.
 	Counters *Counters
@@ -114,7 +134,7 @@ type Client struct {
 	downTill time.Time
 	// downStatus is true when the open cooldown was caused by an HTTP 4xx/5xx.
 	downStatus bool
-	// fallbackDownTill closes the claude_p fallback after it failed, apart from the endpoint's cooldown.
+	// fallbackDownTill closes the fallback child after it failed, apart from the endpoint's cooldown.
 	fallbackDownTill time.Time
 }
 
@@ -290,7 +310,7 @@ type decisionStep struct {
 	Questions map[string]wireQuestion `json:"questions"`
 	Answers   map[string]Answer       `json:"answers,omitempty"`
 	Model     string                  `json:"model,omitempty"`
-	// Backend is endpoint, claude_p or fallback, empty when none was asked.
+	// Backend is endpoint, claude_p, opencode_run or fallback, empty when none was asked.
 	Backend string `json:"backend,omitempty"`
 	Error   string `json:"error,omitempty"`
 	Ms      int64  `json:"ms"`
@@ -315,18 +335,19 @@ func (c *Client) request(ctx context.Context, body wireRequest) (*wireResponse, 
 
 // answer answers body through the configured backend; backend names who was asked, "" when nobody
 // was. With the typesafe backend and Fallback, an HTTP 4xx/5xx (and the cooldown it opens) is
-// answered by Claude within the time left of Timeout. Check runs first, before the cooldown
-// fallback too: a blocked text must not reach Claude only because the endpoint is down. Claude never
-// gets a shortened state: BackendClaudeP refuses one over MaxStateRunes with ErrStateTooLong, cooldown
-// or not, and the fallback does not step in for it.
+// answered by a child within the time left of Timeout. Check runs first, before the cooldown
+// fallback too: a blocked text must not reach a child only because the endpoint is down. An opencode
+// child starts only after ChildCheck cleared its text; that scan takes no time from the child. A
+// child never gets a shortened state: as backend it refuses one over MaxStateRunes with a
+// StateTooLongError, cooldown or not, and the fallback does not step in for it.
 func (c *Client) answer(ctx context.Context, body wireRequest) (resp *wireResponse, backend string, err error) {
 	tooLong := utf8.RuneCountInString(body.State) > MaxStateRunes
-	if tooLong && c.Backend == BackendClaudeP {
-		return nil, "", ErrStateTooLong
+	if tooLong && c.byChild() {
+		return nil, "", &StateTooLongError{Backend: c.Backend}
 	}
 
-	// Whether Claude may answer for the endpoint.
-	stepIn := c.Fallback && c.Backend != BackendClaudeP && !tooLong
+	// Whether a child may answer for the endpoint.
+	stepIn := c.Fallback && !c.byChild() && !tooLong
 
 	c.mu.Lock()
 	closed := c.closed(stepIn)
@@ -336,10 +357,8 @@ func (c *Client) answer(ctx context.Context, body wireRequest) (resp *wireRespon
 		return nil, "", ErrCoolingDown
 	}
 
-	if c.Backend != BackendClaudeP && c.Check != nil {
-		if err := c.clearText(ctx, payload(body)); err != nil {
-			return nil, "", err
-		}
+	if err := c.clearFirst(ctx, body); err != nil {
+		return nil, "", err
 	}
 
 	c.mu.Lock()
@@ -351,16 +370,16 @@ func (c *Client) answer(ctx context.Context, body wireRequest) (resp *wireRespon
 	}
 
 	c.Counters.requests.Add(1)
-	viaClaude := time.Now().Before(c.downTill)
+	viaChild := time.Now().Before(c.downTill)
 	c.mu.Unlock()
 
-	if viaClaude {
+	if viaChild {
 		return c.fallback(ctx, body, time.Now().Add(c.Timeout), "")
 	}
 
-	if c.Backend == BackendClaudeP {
+	if c.byChild() {
 		resp, err = c.ask(ctx, body, time.Now().Add(c.Timeout))
-		if errors.Is(err, claudep.ErrSlotWait) {
+		if errors.Is(err, child.ErrSlotWait) {
 			// No child ran before the deadline: that says nothing about the backend.
 			return nil, "", err
 		}
@@ -370,7 +389,7 @@ func (c *Client) answer(ctx context.Context, body wireRequest) (resp *wireRespon
 			c.fail(false)
 		}
 
-		return resp, BackendClaudeP, err
+		return resp, c.Backend, err
 	}
 
 	select {
@@ -409,28 +428,86 @@ func (c *Client) answer(ctx context.Context, body wireRequest) (resp *wireRespon
 }
 
 // closed reports whether a cooldown keeps the client from answering at all: the backend failed
-// recently and Claude does not answer for it. stepIn says whether Claude may; it does so only in a
+// recently and no child answers for it. stepIn says whether a child may; it does so only in a
 // cooldown that a status opened. It needs mu.
 func (c *Client) closed(stepIn bool) bool {
 	return time.Now().Before(c.downTill) && (!stepIn || !c.downStatus)
 }
 
-// Clear runs the egress check on a text that the caller cuts before it asks. What is cut away must
-// not hide a secret that reaches across the cut, so the caller has the whole text checked first. It
-// does nothing when requests leave unchecked: without Check, and with claude_p as backend.
+// Clear runs the checks on a text that the caller cuts before it asks. What is cut away must not hide
+// a secret that reaches across the cut, so the caller has the whole text checked first: for the
+// endpoint when requests to it are checked, then for an opencode child that answers or may step in.
+// With claude_p as backend it does nothing.
 func (c *Client) Clear(ctx context.Context, text string) error {
 	c.init()
 
-	if c.Backend == BackendClaudeP || c.Check == nil {
+	if !c.byChild() && c.Check != nil {
+		if err := c.clearText(ctx, c.Check, text); err != nil {
+			return err
+		}
+	}
+
+	if c.byChild() || c.Fallback {
+		return c.clearChild(ctx, text)
+	}
+
+	return nil
+}
+
+// byChild reports whether every decision goes to a child.
+func (c *Client) byChild() bool { return c.Backend == BackendClaudeP || c.Backend == BackendOpencode }
+
+// childName is the backend value of the child, for texts.
+func (c *Client) childName() string {
+	if c.Backend == BackendOpencode || (c.Backend != BackendClaudeP && c.ChildBackend == BackendOpencode) {
+		return BackendOpencode
+	}
+
+	return BackendClaudeP
+}
+
+// clearFirst runs the check of whoever is asked first.
+func (c *Client) clearFirst(ctx context.Context, body wireRequest) error {
+	switch {
+	case c.byChild():
+		return c.clearChild(ctx, childText(body))
+	case c.Check != nil:
+		return c.clearText(ctx, c.Check, payload(body))
+	}
+
+	return nil
+}
+
+// childText is every caller-controlled string a child gets: its stdin holds the questions as JSON,
+// whose escapes could hide a secret, so the raw strings are checked, and the ids with them.
+func childText(body wireRequest) string {
+	var b strings.Builder
+
+	b.WriteString(payload(body))
+
+	for _, id := range slices.Sorted(maps.Keys(body.Questions)) {
+		b.WriteString(id + "\n")
+	}
+
+	return b.String()
+}
+
+// clearChild runs ChildCheck before an opencode child starts.
+func (c *Client) clearChild(ctx context.Context, text string) error {
+	if c.childName() != BackendOpencode {
 		return nil
 	}
 
-	return c.clearText(ctx, text)
+	if c.ChildCheck == nil {
+		return errors.New("decision model (" + BackendOpencode + "): no secret scan is set")
+	}
+
+	return c.clearText(ctx, c.ChildCheck, text)
 }
 
-// clearText runs Check within a Timeout of its own, so that a slow check neither uses up the time of
+// clearText runs check within a Timeout of its own, so that a slow check neither uses up the time of
 // the request nor opens the cooldown. A caller that gave up gets its own error instead of a block.
-func (c *Client) clearText(ctx context.Context, text string) error {
+func (c *Client) clearText(ctx context.Context, check func(context.Context, string) error, text string) error {
 	limited := ctx
 
 	if c.Timeout > 0 {
@@ -440,7 +517,7 @@ func (c *Client) clearText(ctx context.Context, text string) error {
 		defer cancel()
 	}
 
-	err := c.Check(limited, text)
+	err := check(limited, text)
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -450,7 +527,9 @@ func (c *Client) clearText(ctx context.Context, text string) error {
 
 // payload is every caller-controlled string of a request, one per line: the state, then for each
 // question its instructions and criteria. These are the raw strings, because the escapes of the JSON
-// body could hide a match from a scanner.
+// body could hide a match from a scanner. An option name stands alone and again joined with its
+// description: the token rules need a space, a quote, a semicolon or the end of the line after a
+// token, the generic rules need a keyword such as password next to its value.
 func payload(body wireRequest) string {
 	var b strings.Builder
 
@@ -468,6 +547,7 @@ func payload(body wireRequest) string {
 		switch criteria := q.Criteria.(type) {
 		case map[string]string:
 			for _, name := range slices.Sorted(maps.Keys(criteria)) {
+				line(name)
 				line(name + ": " + criteria[name])
 			}
 		case []string:
@@ -480,7 +560,7 @@ func payload(body wireRequest) string {
 	return b.String()
 }
 
-// fallback answers through Claude after the endpoint failed with a status. A failed answer counts
+// fallback answers through the child after the endpoint failed with a status. A failed answer counts
 // as a failure and closes the fallback for its own cooldown; the endpoint's cooldown stays as it is.
 // asked is the backend that was asked before; it stays the result when no child runs here.
 func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.Time, asked string) (resp *wireResponse, backend string, err error) {
@@ -492,10 +572,17 @@ func (c *Client) fallback(ctx context.Context, body wireRequest, deadline time.T
 		return nil, asked, ErrCoolingDown
 	}
 
-	resp, err = c.ask(ctx, body, deadline)
+	began := time.Now()
+	if err := c.clearChild(ctx, childText(body)); err != nil {
+		// A block says nothing about the child: no failure, no cooldown.
+		return nil, asked, err
+	}
 
-	// As for the backend: a call that got no child slot says nothing about Claude.
-	if errors.Is(err, claudep.ErrSlotWait) {
+	// The scan takes no time from the child.
+	resp, err = c.ask(ctx, body, deadline.Add(time.Since(began)))
+
+	// As for the backend: a call that got no child slot says nothing about the child.
+	if errors.Is(err, child.ErrSlotWait) {
 		return nil, asked, err
 	}
 

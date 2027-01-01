@@ -86,6 +86,8 @@ type Daemon struct {
 	calls  *sched.Keyed
 	// children limits claude children over everything that starts them (loop.claude_p.max_children).
 	children *sched.Sched
+	// opencodes limits opencode children (loop.opencode_run.max_children), read at start like the other limits.
+	opencodes *sched.Sched
 	// searches holds one slot per text search at once (explore.limits.search), read at start like the
 	// other limits.
 	searches chan struct{}
@@ -130,7 +132,7 @@ func millis(cfg *config.Config, key string) time.Duration {
 	return time.Duration(cfg.Int(key)) * time.Millisecond
 }
 
-func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *shell.Index, graph *cbm.Service, children, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters, scanner egress.ScanFunc) *loadedConfig {
+func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *shell.Index, graph *cbm.Service, children, opencodes, advisors *sched.Sched, searches chan struct{}, store projcfg.Trust, audit *obs.Log, decisions *d1.Counters, scanner egress.ScanFunc) *loadedConfig {
 	git := projcfg.ExecGit{Bin: cfg.String("explore.bin.git")}
 	judge := &d1.Client{
 		Counters:  decisions,
@@ -140,15 +142,31 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *sh
 		Model:     cfg.String("decide.model"),
 		Limit:     int(cfg.Int("explore.limits.d1")),
 		Backend:   cfg.String("decide.backend"),
-		Fallback:  cfg.String("decide.fallback") == d1.BackendClaudeP,
-		// Always built; no child starts until a decision needs one. Its slots are the concept lenses'.
-		Claude: &claudep.Runner{
+	}
+
+	// One child answers decisions: that of decide.backend, or that of decide.fallback while the endpoint
+	// is the backend. It is always set; no process starts until a decision needs one.
+	answers := cfg.String("decide.backend")
+	if answers == d1.BackendTypesafe {
+		answers = cfg.String("decide.fallback")
+		judge.Fallback = answers != "off"
+	}
+
+	if answers == d1.BackendOpencode {
+		runner := newOpencode(cfg, "decide.opencode_run.model", "loop.opencode_run.max_budget_usd", opencodes, audit, scanner)
+		// The client scans the raw strings; on stdin the questions are JSON, whose escapes could hide a secret.
+		runner.Checked = true
+		judge.Claude, judge.ChildModel, judge.ChildBackend, judge.ChildCheck = runner, runner.Model, d1.BackendOpencode, runner.Check
+	} else {
+		// Its slots are the concept lenses'.
+		judge.Claude = &claudep.Runner{
 			Bin:       cfg.String("explore.bin.claude"),
 			Model:     cfg.String("decide.claude_p.model"),
 			BudgetUSD: cfg.Float("loop.claude_p.max_budget_usd"),
 			Limit:     children,
 			Grace:     2 * time.Second,
-		},
+		}
+		judge.ChildModel, judge.ChildBackend = cfg.String("decide.claude_p.model"), d1.BackendClaudeP
 	}
 
 	// One gate per configuration, like the client.
@@ -166,24 +184,28 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *sh
 		Grace:     2 * time.Second,
 	}
 
+	// As concept, for opencode.
+	opencode := newOpencode(cfg, "loop.opencode_run.model", "loop.opencode_run.max_budget_usd", opencodes, audit, scanner)
+
 	planner := &plan.Planner{
-		Git:    git,
-		Claude: concept,
-		Embed:  &embed.Client{URL: cfg.String("embed.url"), Model: cfg.String("embed.model"), Timeout: embedTimeout},
-		Decide: judge,
+		Git:      git,
+		Claude:   concept,
+		Opencode: opencode,
+		Embed:    &embed.Client{URL: cfg.String("embed.url"), Model: cfg.String("embed.model"), Timeout: embedTimeout},
+		Decide:   judge,
 
 		EmbedRemote:  cfg.EmbedRemote(),
-		DecideRemote: cfg.DecideRemote(),
+		DecideRemote: cfg.DecideExternal(),
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, judge, store, audit, scanner), lenses: &lens.Env{
-		Search:  search.Searcher{Git: git},
-		LSP:     lens.Servers{Pool: pool, Shell: index, Git: git},
-		Graph:   graph,
-		Git:     git,
-		Judge:   judge,
-		Concept: concept,
-		Slots:   searches,
+	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, opencode, judge, store, audit, scanner), lenses: &lens.Env{
+		Search:   search.Searcher{Git: git},
+		LSP:      lens.Servers{Pool: pool, Shell: index, Git: git},
+		Graph:    graph,
+		Git:      git,
+		Judge:    judge,
+		Concepts: map[string]lens.Concept{"claude_p": concept, "opencode_run": opencode},
+		Slots:    searches,
 	}}
 }
 
@@ -242,13 +264,14 @@ func New(opts Options) (*Daemon, error) {
 	d.lenses = sched.New(int(cfg.Int("explore.limits.lenses_global")))
 	d.calls = sched.NewKeyed(int(cfg.Int("explore.limits.calls_per_conn")))
 	d.children = sched.New(int(cfg.Int("loop.claude_p.max_children")))
+	d.opencodes = sched.New(int(cfg.Int("loop.opencode_run.max_children")))
 	d.searches = make(chan struct{}, cfg.Int("explore.limits.search"))
 	d.advice, d.advisors, d.adviseLog = advise.NewSessions(), sched.New(maxAdvisors), obs.Open(opts.AdvisePath)
 	d.handBacks = newHandBacks(handBackKeep)
 	d.trustNoted = newHandBacks(trustNoteKeep)
 	d.scanner = buildScanner(opts.newScanner)
 	d.scanRecord = recordScan(egress.OneAtATime(d.scanner))
-	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.shell, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
+	d.state.Store(newLoadedConfig(cfg, now, d.pool, d.shell, d.graph, d.children, d.opencodes, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
 
 	if opts.DebugPath != "" {
 		d.recorder = record.NewWriter(opts.DebugPath)
@@ -289,7 +312,7 @@ func (d *Daemon) reload() {
 		return
 	}
 
-	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.shell, d.graph, d.children, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
+	d.state.Store(newLoadedConfig(cfg, time.Now(), d.pool, d.shell, d.graph, d.children, d.opencodes, d.advisors, d.searches, d.trust, d.audit, &d.decisions, d.scanner))
 	log.Printf("reload: configuration loaded from %s", d.opts.ConfigPath)
 	d.configureRecorder(cfg)
 }

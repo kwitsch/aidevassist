@@ -1,6 +1,6 @@
 // Package plan turns a task into the lenses of an explore call. Two planners read the same map of the
 // repository (path, first comment and declared names of every source file, never code): one asks a
-// claude child for searches, the other ranks the files with the embedding and decision endpoints and,
+// claude or opencode child for searches, the other ranks the files with the embedding and decision endpoints and,
 // inside the daemon, by the words of the task in their text.
 // C3 files are not in the map, and a remote endpoint gets only the path of a C2 file.
 package plan
@@ -25,9 +25,10 @@ import (
 
 // Modes of explore.plan.mode.
 const (
-	ModeOff     = "off"
-	ModeClaudeP = "claude_p"
-	ModeLocal   = "local"
+	ModeOff      = "off"
+	ModeClaudeP  = "claude_p"
+	ModeOpencode = "opencode_run"
+	ModeLocal    = "local"
 )
 
 const (
@@ -52,7 +53,7 @@ type Git interface {
 	Files(ctx context.Context, dir string) ([]string, error)
 }
 
-// Claude answers a prompt without tools in the shape of a JSON schema; *claudep.Runner implements it.
+// Claude answers a prompt without tools in the shape of a JSON schema; *claudep.Runner and the opencode runner implement it.
 type Claude interface {
 	Structured(ctx context.Context, system, user string, schema []byte) (json.RawMessage, error)
 }
@@ -71,9 +72,12 @@ type Decider interface {
 type Planner struct {
 	Git    Git
 	Claude Claude
-	Embed  Embedder
-	Decide Decider
-	// EmbedRemote and DecideRemote are true when the endpoint is on another machine.
+	// Opencode plans in ModeOpencode. It gets only the path of a C2 file.
+	Opencode Claude
+	Embed    Embedder
+	Decide   Decider
+	// EmbedRemote and DecideRemote are true when the endpoint, or what answers for it, is not on this
+	// machine and not Claude.
 	EmbedRemote, DecideRemote bool
 }
 
@@ -97,7 +101,9 @@ func (p *Planner) Plan(ctx context.Context, mode, root, task string, limit int, 
 
 	switch mode {
 	case ModeClaudeP:
-		return p.claude(ctx, files, task, limit)
+		return p.ask(ctx, p.Claude, false, files, task, limit)
+	case ModeOpencode:
+		return p.ask(ctx, p.Opencode, true, files, task, limit)
 	case ModeLocal:
 		return p.local(ctx, files, task, limit)
 	}
@@ -109,7 +115,9 @@ const schema = `{"type":"object","required":["lenses"],"additionalProperties":fa
 	`{"type":"object","required":["kind","target"],"additionalProperties":false,"properties":{"kind":{"enum":["outline","symbol","text"]},` +
 	`"target":{"type":"string","minLength":1},"scope":{"type":"array","items":{"type":"string"}}}}}}}`
 
-func (p *Planner) claude(ctx context.Context, files []File, task string, limit int) ([]api.Lens, error) {
+// ask has a model plan the searches. external is true when the model is not Claude: it gets the path
+// of a C2 file only.
+func (p *Planner) ask(ctx context.Context, model Claude, external bool, files []File, task string, limit int) ([]api.Lens, error) {
 	if len(files) > maxFiles {
 		scores, err := p.similar(ctx, files, task)
 		if err != nil {
@@ -121,12 +129,12 @@ func (p *Planner) claude(ctx context.Context, files []File, task string, limit i
 
 	rows := make([]string, len(files))
 	for i, f := range files {
-		rows[i] = f.String()
+		rows[i] = f.row(external)
 	}
 
 	text := strings.NewReplacer("{{TASK}}", task, "{{MAX_LENSES}}", strconv.Itoa(limit), "{{FILES}}", strings.Join(rows, "\n")).Replace(prompt)
 
-	raw, err := p.Claude.Structured(ctx, "You plan code searches. Answer with JSON only.", text, []byte(schema))
+	raw, err := model.Structured(ctx, "You plan code searches. Answer with JSON only.", text, []byte(schema))
 	if err != nil {
 		return nil, err
 	}

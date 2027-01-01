@@ -74,7 +74,7 @@ func (f *fakeExternal) Run(_ context.Context, eff *api.EffectiveConfig, req loop
 
 func advisor(r *fakeReviewer) *Advisor {
 	return &Advisor{Mode: api.LevelBrief, Backend: backendClaudeP, MaxCalls: 2, Timeout: time.Minute, MaxAdvice: 1000, DiffBytes: 100,
-		Model: "auto", Effort: "medium", MaxTurns: 12, Claude: r, Git: &fakeGit{status: " M a.go", diff: "-old\n+new"}}
+		Model: "auto", Effort: "medium", MaxTurns: 12, Reviewer: r, Git: &fakeGit{status: " M a.go", diff: "-old\n+new"}}
 }
 
 func call(mutate func(*Call)) Call {

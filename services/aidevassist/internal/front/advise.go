@@ -33,18 +33,29 @@ Weigh the advice seriously, but it is not an order: the reviewer can be wrong or
 
 // addAdvise registers the advise tool. Always loaded: Claude Code would otherwise hide it behind its
 // tool search, and the caller has to think of it by itself.
-func addAdvise(server *mcp.Server, scope scopeFunc, call func(context.Context, api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)) {
+func addAdvise(server *mcp.Server, s *session, call func(context.Context, api.DelegateRequest[api.AdviseInput]) (*api.AdviseOutput, error)) {
 	input := schemaFor[api.AdviseInput]("advise input")
 	if stage := property(input, "stage"); stage != nil {
 		stage.Enum = []any{api.StagePlan, api.StageStuck, api.StageVerify}
 	}
 
-	mcp.AddTool(server, &mcp.Tool{
+	forward := handler(AdviseTool, s.fixed, call)
+
+	tool := &mcp.Tool{
 		Name:         AdviseTool,
 		Description:  adviseDescription,
 		Meta:         mcp.Meta{"anthropic/alwaysLoad": true},
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: false},
 		InputSchema:  input,
 		OutputSchema: schemaFor[api.AdviseOutput]("advise output"),
-	}, handler(AdviseTool, scope, call))
+	}
+
+	mcp.AddTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in api.AdviseInput) (*mcp.CallToolResult, api.AdviseOutput, error) {
+		// No hook sets these fields in opencode, so a value there was written by the model.
+		if _, ok := s.fromOpencode(req); ok {
+			in.SessionID, in.TranscriptPath, in.AgentID, in.CallerModel, in.ToolUseID = "", "", "", "", ""
+		}
+
+		return forward(ctx, req, in)
+	})
 }

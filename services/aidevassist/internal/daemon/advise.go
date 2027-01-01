@@ -24,7 +24,7 @@ import (
 const maxAdvisors = 2
 
 func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, store projcfg.Trust, audit *obs.Log, scanner egress.ScanFunc) *advise.Advisor {
-	external := newLoop(cfg, nil, judge, store, audit, scanner)
+	external := newLoop(cfg, nil, nil, judge, store, audit, scanner)
 	external.Gate.DaemonBackend, external.Gate.Fixed = cfg.String("advise.backend"), true
 	external.LLM.Effort = cfg.String("advise.external.reasoning_effort")
 
@@ -36,7 +36,7 @@ func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, 
 		external.LLM.MaxTokens = int(n)
 	}
 
-	return &advise.Advisor{
+	a := &advise.Advisor{
 		Mode:      cfg.String("advise.mode"),
 		Backend:   cfg.String("advise.backend"),
 		MaxCalls:  int(cfg.Int("advise.max_calls")),
@@ -49,15 +49,26 @@ func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, 
 		MaxTurns:  int(cfg.Int("advise.claude_p.max_turns")),
 		ConfigDir: cfg.String("advise.full.config_dir"),
 		Settle:    millis(cfg, "advise.full.settle_ms"),
-		Claude: &claudep.Runner{
+		Reviewer: &claudep.Runner{
 			Bin:       cfg.String("explore.bin.claude"),
 			BudgetUSD: cfg.Float("advise.claude_p.max_budget_usd"),
 			Limit:     slots,
 			Grace:     2 * time.Second,
 		},
-		External: external,
-		Git:      projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
+		ReviewerBackend: "claude_p",
+		Fallback:        cfg.String("advise.fallback"),
+		External:        external,
+		Git:             projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
 	}
+
+	backend := cfg.String("advise.backend")
+	if backend == egress.BackendOpencode || (backend == egress.BackendExternal && a.Fallback == egress.BackendOpencode) {
+		runner := newOpencode(cfg, "advise.opencode_run.model", "advise.opencode_run.max_budget_usd", slots, audit, scanner)
+		a.Reviewer, a.ReviewerBackend, a.Check = runner, egress.BackendOpencode, runner.Check
+		a.Model, a.MaxTurns = runner.Model, int(cfg.Int("advise.opencode_run.max_turns"))
+	}
+
+	return a
 }
 
 // adviseEntry is one line of the advise journal. It holds no question, advice or file name.

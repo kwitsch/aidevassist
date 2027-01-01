@@ -42,11 +42,12 @@ type Daemon interface {
 // NewServer returns the MCP server of one session with the tools explore, gate, rank, judge, size,
 // triage, summarize, draft and run_task. Each call goes to the daemon with the session's scope;
 // explore and triage extend it by the client's roots. The server holds no domain logic. With advise
-// the server also offers the tool advise and says in its instructions when to use it. catalog holds,
-// per tool name, a text that is appended to the description of gate, rank and judge; nil adds nothing.
-// With report the server tells the daemon about calls it refused itself; wait returns when those
-// reports are done, at the latest after a second.
-func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string, report bool) (server *mcp.Server, wait func()) {
+// the server also offers the tool advise and says in its instructions when to use it. With opencode
+// every call counts as one of an opencode session. catalog holds, per tool name, a text that is
+// appended to the description of gate, rank and judge; nil adds nothing. With report the server tells
+// the daemon about calls it refused itself; wait returns when those reports are done, at the latest
+// after a second.
+func NewServer(d Daemon, scope api.Scope, opencode, advise bool, catalog map[string]string, report bool) (server *mcp.Server, wait func()) {
 	opts := &mcp.ServerOptions{}
 	if advise {
 		opts.Instructions = adviseInstructions
@@ -54,7 +55,7 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 
 	server = mcp.NewServer(&mcp.Implementation{Name: "aidevassist", Version: api.Build().Version}, opts)
 
-	t := &session{scope: scope}
+	t := &session{scope: scope, opencode: opencode}
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:         ToolName,
@@ -83,14 +84,14 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 	addDelegate(server, RunTaskTool, runTaskDescription, schemaFor[api.LoopOutput]("run_task output"), false, t.fixed, d.RunTask)
 
 	if advise {
-		addAdvise(server, t.fixed, d.Advise)
+		addAdvise(server, t, d.Advise)
 	}
 
 	if !report {
 		return server, func() {}
 	}
 
-	r := &reporter{send: d.Rejected, scope: scope}
+	r := &reporter{send: d.Rejected, scope: t.fixed, opencode: t.fromOpencode}
 	server.AddReceivingMiddleware(r.middleware)
 
 	return server, r.wait
@@ -99,6 +100,8 @@ func NewServer(d Daemon, scope api.Scope, advise bool, catalog map[string]string
 // session holds the scope of one session and the roots its client reported.
 type session struct {
 	scope api.Scope
+	// opencode is set when the client of the session is opencode.
+	opencode bool
 
 	// rootsMu guards rootsDone and extraDirs.
 	rootsMu   sync.Mutex
@@ -106,12 +109,34 @@ type session struct {
 	extraDirs []string
 }
 
-// fixed is the session's scope as it is.
-func (s *session) fixed(context.Context, *mcp.CallToolRequest) api.Scope { return s.scope }
+// fromOpencode reports whether a call comes from an opencode session, and the id of that session, ""
+// when the call names none.
+func (s *session) fromOpencode(req *mcp.CallToolRequest) (id string, ok bool) {
+	var value any
+
+	if req.Params != nil {
+		value, ok = req.Params.Meta[metaSession]
+	}
+
+	id, _ = value.(string)
+
+	return id, ok || s.opencode
+}
+
+// fixed is the session's scope. For a call from opencode the session id is the one opencode sends: the
+// environment can hold the id of another session.
+func (s *session) fixed(_ context.Context, req *mcp.CallToolRequest) api.Scope {
+	scope := s.scope
+	if id, ok := s.fromOpencode(req); ok {
+		scope.SessionID = id
+	}
+
+	return scope
+}
 
 // rooted is the session's scope, extended by the client's roots.
 func (s *session) rooted(ctx context.Context, req *mcp.CallToolRequest) api.Scope {
-	scope := s.scope
+	scope := s.fixed(ctx, req)
 	scope.ExtraDirs = s.roots(ctx, req.Session)
 
 	return scope

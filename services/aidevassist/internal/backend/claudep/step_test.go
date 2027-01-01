@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/child"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/record/recordtest"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/sched"
 )
@@ -19,7 +20,7 @@ func TestChildStep(t *testing.T) {
 	good, _ := fake(t, "echo answer")
 	failing, _ := fake(t, "echo partial; echo broken >&2; exit 3")
 	hanging, _ := fake(t, "echo partial; exec sleep 30")
-	loud, _ := fake(t, fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x", maxOutput+10))
+	loud, _ := fake(t, fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x", child.MaxOutput+10))
 
 	full := runner(good)
 	full.Limit = sched.New(1)
@@ -40,7 +41,7 @@ func TestChildStep(t *testing.T) {
 		"failed start": {runner("/nonexistent/claude"), "", true},
 		"slot wait":    {full, "", true},
 		"killed":       {runner(hanging), "partial\n", true},
-		"cut stdout":   {runner(loud), map[string]any{"omittedBytes": float64(maxOutput)}, false},
+		"cut stdout":   {runner(loud), map[string]any{"omittedBytes": float64(child.MaxOutput)}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var (

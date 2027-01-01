@@ -8,13 +8,50 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 )
 
-const externalMark = "sends data outside this machine and Claude"
+const (
+	externalMark = "sends data outside this machine and Claude"
+	opencodeRun  = "opencode_run"
+)
 
 // external reports whether a value sends data to a recipient other than this machine and Claude.
-// advise.backend does so too, but the schema lists external values only for policy keys, where a
-// project file needs trust for them.
+// The schema lists external values only for policy keys, where a project file needs trust for them;
+// the strict keys that send data too are named here.
 func external(k config.Key, value string) bool {
-	return k.IsExternal(value) || (k.Name == "advise.backend" && value == "external")
+	if k.IsExternal(value) {
+		return true
+	}
+
+	switch k.Name {
+	case "advise.backend":
+		return value == "external" || value == opencodeRun
+	case "advise.fallback", "loop.fallback", "decide.backend", "decide.fallback":
+		return value == opencodeRun
+	}
+
+	return false
+}
+
+// mark is the text behind an external value. For opencode_run it names the model of the key's group,
+// or the key of that model while the model is not set.
+func (m Model) mark(k config.Key, value string) string {
+	if value != opencodeRun {
+		return externalMark
+	}
+
+	group := groupOf(k.Name)
+	if group != "decide" && group != "advise" {
+		group = "loop"
+	}
+
+	name := group + ".opencode_run.model"
+
+	for _, r := range m.rows {
+		if model, _ := r.value.(string); r.name == name && model != "" {
+			return externalMark + ": " + model
+		}
+	}
+
+	return externalMark + ": " + name
 }
 
 // control returns the lines of the active control, at most space.
@@ -79,11 +116,13 @@ func (m Model) option(k config.Key, i int, value string) []string {
 		return []string{text}
 	}
 
-	if marked := text + gap + externalMark; ansi.StringWidth(marked) <= m.width {
+	mark := m.mark(k, value)
+
+	if marked := text + gap + mark; ansi.StringWidth(marked) <= m.width {
 		return []string{marked}
 	}
 
-	return append([]string{text}, indented(indented(wordWrap(externalMark, m.width-2*len(gap))))...)
+	return append([]string{text}, indented(indented(wordWrap(mark, m.width-2*len(gap))))...)
 }
 
 // lines renders the question. Its fixed text takes at most 5 lines at 40 columns; the names share

@@ -28,13 +28,13 @@ func TestDecisionStep(t *testing.T) {
 		failed  bool
 	}{
 		"endpoint":           {&Client{URL: good.URL, Timeout: 5 * time.Second, Model: "asked"}, "state", 0, "endpoint", "", false},
-		"claude_p":           {&Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin)}, "state", 0, "claude_p", "claude-haiku-5-5", false},
-		"fallback":           {&Client{URL: down.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin)}, "state", 0, "fallback", "claude-haiku-5-5", false},
-		"in status cooldown": {&Client{URL: down.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin)}, "state", 1, "fallback", "claude-haiku-5-5", false},
+		"claude_p":           {&Client{Timeout: 5 * time.Second, Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}, "state", 0, "claude_p", "claude-haiku-5-5", false},
+		"fallback":           {&Client{URL: down.URL, Timeout: 5 * time.Second, Fallback: true, Claude: decider(bin), ChildModel: childModel}, "state", 0, "fallback", "claude-haiku-5-5", false},
+		"in status cooldown": {&Client{URL: down.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Fallback: true, Claude: decider(bin), ChildModel: childModel}, "state", 1, "fallback", "claude-haiku-5-5", false},
 		"failed endpoint":    {&Client{URL: down.URL, Timeout: 5 * time.Second, Model: "asked"}, "state", 0, "endpoint", "asked", true},
 		"cooldown":           {&Client{URL: down.URL, Timeout: 5 * time.Second, Cooldown: time.Minute, Model: "asked"}, "state", 1, nil, "asked", true},
 		"blocked":            {&Client{URL: good.URL, Timeout: 5 * time.Second, Model: "asked", Check: func(context.Context, string) error { return errBlocked }}, "state", 0, nil, "asked", true},
-		"too long":           {&Client{Timeout: 5 * time.Second, Model: "asked", Backend: BackendClaudeP, Claude: decider(bin)}, strings.Repeat("x", MaxStateRunes+1), 0, nil, "asked", true},
+		"too long":           {&Client{Timeout: 5 * time.Second, Model: "asked", Backend: BackendClaudeP, Claude: decider(bin), ChildModel: childModel}, strings.Repeat("x", MaxStateRunes+1), 0, nil, "asked", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for range c.before {

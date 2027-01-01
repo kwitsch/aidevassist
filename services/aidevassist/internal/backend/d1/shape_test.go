@@ -47,7 +47,7 @@ func sub(t *testing.T, raw []byte, path ...string) string {
 const unitJSON = `{"maximum":1,"minimum":0,"type":"number"}`
 
 func TestAnswerSchemaIsStrict(t *testing.T) {
-	raw, err := answerSchema(map[string]wireQuestion{"q0": noulQ(), "q1": choiceQ(), "q2": scoreQ()})
+	raw, err := answerSchema(BackendClaudeP, map[string]wireQuestion{"q0": noulQ(), "q1": choiceQ(), "q2": scoreQ()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,13 +94,13 @@ func TestAnswerSchemaIsDeterministic(t *testing.T) {
 		qs["n"+strconv.Itoa(i)] = noulQ()
 	}
 
-	first, err := answerSchema(qs)
+	first, err := answerSchema(BackendClaudeP, qs)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for range 5 {
-		again, err := answerSchema(qs)
+		again, err := answerSchema(BackendClaudeP, qs)
 		if err != nil || !bytes.Equal(first, again) {
 			t.Fatalf("schema changed between calls (%v)", err)
 		}
@@ -113,7 +113,7 @@ func TestAnswerSchemaFallsBackToGenericAboveTheCap(t *testing.T) {
 		qs["q"+strconv.Itoa(i)] = noulQ()
 	}
 
-	raw, err := answerSchema(qs)
+	raw, err := answerSchema(BackendClaudeP, qs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestAnswerSchemaFallsBackToGenericAboveTheCap(t *testing.T) {
 		t.Errorf("schema of 1000 questions = %.200s..., want the generic schema", raw)
 	}
 
-	small, err := answerSchema(map[string]wireQuestion{"q0": noulQ()})
+	small, err := answerSchema(BackendClaudeP, map[string]wireQuestion{"q0": noulQ()})
 	if err != nil || string(small) == generic || len(small) > maxSchemaBytes {
 		t.Errorf("small schema = %s (%v), want the exact one", small, err)
 	}
@@ -149,7 +149,7 @@ func TestAnswerSchemaRejectsBadQuestions(t *testing.T) {
 
 	for name, q := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := answerSchema(map[string]wireQuestion{"q0": q})
+			_, err := answerSchema(BackendClaudeP, map[string]wireQuestion{"q0": q})
 			if err == nil || !strings.HasPrefix(err.Error(), "decision model (claude_p): question q0") {
 				t.Fatalf("err = %v", err)
 			}
@@ -241,7 +241,7 @@ func TestCheckAnswerRejectsInvalidShapes(t *testing.T) {
 func TestCheckAnswers(t *testing.T) {
 	qs := map[string]wireQuestion{"q0": noulQ(), "q1": noulQ()}
 
-	got, err := checkAnswers(qs, json.RawMessage(`{"answers":{"q0":{"type":"noul","noul":0.95},"q1":{"type":"noul","noul":0.05}}}`))
+	got, err := checkAnswers(BackendClaudeP, qs, json.RawMessage(`{"answers":{"q0":{"type":"noul","noul":0.95},"q1":{"type":"noul","noul":0.05}}}`))
 	if err != nil || len(got) != 2 || *got["q0"].Noul != 0.9994 || *got["q1"].Noul != 0.0006 {
 		t.Fatalf("answers = %+v (%v)", got, err)
 	}
@@ -256,7 +256,7 @@ func TestCheckAnswers(t *testing.T) {
 
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := checkAnswers(qs, json.RawMessage(c.raw))
+			_, err := checkAnswers(BackendClaudeP, qs, json.RawMessage(c.raw))
 			if err == nil || err.Error() != c.want {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}

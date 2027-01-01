@@ -30,7 +30,7 @@ readonly PIN_CBM_SHA256_ARM64="499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133
 #   level        base: needed by this script, never installed by it; required: the stack does not work without it;
 #                plugin: required unless --no-plugin; node is plugin-level because only the plugin and npx-based language servers need it
 #   installable  yes: the script can install it into ~/.local after asking; no: it only prints a hint
-#                (claude is never installed: the script aborts when Claude Code is missing)
+#                (claude is never installed: the script aborts when Claude Code and opencode are both missing)
 readonly TOOLS=(
   "curl|base|no"
   "tar|base|no"
@@ -62,9 +62,13 @@ readonly CONFIG_PATH_KEYS=(
   "codebase-memory-mcp|explore.bin.cbm"
   "node|explore.bin.node"
   "claude|explore.bin.claude"
+  "opencode|explore.bin.opencode"
   "npx|explore.bin.npx"
   "go|explore.bin.go"
 )
+
+# Keys that decide who does the child work; without Claude Code each can go to opencode (configure_opencode).
+readonly CHILD_KEYS=(loop.backend explore.plan.mode advise.backend)
 
 VERSION="latest"
 ASSUME_YES=0
@@ -91,6 +95,8 @@ RM_BINARY=0
 RM_UNITS=()
 # uninstall plan: 1 when claude lists the plugin
 RM_PLUGIN=0
+# uninstall plan: 1 when the directory of the opencode plugin exists
+RM_OPENCODE=0
 # uninstall plan: why the plugin is left alone (claude is missing, or it cannot list its plugins)
 PLUGIN_NOTE=""
 # uninstall plan: 1 when `claude plugin list` failed, so that nobody knows whether the plugin is installed
@@ -103,18 +109,21 @@ RM_TOOLS=()
 # binary_path: where the installer puts the aidevassist binary.
 binary_path() { printf '%s\n' "$HOME/.local/bin/aidevassist"; }
 
+# opencode_plugin_dir: where the plugin of opencode goes. It is taken from the release archive as it is.
+opencode_plugin_dir() { printf '%s\n' "$HOME/.local/share/aidevassist/opencode-plugin"; }
+
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
 Installs aidevassist for the current user: binary in ~/.local/bin, systemd user units,
-configuration in ~/.config/aidevassist and the Claude Code plugin. Never uses sudo.
+configuration in ~/.config/aidevassist and the plugins for Claude Code and opencode. Never uses sudo.
 
 Options:
   --version <tag>     install this release, vX.Y.Z (default: latest)
   --yes               answer every question with yes, install missing tools without asking
   --set <key=value>   set a configuration value instead of being asked for it (repeatable)
-  --no-plugin         do not install the Claude Code plugin (also skips node)
+  --no-plugin         do not install the Claude Code plugin and the opencode plugin (also skips node)
   --no-tools          never install missing tools
   --uninstall         remove the units, the binary and the plugin (asks first)
   --purge             with --uninstall: also remove configuration, state and the tools this script installed
@@ -152,6 +161,18 @@ ask_yes_no() {
   read -r answer </dev/tty || return 1
   case $answer in "" | [Yy] | [Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
 }
+
+# ask_opt_in <question>: 0 only for a typed y or yes. Enter, --yes and a missing terminal mean no.
+ask_opt_in() {
+  local answer
+  if [ "$ASSUME_YES" = 1 ] || ! have_tty; then return 1; fi
+  printf '%s [y/N] ' "$1" >/dev/tty
+  read -r answer </dev/tty || return 1
+  case $answer in [Yy] | [Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
+}
+
+have_claude() { command -v claude >/dev/null 2>&1; }
+have_opencode() { command -v opencode >/dev/null 2>&1; }
 
 parse_args() {
   while [ $# -gt 0 ]; do
@@ -341,8 +362,8 @@ preflight() {
     if [ "$level" = base ] && [ "$(tool_state "$tool")" != ok ]; then missing+=("$tool"); fi
   done
   if [ ${#missing[@]} -gt 0 ]; then die "$EXIT_MISSING_TOOL" "missing basic tools: ${missing[*]} (install them with your package manager)"; fi
-  if [ "$INSTALL_PLUGIN" = 1 ] && [ "$(tool_state claude)" != ok ]; then
-    die "$EXIT_MISSING_TOOL" "Claude Code is not installed; install it first (https://claude.com/claude-code) or run with --no-plugin"
+  if [ "$INSTALL_PLUGIN" = 1 ] && ! have_claude && ! have_opencode; then
+    die "$EXIT_MISSING_TOOL" "Claude Code is not installed, and neither is opencode; install one of them first (https://claude.com/claude-code, https://opencode.ai) or run with --no-plugin"
   fi
   user_manager_reachable || die "$EXIT_MISSING_TOOL" "the systemd user manager is not reachable (systemctl --user)"
 }
@@ -408,6 +429,8 @@ check_tools() {
     state=$(tool_state "$tool")
     printf '  %-22s %-9s %s\n' "$tool" "$level" "$state"
     [ "$state" != ok ] || continue
+    # opencode can take the place of Claude Code; preflight made sure that one of them is there.
+    if [ "$tool" = claude ] && have_opencode; then continue; fi
     if [ "$state" = update ]; then
       logged=$(log_entry "$tool")
       logged=${logged%%$'\t'*}
@@ -436,12 +459,12 @@ plugin_installed() {
 }
 
 # decide_plugin: decides before anything is written whether the plugin is updated, installed or skipped (PLUGIN_ACTION).
-# Claude Code itself must exist (preflight).
+# Claude Code itself must exist: without it the plugin is skipped (preflight accepts opencode in its place).
 decide_plugin() {
-  [ "$INSTALL_PLUGIN" = 1 ] || {
+  if [ "$INSTALL_PLUGIN" != 1 ] || ! have_claude; then
     PLUGIN_ACTION=skip
     return 0
-  }
+  fi
   if plugin_installed; then
     PLUGIN_ACTION=update
   elif ask_yes_no "Install the Claude Code plugin $PLUGIN_ID?"; then
@@ -463,7 +486,7 @@ plugin_failed() {
 # install_plugin: carries out the decision of decide_plugin; runs after the configuration so that the plugin finds a working daemon.
 # A failing claude call does not end the run here (plugin_failed).
 install_plugin() {
-  if [ "$INSTALL_PLUGIN" != 1 ]; then
+  if [ "$INSTALL_PLUGIN" != 1 ] || ! have_claude; then
     record_step plugin skipped
     return 0
   fi
@@ -494,6 +517,50 @@ install_plugin() {
     record_step plugin skipped
     ;;
   esac
+}
+
+# plugin_same <src> <dir>: succeeds when both hold the same entries with the same bytes. Globs and cmp only, so the check needs
+# no program beyond the ones the script already uses; an extra entry in <dir> counts as a difference.
+plugin_same() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    cmp -s "$entry" "$2/${entry##*/}" || return 1
+  done
+  for entry in "$2"/* "$2"/.[!.]* "$2"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ -e "$1/${entry##*/}" ] || [ -L "$1/${entry##*/}" ] || return 1
+  done
+  return 0
+}
+
+# install_opencode_plugin: with opencode there and without --no-plugin, puts opencode-plugin/ of the archive in its place (staged next
+# to it, then moved) and prints the entry for opencode's configuration, which this script never edits. An archive without index.mjs
+# or package.json ends the run before the installed plugin is touched.
+install_opencode_plugin() {
+  local src="$DL_DIR/release/opencode-plugin" dir staged result=installed
+  if [ "$INSTALL_PLUGIN" != 1 ] || ! have_opencode; then return 0; fi
+  if [ ! -d "$src" ]; then
+    record_step "opencode plugin" skipped
+    return 0
+  fi
+  if [ ! -f "$src/index.mjs" ] || [ ! -f "$src/package.json" ]; then
+    die "$EXIT_FAILED" "the opencode plugin in the archive has no index.mjs or package.json; the installed plugin is left as it is"
+  fi
+  dir=$(opencode_plugin_dir)
+  if plugin_same "$src" "$dir"; then
+    result=unchanged
+  else
+    if [ -e "$dir" ] || [ -L "$dir" ]; then result=updated; fi
+    staged="$dir.new"
+    mkdir -p "${dir%/*}" || die "$EXIT_FAILED" "could not create ${dir%/*}"
+    rm -rf -- "$staged" || die "$EXIT_FAILED" "could not remove $staged"
+    cp -R "$src" "$staged" || die "$EXIT_FAILED" "could not copy the opencode plugin to $staged"
+    rm -rf -- "$dir" || die "$EXIT_FAILED" "could not remove $dir"
+    mv -T "$staged" "$dir" || die "$EXIT_FAILED" "could not place $dir"
+  fi
+  log "opencode plugin: add this entry to plugins in the configuration of opencode, if it is not there yet: \"$dir\""
+  record_step "opencode plugin" "$result"
 }
 
 # cleanup: EXIT trap; removes the temporary download directory.
@@ -964,6 +1031,36 @@ configure_tools() {
   done
 }
 
+# config_unset_key <key>: succeeds when the binary knows the key and neither the file nor a --set has a value for it.
+config_unset_key() {
+  if config_value_given "$1"; then return 1; fi
+  config_entry "$1" || return 1
+  [ "$ENTRY_SOURCE" != daemon ]
+}
+
+# configure_opencode: without Claude Code the default backends cannot work. Offers opencode for the keys of CHILD_KEYS that are
+# still open; the provider of the chosen model then gets code, so only a typed yes switches them, never --yes. Otherwise it prints
+# the commands. configure_missing asks for the model.
+configure_opencode() {
+  local key open=()
+  if have_claude || ! have_opencode || ! config_entry loop.opencode_run.model; then return 0; fi
+  for key in "${CHILD_KEYS[@]}"; do
+    if config_unset_key "$key"; then open+=("$key"); fi
+  done
+  [ ${#open[@]} -gt 0 ] || return 0
+  if ask_opt_in "Claude Code is not installed. Let opencode do the child work? Code then goes to the provider of the model you choose."; then
+    for key in "${open[@]}"; do
+      config_set_raw "$key" opencode_run || die "$EXIT_FAILED" "config set $key failed: $CONFIG_ERROR"
+    done
+    return 0
+  fi
+  log "  Claude Code is not installed. To let opencode do its work, run (child work fails until then):"
+  for key in "${open[@]}"; do log "    aidevassist config set $key opencode_run"; done
+  for key in loop.opencode_run.model advise.opencode_run.model; do
+    if config_unset_key "$key"; then log "    aidevassist config set $key <provider/model>"; fi
+  done
+}
+
 # configure_values: passes every --set key=value to `config set`; the binary alone judges the value (every failure is a usage error).
 configure_values() {
   local kv
@@ -1037,6 +1134,7 @@ configure() {
   configure_repair
   before=$(config_snapshot)
   configure_tools
+  configure_opencode
   configure_values
   configure_missing
   after=$(config_snapshot)
@@ -1112,7 +1210,7 @@ verify() {
   elif [ "$PLUGIN_ACTION" != skip ]; then
     log "  - Restart Claude Code to load the plugin"
   fi
-  log "  - Run claude and log in if you have not done so yet"
+  if have_claude; then log "  - Run claude and log in if you have not done so yet"; fi
   if [ "$no_path" = 1 ]; then log "  - Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
   [ -z "$PLUGIN_RETRY" ] || exit "$EXIT_FAILED"
 }
@@ -1267,6 +1365,7 @@ plan_uninstall() {
   local dir unit bin listed=0
   RM_BINARY=0
   RM_PLUGIN=0
+  RM_OPENCODE=0
   RM_UNITS=()
   RM_DIRS=()
   RM_TOOLS=()
@@ -1290,6 +1389,8 @@ plan_uninstall() {
   else
     PLUGIN_NOTE="claude not found: the plugin is left alone"
   fi
+  dir=$(opencode_plugin_dir)
+  if [ -e "$dir" ] || [ -L "$dir" ]; then RM_OPENCODE=1; fi
   if [ "$PURGE" = 1 ]; then plan_purge; fi
 }
 
@@ -1297,6 +1398,7 @@ plan_uninstall() {
 nothing_to_remove() {
   [ "$RM_BINARY" = 0 ] || return 1
   [ "$RM_PLUGIN" = 0 ] || return 1
+  [ "$RM_OPENCODE" = 0 ] || return 1
   [ ${#RM_UNITS[@]} -eq 0 ] || return 1
   [ ${#RM_TOOLS[@]} -eq 0 ] || return 1
   [ ${#RM_DIRS[@]} -eq 0 ] || return 1
@@ -1310,6 +1412,7 @@ show_plan() {
   for item in "${RM_UNITS[@]}"; do log "  $item"; done
   if [ "$RM_BINARY" = 1 ]; then log "  $(binary_path)"; fi
   if [ "$RM_PLUGIN" = 1 ]; then log "  Claude Code plugin $PLUGIN_ID"; fi
+  if [ "$RM_OPENCODE" = 1 ]; then log "  $(opencode_plugin_dir)"; fi
   for item in "${RM_TOOLS[@]}"; do log "  $item"; done
   for item in "${RM_DIRS[@]}"; do log "  $item"; done
   if [ -n "$PLUGIN_NOTE" ]; then log "Note: $PLUGIN_NOTE"; fi
@@ -1339,6 +1442,17 @@ remove_plugin() {
   else
     record_step plugin absent
   fi
+}
+
+# remove_opencode_plugin: removes the directory of the opencode plugin when the plan lists it; no row otherwise. The entry in
+# opencode's configuration is the user's.
+remove_opencode_plugin() {
+  local dir
+  [ "$RM_OPENCODE" = 1 ] || return 0
+  dir=$(opencode_plugin_dir)
+  rm -rf -- "$dir" || die "$EXIT_FAILED" "could not remove $dir"
+  record_step "opencode plugin" removed
+  log "Remove the entry \"$dir\" from plugins in the configuration of opencode"
 }
 
 # check_plugin_unknown: ends the uninstall with a warning and exit 1 when `claude plugin list` failed: the plugin may still be installed.
@@ -1374,6 +1488,7 @@ uninstall() {
   remove_units
   remove_binary
   remove_plugin
+  remove_opencode_plugin
   if [ "$PURGE" = 1 ]; then purge; fi
   print_summary
   uninstall_hints
@@ -1400,6 +1515,7 @@ main() {
   start_units
   warm_lsp
   install_plugin
+  install_opencode_plugin
   verify
 }
 

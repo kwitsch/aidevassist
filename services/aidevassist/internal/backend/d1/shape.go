@@ -2,7 +2,6 @@ package d1
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -14,10 +13,10 @@ const (
 	// maxSchemaBytes keeps the schema, which goes into argv, below the 131072 bytes one argument may
 	// hold (MAX_ARG_STRLEN); a larger exact schema is replaced by a generic one.
 	maxSchemaBytes = 100_000
-	// MaxStateRunes is the longest state, in characters, that a claude decision child is given; a
-	// longer one is refused.
+	// MaxStateRunes is the longest state, in characters, that a decision child (claude_p or
+	// opencode_run) is given; a longer one is refused.
 	MaxStateRunes = 150_000
-	// noulStretch sharpens a claude yes/no probability on the logit scale.
+	// noulStretch sharpens a yes/no probability on the logit scale.
 	noulStretch = 2.5
 
 	maxChoiceOptions = 255
@@ -39,13 +38,14 @@ func strictObject(props object) object {
 	}
 }
 
-// answerSchema is the JSON schema of the answers to qs. The same questions always give the same
-// bytes; above maxSchemaBytes a generic schema is returned (answers are still checked).
-func answerSchema(qs map[string]wireQuestion) ([]byte, error) {
+// answerSchema is the JSON schema of the answers to qs; backend names the child in errors. The same
+// questions always give the same bytes; above maxSchemaBytes a generic schema is returned (answers
+// are still checked).
+func answerSchema(backend string, qs map[string]wireQuestion) ([]byte, error) {
 	answers := make(object, len(qs))
 
 	for _, id := range slices.Sorted(maps.Keys(qs)) {
-		s, err := questionSchema(id, qs[id])
+		s, err := questionSchema(backend, id, qs[id])
 		if err != nil {
 			return nil, err
 		}
@@ -69,14 +69,14 @@ func answerSchema(qs map[string]wireQuestion) ([]byte, error) {
 	})
 }
 
-func questionSchema(id string, q wireQuestion) (object, error) {
+func questionSchema(backend, id string, q wireQuestion) (object, error) {
 	switch q.Type {
 	case "noul":
 		return strictObject(object{"type": object{"const": "noul"}, "noul": unitSchema()}), nil
 	case "choice":
 		opts, ok := options(q)
 		if !ok {
-			return nil, fmt.Errorf("decision model (claude_p): question %s: choice criteria need 1 to %d options", id, maxChoiceOptions)
+			return nil, fmt.Errorf("decision model (%s): question %s: choice criteria need 1 to %d options", backend, id, maxChoiceOptions)
 		}
 
 		probs := make(object, len(opts))
@@ -93,7 +93,7 @@ func questionSchema(id string, q wireQuestion) (object, error) {
 	case "score":
 		lv, ok := levels(q)
 		if !ok {
-			return nil, fmt.Errorf("decision model (claude_p): question %s: score criteria need %d to %d levels", id, minScoreLevels, maxScoreLevels)
+			return nil, fmt.Errorf("decision model (%s): question %s: score criteria need %d to %d levels", backend, id, minScoreLevels, maxScoreLevels)
 		}
 
 		probs := make(object, len(lv))
@@ -109,7 +109,7 @@ func questionSchema(id string, q wireQuestion) (object, error) {
 		}), nil
 	}
 
-	return nil, fmt.Errorf("decision model (claude_p): question %s has unknown type %q", id, q.Type)
+	return nil, fmt.Errorf("decision model (%s): question %s has unknown type %q", backend, id, q.Type)
 }
 
 // options returns the sorted option names of a choice question.
@@ -134,18 +134,18 @@ func levels(q wireQuestion) ([]string, bool) {
 
 // checkAnswers checks and calibrates the answer to every question in qs; one invalid, missing or
 // unknown answer fails the whole call.
-func checkAnswers(qs map[string]wireQuestion, raw json.RawMessage) (map[string]Answer, error) {
+func checkAnswers(backend string, qs map[string]wireQuestion, raw json.RawMessage) (map[string]Answer, error) {
 	var body struct {
 		Answers map[string]json.RawMessage `json:"answers"`
 	}
 
 	if err := json.Unmarshal(raw, &body); err != nil || body.Answers == nil {
-		return nil, errors.New("decision model (claude_p): the answer holds no answers object")
+		return nil, fmt.Errorf("decision model (%s): the answer holds no answers object", backend)
 	}
 
 	for _, id := range slices.Sorted(maps.Keys(body.Answers)) {
 		if _, ok := qs[id]; !ok {
-			return nil, fmt.Errorf("decision model (claude_p): answer to unknown question %q", id)
+			return nil, fmt.Errorf("decision model (%s): answer to unknown question %q", backend, id)
 		}
 	}
 
@@ -156,12 +156,12 @@ func checkAnswers(qs map[string]wireQuestion, raw json.RawMessage) (map[string]A
 
 		a, ok := body.Answers[id]
 		if !ok {
-			return nil, fmt.Errorf("decision model (claude_p): no valid %s answer for %s", q.Type, id)
+			return nil, fmt.Errorf("decision model (%s): no valid %s answer for %s", backend, q.Type, id)
 		}
 
 		checked, err := checkAnswer(q, a)
 		if err != nil {
-			return nil, fmt.Errorf("decision model (claude_p): %w for %s", err, id)
+			return nil, fmt.Errorf("decision model (%s): %w for %s", backend, err, id)
 		}
 
 		out[id] = checked

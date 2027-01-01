@@ -1,18 +1,20 @@
-// Package loop runs the generative loops of the daemon's tools. The backend of each call follows
-// the egress policy. claude_p runs a `claude -p` child in the repository; when it fails the
-// controlling session is told to do the work itself ({route:"claude"}). external sends exactly the
-// bytes the egress gate cleared to llm.url, has the decision backend judge the answer, audits the
-// outcome, and runs claude_p once when the request or the judge fails. Instructions that leave the
-// judge no room for an answer pass the egress checks but are not sent: the call continues as after a
-// judge failure. An egress block sends nothing and routes to claude without trying claude_p: no
-// backend is switched silently. The same holds when the check of a remote decision endpoint blocks the
-// judge: the task was sent then, but its answer stays unjudged and is not returned. With
-// Request.Subagent, claude_p never runs a child and routes the call to claude with the reason
-// subagent. route runs no model at all: every call routes to claude with the reason policy, and it
-// has no size or file check. Before claude_p or external is used, a prompt and files over 1 MiB, or
-// a file that cannot be read as a regular file, is refused with ErrInvalidRequest; only a claude_p
-// call with Request.Subagent has no such limit. A named file of the data class C3 is refused with
-// ErrInvalidRequest for every backend: its content may go nowhere, so nobody is told to read it.
+// Package loop runs the generative loops of the daemon's tools. The backend of each call follows the
+// egress policy. claude_p runs a `claude -p` child and opencode_run an `opencode run` child in the
+// repository; when one fails the controlling session is told to do the work itself
+// ({route:"claude"}). external sends exactly the bytes the egress gate cleared to llm.url, has the
+// decision backend judge the answer, audits the outcome, and runs the child of loop.fallback once
+// when the request or the judge fails. Instructions that leave the judge no room for an answer pass
+// the egress checks but are not sent: the call continues as after a judge failure. An egress block
+// sends nothing and routes to claude without trying the child of loop.fallback: no backend is
+// switched silently. The same holds when the check of a remote decision endpoint blocks the judge:
+// the task was sent then, but its answer stays unjudged and is not returned. With Request.Subagent,
+// claude_p and opencode_run never run a child and route the call to claude with the reason subagent.
+// route runs no model at all: every call routes to claude with the reason policy, and it has no size
+// or file check. Before claude_p, opencode_run or external is used, a prompt and files over 1 MiB,
+// or a file that cannot be read as a regular file, is refused with ErrInvalidRequest; only a
+// claude_p or opencode_run call with Request.Subagent has no such limit. A named file of the data
+// class C3 is refused with ErrInvalidRequest for every backend: its content may go nowhere, so
+// nobody is told to read it.
 package loop
 
 import (
@@ -26,7 +28,6 @@ import (
 	"unicode"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/d1"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
@@ -49,7 +50,7 @@ const (
 	llmTimeout = 3 * time.Minute
 	// reasonNoModel routes an external call to claude when llm.models is empty.
 	reasonNoModel = "no_model"
-	// reasonSubagent routes a Request.Subagent call to claude wherever claude_p would run a child.
+	// reasonSubagent routes a Request.Subagent call to claude wherever a child would run.
 	reasonSubagent = "subagent"
 	// reasonPolicy is the reason of the route backend: loop.backend hands every call to claude.
 	reasonPolicy = "policy"
@@ -89,8 +90,8 @@ type Request struct {
 	Prompt string
 	// Files are paths relative to the repository root.
 	Files []string
-	// Subagent hands the call to the controlling session wherever claude_p would run a child:
-	// in claude_p mode and as the fallback after external. No child is started.
+	// Subagent hands the call to the controlling session wherever claude_p or opencode_run would run
+	// a child: in their modes and as the fallback after external. No child is started.
 	Subagent bool
 }
 
@@ -102,11 +103,20 @@ type LLM struct {
 	Effort    string // reasoning_effort, "" for the client's default
 }
 
+// Child runs one generative prompt with read-only tools in root; *claudep.Runner and
+// *opencoderun.Runner implement it. deny are patterns relative to root that it must not read.
+type Child interface {
+	Generate(ctx context.Context, root, input string, deny []string) (string, error)
+}
+
 // Loop runs generative calls. Claude is shared with the concept lenses; Gate is the egress gate of
 // the same configuration (Gate.Model is llm.models[0], empty when unset); Judge is the
 // configuration's decision client and Thresholds are gates.accept and gates.reject.
 type Loop struct {
-	Claude     *claudep.Runner
+	// Claude and Opencode run the children of claude_p and opencode_run.
+	Claude, Opencode Child
+	// Fallback is loop.fallback: the child that runs after a failed external call; empty means claude_p.
+	Fallback   string
 	Gate       *egress.Gate
 	LLM        LLM
 	Judge      delegate.Decider
@@ -129,7 +139,7 @@ func (l *Loop) Run(ctx context.Context, eff *api.EffectiveConfig, req Request) (
 
 	external := d.Backend == egress.BackendExternal
 
-	// A claude_p subagent call starts no child and sends nothing, so it has no limit.
+	// A subagent call of claude_p or opencode_run starts no child and sends nothing, so it has no limit.
 	if external || !req.Subagent {
 		if err := egress.CheckPayload(eff.Home, req.Prompt, req.Files); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
@@ -137,19 +147,20 @@ func (l *Loop) Run(ctx context.Context, eff *api.EffectiveConfig, req Request) (
 	}
 
 	if !external {
-		return l.runClaude(ctx, eff, req, &api.LoopOutput{Source: d.Source}), nil
+		return l.runChild(ctx, eff, req, d.Backend, &api.LoopOutput{Source: d.Source}), nil
 	}
 
 	return l.external(ctx, eff, req, d.Source)
 }
 
-// runClaude runs one claude_p child and fills out with its answer, or with the route to claude.
-// With req.Subagent no child starts: the call routes to claude with the reason subagent, and a
-// backend already set (external, before a fallback) is kept.
-func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
+// runChild runs one child of backend (claude_p or opencode_run) and fills out with its answer, or
+// with the route to claude. opencode can send what it reads to any provider: it gets no named C2 file
+// and must not read one. With req.Subagent no child starts: the call routes to claude with the reason
+// subagent, and a backend already set (external, before a fallback) is kept.
+func (l *Loop) runChild(ctx context.Context, eff *api.EffectiveConfig, req Request, backend string, out *api.LoopOutput) *api.LoopOutput {
 	if req.Subagent {
 		if out.Backend == "" {
-			out.Backend = egress.BackendClaudeP
+			out.Backend = backend
 		}
 
 		out.Route, out.Reason = RouteClaude, reasonSubagent
@@ -157,24 +168,43 @@ func (l *Loop) runClaude(ctx context.Context, eff *api.EffectiveConfig, req Requ
 		return out
 	}
 
-	out.Backend = egress.BackendClaudeP
+	out.Backend = backend
 
-	text, err := l.Claude.Generate(ctx, eff.Home, claudePrompt(req), projcfg.Rules(eff).C3)
-	if err != nil {
-		out.Route, out.Reason = RouteClaude, FailureClass(err)
-		// The error text is never logged: claude's stderr or an error result can echo the payload.
-		log.Printf("loop: claude_p failed (%s)", out.Reason)
+	rules := projcfg.Rules(eff)
+	child, deny := l.Claude, rules.C3
 
-		return out
+	if backend == egress.BackendOpencode {
+		if reason := rules.RefuseNamed(eff.Home, dataclass.C2, req.Files...); reason != "" {
+			out.Route, out.Reason, out.Check = RouteClaude, reason, "class"
+
+			return out
+		}
+
+		child, deny = l.Opencode, rules.Restricted(dataclass.C2)
 	}
 
-	out.Text = text
+	text, err := child.Generate(ctx, eff.Home, claudePrompt(req), deny)
+
+	var blocked *egress.Blocked
+
+	switch {
+	case errors.As(err, &blocked):
+		// A block says nothing about the backend, and no other one is tried.
+		out.Route, out.Reason, out.Check = RouteClaude, blocked.Reason, blocked.Check
+		log.Printf("loop: %s blocked (%s)", backend, blocked.Check)
+	case err != nil:
+		out.Route, out.Reason = RouteClaude, FailureClass(err)
+		// The error text is never logged: the child's output can echo the payload.
+		log.Printf("loop: %s failed (%s)", backend, out.Reason)
+	default:
+		out.Text = text
+	}
 
 	return out
 }
 
-// external sends the cleared bytes to llm.url, judges the answer and falls back once to claude_p
-// when the request or the judge fails. Cleared instructions that leave the judge no room for an
+// external sends the cleared bytes to llm.url, judges the answer and falls back once to the child of
+// loop.fallback when the request or the judge fails. Cleared instructions that leave the judge no room for an
 // answer take that fallback without being sent. A judge whose own egress check blocks ends the call without
 // the fallback. Only an error of the gate that is not a block is returned.
 func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Request, source string) (*api.LoopOutput, error) {
@@ -202,7 +232,7 @@ func (l *Loop) external(ctx context.Context, eff *api.EffectiveConfig, req Reque
 	}
 
 	// An answer has at least one byte. Without room for it the judge would have to fail, so nothing is
-	// sent. This comes after the gate: a blocked call must not reach claude_p.
+	// sent. This comes after the gate: a blocked call must not reach a child.
 	if len(judgeState(req.Prompt, "")) >= api.MaxRankState {
 		log.Print("loop: external: not sent, the instructions leave the judge no room for an answer")
 
@@ -359,18 +389,23 @@ func (l *Loop) judge(ctx context.Context, instructions, answer string) (*api.Loo
 	return out, nil
 }
 
-// fallback runs claude_p exactly once after a failed or unsent external call (with req.Subagent it
-// routes to claude with the reason subagent instead), unless ctx is already done; then the call
-// routes to claude with the reason of ctx.
+// fallback runs the child of loop.fallback exactly once after a failed or unsent external call (with
+// req.Subagent it routes to claude with the reason subagent instead), unless ctx is already done; then
+// the call routes to claude with the reason of ctx.
 func (l *Loop) fallback(ctx context.Context, eff *api.EffectiveConfig, req Request, out *api.LoopOutput) *api.LoopOutput {
+	backend := l.Fallback
+	if backend == "" {
+		backend = egress.BackendClaudeP
+	}
+
 	if err := ctx.Err(); err != nil {
 		out.Route, out.Reason = RouteClaude, FailureClass(err)
-		log.Printf("loop: external: no time left for the claude_p fallback (%s)", out.Reason)
+		log.Printf("loop: external: no time left for the %s fallback (%s)", backend, out.Reason)
 
 		return out
 	}
 
-	return l.runClaude(ctx, eff, req, out)
+	return l.runChild(ctx, eff, req, backend, out)
 }
 
 // sent writes the outcome line of a cleared call. A write error is logged and changes nothing: the

@@ -254,17 +254,17 @@ func TestSearch(t *testing.T) {
 	m, _ := open(t, "")
 	m = send(t, m, "/", "MAX_BUD")
 
-	if got := len(m.visible()); got != 2 {
-		t.Fatalf("%d rows match, want the budgets of loop and advise", got)
+	if got := len(m.visible()); got != 4 {
+		t.Fatalf("%d rows match, want the two budgets of loop and the two of advise", got)
 	}
 
 	m = send(t, m, "down")
-	if r, _ := m.current(); r.name != "advise.claude_p.max_budget_usd" {
+	if r, _ := m.current(); r.name != "loop.opencode_run.max_budget_usd" {
 		t.Errorf("down in the search: %s", r.name)
 	}
 
 	m = send(t, m, "enter")
-	if m.mode != modeList || len(m.visible()) != 2 {
+	if m.mode != modeList || len(m.visible()) != 4 {
 		t.Errorf("enter keeps the filter: mode %d, %d rows", m.mode, len(m.visible()))
 	}
 
@@ -273,7 +273,7 @@ func TestSearch(t *testing.T) {
 		t.Errorf("esc clears the filter: %d rows", len(next.visible()))
 	}
 
-	if r, _ := next.current(); r.name != "advise.claude_p.max_budget_usd" {
+	if r, _ := next.current(); r.name != "loop.opencode_run.max_budget_usd" {
 		t.Errorf("the cursor left its key: %s", r.name)
 	}
 
@@ -352,7 +352,7 @@ func TestDetail(t *testing.T) {
 		t.Errorf("detail = %q, want %q", lines, want)
 	}
 
-	if lines := goTo(t, m, "loop.backend").detail(); lines[len(lines)-1] != "allowed: claude_p, external, route" {
+	if lines := goTo(t, m, "loop.backend").detail(); lines[len(lines)-1] != "allowed: claude_p, external, route, opencode_run" {
 		t.Errorf("detail of an enum = %q", lines)
 	}
 

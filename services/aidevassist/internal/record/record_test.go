@@ -112,6 +112,9 @@ func TestHeaderHoldsOnlyKnownNames(t *testing.T) {
 		"unknown":     {Entry{Tool: token, Client: token, Session: token}, map[string]any{"tool": "unknown", "client": nil, "session": nil}},
 		"with a tail": {Entry{Tool: "gate", Session: uuid + "\n"}, map[string]any{"tool": "gate", "session": nil}},
 		"long":        {Entry{Tool: "gate", Session: strings.Repeat("a", 2<<20), Client: strings.Repeat("b", 2<<20)}, map[string]any{"session": nil, "client": nil}},
+		"opencode":    {Entry{Tool: "explore", Client: "mcp", Session: "ses_5f3aK2pQz"}, map[string]any{"client": "mcp", "session": "ses_5f3aK2pQz"}},
+		"no opencode": {Entry{Tool: "explore", Session: "ses_free text"}, map[string]any{"session": nil}},
+		"long id":     {Entry{Tool: "explore", Session: "ses_" + strings.Repeat("a", 65)}, map[string]any{"session": nil}},
 	} {
 		m, line := decoded(t, finished(t, c.in, nil), "")
 		for field, want := range c.want {

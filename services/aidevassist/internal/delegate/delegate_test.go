@@ -226,20 +226,22 @@ func TestATextTooLongForTheBackendIsAnInputError(t *testing.T) {
 		}},
 	}
 
-	for tool, tc := range cases {
-		t.Run(tool, func(t *testing.T) {
-			var inErr *InputError
+	for _, backend := range []string{"claude_p", "opencode_run"} {
+		for tool, tc := range cases {
+			t.Run(tool+"/"+backend, func(t *testing.T) {
+				var inErr *InputError
 
-			err := tc.ask(&fakeDecider{err: d1.ErrStateTooLong})
-			if want := tc.field + " is longer than 150000 characters, the most the decision backend claude_p takes"; !errors.As(err, &inErr) || inErr.Msg != want {
-				t.Errorf("err = %v, want the InputError %q", err, want)
-			}
+				err := tc.ask(&fakeDecider{err: &d1.StateTooLongError{Backend: backend}})
+				if want := tc.field + " is longer than 150000 characters, the most the decision backend " + backend + " takes"; !errors.As(err, &inErr) || inErr.Msg != want {
+					t.Errorf("err = %v, want the InputError %q", err, want)
+				}
 
-			err = tc.ask(&fakeDecider{err: d1.ErrCoolingDown})
-			if want := tool + ": decision model unavailable (cooling down after an error)"; !errors.Is(err, d1.ErrCoolingDown) || errors.As(err, &inErr) || err.Error() != want {
-				t.Errorf("cooldown: err = %v, want %q", err, want)
-			}
-		})
+				err = tc.ask(&fakeDecider{err: d1.ErrCoolingDown})
+				if want := tool + ": decision model unavailable (cooling down after an error)"; !errors.Is(err, d1.ErrCoolingDown) || errors.As(err, &inErr) || err.Error() != want {
+					t.Errorf("cooldown: err = %v, want %q", err, want)
+				}
+			})
+		}
 	}
 }
 

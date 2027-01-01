@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/dataclass"
 )
@@ -73,6 +74,7 @@ func (k Key) IsExternal(value any) bool {
 const (
 	backendClaudeP  = "claude_p"
 	backendExternal = "external"
+	backendOpencode = "opencode_run"
 	backendRoute    = "route"
 	backendTypesafe = "typesafe"
 	// planLocal is the mode of explore.plan.mode that plans with embed.url.
@@ -80,13 +82,14 @@ const (
 )
 
 var schema = []Key{
-	{Name: "decide.backend", Class: Strict, Default: backendTypesafe, Enum: []string{backendTypesafe, backendClaudeP}},
+	{Name: "decide.backend", Class: Strict, Default: backendTypesafe, Enum: []string{backendTypesafe, backendClaudeP, backendOpencode}},
 	{Name: "decide.url", Class: Strict, Default: "http://127.0.0.1:8080", Required: true, Prompt: "Decision model endpoint (SystemOne base URL)", check: checked(checkURL)},
 	{Name: "decide.model", Class: Strict, Default: "jev-latest", check: checked(checkNonEmpty)},
 	{Name: "decide.token_file", Class: Strict, Default: "", check: checked(checkAbsPathOrEmpty)},
 	{Name: "decide.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(15000), Min: 100, Max: 60000},
-	{Name: "decide.fallback", Class: Strict, Default: "off", Enum: []string{"off", backendClaudeP}},
+	{Name: "decide.fallback", Class: Strict, Default: "off", Enum: []string{"off", backendClaudeP, backendOpencode}},
 	{Name: "decide.claude_p.model", Class: Strict, Default: "claude-haiku-5-5", check: checked(checkNonEmpty)},
+	{Name: "decide.opencode_run.model", Class: Strict, Default: "", Prompt: "opencode model for decisions (provider/model)", check: checked(checkModel)},
 	{Name: "decide.egress", Class: Strict, Default: "auto", Enum: []string{"auto", "on", "off"}},
 	{Name: "embed.url", Class: Strict, Default: "http://127.0.0.1:8081/v1", Prompt: "Embedding endpoint (needed for explore.plan.mode = local)", check: checked(checkURL)},
 	{Name: "embed.model", Class: Strict, Default: "nomic-embed-text-v1.5", check: checked(checkNonEmpty)},
@@ -95,13 +98,19 @@ var schema = []Key{
 	{Name: "llm.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
 	{Name: "llm.models", Class: Strict, Kind: KindStrings, Default: []string{}},
 	{Name: "llm.strict_public_remote", Class: Strict, Kind: KindBool, Default: false},
-	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal, backendRoute}, External: []string{backendExternal}},
-	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal, backendRoute}, Enum: []string{backendClaudeP, backendExternal, backendRoute}},
+	{Name: "opencode_run.config_dir", Class: Strict, Default: "", check: checked(checkAbsPathOrEmpty)},
+	{Name: "loop.backend", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal, backendRoute, backendOpencode}, External: []string{backendExternal, backendOpencode}},
+	{Name: "loop.fallback", Class: Strict, Default: backendClaudeP, Enum: []string{backendClaudeP, backendOpencode}},
+	{Name: "loop.project_may_set", Class: Strict, Kind: KindStrings, Default: []string{backendClaudeP, backendExternal, backendRoute}, Enum: []string{backendClaudeP, backendExternal, backendRoute, backendOpencode}},
 	{Name: "loop.claude_p.model", Class: Strict, Default: "haiku"},
 	{Name: "loop.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 0.25, check: checked(checkBudget)},
 	{Name: "loop.claude_p.max_children", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
+	{Name: "loop.opencode_run.model", Class: Strict, Default: "", Prompt: "opencode model for generative work, plans and concept lenses (provider/model)", check: checked(checkModel)},
+	{Name: "loop.opencode_run.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 0.25, check: checked(checkBudget)},
+	{Name: "loop.opencode_run.max_children", Class: Strict, Kind: KindInt, Default: int64(2), Min: 1, Max: 16},
 	{Name: "advise.mode", Class: Strict, Default: "off", Enum: []string{"off", "brief", "full"}},
-	{Name: "advise.backend", Class: Strict, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal}},
+	{Name: "advise.backend", Class: Strict, Default: backendClaudeP, Enum: []string{backendClaudeP, backendExternal, backendOpencode}},
+	{Name: "advise.fallback", Class: Strict, Default: backendClaudeP, Enum: []string{backendClaudeP, backendOpencode}},
 	{Name: "advise.max_calls", Class: Strict, Kind: KindInt, Default: int64(4), Min: 1, Max: 100},
 	{Name: "advise.subagents", Class: Strict, Kind: KindBool, Default: false},
 	{Name: "advise.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(110000), Min: 10000, Max: 115000},
@@ -113,6 +122,9 @@ var schema = []Key{
 	{Name: "advise.claude_p.effort", Class: Strict, Default: "medium", Enum: []string{"low", "medium", "high", "xhigh", "max"}},
 	{Name: "advise.claude_p.max_turns", Class: Strict, Kind: KindInt, Default: int64(12), Min: 1, Max: 50},
 	{Name: "advise.claude_p.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 3.0, check: checked(checkBudget)},
+	{Name: "advise.opencode_run.model", Class: Strict, Default: "", Prompt: "opencode model for advise (provider/model)", check: checked(checkModel)},
+	{Name: "advise.opencode_run.max_turns", Class: Strict, Kind: KindInt, Default: int64(12), Min: 1, Max: 50},
+	{Name: "advise.opencode_run.max_budget_usd", Class: Strict, Kind: KindFloat, Default: 3.0, check: checked(checkBudget)},
 	{Name: "advise.external.model", Class: Strict, Default: ""},
 	{Name: "advise.external.reasoning_effort", Class: Strict, Default: "low", Enum: []string{"low", "medium", "high"}},
 	{Name: "advise.external.max_tokens", Class: Strict, Kind: KindInt, Default: int64(0), Min: 0, Max: 1000000},
@@ -145,8 +157,8 @@ var schema = []Key{
 	{Name: "explore.lsp.idle_shutdown_ms", Class: Strict, Kind: KindInt, Default: int64(600000), Min: 1000, Max: 86400000},
 	{Name: "explore.lsp.max_open_documents", Class: Strict, Kind: KindInt, Default: int64(64), Min: 1, Max: 1024},
 	{Name: "explore.lsp.go.package", Class: Strict, Default: "golang.org/x/tools/gopls@v0.25.0", check: checked(checkNonEmpty)},
-	{Name: "explore.plan.mode", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, planLocal, "off"}, External: []string{planLocal}},
-	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP}},
+	{Name: "explore.plan.mode", Class: Policy, Default: backendClaudeP, Enum: []string{backendClaudeP, planLocal, "off", backendOpencode}, External: []string{planLocal, backendOpencode}},
+	{Name: "explore.concept.mode", Class: Policy, Default: "off", Enum: []string{"off", backendClaudeP, backendOpencode}, External: []string{backendOpencode}},
 	{Name: "explore.concept.timeout_ms", Class: Strict, Kind: KindInt, Default: int64(90000), Min: 5000, Max: 600000},
 	{Name: "explore.cbm.mode", Class: Strict, Default: "mcp", Enum: []string{"mcp", "cli"}},
 	{Name: "explore.cbm.max_output_tokens", Class: Strict, Kind: KindInt, Default: int64(1500), Min: 100, Max: 20000},
@@ -160,6 +172,7 @@ var schema = []Key{
 	{Name: "explore.bin.node", Class: Strict, Default: "node", check: checked(checkCommand)},
 	{Name: "explore.bin.go", Class: Strict, Default: "go", check: checked(checkCommand)},
 	{Name: "explore.bin.claude", Class: Strict, Default: "claude", check: checked(checkCommand)},
+	{Name: "explore.bin.opencode", Class: Strict, Default: "opencode", check: checked(checkCommand)},
 }
 
 var byName = func() map[string]Key {
@@ -437,6 +450,19 @@ func checkDocsDir(s string) error {
 		if !docsDirElement.MatchString(element) || element == "." || element == ".." || strings.EqualFold(element, ".git") {
 			return invalid
 		}
+	}
+
+	return nil
+}
+
+// opencodeModel is a model of opencode: provider/model, optionally with a variant. It does not start
+// with "-", so that opencode cannot read it as an option.
+var opencodeModel = regexp.MustCompile(`^[A-Za-z0-9_][^\s/#]*/[^\s#]+(#[^\s#]+)?$`)
+
+// checkModel accepts an empty value, which Missing reports when the model is needed.
+func checkModel(s string) error {
+	if s != "" && (!opencodeModel.MatchString(s) || strings.ContainsFunc(s, unicode.IsControl)) {
+		return errors.New("must be provider/model or provider/model#variant")
 	}
 
 	return nil

@@ -27,6 +27,15 @@ jobs:
           go-version-file: services/aidevassist/go.mod
           cache-dependency-path: services/aidevassist/go.mod
 
+      # no cache: this job can sign, so it takes nothing that another run wrote
+      - name: Setup pnpm
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          require-lockfile: true
+
+      - name: Build the opencode plugin
+        run: pnpm --filter aidevassist-opencode build
+
       - name: Build archives
         env:
           CGO_ENABLED: "0"
@@ -39,7 +48,8 @@ jobs:
             stage=$(mktemp -d)
             (cd services/aidevassist && GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$flags" -o "$stage/aidevassist" ./cmd/aidevassist)
             cp -r units LICENSE THIRD_PARTY_NOTICES.md "$stage/"
-            tar -C "$stage" -czf "dist/aidevassist_${VERSION#v}_linux_$arch.tar.gz" aidevassist units LICENSE THIRD_PARTY_NOTICES.md
+            cp -r opencode/aidevassist/dist "$stage/opencode-plugin"
+            tar -C "$stage" -czf "dist/aidevassist_${VERSION#v}_linux_$arch.tar.gz" aidevassist units opencode-plugin LICENSE THIRD_PARTY_NOTICES.md
           done
           cp install/install.sh dist/install.sh
           (cd dist && sha256sum -- *.tar.gz install.sh > checksums.txt)

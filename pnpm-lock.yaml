@@ -67,6 +67,12 @@ importers:
 
   development/scripts: {}
 
+  opencode/aidevassist:
+    devDependencies:
+      tsdown:
+        specifier: 'catalog:'
+        version: 0.23.12
+
   plugins/aidevassist:
     devDependencies:
       '@kwitsch/tsdown-preset-claude-code':
