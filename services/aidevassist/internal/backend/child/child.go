@@ -81,6 +81,9 @@ type Process struct {
 	Limit *sched.Sched
 	// Grace is the time between SIGTERM and SIGKILL when a child must stop.
 	Grace time.Duration
+	// Prepare, when set, runs once the slot is held, before the start. Its error is the result of Run
+	// and no child starts.
+	Prepare func(ctx context.Context) error
 }
 
 // Run takes a slot, runs the child in its own process group and waits for it. A call that ends while
@@ -94,6 +97,12 @@ func Run(ctx context.Context, p Process) error {
 	}
 
 	defer release()
+
+	if p.Prepare != nil {
+		if err := p.Prepare(ctx); err != nil {
+			return err
+		}
+	}
 
 	var errb Limited
 

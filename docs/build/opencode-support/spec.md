@@ -9,7 +9,7 @@ Built from the accepted design (`design.md` next to this file) and the probes of
 - Command of every opencode child: `<explore.bin.opencode> run --standalone --archived --format json --agent aidevassist -m <model>`, prompt on stdin.
 - Tools of an opencode child: none (`Structured`), or `read` and `glob` (`Ask`, `Generate`, `Consult`). Never `grep`, `shell`, `edit`, `write`, `execute` or another tool.
 - Steps of an opencode child: `1` for `Structured`, `30` for `Ask` and `Generate`, `advise.opencode_run.max_turns` for `Consult`.
-- Variables set for every opencode child: `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_PROJECT_DISABLE=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `EXPLORE_DEPTH=1`, `AIDEVASSIST_DECIDE_CHILD=1`. Removed: `OPENCODE_CONFIG`, `CLAUDECODE`.
+- Variables set for every opencode child: `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_PROJECT_DISABLE=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `EXPLORE_DEPTH=1`, `AIDEVASSIST_DECIDE_CHILD=1`. Removed: `OPENCODE_CONFIG_CONTENT`, `CLAUDECODE`.
 - Longest line of opencode's output that is read: `2097152` bytes. Longest answer text: `1048576` bytes.
 - `opencode_run` is an external recipient for data classes and policy keys, whatever model is set. No key lifts this.
 - Every text the daemon sends to an opencode child passes the secret scan before the child starts: as raw text, not JSON-escaped. Where `size` or the advise diff is cut for the child, the uncut text is scanned.
@@ -91,16 +91,16 @@ func (r *Runner) Consult(ctx context.Context, c child.Consult) (*child.Reply, er
 
 1. `Model` is empty: error `opencode: <ModelKey> is not set`. No scan, no child.
 2. With `Checked` this step is left out. Otherwise a nil `Check` gives the error `opencode: no secret scan is set` and no child, and `Check` runs once on the system prompt, a newline and stdin. If the context is over afterwards, the result is `ctx.Err()`. Otherwise an error of `Check` is returned unchanged, so that `errors.As` finds `*egress.Blocked`. No child.
-3. Temporary directories are made, the child runs through `child.Run`, and the directories are removed. A failed removal is logged.
-4. Steps 1 and 2 add no step to the debug record. Every call that reaches step 3 adds one: argv, stdin, the answer text, the error, the time. It never holds the environment or `OPENCODE_CONFIG_CONTENT`.
+3. Temporary directories are made, the child runs through `child.Run`, and the directories are removed. A failed removal is logged. Once the slot is held and before the start (`child.Process.Prepare`), the configuration file is written; for `Ask`, `Generate` and `Consult` this walks the tree first (2.3).
+4. Steps 1 and 2 add no step to the debug record. Every call that reaches step 3 adds one: argv, stdin, the answer text, the error, the time. It never holds the environment or the configuration.
 
 Working directory: `root` for `Ask` and `Generate`, `c.Dir` for `Consult`, a new empty temporary directory for `Structured`. `Consult` uses `Runner.Model` and ignores `Model`, `Effort`, `Transcript` and `ConfigDir` of its argument.
 
 ### 2.2 Environment
 
-The environment is that of the daemon without `CLAUDECODE`, `OPENCODE_CONFIG` and any earlier value of the variables that are set, then the variables of the global constraints. `OPENCODE_CONFIG_DIR` is `ConfigDir`, or a new empty temporary directory when `ConfigDir` is empty.
+The environment is that of the daemon without `CLAUDECODE`, `OPENCODE_CONFIG_CONTENT` and any earlier value of the variables that are set, then the variables of the global constraints. `OPENCODE_CONFIG_DIR` is `ConfigDir`, or a new empty temporary directory when `ConfigDir` is empty.
 
-`OPENCODE_CONFIG_CONTENT` is built per call with `encoding/json`:
+`OPENCODE_CONFIG` names a file of mode 0600 in a temporary directory of the call, removed after it. It has no limit of one variable, and its rules win over an agent of the same name in `OPENCODE_CONFIG_DIR`. It is built per call with `encoding/json`:
 
 ```json
 {
@@ -126,7 +126,8 @@ The environment is that of the daemon without `CLAUDECODE`, `OPENCODE_CONFIG` an
 - The others have the first three, then one `read` deny per deny resource (2.3). The last matching rule wins in opencode, so the order is fixed.
 - System prompt of `Ask`, `Generate` and `Consult`: `You work in the current directory. Your only tools are read and glob. You change nothing. Do what the message asks.`
 - `Structured` uses the system prompt of its caller.
-- `Structured` and `Consult` append to stdin: an empty line, `Reply with one JSON object that follows this JSON schema, and with nothing else:`, a newline and the schema. The schema is never in the environment: one variable holds at most 131072 bytes, and a decision schema can have 100000 bytes before it is escaped.
+- `Structured` and `Consult` append to stdin: an empty line, `Reply with one JSON object that follows this JSON schema, and with nothing else:`, a newline and the schema. The schema is on stdin only.
+- opencode replaces `{env:...}` and `{file:...}` in the text of a configuration file: their `{` is written as `\u007b`.
 
 ### 2.3 Deny resources
 
@@ -152,6 +153,14 @@ First every run of `**` components in a pattern of `deny` becomes one `**`. Then
 | `**`        | `*`                                                                 |
 
 For `docs/**` the order follows `Expand`; `docs/**` is not emitted twice. The result denies at least what the daemon's matcher covers and may deny more: `*.pem` also covers `src/low.pem`. That is accepted.
+
+Before a child with `read` starts, the daemon walks the tree below the working directory. It follows no link, skips `.git` directories, takes ignored and untracked files too, and stops when the call ends. It adds the deny resources `p` and `p/**` for
+
+1. every symbolic link `p`, whatever its target: opencode checks a read by the name alone, a target can change, and a link into the repository can lead around a pattern;
+2. every directory `p` below the root that holds an `AGENTS.md` or `CLAUDE.md` (any case) that is a link or that the daemon's matcher covers with `deny`: after a read below `p`, opencode adds that file to the context, whatever the rules for the file say. The one in the root is not loaded;
+3. every directory `p` that may not be opened for lack of permission.
+
+A directory that vanished meanwhile is skipped. Every other error, and more than 500000 entries, starts no child. In a name, `*` and `?` deny more than the name, which is fine; a byte that is no UTF-8 is replaced by `*`. opencode expands `~` and `$HOME` at the start of a `read` resource, so there the first character becomes `?`, also for the resources of the patterns.
 
 ### 2.4 Output
 
@@ -378,7 +387,8 @@ Each scan writes one audit line as `CheckText` does today. `egress.scan_secrets`
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | model key empty at call time                            | `opencode: <key> is not set`, no child                                                                        |
 | binary missing                                          | `starting opencode: <cause>`                                                                                  |
-| deny list too long for one environment variable         | `starting opencode: <cause>`; the child does not run without its rules                                        |
+| walk of the tree fails, or finds over 500000 entries    | `opencode: checking the working tree for the child: <cause>`, logged; no child                                |
+| configuration file cannot be written                    | `opencode: configuration: <cause>`; no child                                                                  |
 | `error` event, exit 1                                   | `opencode: <type>: <message, at most 120 bytes>`                                                              |
 | no answer, no JSON object, answer too long              | the errors of 2.4                                                                                             |
 | over budget                                             | the process group is stopped; the error of 2.4                                                                |
@@ -394,7 +404,7 @@ Logs hold the class of a failed loop or advise child, never its error text.
 ## 14. Tests
 
 - **`child`, `claudep`:** the existing tests of `claudep` pass with their expectations unchanged. The slot wait error of claude is exactly `waiting for a claude child: context deadline exceeded` and matches `ErrSlotWait` and the deadline.
-- **`opencoderun`,** with a fake binary: argv; environment (no `OPENCODE_CONFIG`, no `CLAUDECODE`, an inherited `OPENCODE_CONFIG_DIR` replaced, both forms of `config_dir`); the permission list in order, without `grep`, also with an empty deny list; every row of the table in 2.3 and `a/**/b/**`; a coverage test that generates all patterns of up to four components from `**`, `*` and two literals and all paths of up to five components from these literals and a third one: the emitted resources, matched with a `*` that crosses `/` and a leading `**/` that also matches nothing, cover every path that `dataclass.Rules` covers; a `Structured` call with a schema of 100000 bytes full of quotes starts, and the schema is on stdin and in no variable; a nil `Check` without `Checked` starts no child; several steps; more than 1 MiB of tool events; a line over the limit; an `error` event with exit 0 and exit 1; the budget in the middle and at the last step, and budget 0; cancel; an empty model; a blocked check starts no child and leaves no step; the debug step holds no environment.
+- **`opencoderun`,** with a fake binary: argv; environment (no `OPENCODE_CONFIG`, no `CLAUDECODE`, an inherited `OPENCODE_CONFIG_DIR` replaced, both forms of `config_dir`); the permission list in order, without `grep`, also with an empty deny list; every row of the table in 2.3 and `a/**/b/**`; a coverage test that generates all patterns of up to four components from `**`, `*` and two literals and all paths of up to five components from these literals and a third one: the emitted resources, matched with a `*` that crosses `/` and a leading `**/` that also matches nothing, cover every path that `dataclass.Rules` covers; a `Structured` call with a schema of 100000 bytes full of quotes starts, and the schema is on stdin and neither in a variable nor in the configuration; the configuration file, its mode and its removal; a deny list beyond the limit of one variable starts; the walk: every kind of link, the instruction files, names that opencode would expand or replace, a directory that cannot be opened, errors of the system, an ended context, the entry limit, no walk without a slot or for `Structured`; a nil `Check` without `Checked` starts no child; several steps; more than 1 MiB of tool events; a line over the limit; an `error` event with exit 0 and exit 1; the budget in the middle and at the last step, and budget 0; cancel; an empty model; a blocked check starts no child and leaves no step; the debug step holds no environment.
 - **Data classes,** each path with a C2 file: the deny list of concept, loop and brief; a named C2 file in loop and advise, also as fallback, starts no child; status and diff without C2; plan rows; `decide.backend` and `decide.fallback = opencode_run` hold C2 hits and planner content back; the gap names the recipient. The `claude_p` cases do not change.
 - **Blocked scan:** one test per row of section 6. For `d1` a clean request right after a blocked one is answered, for the child and for the fallback. Each of the following `d1` cases as backend and as fallback of a loopback `decide.url`: a token that a `\b` rule finds, on the second line of a question, with the real scanner; a private key across the cut of `size`; a scanner slower than `decide.timeout_ms` (blocked, no cooldown); a scanner that takes most of it (the child still has its full time). With `claude_p` no check runs. `advise`: a private key across the cut of the diff is blocked.
 - **`config`:** keys, enums, `External`, the model check, `Selecting`, `Missing` (also with a model set to `""`), `DecideExternal`.
@@ -442,7 +452,7 @@ Already settled by probes on 2.7.0, no open points any more: a run through a pro
 
 ## 17. Known limits
 
-- A denied file is readable through a link or a copy with another name, and `glob` shows the names of denied files.
+- A link made after the walk is not denied, and a hard link or a copy of a denied file is readable under its own name. `glob` shows the names of denied files.
 - The budget can be exceeded by one step, and it caps nothing when the provider reports no cost.
 - opencode stores the sessions of the children, with prompts and read code. No flag prevents this.
 - The secret scan sees what the daemon sends, not what a child reads itself.

@@ -50,20 +50,20 @@ Command: `opencode run --standalone --archived --format json --agent aidevassist
 
 Environment of the child:
 
-- `OPENCODE_CONFIG_CONTENT`: built per call with `encoding/json`: `share` disabled, `snapshots` false, one primary agent `aidevassist` with its system prompt, `steps` and permissions.
+- `OPENCODE_CONFIG`: a file of mode 0600 in a temporary directory of the call, built per call with `encoding/json`: `share` disabled, `snapshots` false, one primary agent `aidevassist` with its system prompt, `steps` and permissions.
 - `OPENCODE_CONFIG_DIR`: `opencode_run.config_dir`, or an empty temporary directory when that key is empty. Without this the global configuration, with its plugins, is loaded in the child.
-- `OPENCODE_CONFIG_PROJECT_DISABLE=1`, required for every child: without it the plugins below `.opencode/` of the repository run in the child (probed). `OPENCODE_DISABLE_CLAUDE_CODE=1`, an inherited `OPENCODE_CONFIG` removed.
+- `OPENCODE_CONFIG_PROJECT_DISABLE=1`, required for every child: without it the plugins below `.opencode/` of the repository run in the child (probed). `OPENCODE_DISABLE_CLAUDE_CODE=1`, an inherited `OPENCODE_CONFIG_CONTENT` removed.
 - `EXPLORE_DEPTH=1`, `AIDEVASSIST_DECIDE_CHILD=1`, no `CLAUDECODE`.
 
 Permissions, last match wins:
 
 - `Structured`: only `* deny` (empty tool set), `steps` 1.
-- `Ask`, `Generate`, `Consult`: `* deny`, `read allow`, `glob allow`, then `read deny` rules for the patterns of `dataclass.Expand(deny)`, translated to opencode's matching (a pattern `p` as `p` and `p/**`, `**` components also as `*`, see the spec). For opencode callers pass `deny = rules.Restricted(dataclass.C2)` (C2 and C3), see Data classes. Never `grep`, also with an empty deny list. Reads outside the working directory are refused by opencode (`external_directory`). The concept and brief prompts name Read and Glob only.
+- `Ask`, `Generate`, `Consult`: `* deny`, `read allow`, `glob allow`, then `read deny` rules for the patterns of `dataclass.Expand(deny)`, translated to opencode's matching (a pattern `p` as `p` and `p/**`, `**` components also as `*`, see the spec). For opencode callers pass `deny = rules.Restricted(dataclass.C2)` (C2 and C3), see Data classes. Before such a child starts, the daemon walks the tree and denies every symbolic link, and the directory of an `AGENTS.md` or `CLAUDE.md` that is confidential or a link. Never `grep`, also with an empty deny list. Reads outside the working directory are refused by opencode (`external_directory`). The concept and brief prompts name Read and Glob only.
 - `steps`: `advise.opencode_run.max_turns` for `Consult`, a constant 30 for `Ask` and `Generate`.
 
 Output: parse the NDJSON line by line while the child runs. `claudep`'s 1 MiB cap on the whole output cannot be used, because `tool_use` events carry file content and would cut off the answer. Keep the text since the last `step_start` (bounded at 1 MiB) and the sum of `step_finish.part.cost`; cap one line and skip longer ones. An `error` event gives `opencode: <type>: <tail of message>`. The debug record holds argv, stdin, the answer text, the error and the time, never the environment.
 
-Structured answers: opencode has no schema flag. The schema is appended to stdin, not to the system prompt, because one environment variable is limited to 131072 bytes, and the outermost JSON object of the answer is returned. `d1/shape.go` and `plan` already validate. `Consult` falls back to `Reply.Text` when there is no object.
+Structured answers: opencode has no schema flag. The schema is appended to stdin, not to the system prompt, and the outermost JSON object of the answer is returned. `d1/shape.go` and `plan` already validate. `Consult` falls back to `Reply.Text` when there is no object.
 
 Budget: there is no flag. The runner stops the child after the `step_finish` that takes the sum over `BudgetUSD` and returns an error. It can overshoot by one step and caps nothing when the provider reports cost 0.
 
@@ -218,13 +218,13 @@ Test first, as `AGENTS.md` asks.
 ## Risks
 
 - Probed on 2.7.0: with an empty `OPENCODE_CONFIG_DIR` the same models are listed and a run with an `opencode/*` model works; `OPENCODE_CONFIG_PROJECT_DISABLE=1` stops project plugins; a `**/` deny pattern covers root and nested files; `glob` lists the names of denied files; the MCP server takes `cwd` and `environment`; the `_meta` session key arrives with `tools/call`.
-- Also probed: a run through a provider with a stored login works with an empty `OPENCODE_CONFIG_DIR`; `AGENTS.md` is not loaded (one run, repeated in the live test); `*` also crosses `/`; a directory needs `p/**` in addition to `p`, and an inner `**` needs the forms `a*b` and `**/a*b`. The daemon translates its patterns accordingly.
+- Also probed: a run through a provider with a stored login works with an empty `OPENCODE_CONFIG_DIR`; the `AGENTS.md` of the root is not loaded, but after a successful read opencode adds the one of every directory between the file and the root, whatever the read rules for it say, unless no read succeeds there; `*` also crosses `/`; a directory needs `p/**` in addition to `p`, and an inner `**` needs the forms `a*b` and `**/a*b`. The daemon translates its patterns accordingly.
 - `_meta` `ai.opencode/sessionID` is not a documented contract. Without it, `advise.max_calls` counts per MCP process or connection.
 - Without a tool call id an advise call that opencode sends again is consulted again.
 - Custom `providers` of the global configuration are not seen by the child; they go into `opencode_run.config_dir`. A plugin placed there runs in every child.
 - The daemon's environment comes from the systemd unit: provider keys that exist only in the user's shell are missing.
 - opencode stores child sessions with prompts and read code in its data directory; there is no flag against it.
-- `read` deny goes by path: a symlink or copy of a denied file is readable, and `glob` shows file names.
+- `read` deny goes by path, and opencode reads what a link leads to, also outside the working directory. The daemon denies the links it finds before the start; a link made after that, and a hard link or copy of a denied file, stay readable. `glob` shows file names.
 - Without `grep`, concept and brief answers are weaker than with claude; with C2 denied they are weaker again in repositories that mark much as C2.
 - Free `opencode/*` models failed every tool-less request in the probe: unfit for decisions and plan.
 - Subagent calls of opencode are not marked (`agent_id` stays empty), so `advise.subagents = false` does not refuse them; `max_calls` still applies per session.

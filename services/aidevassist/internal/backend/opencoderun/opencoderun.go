@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -23,8 +25,10 @@ const (
 	workPrompt   = "You work in the current directory. Your only tools are read and glob. You change nothing. Do what the message asks."
 	answerFormat = "Reply with one JSON object that follows this JSON schema, and with nothing else:"
 
+	envConfig = "OPENCODE_CONFIG"
+	envDir    = "OPENCODE_CONFIG_DIR"
+	// envContent holds a configuration too; one of the daemon's environment is not for a child.
 	envContent = "OPENCODE_CONFIG_CONTENT"
-	envDir     = "OPENCODE_CONFIG_DIR"
 )
 
 // Runner starts opencode children, at most Limit at a time over everything that shares the limit.
@@ -62,7 +66,7 @@ type agentConfig struct {
 	Permissions []permission `json:"permissions"`
 }
 
-type inlineConfig struct {
+type fileConfig struct {
 	Share     string                 `json:"share"`
 	Snapshots bool                   `json:"snapshots"`
 	Agents    map[string]agentConfig `json:"agents"`
@@ -73,23 +77,85 @@ type call struct {
 	dir           string
 	system, stdin string
 	steps         int
-	permissions   []permission
+	// reads allows read and glob in dir, except for what deny covers; without it the child has no tool.
+	reads bool
+	deny  []string
 }
 
-// reading allows read and glob, except for what deny covers.
-func reading(deny []string) []permission {
-	rules := []permission{{"*", "*", "deny"}, {"read", "*", "allow"}, {"glob", "*", "allow"}}
-	for _, resource := range denyResources(deny) {
-		rules = append(rules, permission{"read", resource, "deny"})
+// permissions are the rules of the child. For a child that reads they depend on the tree as it is now.
+func (c call) permissions(ctx context.Context) ([]permission, error) {
+	rules := []permission{{"*", "*", "deny"}}
+	if !c.reads {
+		return rules, nil
 	}
 
-	return rules
+	rules = append(rules, permission{"read", "*", "allow"}, permission{"glob", "*", "allow"})
+
+	paths, err := unsafePaths(ctx, c.dir, c.deny)
+	if err != nil {
+		return nil, err
+	}
+
+	resources := denyResources(c.deny)
+	for _, p := range paths {
+		// A * or ? in a name matches more than itself, so the rule denies more.
+		resources = append(resources, p, p+"/**")
+	}
+
+	for _, resource := range resources {
+		rules = append(rules, permission{"read", homeless(resource), "deny"})
+	}
+
+	return rules, nil
+}
+
+// homeStart is what opencode replaces with the home directory of the user at the start of a read resource.
+var homeStart = regexp.MustCompile(`^(~|\$HOME)($|[/\\])`)
+
+// homeless keeps a resource from being read as one below the home directory: ? matches its first character.
+func homeless(resource string) string {
+	if homeStart.MatchString(resource) {
+		return "?" + resource[1:]
+	}
+
+	return resource
+}
+
+// substitutions hides what opencode would replace in the text of a configuration file, also inside a
+// string, with a variable of its environment or the content of a file. Both occur in strings only.
+var substitutions = strings.NewReplacer("{env:", `\u007benv:`, "{file:", `\u007bfile:`)
+
+// writeConfig writes the configuration of one child to the file path.
+func writeConfig(ctx context.Context, path string, c call) error {
+	permissions, err := c.permissions(ctx)
+	if err != nil {
+		// A caller keeps only the class of a failed child; this says why none started, and holds no content.
+		if ctx.Err() == nil {
+			log.Print(err)
+		}
+
+		return err
+	}
+
+	content, err := json.Marshal(fileConfig{Share: "disabled", Agents: map[string]agentConfig{
+		agentName: {Mode: "primary", System: c.system, Steps: c.steps, Permissions: permissions},
+	}})
+	if err == nil {
+		err = os.WriteFile(path, []byte(substitutions.Replace(string(content))), 0o600)
+	}
+
+	if err != nil {
+		return fmt.Errorf("opencode: configuration: %w", err)
+	}
+
+	return nil
 }
 
 // Ask runs one question with cwd = root and returns the findings. deny are patterns relative to root
-// that the child must not read. The wait for a child slot and the run share ctx.
+// that the child must not read; no link below root is readable either, see unsafePaths. The wait for a
+// child slot and the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []string) ([]child.Finding, error) {
-	answer, _, err := r.run(ctx, call{dir: root, system: workPrompt, stdin: child.ConceptPrompt("Read and Glob", task, query), steps: workSteps, permissions: reading(deny)})
+	answer, _, err := r.run(ctx, call{dir: root, system: workPrompt, stdin: child.ConceptPrompt("Read and Glob", task, query), steps: workSteps, reads: true, deny: deny})
 	if err != nil {
 		return nil, err
 	}
@@ -100,14 +166,14 @@ func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []strin
 // Generate runs one generative prompt with cwd = root and read-only tools and returns the answer
 // text. deny is as for Ask.
 func (r *Runner) Generate(ctx context.Context, root, input string, deny []string) (string, error) {
-	answer, _, err := r.run(ctx, call{dir: root, system: workPrompt, stdin: input, steps: workSteps, permissions: reading(deny)})
+	answer, _, err := r.run(ctx, call{dir: root, system: workPrompt, stdin: input, steps: workSteps, reads: true, deny: deny})
 
 	return answer, err
 }
 
 // Structured runs one answer in the shape of schema: no tools, cwd an empty temporary directory.
 func (r *Runner) Structured(ctx context.Context, system, user string, schema []byte) (json.RawMessage, error) {
-	answer, _, err := r.run(ctx, call{system: system, stdin: withSchema(user, schema), steps: 1, permissions: []permission{{"*", "*", "deny"}}})
+	answer, _, err := r.run(ctx, call{system: system, stdin: withSchema(user, schema), steps: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +189,7 @@ func (r *Runner) Structured(ctx context.Context, system, user string, schema []b
 // Consult asks a reviewer with read-only tools. The model is the runner's; Model, Effort, Transcript
 // and ConfigDir of c are for claude.
 func (r *Runner) Consult(ctx context.Context, c child.Consult) (*child.Reply, error) {
-	answer, cost, err := r.run(ctx, call{dir: c.Dir, system: workPrompt, stdin: withSchema(c.Input, c.Schema), steps: c.MaxTurns, permissions: reading(c.Deny)})
+	answer, cost, err := r.run(ctx, call{dir: c.Dir, system: workPrompt, stdin: withSchema(c.Input, c.Schema), steps: c.MaxTurns, reads: true, deny: c.Deny})
 	if err != nil {
 		return nil, err
 	}
@@ -208,16 +274,20 @@ func (r *Runner) start(ctx context.Context, c call, args []string) (*events, err
 		return out, err
 	}
 
-	content, err := json.Marshal(inlineConfig{Share: "disabled", Agents: map[string]agentConfig{
-		agentName: {Mode: "primary", System: c.system, Steps: c.steps, Permissions: c.permissions},
-	}})
+	// A directory of its own: configDir stays as it is, and dir is what the child reads.
+	own, err := temp.orNew("")
 	if err != nil {
-		return out, fmt.Errorf("opencode: %w", err)
+		return out, err
 	}
 
+	config := filepath.Join(own, "config.json")
+	c.dir = dir
+
 	err = child.Run(running, child.Process{
-		Name: "opencode", Bin: r.Bin, Dir: dir, Args: args, Env: environment(os.Environ(), string(content), configDir),
+		Name: "opencode", Bin: r.Bin, Dir: dir, Args: args, Env: environment(os.Environ(), config, configDir),
 		Stdin: c.stdin, Stdout: out, Limit: r.Limit, Grace: r.Grace,
+		// The rules come from the tree as it is once the child can start, not before a wait for a slot.
+		Prepare: func(ctx context.Context) error { return writeConfig(ctx, config, c) },
 	})
 
 	return out, out.finish(ctx, err)
@@ -225,9 +295,9 @@ func (r *Runner) start(ctx context.Context, c call, args []string) (*events, err
 
 // environment is base without what would bring another configuration into the child, and with the
 // variables of every opencode child.
-func environment(base []string, content, configDir string) []string {
+func environment(base []string, config, configDir string) []string {
 	set := []string{
-		envContent + "=" + content,
+		envConfig + "=" + config,
 		envDir + "=" + configDir,
 		"OPENCODE_CONFIG_PROJECT_DISABLE=1",
 		"OPENCODE_DISABLE_CLAUDE_CODE=1",
@@ -235,7 +305,7 @@ func environment(base []string, content, configDir string) []string {
 		api.EnvDecideChild + "=1",
 	}
 
-	drop := map[string]bool{"OPENCODE_CONFIG": true, "CLAUDECODE": true}
+	drop := map[string]bool{envContent: true, "CLAUDECODE": true}
 
 	for _, kv := range set {
 		name, _, _ := strings.Cut(kv, "=")

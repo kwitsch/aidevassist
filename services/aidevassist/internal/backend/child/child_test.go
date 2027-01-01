@@ -83,6 +83,31 @@ func TestTheWaitForASlotHasAnErrorOfItsOwn(t *testing.T) {
 	}
 }
 
+func TestPrepareRunsBeforeTheStart(t *testing.T) {
+	dir := t.TempDir()
+
+	var out bytes.Buffer
+
+	p := process(script(t, "cat prepared"), &out)
+	p.Dir = dir
+	p.Prepare = func(context.Context) error { return os.WriteFile(filepath.Join(dir, "prepared"), []byte("yes"), 0o600) }
+
+	if err := Run(context.Background(), p); err != nil || out.String() != "yes" {
+		t.Errorf("out = %q, err = %v", out.String(), err)
+	}
+
+	failed := errors.New("not prepared")
+	p = process("/nonexistent/opencode", &out)
+	p.Prepare = func(context.Context) error { return failed }
+
+	// Its error is the result, no process starts, and the slot is free again.
+	for range 2 {
+		if err := Run(context.Background(), p); err != failed { //nolint:errorlint // the error of Prepare as it is
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
 func TestStep(t *testing.T) {
 	got := recordtest.Run(t, func(ctx context.Context) {
 		Step(ctx, []string{"run"}, "in", "out", 5*time.Millisecond, errors.New("broken"))

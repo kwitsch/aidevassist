@@ -171,7 +171,7 @@ echo '{"instructions":"say what this file is for","files":["README.md"]}' | aide
 - `explore` (needs `explore.plan.mode = local`): the answer's `plan` has mode `local`; `upstream` means the embedding endpoint failed.
 - `summarize` (needs `loop.backend = external`; it sends the file, which git must track, to `llm.url`): success is `backend` `external`, no `route` field, no `fallback` field, `judge.verdict` `accept` and a `path` (the file that holds the answer).
   - `route: claude` means the call returned no answer and Claude is to do the work. With `check`, the egress check of that name blocked (`reason` says why); `reason: no_model` means `llm.models` is empty. Without a `fallback` field, nothing was sent in either case.
-  - `fallback` says why the external answer was not used: `llm_failed` the chat endpoint, `judge_failed` the decision backend, `judge_rejected` a weak answer. A `claude -p` child then answers (it costs quota), unless the output also has `route: claude`: the egress check of a remote `decide.url` blocked the judge (no child is started), or the child failed too.
+  - `fallback` says why the external answer was not used: `llm_failed` the chat endpoint, `judge_failed` the decision backend, `judge_rejected` a weak answer. The child of `loop.fallback` (`claude -p` by default) then answers (it costs quota), unless the output also has `route: claude`: the egress check of a remote `decide.url` blocked the judge (no child is started), or the child failed too.
 
 ## Security
 

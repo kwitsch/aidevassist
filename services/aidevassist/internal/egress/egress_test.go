@@ -131,7 +131,8 @@ func TestGateCheckBlocksRoute(t *testing.T) {
 	}
 }
 
-// opencode_run is not sent to yet: the gate blocks it as policy until its child is wired in.
+// An opencode child never passes Gate.Check: its runner and the callers check classes and secrets. So the
+// gate blocks the backend as policy.
 func TestGateCheckBlocksOpencode(t *testing.T) {
 	g := &Gate{DaemonBackend: BackendOpencode, RequireTrust: true}
 

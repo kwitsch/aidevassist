@@ -16,7 +16,7 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/gittest"
 )
 
-// scriptedOpencode is a stand-in for opencode that logs its inline configuration and its stdin and
+// scriptedOpencode is a stand-in for opencode that logs its configuration file and its stdin and
 // answers with one text.
 func scriptedOpencode(t *testing.T, answer string) (bin, logf string) {
 	t.Helper()
@@ -30,7 +30,7 @@ func scriptedOpencode(t *testing.T, answer string) (bin, logf string) {
 	}
 
 	writeFile(t, filepath.Join(dir, "events"), `{"type":"step_start","part":{}}`+"\n"+`{"type":"text","part":{"text":`+string(text)+`}}`+"\n"+`{"type":"step_finish","part":{"cost":0.1}}`+"\n")
-	writeExec(t, bin, "#!/bin/sh\n{ printf '%s\\n' \"$*\" \"$OPENCODE_CONFIG_CONTENT\"; cat; echo; } >>"+shQuote(logf)+"\ncat "+shQuote(filepath.Join(dir, "events"))+"\n")
+	writeExec(t, bin, "#!/bin/sh\n{ printf '%s\\n' \"$*\" \"$(cat \"$OPENCODE_CONFIG\")\"; cat; echo; } >>"+shQuote(logf)+"\ncat "+shQuote(filepath.Join(dir, "events"))+"\n")
 
 	return bin, logf
 }

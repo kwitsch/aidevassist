@@ -32,7 +32,7 @@ func newFake(t *testing.T, body string, lines ...string) fake {
 		t.Fatal(err)
 	}
 
-	script := "#!/bin/sh\nD='" + dir + "'\necho $$ >\"$D/pid\"\nprintf '%s\\n' \"$@\" >\"$D/args\"\nenv >\"$D/env\"\npwd >\"$D/cwd\"\nls -A \"$OPENCODE_CONFIG_DIR\" >\"$D/configdir\"\ncat >\"$D/stdin\"\n" + body + "\n"
+	script := "#!/bin/sh\nD='" + dir + "'\necho $$ >\"$D/pid\"\nprintf '%s\\n' \"$@\" >\"$D/args\"\nenv >\"$D/env\"\npwd >\"$D/cwd\"\nls -A \"$OPENCODE_CONFIG_DIR\" >\"$D/configdir\"\ncat >\"$D/stdin\"\ncat \"$OPENCODE_CONFIG\" >\"$D/config\"\nls -l \"$OPENCODE_CONFIG\" | cut -c1-10 >\"$D/configmode\"\n" + body + "\n"
 	if err := os.WriteFile(f.bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +81,8 @@ func (f fake) vars(t *testing.T, name string) []string {
 func (f fake) agent(t *testing.T) agentConfig {
 	t.Helper()
 
-	var cfg inlineConfig
-	if err := json.Unmarshal([]byte(f.vars(t, "OPENCODE_CONFIG_CONTENT")[0]), &cfg); err != nil {
+	var cfg fileConfig
+	if err := json.Unmarshal([]byte(f.file(t, "config")), &cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,6 +135,7 @@ func TestAsk(t *testing.T) {
 func TestEnvironment(t *testing.T) {
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("OPENCODE_CONFIG", "/evil.json")
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"evil":true}`)
 	t.Setenv("OPENCODE_CONFIG_DIR", "/inherited")
 	t.Setenv("EXPLORE_DEPTH", "7")
 	t.Setenv("KEPT", "yes")
@@ -151,12 +152,21 @@ func TestEnvironment(t *testing.T) {
 		}
 
 		for name, want := range map[string][]string{
-			"CLAUDECODE": nil, "OPENCODE_CONFIG": nil, "KEPT": {"yes"}, "EXPLORE_DEPTH": {"1"}, "AIDEVASSIST_DECIDE_CHILD": {"1"},
+			"CLAUDECODE": nil, "OPENCODE_CONFIG_CONTENT": nil, "KEPT": {"yes"}, "EXPLORE_DEPTH": {"1"}, "AIDEVASSIST_DECIDE_CHILD": {"1"},
 			"OPENCODE_CONFIG_PROJECT_DISABLE": {"1"}, "OPENCODE_DISABLE_CLAUDE_CODE": {"1"},
 		} {
 			if got := f.vars(t, name); !slices.Equal(got, want) {
 				t.Errorf("%s = %q, want %q", name, got, want)
 			}
+		}
+
+		config := f.vars(t, "OPENCODE_CONFIG")
+		if len(config) != 1 || config[0] == "/evil.json" || strings.TrimSpace(f.file(t, "configmode")) != "-rw-------" {
+			t.Fatalf("config file = %q, mode %q", config, f.file(t, "configmode"))
+		}
+
+		if _, err := os.Stat(filepath.Dir(config[0])); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("config file %q after the call: %v", config[0], err)
 		}
 
 		got := f.vars(t, "OPENCODE_CONFIG_DIR")
@@ -219,7 +229,7 @@ func TestALongSchemaGoesThroughStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if content := f.vars(t, "OPENCODE_CONFIG_CONTENT"); !strings.HasSuffix(f.file(t, "stdin"), schema) || len(content) != 1 || len(content[0]) > 1000 || strings.Contains(f.file(t, "env"), "nothing else:") {
+	if content := f.file(t, "config"); !strings.HasSuffix(f.file(t, "stdin"), schema) || len(content) > 1000 || strings.Contains(f.file(t, "env"), "nothing else:") {
 		t.Error("the schema is not on stdin only")
 	}
 }
@@ -330,17 +340,22 @@ func TestStartErrors(t *testing.T) {
 	if _, err := runner(fake{bin: "/nonexistent/opencode"}).Generate(context.Background(), t.TempDir(), "x", nil); err == nil || !strings.HasPrefix(err.Error(), "starting opencode: ") {
 		t.Errorf("missing binary: %v", err)
 	}
+}
 
-	// The child does not run without its rules. The list is over the limit of one variable (32 pages) for
-	// pages of up to 64 KiB.
+// The rules are in a file: a list that did not fit into one variable (32 pages) starts.
+func TestALongDenyListStarts(t *testing.T) {
 	deny := make([]string, 1300)
 	for i := range deny {
 		deny[i] = strconv.Itoa(i) + strings.Repeat("d", 900)
 	}
 
 	f := answering(t, "x")
-	if _, err := runner(f).Generate(context.Background(), t.TempDir(), "x", deny); err == nil || !strings.HasPrefix(err.Error(), "starting opencode: ") || f.ran() {
-		t.Errorf("long deny list: %v, ran %v", err, f.ran())
+	if _, err := runner(f).Generate(context.Background(), t.TempDir(), "x", deny); err != nil {
+		t.Fatal(err)
+	}
+
+	if a := f.agent(t); len(a.Permissions) != len(readOnly)+2*len(deny) {
+		t.Errorf("%d permissions", len(a.Permissions))
 	}
 }
 
