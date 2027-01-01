@@ -95,7 +95,7 @@ func (d *Daemon) explore(ctx context.Context, req api.ExploreRequest) (*api.Expl
 		ConceptTimeout: millis(cfg, "explore.concept.timeout_ms"),
 		TokensPerLens:  budgetValue(budget.TokensPerLens, effInt(eff, "explore.tokens_per_lens"), int(tokensKey.Min), int(tokensKey.Max)),
 		Classes:        projcfg.Rules(eff),
-		RemoteJudge:    cfg.DecideRemote(),
+		RemoteJudge:    cfg.DecideExternal(),
 		JudgeName:      judgeName(cfg),
 		ConceptMode:    effString(eff, "explore.concept.mode"),
 	}
