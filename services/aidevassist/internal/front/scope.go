@@ -15,6 +15,13 @@ const (
 	EnvProjectDir = "CLAUDE_PROJECT_DIR"
 	// EnvSessionID is set by Claude Code for stdio MCP servers.
 	EnvSessionID = "CLAUDE_CODE_SESSION_ID"
+	// EnvClient names the program that started the wrapper; the opencode plugin sets ClientOpencode.
+	EnvClient = "AIDEVASSIST_CLIENT"
+	// ClientOpencode is the value of EnvClient in an opencode session.
+	ClientOpencode = "opencode"
+	// metaSession is the key of _meta in which opencode sends its session with every tool call. The
+	// model cannot write it.
+	metaSession = "ai.opencode/sessionID"
 )
 
 // Scope builds the scope of the calling session: the project directory from CLAUDE_PROJECT_DIR,

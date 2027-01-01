@@ -292,7 +292,7 @@ func TestCatalogCallsNeedNoQuestion(t *testing.T) {
 }
 
 func TestNewServerBuildsEverySchema(t *testing.T) {
-	if server, wait := NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, true, nil, false); server == nil || wait == nil {
+	if server, wait := NewServer(delegateFake(), api.Scope{ProjectDir: "/repo"}, false, true, nil, false); server == nil || wait == nil {
 		t.Fatal("NewServer returned nil")
 	}
 }

@@ -135,6 +135,8 @@ echo '{"state":"...","type":"choice","instructions":"Which area does it touch?",
 
 The MCP server of a session (`aidevassist mcp`) offers `gate`, `rank`, `judge` and `size` next to `explore` (`readOnlyHint`, not idempotent), `triage` (`readOnlyHint` and idempotent; like `explore` it uses the client's roots), and `summarize`, `draft` and `run_task` (not `readOnlyHint`, because they write their out file; not idempotent). With `advise.mode` other than `off` it also offers `advise`, see [advise.md](advise.md); it asks the daemon once at the start. The descriptions of `gate`, `rank` and `judge` name the entries of the [gate catalog](#gate-catalog) that shipped with the binary; a session that started before an update shows the old names, and the error for an unknown name lists the current ones.
 
+The plugin for opencode starts the same server with `AIDEVASSIST_CLIENT=opencode`. The session id then comes from `_meta` of each call (`ai.opencode/sessionID`), not from `CLAUDE_CODE_SESSION_ID`; without it calls count per process of the server.
+
 ### Gate catalog
 
 The binary ships tested questions with a name. `catalog: "<name>"` replaces the caller's `question` (gate), `criterion` and `levels` (rank) or `criterion` and `rubric` (judge), so the wording is the same in every call.
@@ -439,26 +441,26 @@ The records are JSON lines in `$XDG_STATE_HOME/aidevassist/debug` (default `~/.l
 
 ### Record format
 
-| Field               | Content                                                                                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `v`                 | format version, 1                                                                                                                                          |
-| `ts`                | arrival of the call, UTC                                                                                                                                   |
-| `version`, `commit` | the daemon's build                                                                                                                                         |
-| `session`           | `scope.sessionId`, for `advise` the `session_id` of the input when it is set; only an id in UUID form, else left out                                       |
-| `pid`, `depth`      | from the scope, left out when 0                                                                                                                            |
-| `client`            | `mcp` or `cli`                                                                                                                                             |
-| `decideChild`       | true for a call from a decision child                                                                                                                      |
-| `seq`               | counter of the daemon process; a gap means dropped records                                                                                                 |
-| `tool`              | `explore`, `gate`, `rank`, `judge`, `size`, `triage`, `summarize`, `draft`, `run_task`, `advise` or `decide`; `unknown` for a refused call of another name |
-| `rejected`          | true for a call the session wrapper refused, so that it never reached a tool of the daemon                                                                 |
-| `status`, `code`    | HTTP status and, from 400 on, the error code; none for a refused call                                                                                      |
-| `ms`                | duration of the call                                                                                                                                       |
-| `gates`             | `gates.accept` and `gates.reject` of that moment                                                                                                           |
-| `request`           | the request body; a body that is not JSON is a string. For a refused call `{"tool", "arguments"}` as they were sent                                        |
-| `response`          | the response body; for a refused call the error text                                                                                                       |
-| `steps`             | what happened in between, each with `kind` and `ms`                                                                                                        |
-| `truncated`         | true when a value was cut or replaced by its size, `{"omittedBytes": n}`                                                                                   |
-| `withheld`          | `secret` or `scan_failed`: the record holds no request, no response and of each step only `kind` and `ms`                                                  |
+| Field               | Content                                                                                                                                                                |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`                 | format version, 1                                                                                                                                                      |
+| `ts`                | arrival of the call, UTC                                                                                                                                               |
+| `version`, `commit` | the daemon's build                                                                                                                                                     |
+| `session`           | `scope.sessionId`, for `advise` the `session_id` of the input when it is set; only an id in UUID form or an opencode id (`ses_` and letters and digits), else left out |
+| `pid`, `depth`      | from the scope, left out when 0                                                                                                                                        |
+| `client`            | `mcp` or `cli`                                                                                                                                                         |
+| `decideChild`       | true for a call from a decision child                                                                                                                                  |
+| `seq`               | counter of the daemon process; a gap means dropped records                                                                                                             |
+| `tool`              | `explore`, `gate`, `rank`, `judge`, `size`, `triage`, `summarize`, `draft`, `run_task`, `advise` or `decide`; `unknown` for a refused call of another name             |
+| `rejected`          | true for a call the session wrapper refused, so that it never reached a tool of the daemon                                                                             |
+| `status`, `code`    | HTTP status and, from 400 on, the error code; none for a refused call                                                                                                  |
+| `ms`                | duration of the call                                                                                                                                                   |
+| `gates`             | `gates.accept` and `gates.reject` of that moment                                                                                                                       |
+| `request`           | the request body; a body that is not JSON is a string. For a refused call `{"tool", "arguments"}` as they were sent                                                    |
+| `response`          | the response body; for a refused call the error text                                                                                                                   |
+| `steps`             | what happened in between, each with `kind` and `ms`                                                                                                                    |
+| `truncated`         | true when a value was cut or replaced by its size, `{"omittedBytes": n}`                                                                                               |
+| `withheld`          | `secret` or `scan_failed`: the record holds no request, no response and of each step only `kind` and `ms`                                                              |
 
 | Step       | Content                                                                                                                                                                  |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

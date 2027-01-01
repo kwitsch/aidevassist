@@ -55,10 +55,11 @@ type Entry struct {
 // The names a header may hold. The package imports no other package of the daemon, so they stand
 // here a second time; a test of internal/daemon compares them with internal/api.
 var (
-	tools       = []string{"explore", "gate", "rank", "judge", "size", "triage", "summarize", "draft", "run_task", "advise", "decide"}
-	clients     = []string{"mcp", "cli"}
-	codes       = []string{"bad_request", "config", "protocol", "scope", "internal", "upstream"}
-	sessionForm = regexp.MustCompile(`^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$`)
+	tools   = []string{"explore", "gate", "rank", "judge", "size", "triage", "summarize", "draft", "run_task", "advise", "decide"}
+	clients = []string{"mcp", "cli"}
+	codes   = []string{"bad_request", "config", "protocol", "scope", "internal", "upstream"}
+	// sessionForm is the id of a Claude Code session (a UUID) or of an opencode session.
+	sessionForm = regexp.MustCompile(`^(?:[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}|ses_[0-9A-Za-z]{1,64})$`)
 )
 
 // restrict leaves no free text of the caller in the header: a withheld record keeps the header.

@@ -169,7 +169,8 @@ const legacyProtocol = "2025-11-25"
 
 // sessionOptions vary the server and the client of a test session.
 type sessionOptions struct {
-	scope api.Scope
+	scope    api.Scope
+	opencode bool
 	// version is the protocol version the client asks for; empty means the client's default.
 	version string
 	advise  bool
@@ -189,7 +190,7 @@ func openSession(t *testing.T, d Daemon, o sessionOptions) *mcp.ClientSession {
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	server, wait := NewServer(d, o.scope, o.advise, o.catalog, o.report)
+	server, wait := NewServer(d, o.scope, o.opencode, o.advise, o.catalog, o.report)
 	if o.wait != nil {
 		*o.wait = wait
 	}

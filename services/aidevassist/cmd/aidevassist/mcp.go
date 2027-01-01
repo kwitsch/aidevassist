@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -18,8 +19,8 @@ import (
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/rpc"
 )
 
-// runMCP serves the daemon's tools to one Claude Code session over stdio. stdout carries MCP only;
-// everything else goes to stderr.
+// runMCP serves the daemon's tools to one Claude Code or opencode session over stdio. stdout
+// carries MCP only; everything else goes to stderr.
 func runMCP(args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -80,7 +81,7 @@ func serveMCP(ctx context.Context, socket string, t mcp.Transport, stderr io.Wri
 	defer c.Close()
 
 	advise, report := switches(ctx, c, stderr)
-	server, wait := front.NewServer(c, scope, advise, gates.Notes(), report)
+	server, wait := front.NewServer(c, scope, os.Getenv(front.EnvClient) == front.ClientOpencode, advise, gates.Notes(), report)
 
 	err = server.Run(ctx, t)
 
