@@ -3,9 +3,11 @@
 # End-to-end test of install/install.sh: builds a v0.0.1 release of this checkout, serves it over local HTTPS (self-signed
 # certificate trusted inside the image) and runs the real installer in an ubuntu:26.04 container as a non-root user with
 # /usr/local mounted read-only: install, a second install that changes nothing, two installs that repair a config.toml with a removed key
-# (daemon running, daemon given up), --uninstall --purge and a second uninstall.
-# systemctl is a stub (.github/scripts/e2e-systemctl.sh) that runs the daemon in foreground mode. Tools come from their real
-# upstream URLs. Needs docker, go, openssl, python3, curl, tar, sha256sum and network access.
+# (daemon running, daemon given up), an install without Claude Code but with opencode (the plugin is installed, no backend is
+# switched), --uninstall --purge and a second uninstall.
+# systemctl is a stub (.github/scripts/e2e-systemctl.sh) that runs the daemon in foreground mode; opencode and node are stubs that
+# only report a version. Tools come from their real upstream URLs. Needs docker, go, pnpm (with its install done), openssl,
+# python3, curl, tar, sha256sum and network access.
 set -euo pipefail
 
 readonly IMAGE_BASE=ubuntu:26.04
@@ -87,7 +89,7 @@ add_removed_key() {
   cx sh -c "printf '\n[s1]\nurl = \"http://127.0.0.1:1\"\n' >>$HOME_DIR/.config/aidevassist/config.toml"
 }
 
-for tool in docker go openssl python3 curl tar sha256sum; do
+for tool in docker go openssl python3 curl tar sha256sum pnpm; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required on the host"
 done
 
@@ -98,8 +100,10 @@ mkdir -p "$work/stage" "$work/web/$TAG" "$work/ctx" "$work/usr-local"
 echo "== release $TAG"
 arch=$(go env GOARCH)
 (cd "$root/services/aidevassist" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/kwitsch/aidevassist/services/aidevassist/internal/api.Version=${TAG#v}" -o "$work/stage/aidevassist" ./cmd/aidevassist)
+pnpm --dir "$root" --filter aidevassist-opencode build
 cp -r "$root/units" "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$work/stage/"
-tar -C "$work/stage" -czf "$work/web/$TAG/aidevassist_${TAG#v}_linux_$arch.tar.gz" aidevassist units LICENSE THIRD_PARTY_NOTICES.md
+cp -r "$root/opencode/aidevassist/dist" "$work/stage/opencode-plugin"
+tar -C "$work/stage" -czf "$work/web/$TAG/aidevassist_${TAG#v}_linux_$arch.tar.gz" aidevassist units opencode-plugin LICENSE THIRD_PARTY_NOTICES.md
 (cd "$work/web/$TAG" && sha256sum -- *.tar.gz >checksums.txt)
 
 echo "== certificate and HTTPS server on 127.0.0.1:$PORT"
@@ -134,13 +138,15 @@ done
 echo "== image $IMAGE from $IMAGE_BASE"
 cp "$root/.github/scripts/e2e-systemctl.sh" "$work/ctx/systemctl"
 cp "$root/install/install.sh" "$work/ctx/install.sh"
+printf '#!/bin/sh\necho 2.7.0\n' >"$work/ctx/opencode"
+printf '#!/bin/sh\necho v26.15.1\n' >"$work/ctx/node"
 docker build -t "$IMAGE" --build-arg BASE="$IMAGE_BASE" -f - "$work/ctx" <<'EOF'
 ARG BASE
 FROM $BASE
 RUN apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY e2e-ca.crt /usr/local/share/ca-certificates/aidevassist-e2e.crt
 RUN update-ca-certificates
-COPY --chmod=755 systemctl /opt/e2e/bin/systemctl
+COPY --chmod=755 systemctl opencode node /opt/e2e/bin/
 COPY --chmod=644 install.sh /opt/e2e/install.sh
 RUN useradd -m e2e
 USER e2e
@@ -157,9 +163,8 @@ docker run -d --init --name "$NAME" --network host \
 
 echo "== preconditions"
 [ "$(cx id -u)" != 0 ] || fail "the container user is root"
-for tool in node codebase-memory-mcp; do
-  if cx sh -c "command -v $tool" >/dev/null; then fail "$tool is already in the container's PATH"; fi
-done
+if cx sh -c "command -v codebase-memory-mcp" >/dev/null; then fail "codebase-memory-mcp is already in the container's PATH"; fi
+if cx sh -c "command -v claude" >/dev/null; then fail "claude is in the container's PATH"; fi
 mounts=$(cx cat /proc/mounts)
 opts=""
 while read -r _ mnt _ o _; do
@@ -207,8 +212,19 @@ expect_calls install4 0 '--user restart aidevassist.service'
 expect_calls install4 0 '--user enable --now aidevassist.socket'
 pid=$(cx cat "$STUB_DIR/pid") || fail "install4: no daemon PID in $STUB_DIR/pid"
 
+# Without Claude Code, with opencode: the plugin is installed and nothing is switched under --yes.
+run install5 0 --version "$TAG" --yes
+expect_rows install5 "plugin skipped" "opencode plugin installed" "config unchanged"
+for f in index.mjs package.json; do
+  cx test -f "$HOME_DIR/.local/share/aidevassist/opencode-plugin/$f" || fail "install5: the plugin file $f is missing"
+done
+for line in "loop.backend opencode_run" "explore.plan.mode opencode_run" "advise.backend opencode_run" "loop.opencode_run.model <provider/model>" "advise.opencode_run.model <provider/model>"; do
+  grep -qF "aidevassist config set $line" "$work/install5.out" || fail "install5: no line 'config set $line'"
+done
+if cx grep -q opencode_run "$HOME_DIR/.config/aidevassist/config.toml"; then fail "install5: a backend was switched under --yes"; fi
+
 run uninstall1 0 --uninstall --purge --yes
-expect_rows uninstall1 "units removed" "aidevassist removed" "plugin skipped" "tools removed" "config removed" "state removed"
+expect_rows uninstall1 "units removed" "aidevassist removed" "plugin skipped" "tools removed" "config removed" "state removed" "opencode plugin removed"
 if cx sh -c "kill -0 $pid" 2>/dev/null; then fail "uninstall1: the daemon (pid $pid) is still running"; fi
 home_after=$(cx find "$HOME_DIR" ! -type d ! -path "$HOME_DIR/.cache/*")
 sort <<<"$home_after" >"$work/home.after"

@@ -1,7 +1,8 @@
 # GitHub workflows and scripts
 
 - `.github/scripts/changed-plugins.sh` discovers changed plugin directories (`plugins/<name>`); keep it independent of the git-ignored `plugin/` build output.
-- Pull requests lint the workspace and build, test and layout-check every plugin. The `go`, `install` and `format` jobs cover the Go module, the install script and formatting; the `install` job also runs the container E2E (`.github/scripts/install-e2e.sh`).
+- Pull requests lint the workspace and build, test and layout-check every plugin, and build and test the opencode plugin. The `go`, `install` and `format` jobs cover the Go module, the install script and formatting; the `install` job also runs the container E2E (`.github/scripts/install-e2e.sh`).
+- The opencode plugin (`opencode/aidevassist/`) has no version and no tag: `binary-release.yml` builds it and puts it into both archives as `opencode-plugin/`.
 - `pins.yml` checks the pinned tool archives of `install/install.sh` (`.github/scripts/pins.sh`, both architectures) weekly and on pin changes; a red run means upstream drift of a pinned archive. It opens nothing.
 - `pin-update.yml` looks weekly for a newer release of each pinned tool of `install/install.sh` and opens or updates at most one pull request per tool. `.github/scripts/pin-update.sh` picks the version, checks both archives against the upstream checksum file and edits the pins; `.github/scripts/pin-pr.sh` handles branch (`pins/<tool>-<version>`), commit, pull request and dispatch.
   - Selection: the newest stable release that is at least 7 days old (a replaced asset counts as new), never a downgrade; node only from the LTS releases of its pinned major. A missing or different upstream checksum stops the tool.

@@ -58,7 +58,7 @@ node development/scripts/check-plugin-layout.ts plugins/aidevassist
 cd services/aidevassist && go vet ./... && go test -race ./... && golangci-lint run
 
 shellcheck install/install.sh && bats install/test
-bash .github/scripts/install-e2e.sh # needs docker, go, openssl, python3 and network
+bash .github/scripts/install-e2e.sh # needs docker, go, pnpm, openssl, python3 and network
 dprint check
 ```
 
@@ -71,10 +71,10 @@ curl --unix-socket /tmp/aidevassist.sock http://daemon/v1/health
 
 ## Releases
 
-| What                          | Trigger                                                                | Result                                                                                                                                   |
-| ----------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Binary, units, install script | tag `v<X.Y.Z>` on `main`                                               | GitHub release with `aidevassist_<version>_linux_<arch>.tar.gz`, `checksums.txt`, `install.sh`, each with a build provenance attestation |
-| Plugin                        | merge to `main` that changes the plugin's build inputs and its version | tag `aidevassist-<X.Y.Z>`, plugin synced to the [kwitsch-plugins](https://github.com/kwitsch/claude-plugins) marketplace                 |
+| What                                           | Trigger                                                                | Result                                                                                                                                   |
+| ---------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Binary, units, opencode plugin, install script | tag `v<X.Y.Z>` on `main`                                               | GitHub release with `aidevassist_<version>_linux_<arch>.tar.gz`, `checksums.txt`, `install.sh`, each with a build provenance attestation |
+| Plugin                                         | merge to `main` that changes the plugin's build inputs and its version | tag `aidevassist-<X.Y.Z>`, plugin synced to the [kwitsch-plugins](https://github.com/kwitsch/claude-plugins) marketplace                 |
 
 Plugin publishing is off until both exist in the repository settings:
 
