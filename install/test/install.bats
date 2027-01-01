@@ -134,7 +134,8 @@ release_src() {
 #   config show         one line per schema key: key TAB value TAB source TAB class TAB (source daemon when set in fake.config, else default);
 #                       stderr + exit 1 while fake.show-fail exists or fake.invalid has lines
 #   config set <k> <v>  unknown key (schema: decide.url embed.url explore.bin.git explore.bin.claude explore.bin.cbm explore.bin.node,
-#                       plus explore.bin.npx while fake.npx-key exists): "<k>: unknown key", exit 1; key or value
+#                       plus explore.bin.npx while fake.npx-key exists, plus explore.bin.opencode loop.backend explore.plan.mode
+#                       advise.backend loop.opencode_run.model advise.opencode_run.model while fake.opencode-keys exists): "<k>: unknown key", exit 1; key or value
 #                       listed in fake.reject: "<k>: rejected", exit 1; key listed in fake.ignore-set: exit 0 without writing;
 #                       otherwise removes the key from fake.invalid and writes "k TAB v" into fake.config, where one trailing "/" of the
 #                       value is dropped, as the real binary stores 0.90 as 0.9
@@ -162,6 +163,7 @@ echo "$*" >>"$T/aidevassist.calls"
 echo "aidevassist $*" >>"$T/order.log"
 schema="decide.url embed.url explore.bin.git explore.bin.claude explore.bin.cbm explore.bin.node"
 if [ -e "$T/fake.npx-key" ]; then schema="$schema explore.bin.npx"; fi
+if [ -e "$T/fake.opencode-keys" ]; then schema="$schema explore.bin.opencode loop.backend explore.plan.mode advise.backend loop.opencode_run.model advise.opencode_run.model"; fi
 cfg="$T/fake.config"
 
 # stored <key>: prints the value written by `config set`; fails when the key is not in fake.config.
@@ -569,6 +571,8 @@ esac"
   install --yes
   [ "$status" -eq 2 ]
   [[ "$output" == *"Claude Code is not installed"* ]]
+  [[ "$output" == *"opencode"* ]]
+  [[ "$output" == *"--no-plugin"* ]]
   [[ "$output" != *"Install claude"* ]]
 }
 
@@ -577,6 +581,93 @@ esac"
   install --no-plugin
   [ "$status" -eq 0 ]
   [[ "$output" != *"Claude Code is not installed"* ]]
+}
+
+# opencode_only: opencode 2.7.0 is installed, Claude Code is not, and the binary knows the keys of opencode_run.
+opencode_only() {
+  rm -f "$BIN/claude"
+  stub opencode 'echo 2.7.0'
+  touch "$BATS_TEST_TMPDIR/fake.opencode-keys"
+}
+
+@test "opencode: without a terminal nothing is switched and the commands are printed" {
+  opencode_only
+  install
+  [ "$status" -eq 0 ]
+  row claude missing
+  grep -qx "config set explore.bin.opencode $BIN/opencode" "$BATS_TEST_TMPDIR/aidevassist.calls"
+  refute_grep 'opencode_run' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  for key in loop.backend explore.plan.mode advise.backend; do [[ "$output" == *"aidevassist config set $key opencode_run"* ]]; done
+  [[ "$output" == *"aidevassist config set loop.opencode_run.model <provider/model>"* ]]
+  [[ "$output" == *"aidevassist config set advise.opencode_run.model <provider/model>"* ]]
+  [[ "$output" == *"child work fails until then"* ]]
+  grep -Eq '^  plugin +skipped$' <<<"$output"
+  [[ "$output" != *"Restart Claude Code"* ]]
+  [[ "$output" != *"Run claude"* ]]
+  [[ "$output" != *"claude plugin"* ]]
+}
+
+@test "opencode: --yes switches nothing and prints the commands" {
+  opencode_only
+  install --yes
+  [ "$status" -eq 0 ]
+  refute_grep 'opencode_run' "$BATS_TEST_TMPDIR/aidevassist.calls"
+  [[ "$output" == *"aidevassist config set loop.backend opencode_run"* ]]
+}
+
+@test "opencode: the answer y sets the three keys and the model is asked" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  opencode_only
+  seed_required loop.opencode_run.model '' 'opencode model for generative work (provider/model)'
+  tty_install 'y\nacme/fast\n'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Claude Code is not installed. Let opencode do the child work? Code then goes to the provider of the model you choose. [y/N]"* ]]
+  for key in loop.backend explore.plan.mode advise.backend; do grep -qxF "$key"$'\topencode_run' "$BATS_TEST_TMPDIR/fake.config"; done
+  grep -qxF $'loop.opencode_run.model\tacme/fast' "$BATS_TEST_TMPDIR/fake.config"
+}
+
+@test "opencode: Enter and any other answer mean no" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  opencode_only
+  for answer in '\n' 'n\n' 'yep\n'; do
+    tty_install "$answer"
+    [ "$status" -eq 0 ]
+    refute_grep 'opencode_run' "$BATS_TEST_TMPDIR/fake.config"
+    [[ "$output" == *"aidevassist config set loop.backend opencode_run"* ]]
+  done
+}
+
+@test "opencode: a key that is given or set is neither asked for nor changed" {
+  command -v script >/dev/null || skip "util-linux script is not installed"
+  opencode_only
+  tty_install 'YES\n' --set loop.backend=route
+  [ "$status" -eq 0 ]
+  grep -qxF $'loop.backend\troute' "$BATS_TEST_TMPDIR/fake.config"
+  grep -qxF $'explore.plan.mode\topencode_run' "$BATS_TEST_TMPDIR/fake.config"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"config set loop.backend opencode_run"* ]]
+  [[ "$output" != *"child work"* ]]
+}
+
+@test "opencode: with Claude Code, or a binary without the keys, nothing is asked or printed" {
+  stub opencode 'echo 2.7.0'
+  touch "$BATS_TEST_TMPDIR/fake.opencode-keys"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"child work"* ]]
+  opencode_only
+  rm "$BATS_TEST_TMPDIR/fake.opencode-keys"
+  install
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"child work"* ]]
+}
+
+@test "opencode: --no-plugin works without claude and the next steps do not name it" {
+  rm "$BIN/claude"
+  install --no-plugin
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Run claude"* ]]
 }
 
 @test "an installed plugin is updated, not installed again" {
