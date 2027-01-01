@@ -2,7 +2,6 @@ package claudep
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"os"
 	"slices"
@@ -11,35 +10,6 @@ import (
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
 )
-
-// Consult is one question to a reviewer model.
-type Consult struct {
-	// Dir is the working directory: the repository.
-	Dir string
-	// Model and Effort select the reviewer; they replace the runner's model.
-	Model, Effort string
-	MaxTurns      int
-	// Transcript forks the session of this file: the reviewer sees its conversation and has no tools.
-	// Empty starts a new conversation with read-only tools.
-	Transcript string
-	// ConfigDir is CLAUDE_CONFIG_DIR of the child, "" for Claude Code's default.
-	ConfigDir string
-	Input     string
-	Schema    []byte
-	// Deny are patterns relative to Dir that the reviewer must not read; a fork has no tools and ignores them.
-	Deny []string
-}
-
-// Reply is the answer of a consult.
-type Reply struct {
-	// Structured follows the schema; empty when the child answered in prose, which is in Text.
-	Structured json.RawMessage
-	Text       string
-	// Model is the model that answered, "" when the envelope does not name the requested one.
-	Model string
-	// CostUSD is what that model cost.
-	CostUSD float64
-}
 
 // Consult asks a reviewer. No settings, plugins, hooks or MCP servers are loaded and no session
 // file is written; a forked session stays as it is.

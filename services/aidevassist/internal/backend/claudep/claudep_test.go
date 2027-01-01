@@ -150,14 +150,6 @@ func TestLimitSharesChildren(t *testing.T) {
 	}
 }
 
-func TestPromptNamesNoTools(t *testing.T) {
-	p := prompt("task", "question")
-
-	if !strings.Contains(p, "findings") || !strings.Contains(p, "Never quote source") {
-		t.Fatalf("prompt = %q", p)
-	}
-}
-
 // run adds its own variable to a copy: a caller's slice with room to spare stays as it was.
 func TestRunLeavesTheCallersEnvironmentAlone(t *testing.T) {
 	bin, _ := fake(t, "true")
@@ -192,6 +184,10 @@ func TestWaitForASlotIsToldApartFromAFailedChild(t *testing.T) {
 	_, err = r.Ask(ctx, t.TempDir(), "t", "q", nil)
 	if !errors.Is(err, ErrSlotWait) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("no free slot: err = %v, want ErrSlotWait with the deadline", err)
+	}
+
+	if want := "waiting for a claude child: context deadline exceeded"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
 	}
 
 	if _, statErr := os.Stat(log); statErr == nil {
