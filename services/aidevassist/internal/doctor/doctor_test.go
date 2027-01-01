@@ -239,6 +239,11 @@ func TestRunWithoutDaemon(t *testing.T) {
 	find(t, r, "lsp.typescript")
 	find(t, r, "lsp.go")
 	find(t, r, "decide.egress")
+	find(t, r, "bin.claude")
+
+	if c := find(t, r, "bin.opencode"); c.Status != Skip {
+		t.Errorf("bin.opencode: %+v", c)
+	}
 
 	if c := find(t, r, "secret scan"); c.Status != OK {
 		t.Errorf("secret scan: %+v", c)
@@ -737,6 +742,7 @@ func TestDecideEgressCheck(t *testing.T) {
 		{"remote", "url = \"http://decide.example:8080\"\n", OK, "active (decide.egress = auto): requests to decide.url are scanned for secrets and audited"},
 		{"on", "url = \"http://127.0.0.1:8080\"\negress = \"on\"\n", OK, "active (decide.egress = on): requests to decide.url are scanned for secrets and audited"},
 		{"claude_p", "url = \"http://decide.example:8080\"\nbackend = \"claude_p\"\negress = \"on\"\n", Skip, "not active: decide.backend is claude_p, so nothing goes to decide.url"},
+		{"opencode_run", "url = \"http://decide.example:8080\"\nbackend = \"opencode_run\"\n", Skip, "not active: decide.backend is opencode_run, so nothing goes to decide.url"},
 		{"off", "url = \"http://decide.example:8080\"\negress = \"off\"\n", Skip, "not active: decide.egress is off, so requests go to decide.url unchecked"},
 		{"loopback", "url = \"http://127.0.0.1:8080\"\n", Skip, "not active: decide.egress is auto and decide.url is a loopback address"},
 	}
@@ -774,6 +780,88 @@ func TestLoopCheck(t *testing.T) {
 	want := Check{"loop", OK, "backend route: summarize, draft and run_task hand the work back to the session"}
 	if got := checkLoop(cfg); got != want {
 		t.Errorf("route: %+v, want %+v", got, want)
+	}
+}
+
+func TestChildBinariesAreCheckedWhenTheyAreUsed(t *testing.T) {
+	for name, c := range map[string]struct {
+		toml             string
+		claude, opencode Status
+	}{
+		"claude only":   {"", Fail, Skip},
+		"opencode only": {"[loop]\nbackend = \"opencode_run\"\n[explore.plan]\nmode = \"opencode_run\"\n[loop.opencode_run]\nmodel = \"a/b\"\n", Skip, Fail},
+		"both":          {"[loop]\nbackend = \"opencode_run\"\n[loop.opencode_run]\nmodel = \"a/b\"\n", Fail, Fail},
+		"none":          {"[loop]\nbackend = \"route\"\n[explore.plan]\nmode = \"off\"\n", Skip, Skip},
+	} {
+		cfg := loadTestConfig(t, c.toml+"[explore.bin]\nclaude = \"/nonexistent/claude\"\nopencode = \"/nonexistent/opencode\"\n")
+		claude, opencode := checkClaude(context.Background(), cfg), checkOpencode(context.Background(), cfg)
+
+		if claude.Name != "bin.claude" || claude.Status != c.claude || (c.claude == Skip && claude.Detail != "no setting selects claude_p") {
+			t.Errorf("%s: %+v", name, claude)
+		}
+
+		if opencode.Name != "bin.opencode" || opencode.Status != c.opencode || (c.opencode == Skip && opencode.Detail != "no setting selects opencode_run") {
+			t.Errorf("%s: %+v", name, opencode)
+		}
+	}
+}
+
+func TestOpencodeVersion(t *testing.T) {
+	for body, want := range map[string]Status{
+		"echo 2.7.0":                          OK,
+		"echo 'opencode v3.0.1 (linux)'":      OK,
+		"echo 1.14.2":                         Fail,
+		"echo 'build 10.2.0 of 1.0.0'":        OK,
+		"echo dev":                            Warn,
+		"exit 1":                              Warn,
+		"printf 'notice\\nopencode 2.0.0\\n'": OK,
+	} {
+		bin := filepath.Join(t.TempDir(), "1.2.3", "opencode")
+		writeTestFile(t, bin, "#!/bin/sh\n"+body+"\n", 0o700)
+
+		cfg := loadTestConfig(t, "[loop]\nbackend = \"opencode_run\"\n[explore.bin]\nopencode = \""+bin+"\"\n")
+		if c := checkOpencode(context.Background(), cfg); c.Status != want {
+			t.Errorf("%s: %+v, want %s", body, c, want)
+		}
+	}
+
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "opencode"), "#!/bin/sh\necho 2.7.0\n", 0o700)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if c := checkOpencode(context.Background(), loadTestConfig(t, "[loop]\nbackend = \"opencode_run\"\n")); c.Status != Warn || !strings.Contains(c.Detail, "explore.bin.opencode") {
+		t.Errorf("bare name: %+v", c)
+	}
+}
+
+func TestOpencodeModelsCheck(t *testing.T) {
+	const selected = "[decide]\nbackend = \"opencode_run\"\n[loop]\nbackend = \"opencode_run\"\n"
+
+	if got := checkOpencodeModels(config.Defaults()); len(got) != 0 {
+		t.Errorf("nothing selected: %+v", got)
+	}
+
+	if got := checkOpencodeModels(loadTestConfig(t, selected)); len(got) != 1 || got[0] != (Check{"opencode models", Fail, "not set: decide.opencode_run.model, loop.opencode_run.model"}) {
+		t.Errorf("missing: %+v", got)
+	}
+
+	set := selected + "[decide.opencode_run]\nmodel = \"a/b\"\n[loop.opencode_run]\nmodel = \"a/b\"\n"
+	if got := checkOpencodeModels(loadTestConfig(t, set)); len(got) != 1 || got[0].Status != OK {
+		t.Errorf("set: %+v", got)
+	}
+}
+
+func TestAdviseCheckWithOpencode(t *testing.T) {
+	const model = "[advise.opencode_run]\nmodel = \"acme/big\"\n[advise.full]\nconfig_dir = \"/nonexistent\"\n"
+
+	for head, want := range map[string]Status{
+		"[advise]\nmode = \"full\"\nbackend = \"opencode_run\"\n":                           OK,
+		"[advise]\nmode = \"brief\"\nbackend = \"external\"\nfallback = \"opencode_run\"\n": OK,
+		"[advise]\nmode = \"full\"\nbackend = \"external\"\nfallback = \"opencode_run\"\n":  Warn,
+	} {
+		if c := checkAdvise(loadTestConfig(t, head+model)); c.Status != want || (want == OK && !strings.Contains(c.Detail, "reviewer acme/big")) {
+			t.Errorf("%q: %+v", head, c)
+		}
 	}
 }
 

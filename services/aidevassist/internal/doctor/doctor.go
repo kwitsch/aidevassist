@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,7 +64,7 @@ type Options struct {
 }
 
 // binaries are the configured child processes, in the order of the report.
-var binaries = []string{"git", "cbm", "npx", "node", "claude"}
+var binaries = []string{"git", "cbm", "npx", "node"}
 
 // checkTimeout bounds one check.
 const checkTimeout = 20 * time.Second
@@ -110,6 +112,10 @@ func run(ctx context.Context, o Options, limit time.Duration) Report {
 			return checkBinary(cctx, "bin."+key, o.Config.String("explore.bin."+key))
 		})
 	}
+
+	timed(func(cctx context.Context) Check { return checkClaude(cctx, o.Config) })
+	timed(func(cctx context.Context) Check { return checkOpencode(cctx, o.Config) })
+	add(checkOpencodeModels(o.Config)...)
 
 	timed(func(cctx context.Context) Check { return checkGo(cctx, o.Config.String("explore.bin.go")) })
 	add(checkServerCaches(ctx, o.Config)...)
@@ -258,22 +264,94 @@ func daemonPath(c Check, key, bin string) Check {
 	return c
 }
 
-// checkBinary resolves bin, the value of the key explore.<name>, and prints the first line of
-// `bin --version`.
-func checkBinary(ctx context.Context, name, bin string) Check {
+// probe resolves bin and runs `bin --version`. It returns the check without the daemonPath warning,
+// and the whole output of the command when it succeeded.
+func probe(ctx context.Context, name, bin string) (Check, string) {
 	path, err := exec.LookPath(bin)
 	if err != nil {
-		return Check{name, Fail, fmt.Sprintf("%s not found: %v", bin, err)}
+		return Check{name, Fail, fmt.Sprintf("%s not found: %v", bin, err)}, ""
 	}
 
 	out, err := exec.CommandContext(ctx, path, "--version").Output()
 	if err != nil {
-		return Check{name, Warn, path + " is present but `--version` failed"}
+		return Check{name, Warn, path + " is present but `--version` failed"}, ""
 	}
 
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 
-	return daemonPath(Check{name, OK, path + ": " + strings.TrimSuffix(line, "\r")}, "explore."+name, bin)
+	return Check{name, OK, path + ": " + strings.TrimSuffix(line, "\r")}, string(out)
+}
+
+// checkBinary resolves bin, the value of the key explore.<name>, and prints the first line of
+// `bin --version`.
+func checkBinary(ctx context.Context, name, bin string) Check {
+	c, _ := probe(ctx, name, bin)
+
+	return daemonPath(c, "explore."+name, bin)
+}
+
+// checkClaude checks the binary of claude when a setting needs it.
+func checkClaude(ctx context.Context, cfg *config.Config) Check {
+	if len(cfg.Selecting("claude_p")) == 0 {
+		return Check{"bin.claude", Skip, "no setting selects claude_p"}
+	}
+
+	return checkBinary(ctx, "bin.claude", cfg.String("explore.bin.claude"))
+}
+
+// versionNumber is a version in the output of `opencode --version`.
+var versionNumber = regexp.MustCompile(`(\d+)\.\d+\.\d+`)
+
+// checkOpencode checks the binary of opencode when a setting needs it. The children use options and
+// variables that came with version 2.
+func checkOpencode(ctx context.Context, cfg *config.Config) Check {
+	const name = "bin.opencode"
+
+	if len(cfg.Selecting("opencode_run")) == 0 {
+		return Check{name, Skip, "no setting selects opencode_run"}
+	}
+
+	bin := cfg.String("explore.bin.opencode")
+
+	c, output := probe(ctx, name, bin)
+	if c.Status != OK {
+		return c
+	}
+
+	found := versionNumber.FindStringSubmatch(output)
+	if found == nil {
+		return Check{name, Warn, c.Detail + "; no version found, version 2 or newer is needed"}
+	}
+
+	if major, err := strconv.Atoi(found[1]); err == nil && major < 2 {
+		return Check{name, Fail, c.Detail + "; version 2 or newer is needed"}
+	}
+
+	return daemonPath(c, "explore.bin.opencode", bin)
+}
+
+// checkOpencodeModels reports the models that the selected settings need. No model is asked. It is not
+// part of the report when no setting selects opencode_run.
+func checkOpencodeModels(cfg *config.Config) []Check {
+	const name = "opencode models"
+
+	if len(cfg.Selecting("opencode_run")) == 0 {
+		return nil
+	}
+
+	var missing []string
+
+	for _, k := range cfg.Missing() {
+		if strings.HasSuffix(k.Name, ".opencode_run.model") {
+			missing = append(missing, k.Name)
+		}
+	}
+
+	if len(missing) > 0 {
+		return []Check{{name, Fail, "not set: " + strings.Join(missing, ", ")}}
+	}
+
+	return []Check{{name, OK, "the models of the selected settings are set; none was asked"}}
 }
 
 // checkGo reports the optional Go toolchain: gopls needs it, everything else works without.
@@ -459,7 +537,9 @@ func checkAdvise(cfg *config.Config) Check {
 		return Check{"advise", Skip, "switched off; `aidevassist config set advise.mode brief` turns it on"}
 	}
 
-	if mode == api.LevelFull {
+	backend := cfg.String("advise.backend")
+
+	if mode == api.LevelFull && backend != "opencode_run" {
 		dir := cfg.String("advise.full.config_dir")
 		if dir == "" {
 			home, _ := os.UserHomeDir()
@@ -471,7 +551,12 @@ func checkAdvise(cfg *config.Config) Check {
 		}
 	}
 
-	return Check{"advise", OK, fmt.Sprintf("mode %s, backend %s, reviewer %s, %d calls per session", mode, cfg.String("advise.backend"), cfg.String("advise.claude_p.model"), cfg.Int("advise.max_calls"))}
+	reviewer := cfg.String("advise.claude_p.model")
+	if backend == "opencode_run" || (backend == "external" && cfg.String("advise.fallback") == "opencode_run") {
+		reviewer = cfg.String("advise.opencode_run.model")
+	}
+
+	return Check{"advise", OK, fmt.Sprintf("mode %s, backend %s, reviewer %s, %d calls per session", mode, backend, reviewer, cfg.Int("advise.max_calls"))}
 }
 
 // checkSecretScan builds the secret scanner as the daemon does. The rules are part of the binary, so
@@ -497,8 +582,8 @@ func checkDecideEgress(cfg *config.Config) Check {
 	switch {
 	case cfg.DecideEgress():
 		return Check{name, OK, fmt.Sprintf("active (decide.egress = %s): requests to decide.url are scanned for secrets and audited", mode)}
-	case cfg.String("decide.backend") == "claude_p":
-		return Check{name, Skip, "not active: decide.backend is claude_p, so nothing goes to decide.url"}
+	case cfg.String("decide.backend") == "claude_p" || cfg.String("decide.backend") == "opencode_run":
+		return Check{name, Skip, "not active: decide.backend is " + cfg.String("decide.backend") + ", so nothing goes to decide.url"}
 	case mode == "off":
 		return Check{name, Skip, "not active: decide.egress is off, so requests go to decide.url unchecked"}
 	}
