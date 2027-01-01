@@ -82,6 +82,17 @@ type call struct {
 	deny  []string
 }
 
+// unreadable is what no child reads, whatever the patterns and the tree say.
+var unreadable = []string{
+	// opencode checks a path that looks like one of a machine, like local:/x or local:~x, as ./<path>,
+	// which the rules of the patterns and of the tree do not match. So no path with a colon is read;
+	// ./* matches only that form, every other path is checked without ./.
+	"*:*", "./*",
+	// The walk skips .git: a link in it can lead out of the repository, and .git/config can hold
+	// credentials.
+	".git", ".git/**", "**/.git", "**/.git/**",
+}
+
 // permissions are the rules of the child. For a child that reads they depend on the tree as it is now.
 func (c call) permissions(ctx context.Context) ([]permission, error) {
 	rules := []permission{{"*", "*", "deny"}}
@@ -96,7 +107,7 @@ func (c call) permissions(ctx context.Context) ([]permission, error) {
 		return nil, err
 	}
 
-	resources := denyResources(c.deny)
+	resources := slices.Concat(unreadable, denyResources(c.deny))
 	for _, p := range paths {
 		// A * or ? in a name matches more than itself, so the rule denies more.
 		resources = append(resources, p, p+"/**")
@@ -152,8 +163,8 @@ func writeConfig(ctx context.Context, path string, c call) error {
 }
 
 // Ask runs one question with cwd = root and returns the findings. deny are patterns relative to root
-// that the child must not read; no link below root is readable either, see unsafePaths. The wait for a
-// child slot and the run share ctx.
+// that the child must not read; .git, a path with a colon and a link below root are not readable
+// either, see unreadable and unsafePaths. The wait for a child slot and the run share ctx.
 func (r *Runner) Ask(ctx context.Context, root, task, query string, deny []string) ([]child.Finding, error) {
 	answer, _, err := r.run(ctx, call{dir: root, system: workPrompt, stdin: child.ConceptPrompt("Read and Glob", task, query), steps: workSteps, reads: true, deny: deny})
 	if err != nil {

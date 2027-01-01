@@ -123,7 +123,7 @@ The environment is that of the daemon without `CLAUDECODE`, `OPENCODE_CONFIG_CON
 ```
 
 - `Structured` has the first permission only.
-- The others have the first three, then one `read` deny per deny resource (2.3). The last matching rule wins in opencode, so the order is fixed.
+- The others have the first three, then the fixed `read` denies and one `read` deny per deny resource (2.3). The last matching rule wins in opencode, so the order is fixed.
 - System prompt of `Ask`, `Generate` and `Consult`: `You work in the current directory. Your only tools are read and glob. You change nothing. Do what the message asks.`
 - `Structured` uses the system prompt of its caller.
 - `Structured` and `Consult` append to stdin: an empty line, `Reply with one JSON object that follows this JSON schema, and with nothing else:`, a newline and the schema. The schema is on stdin only.
@@ -154,13 +154,18 @@ First every run of `**` components in a pattern of `deny` becomes one `**`. Then
 
 For `docs/**` the order follows `Expand`; `docs/**` is not emitted twice. The result denies at least what the daemon's matcher covers and may deny more: `*.pem` also covers `src/low.pem`. That is accepted.
 
-Before a child with `read` starts, the daemon walks the tree below the working directory. It follows no link, skips `.git` directories, takes ignored and untracked files too, and stops when the call ends. It adds the deny resources `p` and `p/**` for
+Before a child with `read` starts, the daemon walks the tree below the working directory. It follows no link, skips `.git` directories (never readable, see below), takes ignored and untracked files too, and stops when the call ends. It adds the deny resources `p` and `p/**` for
 
 1. every symbolic link `p`, whatever its target: opencode checks a read by the name alone, a target can change, and a link into the repository can lead around a pattern;
 2. every directory `p` below the root that holds an `AGENTS.md` or `CLAUDE.md` (any case) that is a link or that the daemon's matcher covers with `deny`: after a read below `p`, opencode adds that file to the context, whatever the rules for the file say. The one in the root is not loaded;
 3. every directory `p` that may not be opened for lack of permission.
 
 A directory that vanished meanwhile is skipped. Every other error, and more than 500000 entries, starts no child. In a name, `*` and `?` deny more than the name, which is fine; a byte that is no UTF-8 is replaced by `*`. opencode expands `~` and `$HOME` at the start of a `read` resource, so there the first character becomes `?`, also for the resources of the patterns.
+
+Every child with `read` also has these `read` denies behind its allow rules, whatever the patterns and the tree say:
+
+- `*:*` and `./*`: opencode checks a path that looks like one of a machine (`local:/x`, `local:~x`, with machines any `name:`) as `./<path>`, which the other rules do not match. So no path with a colon is readable. Every other path is checked without `./`.
+- `.git`, `.git/**`, `**/.git`, `**/.git/**`: `.git` is not readable at any depth, as a directory or a file. The walk skips it, links in it lead out of the repository, and `.git/config` can hold credentials.
 
 ### 2.4 Output
 
@@ -404,7 +409,7 @@ Logs hold the class of a failed loop or advise child, never its error text.
 ## 14. Tests
 
 - **`child`, `claudep`:** the existing tests of `claudep` pass with their expectations unchanged. The slot wait error of claude is exactly `waiting for a claude child: context deadline exceeded` and matches `ErrSlotWait` and the deadline.
-- **`opencoderun`,** with a fake binary: argv; environment (no `OPENCODE_CONFIG`, no `CLAUDECODE`, an inherited `OPENCODE_CONFIG_DIR` replaced, both forms of `config_dir`); the permission list in order, without `grep`, also with an empty deny list; every row of the table in 2.3 and `a/**/b/**`; a coverage test that generates all patterns of up to four components from `**`, `*` and two literals and all paths of up to five components from these literals and a third one: the emitted resources, matched with a `*` that crosses `/` and a leading `**/` that also matches nothing, cover every path that `dataclass.Rules` covers; a `Structured` call with a schema of 100000 bytes full of quotes starts, and the schema is on stdin and neither in a variable nor in the configuration; the configuration file, its mode and its removal; a deny list beyond the limit of one variable starts; the walk: every kind of link, the instruction files, names that opencode would expand or replace, a directory that cannot be opened, errors of the system, an ended context, the entry limit, no walk without a slot or for `Structured`; a nil `Check` without `Checked` starts no child; several steps; more than 1 MiB of tool events; a line over the limit; an `error` event with exit 0 and exit 1; the budget in the middle and at the last step, and budget 0; cancel; an empty model; a blocked check starts no child and leaves no step; the debug step holds no environment.
+- **`opencoderun`,** with a fake binary: argv; environment (no `OPENCODE_CONFIG_CONTENT`, no `CLAUDECODE`, an inherited `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR` replaced, both forms of `config_dir`); the permission list in order, without `grep`, also with an empty deny list; every row of the table in 2.3 and `a/**/b/**`; a coverage test that generates all patterns of up to four components from `**`, `*` and two literals and all paths of up to five components from these literals and a third one: the emitted resources, matched with a `*` that crosses `/` and a leading `**/` that also matches nothing, cover every path that `dataclass.Rules` covers; a `Structured` call with a schema of 100000 bytes full of quotes starts, and the schema is on stdin and neither in a variable nor in the configuration; the configuration file, its mode and its removal; a deny list beyond the limit of one variable starts; the walk: every kind of link, the instruction files, names that opencode would expand or replace, a directory that cannot be opened, errors of the system, an ended context, the entry limit, no walk without a slot or for `Structured`; a nil `Check` without `Checked` starts no child; several steps; more than 1 MiB of tool events; a line over the limit; an `error` event with exit 0 and exit 1; the budget in the middle and at the last step, and budget 0; cancel; an empty model; a blocked check starts no child and leaves no step; the debug step holds no environment.
 - **Data classes,** each path with a C2 file: the deny list of concept, loop and brief; a named C2 file in loop and advise, also as fallback, starts no child; status and diff without C2; plan rows; `decide.backend` and `decide.fallback = opencode_run` hold C2 hits and planner content back; the gap names the recipient. The `claude_p` cases do not change.
 - **Blocked scan:** one test per row of section 6. For `d1` a clean request right after a blocked one is answered, for the child and for the fallback. Each of the following `d1` cases as backend and as fallback of a loopback `decide.url`: a token that a `\b` rule finds, on the second line of a question, with the real scanner; a private key across the cut of `size`; a scanner slower than `decide.timeout_ms` (blocked, no cooldown); a scanner that takes most of it (the child still has its full time). With `claude_p` no check runs. `advise`: a private key across the cut of the diff is blocked.
 - **`config`:** keys, enums, `External`, the model check, `Selecting`, `Missing` (also with a model set to `""`), `DecideExternal`.
@@ -453,6 +458,7 @@ Already settled by probes on 2.7.0, no open points any more: a run through a pro
 ## 17. Known limits
 
 - A link made after the walk is not denied, and a hard link or a copy of a denied file is readable under its own name. `glob` shows the names of denied files.
+- A child reads no `.git` and no path with a colon, also not an ordinary file of such a name.
 - The budget can be exceeded by one step, and it caps nothing when the provider reports no cost.
 - opencode stores the sessions of the children, with prompts and read code. No flag prevents this.
 - The secret scan sees what the daemon sends, not what a child reads itself.

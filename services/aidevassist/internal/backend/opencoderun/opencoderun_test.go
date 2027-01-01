@@ -99,7 +99,12 @@ func runner(f fake) *Runner {
 	return &Runner{Bin: f.bin, Model: "acme/fast#low", ModelKey: "loop.opencode_run.model", Limit: sched.New(1), Grace: 200 * time.Millisecond, Check: clean}
 }
 
-var readOnly = []permission{{"*", "*", "deny"}, {"read", "*", "allow"}, {"glob", "*", "allow"}}
+// readOnly are the rules of every child that reads, ahead of those of the tree and of the patterns.
+var readOnly = []permission{
+	{"*", "*", "deny"}, {"read", "*", "allow"}, {"glob", "*", "allow"},
+	{"read", "*:*", "deny"}, {"read", "./*", "deny"},
+	{"read", ".git", "deny"}, {"read", ".git/**", "deny"}, {"read", "**/.git", "deny"}, {"read", "**/.git/**", "deny"},
+}
 
 func TestAsk(t *testing.T) {
 	f := answering(t, `{"findings":[{"path":"a.go","line":2}]}`)

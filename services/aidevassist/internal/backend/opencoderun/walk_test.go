@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,19 +46,71 @@ func tree(t *testing.T, entries map[string]string) string {
 	return root
 }
 
-// denied returns the resources of the read deny rules of the child, in their order.
+// denied returns the resources of the read deny rules of the child that come from the patterns and the
+// tree, in their order. The fixed rules stand ahead of them, and nothing allows behind those.
 func (f fake) denied(t *testing.T) []string {
 	t.Helper()
 
+	rules := f.agent(t).Permissions
+	if len(rules) < len(readOnly) || !slices.Equal(rules[:len(readOnly)], readOnly) {
+		t.Fatalf("rules = %+v", rules)
+	}
+
 	var out []string
 
-	for _, p := range f.agent(t).Permissions {
-		if p.Action == "read" && p.Effect == "deny" {
-			out = append(out, p.Resource)
+	for _, p := range rules[len(readOnly):] {
+		if p.Action != "read" || p.Effect != "deny" {
+			t.Errorf("rule behind the fixed ones: %+v", p)
 		}
+
+		out = append(out, p.Resource)
 	}
 
 	return out
+}
+
+// ofMachine is a path that opencode takes for one of a machine: it checks it as ./<path>.
+var ofMachine = regexp.MustCompile(`^[^/:]+:`)
+
+// allowed is the verdict of opencode on a read of name: the last rule that matches wins, * also
+// matches /, and ? one character.
+func allowed(rules []permission, name string) bool {
+	if ofMachine.MatchString(name) {
+		name = "./" + name
+	}
+
+	effect := "deny"
+
+	for _, p := range rules {
+		expr := strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(p.Resource))
+		if (p.Action == "read" || p.Action == "*") && regexp.MustCompile("(?s)^"+expr+"$").MatchString(name) {
+			effect = p.Effect
+		}
+	}
+
+	return effect == "allow"
+}
+
+// opencode reads no .git, whether the tree has one or not, and no path with a colon.
+func TestNoChildReadsGitOrAPathWithAColon(t *testing.T) {
+	f := answering(t, "x")
+	if _, err := runner(f).Generate(context.Background(), t.TempDir(), "x", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	rules := f.agent(t).Permissions
+
+	for _, name := range []string{".git", ".git/config", ".git/hooks/link", "sub/.git", "sub/deep/.git/config", "a:b", "dir/a:b", "dir:/x", "local:x"} {
+		if allowed(rules, name) {
+			t.Errorf("the child may read %s", name)
+		}
+	}
+
+	for _, name := range []string{"plain/z.go", ".github/ci.yml", ".gitignore", "x.git/y", "sub/.gitattributes"} {
+		if !allowed(rules, name) {
+			t.Errorf("the child may not read %s", name)
+		}
+	}
 }
 
 // below returns what denies the paths and everything below them.
@@ -180,8 +233,9 @@ func TestAnInstructionFileThatIsNotForTheChildDeniesItsDirectory(t *testing.T) {
 	}
 }
 
-// opencode expands ~ and $HOME at the start of a read resource, and replaces {env:...} and
-// {file:...} in the text of a configuration file. A name or a pattern must not change its rule by that.
+// opencode expands ~ and $HOME at the start of a read resource, replaces {env:...} and {file:...} in
+// the text of a configuration file, and checks a path like local:/x as ./local:/x. A name or a pattern
+// must not change its rule by that.
 func TestNamesCannotWeakenARule(t *testing.T) {
 	root := tree(t, map[string]string{
 		"~/l":        "-> x",
@@ -191,6 +245,13 @@ func TestNamesCannotWeakenARule(t *testing.T) {
 		"bad\xffend": "-> x",
 		"{env:HOME}": "-> x",
 		"{file:x}":   "-> x",
+
+		"local:/l":         "-> x",
+		"local:/note.txt":  "under a name of a machine",
+		"local:/AGENTS.md": "-> ../x",
+		"local:~k":         "-> x",
+		"gpu:/l":           "-> x",
+		"plain.txt":        "x",
 	})
 
 	f := answering(t, "x")
@@ -199,9 +260,22 @@ func TestNamesCannotWeakenARule(t *testing.T) {
 	}
 
 	want := append([]string{"?", "?/**", "?HOME/keys", "?HOME/keys/**"},
-		below("?HOME", "$HOMEr", "a*?b", "bad*end", "{env:HOME}", "{file:x}", "?/l")...)
+		below("?HOME", "$HOMEr", "a*?b", "bad*end", "gpu:/l", "local:", "local:/AGENTS.md", "local:/l", "local:~k", "{env:HOME}", "{file:x}", "?/l")...)
 	if got := f.denied(t); !slices.Equal(got, want) {
 		t.Errorf("denied = %q, want %q", got, want)
+	}
+
+	rules := f.agent(t).Permissions
+
+	// A read below local: would also bring its AGENTS.md into the context.
+	for _, name := range []string{"local:/l", "local:~k", "gpu:/l", "local:/note.txt", "local:/AGENTS.md", "~/l"} {
+		if allowed(rules, name) {
+			t.Errorf("the child may read %s", name)
+		}
+	}
+
+	if !allowed(rules, "plain.txt") {
+		t.Error("the child may not read plain.txt")
 	}
 
 	raw := f.file(t, "config")
