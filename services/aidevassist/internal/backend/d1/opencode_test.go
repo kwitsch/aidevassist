@@ -121,24 +121,67 @@ func TestABlockedDecisionOpensNoCooldown(t *testing.T) {
 	}
 }
 
-// The questions reach the child as JSON, where \n in front of a token hides it from a \b rule.
-func TestTheRealScannerFindsATokenOnTheSecondLineOfAQuestion(t *testing.T) {
+// scannedToken has the shape of an npm token. It is put together at run time, so that no scanner
+// flags this file.
+var scannedToken = "np" + "m_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
+
+// realGate is a gate over the real secret scanner.
+func realGate(t *testing.T) *egress.Gate {
+	t.Helper()
+
 	scanner, err := egress.SecretScanner()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	gate := &egress.Gate{Scanner: scanner, Audit: obs.Open(filepath.Join(t.TempDir(), "audit.jsonl")), Model: "acme/d"}
-	// Put together at run time, so that no scanner flags this file.
-	token := "np" + "m_" + "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4"
+	return &egress.Gate{Scanner: scanner, Audit: obs.Open(filepath.Join(t.TempDir(), "audit.jsonl")), Model: "acme/d"}
+}
+
+// The questions reach the child as JSON, where \n in front of a token hides it from a \b rule.
+func TestTheRealScannerFindsATokenOnTheSecondLineOfAQuestion(t *testing.T) {
+	gate := realGate(t)
 	child := &fakeChild{}
 
 	for name, c := range opencodeClients(t, child, gate.CheckText) {
-		_, _, err := c.Ask(context.Background(), "s", map[string]Question{"q0": {Type: "noul", Instructions: "Is this fine?\n" + token}})
+		_, _, err := c.Ask(context.Background(), "s", map[string]Question{"q0": {Type: "noul", Instructions: "Is this fine?\n" + scannedToken}})
 
 		var block *egress.Blocked
 		if !errors.As(err, &block) || block.Check != "secrets" || child.calls.Load() != 0 {
 			t.Errorf("%s: err = %v, %d children", name, err, child.calls.Load())
+		}
+	}
+}
+
+// The token rules need a space, a quote, a semicolon or the end of the line after a token, so
+// nothing may be appended to an option name or a question id in the checked text.
+func TestTheRealScannerFindsATokenUsedAsANameOrAnID(t *testing.T) {
+	gate := realGate(t)
+	option := map[string]Question{"q0": {Type: "choice", Instructions: "which?", Options: map[string]string{scannedToken: "first option", "b": "second"}}}
+	id := map[string]Question{scannedToken: {Type: "noul", Instructions: "yes?"}}
+	child := &fakeChild{}
+
+	var calls atomic.Int32
+
+	srv := answering(t, noulAnswer, &calls, nil)
+	defer srv.Close()
+
+	opencode := opencodeClients(t, child, gate.CheckText)
+	endpoint := &Client{URL: srv.URL, Timeout: 5 * time.Second, Check: gate.CheckText}
+
+	for name, c := range map[string]struct {
+		client    *Client
+		questions map[string]Question
+	}{
+		"backend, option name":  {opencode["backend"], option},
+		"fallback, option name": {opencode["fallback"], option},
+		"endpoint, option name": {endpoint, option},
+		"backend, id":           {opencode["backend"], id},
+	} {
+		_, _, err := c.client.Ask(context.Background(), "s", c.questions)
+
+		var block *egress.Blocked
+		if !errors.As(err, &block) || block.Check != "secrets" || child.calls.Load() != 0 || calls.Load() != 0 {
+			t.Errorf("%s: err = %v, %d children, %d requests", name, err, child.calls.Load(), calls.Load())
 		}
 	}
 }
