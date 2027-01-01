@@ -654,3 +654,13 @@ func TestConfigShowPrintsTheDocsDirForScripts(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigCheckNamesAMissingOpencodeModel(t *testing.T) {
+	dir := home(t)
+	writeConfig(t, dir, "[decide]\nurl = \"http://127.0.0.1:1\"\n[loop]\nbackend = \"opencode_run\"\n")
+
+	code, stdout, _ := exec1(t, "config", "check", "--format", "tsv")
+	if want := "missing\tloop.opencode_run.model\t\topencode model for generative work, plans and concept lenses (provider/model)\n"; code != exitIncomplete || stdout != want {
+		t.Errorf("exit %d, stdout %q, want %d and %q", code, stdout, exitIncomplete, want)
+	}
+}
