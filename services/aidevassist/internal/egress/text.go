@@ -15,9 +15,10 @@ func WithCaller(ctx context.Context, tool, repo string) context.Context {
 	return context.WithValue(ctx, callerKey{}, caller{tool: tool, repo: repo})
 }
 
-// CheckText scans a text bound for a remote decision endpoint for secrets. It returns nil or a
-// *Blocked and writes one audit line either way. ctx limits the wait. ScanSecrets does not apply:
-// egress.scan_secrets governs the generative loops, decide.egress the decisions.
+// CheckText scans a text bound for a remote decision endpoint or for an opencode child for secrets.
+// It returns nil or a *Blocked and writes one audit line either way. ctx limits the wait.
+// ScanSecrets does not apply: egress.scan_secrets governs the generative loops, decide.egress the
+// decisions; neither switches the scan for an opencode child off.
 func (g *Gate) CheckText(ctx context.Context, text string) error {
 	by, _ := ctx.Value(callerKey{}).(caller)
 	// Every decide.* key is strict, so the source is always the daemon.
