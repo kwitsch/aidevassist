@@ -527,8 +527,9 @@ func (c *Client) clearText(ctx context.Context, check func(context.Context, stri
 
 // payload is every caller-controlled string of a request, one per line: the state, then for each
 // question its instructions and criteria. These are the raw strings, because the escapes of the JSON
-// body could hide a match from a scanner. Nothing is appended to a string either: the token rules need
-// a space, a quote, a semicolon or the end of the line after a token.
+// body could hide a match from a scanner. An option name stands alone and again joined with its
+// description: the token rules need a space, a quote, a semicolon or the end of the line after a
+// token, the generic rules need a keyword such as password next to its value.
 func payload(body wireRequest) string {
 	var b strings.Builder
 
@@ -547,7 +548,7 @@ func payload(body wireRequest) string {
 		case map[string]string:
 			for _, name := range slices.Sorted(maps.Keys(criteria)) {
 				line(name)
-				line(criteria[name])
+				line(name + ": " + criteria[name])
 			}
 		case []string:
 			for _, level := range criteria {

@@ -186,6 +186,35 @@ func TestTheRealScannerFindsATokenUsedAsANameOrAnID(t *testing.T) {
 	}
 }
 
+// The generic rules need the keyword and the value joined, as the name and the description of an
+// option are for the reader of the question.
+func TestTheRealScannerFindsAValueDescribingItsName(t *testing.T) {
+	gate := realGate(t)
+	// Put together at run time, like scannedToken, and kept apart from its name in this source.
+	name := "password"
+	value := "q7Rm" + "Z2vT9LpX" + "c4WnB8sD" + "f3Hj"
+	questions := map[string]Question{"q0": {Type: "choice", Instructions: "which?", Options: map[string]string{name: value, "b": "second"}}}
+	child := &fakeChild{}
+
+	var calls atomic.Int32
+
+	srv := answering(t, noulAnswer, &calls, nil)
+	defer srv.Close()
+
+	clients := opencodeClients(t, child, gate.CheckText)
+	clients["endpoint"] = &Client{URL: srv.URL, Timeout: 5 * time.Second, Check: gate.CheckText}
+
+	for name, c := range clients {
+		children, requests := child.calls.Load(), calls.Load()
+		_, _, err := c.Ask(context.Background(), "s", questions)
+
+		var block *egress.Blocked
+		if !errors.As(err, &block) || block.Check != "secrets" || child.calls.Load() != children || calls.Load() != requests {
+			t.Errorf("%s: err = %v, %d children, %d requests", name, err, child.calls.Load()-children, calls.Load()-requests)
+		}
+	}
+}
+
 func TestTheScanTakesNoTimeFromTheChild(t *testing.T) {
 	for _, name := range []string{"backend", "fallback"} {
 		child := &fakeChild{}

@@ -39,7 +39,7 @@ func TestCheckSeesEveryCallerString(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := "the \"state\"\nline 2\nwhich?\na\nfirst\nb\nsecond\nyes?\nhow much?\nlow\nmid\nhigh\n"; text != want {
+	if want := "the \"state\"\nline 2\nwhich?\na\na: first\nb\nb: second\nyes?\nhow much?\nlow\nmid\nhigh\n"; text != want {
 		t.Errorf("checked text = %q, want %q", text, want)
 	}
 
