@@ -784,6 +784,37 @@ opencode_only() {
   [ ! -e "$HOME/.local/share/aidevassist/opencode-plugin" ]
 }
 
+@test "opencode plugin: an archive without index.mjs or package.json fails and leaves the installed plugin as it is" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin" member
+  stub opencode 'echo 2.7.0'
+  install
+  [ "$status" -eq 0 ]
+  cp "$dir/index.mjs" "$BATS_TEST_TMPDIR/old-index.mjs"
+  cp "$dir/package.json" "$BATS_TEST_TMPDIR/old-package.json"
+  for member in index.mjs package.json; do
+    FAKE_OMIT=opencode-plugin/$member fake_release 0.1.0 amd64
+    install
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the opencode plugin in the archive has no index.mjs or package.json"* ]]
+    cmp "$BATS_TEST_TMPDIR/old-index.mjs" "$dir/index.mjs"
+    cmp "$BATS_TEST_TMPDIR/old-package.json" "$dir/package.json"
+    [ ! -e "$dir.new" ]
+  done
+}
+
+@test "opencode plugin: a file in the installed directory that the archive lacks is removed by an update" {
+  local dir="$HOME/.local/share/aidevassist/opencode-plugin"
+  stub opencode 'echo 2.7.0'
+  install
+  [ "$status" -eq 0 ]
+  put_file "$dir/extra.mjs" 'extra'
+  install
+  [ "$status" -eq 0 ]
+  step 'opencode plugin' updated
+  [ ! -e "$dir/extra.mjs" ]
+  cmp "$(release_src)/opencode-plugin/index.mjs" "$dir/index.mjs"
+}
+
 @test "opencode plugin: no row and no directory without opencode or with --no-plugin" {
   install
   [ "$status" -eq 0 ]

@@ -30,7 +30,7 @@ The script puts the plugin for opencode into `~/.local/share/aidevassist/opencod
 { "plugins": ["/home/<user>/.local/share/aidevassist/opencode-plugin"] }
 ```
 
-The plugin only connects sessions. Who does the child work (summaries, plans, concept lenses, decisions, `advise`) is a setting of the daemon: Claude by default, or opencode with the value `opencode_run` and a model. Without Claude Code the script asks whether to switch; code then goes to the provider of the model you choose. See [opencode children](docs/daemon.md#opencode-children).
+The plugin only connects sessions. Who does the child work (summaries, plans, concept lenses, decisions, `advise`) is a setting of the daemon: Claude by default, or opencode with the value `opencode_run` and a model. Without Claude Code the script asks whether to switch; code then goes to the provider of the model you choose. The script does not check the version of opencode; `aidevassist doctor` does once a setting uses `opencode_run`, and needs version 2 or newer. See [opencode children](docs/daemon.md#opencode-children).
 
 ### Verify a download
 

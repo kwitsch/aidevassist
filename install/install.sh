@@ -519,8 +519,24 @@ install_plugin() {
   esac
 }
 
+# plugin_same <src> <dir>: succeeds when both hold the same entries with the same bytes. Globs and cmp only, so the check needs
+# no program beyond the ones the script already uses; an extra entry in <dir> counts as a difference.
+plugin_same() {
+  local entry
+  for entry in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    cmp -s "$entry" "$2/${entry##*/}" || return 1
+  done
+  for entry in "$2"/* "$2"/.[!.]* "$2"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ -e "$1/${entry##*/}" ] || [ -L "$1/${entry##*/}" ] || return 1
+  done
+  return 0
+}
+
 # install_opencode_plugin: with opencode there and without --no-plugin, puts opencode-plugin/ of the archive in its place (staged next
-# to it, then moved) and prints the entry for opencode's configuration, which this script never edits.
+# to it, then moved) and prints the entry for opencode's configuration, which this script never edits. An archive without index.mjs
+# or package.json ends the run before the installed plugin is touched.
 install_opencode_plugin() {
   local src="$DL_DIR/release/opencode-plugin" dir staged result=installed
   if [ "$INSTALL_PLUGIN" != 1 ] || ! have_opencode; then return 0; fi
@@ -528,16 +544,19 @@ install_opencode_plugin() {
     record_step "opencode plugin" skipped
     return 0
   fi
+  if [ ! -f "$src/index.mjs" ] || [ ! -f "$src/package.json" ]; then
+    die "$EXIT_FAILED" "the opencode plugin in the archive has no index.mjs or package.json; the installed plugin is left as it is"
+  fi
   dir=$(opencode_plugin_dir)
-  if cmp -s "$src/index.mjs" "$dir/index.mjs" && cmp -s "$src/package.json" "$dir/package.json"; then
+  if plugin_same "$src" "$dir"; then
     result=unchanged
   else
     if [ -e "$dir" ] || [ -L "$dir" ]; then result=updated; fi
     staged="$dir.new"
-    mkdir -p "${dir%/*}"
-    rm -rf -- "$staged"
+    mkdir -p "${dir%/*}" || die "$EXIT_FAILED" "could not create ${dir%/*}"
+    rm -rf -- "$staged" || die "$EXIT_FAILED" "could not remove $staged"
     cp -R "$src" "$staged" || die "$EXIT_FAILED" "could not copy the opencode plugin to $staged"
-    rm -rf -- "$dir"
+    rm -rf -- "$dir" || die "$EXIT_FAILED" "could not remove $dir"
     mv -T "$staged" "$dir" || die "$EXIT_FAILED" "could not place $dir"
   fi
   log "opencode plugin: add this entry to plugins in the configuration of opencode, if it is not there yet: \"$dir\""
