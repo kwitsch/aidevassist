@@ -24,7 +24,7 @@ import (
 const maxAdvisors = 2
 
 func newAdvisor(cfg *config.Config, slots *sched.Sched, judge delegate.Decider, store projcfg.Trust, audit *obs.Log, scanner egress.ScanFunc) *advise.Advisor {
-	external := newLoop(cfg, nil, judge, store, audit, scanner)
+	external := newLoop(cfg, nil, nil, judge, store, audit, scanner)
 	external.Gate.DaemonBackend, external.Gate.Fixed = cfg.String("advise.backend"), true
 	external.LLM.Effort = cfg.String("advise.external.reasoning_effort")
 

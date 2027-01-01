@@ -178,7 +178,7 @@ func newLoadedConfig(cfg *config.Config, at time.Time, pool *lsp.Pool, index *sh
 		DecideRemote: cfg.DecideRemote(),
 	}
 
-	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, judge, store, audit, scanner), lenses: &lens.Env{
+	return &loadedConfig{cfg: cfg, at: at, git: git, d1: judge, planner: planner, advisor: newAdvisor(cfg, advisors, judge, store, audit, scanner), loop: newLoop(cfg, concept, nil, judge, store, audit, scanner), lenses: &lens.Env{
 		Search:   search.Searcher{Git: git},
 		LSP:      lens.Servers{Pool: pool, Shell: index, Git: git},
 		Graph:    graph,

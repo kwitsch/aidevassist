@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/api"
-	"github.com/kwitsch/aidevassist/services/aidevassist/internal/backend/claudep"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/config"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/delegate"
 	"github.com/kwitsch/aidevassist/services/aidevassist/internal/egress"
@@ -36,17 +35,20 @@ const (
 	outDir = "aidevassist/out"
 )
 
-// newLoop builds the generative loop of a configuration: claude is the concept lenses' runner, the
-// egress gate reads its checks from the daemon configuration, the [llm] settings go in as plain
-// values (only internal/loop builds the client) and judge is the configuration's decision client.
-func newLoop(cfg *config.Config, claude *claudep.Runner, judge delegate.Decider, store projcfg.Trust, audit *obs.Log, scanner egress.ScanFunc) *loop.Loop {
+// newLoop builds the generative loop of a configuration: claude and opencode run the children of
+// claude_p and opencode_run (nil where the loop runs neither), the egress gate reads its checks from
+// the daemon configuration, the [llm] settings go in as plain values (only internal/loop builds the
+// client) and judge is the configuration's decision client.
+func newLoop(cfg *config.Config, claude, opencode loop.Child, judge delegate.Decider, store projcfg.Trust, audit *obs.Log, scanner egress.ScanFunc) *loop.Loop {
 	model := ""
 	if models := cfg.Strings("llm.models"); len(models) > 0 {
 		model = models[0]
 	}
 
 	return &loop.Loop{
-		Claude: claude,
+		Claude:   claude,
+		Opencode: opencode,
+		Fallback: cfg.String("loop.fallback"),
 		Gate: &egress.Gate{
 			Git:                projcfg.ExecGit{Bin: cfg.String("explore.bin.git")},
 			Scanner:            scanner,
